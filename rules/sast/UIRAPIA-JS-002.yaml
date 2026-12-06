@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-JS-002
+license: Apache-2.0
+engine: sast
+languages:
+  - javascript
+  - typescript
+severity: high
+confidence: high
+cwe: CWE-79
+owasp: A03:2021
+message: "Dynamic value assigned to `.innerHTML` or `dangerouslySetInnerHTML`, enabling DOM XSS."
+remediation: "Use `.textContent` for plain text or sanitize untrusted HTML with `DOMPurify`."
+ast_matcher:
+  node_kinds:
+    - assignment_expression
+    - augmented_assignment_expression
+    - jsx_attribute
+  properties:
+    - innerHTML
+    - outerHTML
+    - dangerouslySetInnerHTML
+  require_non_literal_value: true
+references:
+  - https://cwe.mitre.org/data/definitions/79.html
+  - https://cheatsheetseries.owasp.org/cheatsheets/DOM_based_XSS_Prevention_Cheat_Sheet.html

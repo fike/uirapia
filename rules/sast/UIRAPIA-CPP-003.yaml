@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-CPP-003
+license: Apache-2.0
+engine: sast
+languages:
+  - c
+  - cpp
+severity: high
+confidence: high
+cwe: CWE-78
+owasp: "A03:2021"
+message: "Dynamic command string passed to `system()`, `popen()`, or shell `exec*()`."
+remediation: "Use `execve`/`posix_spawn` with an explicit argument array and avoid shell interpretation."
+references:
+  - "https://cwe.mitre.org/data/definitions/78.html"

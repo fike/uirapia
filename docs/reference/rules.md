@@ -1,0 +1,68 @@
+# Built-in Detection Rules Catalog (`v0.1.0` — 39 Rules)
+
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
+Run `uirapia rules` (or `uirapia rules --format json`) to inspect this catalog programmatically.
+
+## 1. Structural SAST (`uirapia-sast` — 27 Rules)
+
+| Rule ID | Ecosystem | Default Severity | Primary CWE | Summary |
+| :--- | :--- | :--- | :--- | :--- |
+| `UIRAPIA-PY-001` | Python | `high` | `CWE-78` | `subprocess` / `os.system` invoked with shell execution on dynamic input. |
+| `UIRAPIA-PY-002` | Python | `high` | `CWE-89` | SQL query constructed dynamically inside `.execute()` / `.executemany()`. |
+| `UIRAPIA-PY-003` | Python | `high` | `CWE-95` / `CWE-502` | Unsafe code evaluation or deserialization (`eval`, `exec`, `pickle`, `yaml.load`). |
+| `UIRAPIA-PY-004` | Python | `medium` | `CWE-327` / `CWE-295` | Weak hash (`md5`/`sha1`) or disabled TLS verification (`verify=False`). |
+| `UIRAPIA-JS-001` | JS / TS / TSX | `high` | `CWE-95` | Dynamic code evaluation via `eval()` or `new Function()`. |
+| `UIRAPIA-JS-002` | JS / TS / TSX | `high` | `CWE-79` | Dynamic HTML assigned to `.innerHTML`, `outerHTML`, or `dangerouslySetInnerHTML`. |
+| `UIRAPIA-JS-003` | JS / TS / TSX | `high` | `CWE-78` | Shell command interpolated or concatenated in `child_process` `exec` / `execSync`. |
+| `UIRAPIA-GO-001` | Go | `high` | `CWE-78` | `exec.Command` invokes `sh -c` / `bash -c` with a dynamic command string. |
+| `UIRAPIA-GO-002` | Go | `high` | `CWE-295` | TLS certificate verification disabled via `InsecureSkipVerify: true`. |
+| `UIRAPIA-GO-003` | Go | `medium` | `CWE-327` | Use of broken cryptographic hash (`crypto/md5` or `crypto/sha1`). |
+| `UIRAPIA-RS-001` | Rust | `high` | `CWE-78` | `Command::new("sh" \| "bash")` chained with `-c` and a non-literal command string. |
+| `UIRAPIA-RS-002` | Rust | `medium` | `CWE-295` / `CWE-676` | TLS verification bypass (`danger_accept_invalid_certs`) or `unsafe` block audit. |
+| `UIRAPIA-JAVA-001` | Java | `high` | `CWE-78` | Dynamic OS command passed to `Runtime.exec()` or shell `ProcessBuilder`. |
+| `UIRAPIA-JAVA-002` | Java | `high` | `CWE-89` | JDBC / JPA SQL or JPQL query constructed via string concatenation or `String.format`. |
+| `UIRAPIA-JAVA-003` | Java | `high` | `CWE-295` / `CWE-611` | Permissive `X509TrustManager` / `NoopHostnameVerifier`, XXE, or weak `MD5`/`SHA-1`/`ECB`. |
+| `UIRAPIA-JAVA-004` | Java | `high` | `CWE-502` | Unsafe Java deserialization via `ObjectInputStream.readObject()` or `XMLDecoder`. |
+| `UIRAPIA-PHP-001` | PHP | `high` | `CWE-78` | Unescaped dynamic command passed to `exec`, `system`, `shell_exec`, `passthru`, or backticks. |
+| `UIRAPIA-PHP-002` | PHP | `high` | `CWE-89` | SQL query constructed via concatenation/interpolation in PDO, `mysqli`, or `DB::raw`. |
+| `UIRAPIA-PHP-003` | PHP | `high` | `CWE-79` | Unescaped `$_GET`/`$_POST`/`$_REQUEST`/`$_COOKIE` taint echoed directly to HTML. |
+| `UIRAPIA-PHP-004` | PHP | `high` | `CWE-94` / `CWE-502` | `eval`, `preg_replace /e`, unrestricted `unserialize()`, or dynamic `include`/`require`. |
+| `UIRAPIA-PHP-005` | PHP | `high` | `CWE-798` | Hardcoded credential constant defined via `define('DB_PASSWORD', ...)`. |
+| `UIRAPIA-CPP-001` | C / C++ | `high` | `CWE-120` | Unbounded write (`gets`, `strcpy`, `wcscpy`, `strcat`, `sprintf`, unbounded `scanf("%s")`). |
+| `UIRAPIA-CPP-002` | C / C++ | `high` | `CWE-134` | Non-literal format string passed to `printf`, `fprintf`, `snprintf`, or `syslog`. |
+| `UIRAPIA-CPP-003` | C / C++ | `high` | `CWE-78` | Dynamic command string passed to `system()`, `_wsystem()`, or `popen()`. |
+| `UIRAPIA-CPP-004` | C / C++ | `high` | `CWE-416` / `CWE-415` | Branch-aware use-after-free, double `free`/`delete`, or insecure `mktemp`/`tmpnam`. |
+| `UIRAPIA-RB-001` | Ruby / Rails | `high` | `CWE-78` | Single-string dynamic `system`/`exec`/`popen`/`Open3` or interpolated backtick subshell. |
+| `UIRAPIA-RB-002` | Ruby / Rails | `high` | `CWE-89` | ActiveRecord / SQL query constructed via `#{...}` interpolation or `+` concatenation. |
+| `UIRAPIA-RB-003` | Ruby / Rails | `high` | `CWE-94` / `CWE-502` | Dynamic `eval`/`send`/`constantize` or unsafe `Marshal.load` / `YAML.load`. |
+| `UIRAPIA-RB-004` | Ruby / Rails | `medium` | `CWE-79` / `CWE-352` | `.html_safe` / `raw()` on unescaped dynamic expressions or skipped Rails CSRF protection. |
+
+*(Note: `PY-004` and `RS-002` sub-checks emit under the 27 registered SAST rule descriptors returned by `uirapia rules`; see `rules/sast/*.yaml` for full metadata.)*
+
+## 2. Contextual Secrets (`uirapia-secrets` — 4 Rules)
+
+| Rule ID | Default Severity | Primary CWE | Summary |
+| :--- | :--- | :--- | :--- |
+| `UIRAPIA-SEC-001` | `critical` | `CWE-798` | Hardcoded cloud or VCS credential (`AWS` access key or `GitHub` PAT). |
+| `UIRAPIA-SEC-002` | `critical` | `CWE-798` | Hardcoded AI, payment, or collaboration API token (`Anthropic`, `OpenAI`/`Stripe`, `Slack`). |
+| `UIRAPIA-SEC-003` | `critical` | `CWE-798` | Hardcoded `PEM` private key block with validated key body. |
+| `UIRAPIA-SEC-004` | `high` | `CWE-798` | High-entropy secret literal assigned to a credential identifier. |
+
+## 3. Reachable Software Composition Analysis (`uirapia-sca` — 1 Rule)
+
+| Rule ID | Default Severity | Primary CWE | Summary |
+| :--- | :--- | :--- | :--- |
+| `UIRAPIA-SCA-001` | Advisory-driven (`low`–`critical`) | `CWE-1395` (+ advisory `CWE`) | Locked dependency version is older than `fixed_version` in built-in or synced `OSV.dev` catalog, enriched with `reachable`, `epss`, and `kev`. |
+
+## 4. IaC, CI/CD & Agentic Security (`uirapia-iac` — 7 Rules)
+
+| Rule ID | Target | Default Severity | Primary CWE | Summary |
+| :--- | :--- | :--- | :--- | :--- |
+| `UIRAPIA-MCP-001` | `mcp.json` | `high` | `CWE-829` | MCP server executes unpinned remote package (`@latest` / unpinned `npx -y`) or shell fetcher. |
+| `UIRAPIA-MCP-002` | `mcp.json` | `critical` | `CWE-798` | Hardcoded credential literal stored inside MCP server `env` block. |
+| `UIRAPIA-MCP-003` | `SKILL.md` / `AGENTS.md` | `high` | `CWE-74` | Indirect prompt injection, covert exfiltration command, or Trojan-Source BiDi override. |
+| `UIRAPIA-GHA-001` | `.github/workflows/*.yml` | `medium` | `CWE-829` | GitHub Action referenced by mutable branch (`@main`, `@master`, `@latest`) instead of SHA/tag. |
+| `UIRAPIA-GHA-002` | `.github/workflows/*.yml` | `high` | `CWE-78` | Injectable `${{ github.event.* }}` / `github.head_ref` interpolated directly into `run:`. |
+| `UIRAPIA-DOCKER-001` | `Dockerfile*` | `high` | `CWE-295` | Dockerfile disables TLS verification or configures plaintext HTTP package registries. |
+| `UIRAPIA-DOCKER-002` | `Dockerfile*` | `medium` | `CWE-250` | Final stage of Dockerfile explicitly runs container as `USER root` or `USER 0`. |

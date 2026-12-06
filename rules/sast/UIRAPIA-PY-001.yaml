@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-PY-001
+license: Apache-2.0
+engine: sast
+languages:
+  - python
+severity: high
+confidence: high
+cwe: CWE-78
+owasp: A03:2021
+message: "`subprocess` invoked with `shell=True`, enabling OS command injection."
+remediation: "Pass an explicit argument sequence (`[\"cmd\", arg]`) with `shell=False`."
+ast_matcher:
+  node_kind: call
+  callees:
+    - subprocess.call
+    - subprocess.run
+    - subprocess.Popen
+    - subprocess.check_output
+    - subprocess.check_call
+  required_kwarg: "shell=True"
+references:
+  - https://cwe.mitre.org/data/definitions/78.html
+  - https://docs.python.org/3/library/subprocess.html#security-considerations

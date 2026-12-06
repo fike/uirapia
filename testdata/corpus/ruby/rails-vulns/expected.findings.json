@@ -1,0 +1,39 @@
+{
+  "license": "Apache-2.0",
+  "case": "ruby-rails-cmdi-sqli-deser-xss-csrf",
+  "expected_findings": [
+    {
+      "file": "unsafe.rb",
+      "line": 4,
+      "cwe": "CWE-352",
+      "severity": "medium"
+    },
+    {
+      "file": "unsafe.rb",
+      "line": 7,
+      "cwe": "CWE-78",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe.rb",
+      "line": 8,
+      "cwe": "CWE-89",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe.rb",
+      "line": 9,
+      "cwe": "CWE-502",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe.rb",
+      "line": 10,
+      "cwe": "CWE-79",
+      "severity": "high"
+    }
+  ],
+  "must_be_clean_files": [
+    "safe.rb"
+  ]
+}

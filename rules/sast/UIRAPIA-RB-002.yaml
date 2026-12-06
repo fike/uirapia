@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-RB-002
+license: Apache-2.0
+engine: sast
+languages:
+  - ruby
+severity: high
+confidence: high
+cwe: CWE-89
+owasp: "A03:2021"
+message: "ActiveRecord / SQL query constructed via string interpolation or concatenation."
+remediation: "Use hash conditions (`User.where(name: params[:name])`) or `?` placeholders (`User.where('name = ?', val)`)."
+references:
+  - "https://cwe.mitre.org/data/definitions/89.html"

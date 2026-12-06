@@ -1,0 +1,15 @@
+{
+  "license": "Apache-2.0",
+  "case": "python-cmd-injection",
+  "expected_findings": [
+    {
+      "file": "unsafe.py",
+      "line": 7,
+      "cwe": "CWE-78",
+      "severity": "high"
+    }
+  ],
+  "must_be_clean_files": [
+    "safe.py"
+  ]
+}

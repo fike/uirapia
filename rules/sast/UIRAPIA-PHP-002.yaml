@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-PHP-002
+license: Apache-2.0
+engine: sast
+languages:
+  - php
+severity: high
+confidence: high
+cwe: CWE-89
+owasp: "A03:2021"
+message: "SQL query constructed via string concatenation or variable interpolation."
+remediation: "Use `PDO::prepare()` or `mysqli_prepare()` with bound placeholders (`?` or `:name`)."
+references:
+  - "https://cwe.mitre.org/data/definitions/89.html"

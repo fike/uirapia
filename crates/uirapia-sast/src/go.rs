@@ -1,0 +1,199 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Structural `Tree-sitter` SAST rules for `Go` (`.go`).
+
+use tree_sitter::{Language, Node};
+use uirapia_core::{Confidence, Finding, RuleMetadata, ScannedFile, Severity};
+
+use crate::common::{MAX_AST_DEPTH, RuleSpec, make_finding, node_text, parse_once};
+
+const GO_001: RuleSpec = RuleSpec {
+    id: "UIRAPIA-GO-001",
+    severity: Severity::High,
+    confidence: Confidence::High,
+    cwe: 78,
+    owasp: "A03:2021",
+    message: "`exec.Command` invokes `sh -c` / `bash -c` with a dynamic command string.",
+    remediation: "Invoke the target binary directly with discrete arguments (`exec.Command(\"bin\", arg1, arg2)`).",
+};
+
+const GO_002: RuleSpec = RuleSpec {
+    id: "UIRAPIA-GO-002",
+    severity: Severity::High,
+    confidence: Confidence::High,
+    cwe: 295,
+    owasp: "A07:2021",
+    message: "`TLS` certificate verification disabled via `InsecureSkipVerify: true`.",
+    remediation: "Remove `InsecureSkipVerify: true` and configure a trusted `RootCAs` `x509.CertPool`.",
+};
+
+const GO_003: RuleSpec = RuleSpec {
+    id: "UIRAPIA-GO-003",
+    severity: Severity::Medium,
+    confidence: Confidence::High,
+    cwe: 327,
+    owasp: "A02:2021",
+    message: "Use of cryptographically weak hash function (`MD5` or `SHA-1`).",
+    remediation: "Replace `crypto/md5` and `crypto/sha1` with `crypto/sha256` or `crypto/sha512`.",
+};
+
+pub(crate) fn rules() -> Vec<RuleMetadata> {
+    vec![
+        GO_001.to_metadata(&["go"], &["https://cwe.mitre.org/data/definitions/78.html"]),
+        GO_002.to_metadata(
+            &["go"],
+            &["https://cwe.mitre.org/data/definitions/295.html"],
+        ),
+        GO_003.to_metadata(
+            &["go"],
+            &["https://cwe.mitre.org/data/definitions/327.html"],
+        ),
+    ]
+}
+
+pub(crate) fn scan(file: &ScannedFile) -> Vec<Finding> {
+    let language = Language::from(tree_sitter_go::LANGUAGE);
+    let Some(tree) = parse_once(file, &language) else {
+        return Vec::new();
+    };
+    let mut findings = Vec::new();
+    walk_go(tree.root_node(), file, &mut findings, 0);
+    findings
+}
+
+fn walk_go(node: Node<'_>, file: &ScannedFile, findings: &mut Vec<Finding>, depth: usize) {
+    if depth > MAX_AST_DEPTH {
+        return;
+    }
+
+    match node.kind() {
+        "call_expression" => {
+            check_exec_command(node, file, findings);
+            check_weak_hash(node, file, findings);
+        }
+        "keyed_element" => check_tls_keyed_element(node, file, findings),
+        "assignment_statement" => check_tls_assignment(node, file, findings),
+        _ => {}
+    }
+
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        walk_go(child, file, findings, depth + 1);
+    }
+}
+
+fn is_static_go_string(node: Node<'_>) -> bool {
+    matches!(
+        node.kind(),
+        "interpreted_string_literal" | "raw_string_literal"
+    )
+}
+
+fn unquote_go_string<'a>(node: Node<'_>, src: &'a str) -> Option<&'a str> {
+    if !is_static_go_string(node) {
+        return None;
+    }
+    let raw = node_text(node, src);
+    raw.strip_prefix('"')
+        .and_then(|s| s.strip_suffix('"'))
+        .or_else(|| raw.strip_prefix('`').and_then(|s| s.strip_suffix('`')))
+}
+
+fn check_exec_command(node: Node<'_>, file: &ScannedFile, findings: &mut Vec<Finding>) {
+    let src = &file.content;
+    let Some(func) = node.child_by_field_name("function") else {
+        return;
+    };
+    if func.kind() != "selector_expression" {
+        return;
+    }
+    let operand = func
+        .child_by_field_name("operand")
+        .map_or("", |n| node_text(n, src));
+    let field = func
+        .child_by_field_name("field")
+        .map_or("", |n| node_text(n, src));
+    if operand != "exec" || !matches!(field, "Command" | "CommandContext") {
+        return;
+    }
+    let Some(args_node) = node.child_by_field_name("arguments") else {
+        return;
+    };
+    let mut cursor = args_node.walk();
+    let args: Vec<Node<'_>> = args_node
+        .named_children(&mut cursor)
+        .filter(|c| c.kind() != "comment")
+        .collect();
+
+    let offset = usize::from(field == "CommandContext");
+    let Some(shell_node) = args.get(offset) else {
+        return;
+    };
+    let Some(flag_node) = args.get(offset + 1) else {
+        return;
+    };
+    let Some(cmd_node) = args.get(offset + 2) else {
+        return;
+    };
+
+    let is_shell = unquote_go_string(*shell_node, src)
+        .is_some_and(|s| matches!(s, "sh" | "/bin/sh" | "bash" | "/bin/bash"));
+    let is_dash_c = unquote_go_string(*flag_node, src) == Some("-c");
+
+    if is_shell && is_dash_c && !is_static_go_string(*cmd_node) {
+        findings.push(make_finding(file, &GO_001, node, None, None, None));
+    }
+}
+
+fn check_tls_keyed_element(node: Node<'_>, file: &ScannedFile, findings: &mut Vec<Finding>) {
+    let src = &file.content;
+    let mut cursor = node.walk();
+    let mut named = node
+        .named_children(&mut cursor)
+        .filter(|c| c.kind() != "comment");
+    let Some(key_node) = named.next() else {
+        return;
+    };
+    let Some(val_node) = named.next() else {
+        return;
+    };
+    if node_text(key_node, src).trim() == "InsecureSkipVerify"
+        && node_text(val_node, src).trim() == "true"
+    {
+        findings.push(make_finding(file, &GO_002, node, None, None, None));
+    }
+}
+
+fn check_tls_assignment(node: Node<'_>, file: &ScannedFile, findings: &mut Vec<Finding>) {
+    let src = &file.content;
+    let Some(left) = node.child_by_field_name("left") else {
+        return;
+    };
+    let Some(right) = node.child_by_field_name("right") else {
+        return;
+    };
+    if node_text(left, src).trim().ends_with(".InsecureSkipVerify")
+        && node_text(right, src).trim() == "true"
+    {
+        findings.push(make_finding(file, &GO_002, node, None, None, None));
+    }
+}
+
+fn check_weak_hash(node: Node<'_>, file: &ScannedFile, findings: &mut Vec<Finding>) {
+    let src = &file.content;
+    let Some(func) = node.child_by_field_name("function") else {
+        return;
+    };
+    if func.kind() != "selector_expression" {
+        return;
+    }
+    let operand = func
+        .child_by_field_name("operand")
+        .map_or("", |n| node_text(n, src));
+    let field = func
+        .child_by_field_name("field")
+        .map_or("", |n| node_text(n, src));
+    if matches!(operand, "md5" | "sha1") && matches!(field, "New" | "Sum") {
+        findings.push(make_finding(file, &GO_003, node, None, None, None));
+    }
+}

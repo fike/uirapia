@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-JAVA-004
+license: Apache-2.0
+engine: sast
+languages:
+  - java
+severity: high
+confidence: high
+cwe: CWE-502
+owasp: "A08:2021"
+message: "Unsafe Java object deserialization via `ObjectInputStream.readObject()` or `XMLDecoder`."
+remediation: "Avoid deserializing untrusted bytecode streams; use structured formats (`JSON`) or strict `ObjectInputFilter` allowlists."
+references:
+  - "https://cwe.mitre.org/data/definitions/502.html"

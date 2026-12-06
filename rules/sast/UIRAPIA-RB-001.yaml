@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-RB-001
+license: Apache-2.0
+engine: sast
+languages:
+  - ruby
+severity: high
+confidence: high
+cwe: CWE-78
+owasp: "A03:2021"
+message: "Dynamic shell command executed via single-string `system`/`exec`/`popen` or backtick subshell."
+remediation: "Pass command and arguments as separate strings (`system('ls', '-la', user_arg)`) to bypass `/bin/sh`."
+references:
+  - "https://cwe.mitre.org/data/definitions/78.html"

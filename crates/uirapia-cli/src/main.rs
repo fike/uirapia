@@ -1,0 +1,383 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Uirapia single-binary CLI (`scan`, `advisories`, `rules`, `merge`, `lsp`, `mcp`, `init`).
+//!
+//! Stream hygiene: structured outputs (`json`, `sarif`, `text` report) go to `stdout`; progress
+//! summaries and errors go to `stderr`; honors `NO_COLOR` and `TERM=dumb`.
+
+mod advisories_cmd;
+mod init_cmd;
+mod pipeline;
+
+use std::env;
+use std::fs;
+use std::io::{self, IsTerminal, Write};
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use pipeline::{
+    ScanError, ScanInvocation, UirapiaMcpEngine, all_builtin_rules, execute_scan,
+    scan_in_memory_document,
+};
+use uirapia_core::{Finding, Severity};
+use uirapia_sarif::{findings_to_sarif, merge_sarif_logs, parse_sarif_json, to_sarif_json_pretty};
+
+const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+const USAGE: &str = "\
+Uirapia — Agentic-First Rust AppSec Engine (Apache-2.0)
+
+USAGE:
+    uirapia <COMMAND> [OPTIONS]
+
+COMMANDS:
+    scan [PATH]               Scan repository or file (SAST, Secrets, Reachable SCA, IaC/MCP)
+    advisories sync [PATH]    Sync live OSV.dev advisories to .uirapia-advisories.json (--output)
+    rules [--format json]     List all built-in detection rules and CWE mappings
+    merge <SARIF...>          Deduplicate and merge multiple SARIF 2.1.0 reports
+    mcp                       Start Model Context Protocol (MCP) JSON-RPC server over stdio
+    lsp                       Start Language Server Protocol (LSP) server over stdio
+    init [PATH] [--agents]    Create uirapia.toml and optionally install AI Agent Skills pack
+    version                   Print version information
+    help                      Print this help message
+
+SCAN OPTIONS:
+    --format <text|json|sarif>  Output format (default: text)
+    --fail-on <SEVERITY>        Exit 1 if findings >= info|low|medium|high|critical (default: high)
+    --diff <GIT_REF>            Scan only files changed relative to <GIT_REF>
+    --baseline <FILE>           Suppress findings matching fingerprints in <FILE>
+    --advisory-db <FILE>        Load additional SCA advisories from JSON <FILE>
+";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum OutputFormat {
+    Text,
+    Json,
+    Sarif,
+}
+
+#[derive(Debug)]
+pub(crate) enum CliError {
+    Usage(String),
+    Engine(String),
+}
+
+fn use_ansi_color() -> bool {
+    if env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()) {
+        return false;
+    }
+    if env::var("TERM").is_ok_and(|t| t == "dumb") {
+        return false;
+    }
+    io::stdout().is_terminal()
+}
+
+fn format_severity_badge(sev: Severity, color: bool) -> String {
+    let label = sev.as_str().to_ascii_uppercase();
+    if !color {
+        return format!("[{label}]");
+    }
+    let ansi = match sev {
+        Severity::Critical => "\x1b[1;31m",
+        Severity::High => "\x1b[31m",
+        Severity::Medium => "\x1b[33m",
+        Severity::Low | Severity::Info => "\x1b[36m",
+    };
+    format!("{ansi}[{label}]\x1b[0m")
+}
+
+fn write_text_report(findings: &[Finding], out: &mut dyn Write, color: bool) -> io::Result<()> {
+    for f in findings {
+        let badge = format_severity_badge(f.severity, color);
+        let cwe_str = f.cwe.map_or_else(String::new, |c| format!(" ({c})"));
+        writeln!(
+            out,
+            "{badge} {}{cwe_str} {}:{}:{} — {}",
+            f.rule_id,
+            f.path.display(),
+            f.start.line,
+            f.start.column,
+            f.message
+        )?;
+        if let Some(snippet) = &f.snippet
+            && !snippet.is_empty()
+        {
+            writeln!(out, "    | {snippet}")?;
+        }
+    }
+    Ok(())
+}
+
+fn parse_scan_args(args: &[String]) -> Result<(ScanInvocation, OutputFormat), CliError> {
+    let mut target = PathBuf::from(".");
+    let mut target_set = false;
+    let mut fmt = OutputFormat::Text;
+    let mut fail_on_override = None;
+    let mut diff_ref = None;
+    let mut baseline_path = None;
+    let mut advisory_db_path = None;
+
+    let mut idx = 0usize;
+    while let Some(arg) = args.get(idx) {
+        match arg.as_str() {
+            "--format" | "-f" => {
+                idx += 1;
+                let val = args
+                    .get(idx)
+                    .ok_or_else(|| CliError::Usage("--format requires a value".to_string()))?;
+                fmt = match val.as_str() {
+                    "text" => OutputFormat::Text,
+                    "json" => OutputFormat::Json,
+                    "sarif" => OutputFormat::Sarif,
+                    other => {
+                        return Err(CliError::Usage(format!("unsupported --format `{other}`")));
+                    }
+                };
+            }
+            "--fail-on" => {
+                idx += 1;
+                let val = args
+                    .get(idx)
+                    .ok_or_else(|| CliError::Usage("--fail-on requires a severity".to_string()))?;
+                let parsed = Severity::parse(val)
+                    .ok_or_else(|| CliError::Usage(format!("invalid --fail-on `{val}`")))?;
+                fail_on_override = Some(parsed);
+            }
+            "--diff" => {
+                idx += 1;
+                let val = args
+                    .get(idx)
+                    .ok_or_else(|| CliError::Usage("--diff requires a git ref".to_string()))?;
+                diff_ref = Some(val.clone());
+            }
+            "--baseline" => {
+                idx += 1;
+                let val = args.get(idx).ok_or_else(|| {
+                    CliError::Usage("--baseline requires a file path".to_string())
+                })?;
+                baseline_path = Some(PathBuf::from(val));
+            }
+            "--advisory-db" => {
+                idx += 1;
+                let val = args.get(idx).ok_or_else(|| {
+                    CliError::Usage("--advisory-db requires a file path".to_string())
+                })?;
+                advisory_db_path = Some(PathBuf::from(val));
+            }
+            flag if flag.starts_with('-') => {
+                return Err(CliError::Usage(format!("unknown scan option `{flag}`")));
+            }
+            positional => {
+                if target_set {
+                    return Err(CliError::Usage(format!(
+                        "unexpected extra path `{positional}`"
+                    )));
+                }
+                target = PathBuf::from(positional);
+                target_set = true;
+            }
+        }
+        idx += 1;
+    }
+
+    Ok((
+        ScanInvocation {
+            target,
+            fail_on_override,
+            diff_ref,
+            baseline_path,
+            advisory_db_path,
+        },
+        fmt,
+    ))
+}
+
+fn cmd_scan(args: &[String]) -> Result<ExitCode, CliError> {
+    let (inv, fmt) = parse_scan_args(args)?;
+    let report = execute_scan(&inv).map_err(|err| match err {
+        ScanError::ConfigOrInput(m) => CliError::Usage(m),
+        ScanError::Engine(m) => CliError::Engine(m),
+    })?;
+    let color = use_ansi_color();
+    let mut stdout = io::stdout().lock();
+
+    match fmt {
+        OutputFormat::Text => {
+            write_text_report(&report.findings, &mut stdout, color)
+                .map_err(|e| CliError::Engine(format!("stdout error: {e}")))?;
+        }
+        OutputFormat::Json => {
+            let json = serde_json::to_string_pretty(&report.findings)
+                .map_err(|e| CliError::Engine(format!("JSON error: {e}")))?;
+            writeln!(stdout, "{json}")
+                .map_err(|e| CliError::Engine(format!("stdout error: {e}")))?;
+        }
+        OutputFormat::Sarif => {
+            let rules = all_builtin_rules();
+            let sarif = findings_to_sarif(&report.findings, &rules, VERSION);
+            let json = to_sarif_json_pretty(&sarif).map_err(CliError::Engine)?;
+            writeln!(stdout, "{json}")
+                .map_err(|e| CliError::Engine(format!("stdout error: {e}")))?;
+        }
+    }
+
+    let fail_on = report.effective_fail_on;
+    let blocking = report
+        .findings
+        .iter()
+        .filter(|f| f.severity >= fail_on)
+        .count();
+    let _ = writeln!(
+        io::stderr(),
+        "uirapia: scanned {} file(s) -> {} finding(s) ({blocking} >= {fail_on}, {} suppressed)",
+        report.files_scanned,
+        report.findings.len(),
+        report.suppressed_count
+    );
+
+    if blocking > 0 {
+        Ok(ExitCode::from(1))
+    } else {
+        Ok(ExitCode::SUCCESS)
+    }
+}
+
+fn cmd_rules(args: &[String]) -> Result<ExitCode, CliError> {
+    let mut json_mode = false;
+    let mut idx = 0usize;
+    while let Some(arg) = args.get(idx) {
+        match arg.as_str() {
+            "--format" | "-f" => {
+                idx += 1;
+                let val = args
+                    .get(idx)
+                    .ok_or_else(|| CliError::Usage("--format requires a value".to_string()))?;
+                match val.as_str() {
+                    "json" => json_mode = true,
+                    "text" => json_mode = false,
+                    other => {
+                        return Err(CliError::Usage(format!("unsupported --format `{other}`")));
+                    }
+                }
+            }
+            other => return Err(CliError::Usage(format!("unknown rules option `{other}`"))),
+        }
+        idx += 1;
+    }
+
+    let rules = all_builtin_rules();
+    let mut stdout = io::stdout().lock();
+    if json_mode {
+        let payload = serde_json::to_string_pretty(&rules)
+            .map_err(|e| CliError::Engine(format!("JSON error: {e}")))?;
+        writeln!(stdout, "{payload}").map_err(|e| CliError::Engine(e.to_string()))?;
+    } else {
+        for r in &rules {
+            let cwe = r.cwe.map_or_else(|| "-".to_string(), |c| c.to_string());
+            writeln!(
+                stdout,
+                "{:<18} {:<8} {:<8} {:<9} {}",
+                r.id,
+                format!("{:?}", r.engine).to_ascii_lowercase(),
+                r.severity,
+                cwe,
+                r.message
+            )
+            .map_err(|e| CliError::Engine(e.to_string()))?;
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_merge(args: &[String]) -> Result<ExitCode, CliError> {
+    if args.is_empty() {
+        return Err(CliError::Usage(
+            "merge requires at least one SARIF file path".to_string(),
+        ));
+    }
+    let mut logs = Vec::with_capacity(args.len());
+    for path in args {
+        let raw = fs::read_to_string(path)
+            .map_err(|err| CliError::Usage(format!("failed reading SARIF `{path}`: {err}")))?;
+        logs.push(parse_sarif_json(&raw).map_err(CliError::Usage)?);
+    }
+    let merged = merge_sarif_logs(&logs, VERSION);
+    let json = to_sarif_json_pretty(&merged).map_err(CliError::Engine)?;
+    writeln!(io::stdout(), "{json}").map_err(|e| CliError::Engine(e.to_string()))?;
+    Ok(ExitCode::SUCCESS)
+}
+
+fn cmd_init(args: &[String]) -> Result<ExitCode, CliError> {
+    let mut install_agents = false;
+    let mut target = PathBuf::from(".");
+    for arg in args {
+        if arg == "--agents" {
+            install_agents = true;
+        } else if arg.starts_with('-') {
+            return Err(CliError::Usage(format!("unknown init flag `{arg}`")));
+        } else {
+            target = PathBuf::from(arg);
+        }
+    }
+    let written = init_cmd::run_init(&target, install_agents).map_err(CliError::Engine)?;
+    for item in &written {
+        let _ = writeln!(io::stderr(), "uirapia init: created {item}");
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn dispatch() -> Result<ExitCode, CliError> {
+    let all_args: Vec<String> = env::args().skip(1).collect();
+    let Some(cmd) = all_args.first().map(String::as_str) else {
+        io::stdout()
+            .write_all(USAGE.as_bytes())
+            .map_err(|e| CliError::Engine(e.to_string()))?;
+        return Ok(ExitCode::SUCCESS);
+    };
+    let rest = all_args.get(1..).unwrap_or(&[]);
+
+    match cmd {
+        "-h" | "--help" | "help" => {
+            io::stdout()
+                .write_all(USAGE.as_bytes())
+                .map_err(|e| CliError::Engine(e.to_string()))?;
+            Ok(ExitCode::SUCCESS)
+        }
+        "-V" | "--version" | "version" => {
+            writeln!(io::stdout(), "uirapia {VERSION}")
+                .map_err(|e| CliError::Engine(e.to_string()))?;
+            Ok(ExitCode::SUCCESS)
+        }
+        "scan" => cmd_scan(rest),
+        "advisories" => advisories_cmd::cmd_advisories(rest),
+        "rules" => cmd_rules(rest),
+        "merge" => cmd_merge(rest),
+        "init" => cmd_init(rest),
+        "mcp" => {
+            let engine = UirapiaMcpEngine::from_cwd().map_err(CliError::Engine)?;
+            uirapia_mcp::serve_stdio(&engine, VERSION)
+                .map(|()| ExitCode::SUCCESS)
+                .map_err(CliError::Engine)
+        }
+        "lsp" => uirapia_lsp::serve_stdio(scan_in_memory_document, VERSION)
+            .map(|()| ExitCode::SUCCESS)
+            .map_err(CliError::Engine),
+        unknown => Err(CliError::Usage(format!(
+            "unknown command `{unknown}` (run `uirapia --help`)"
+        ))),
+    }
+}
+
+fn main() -> ExitCode {
+    match dispatch() {
+        Ok(code) => code,
+        Err(CliError::Usage(msg)) => {
+            let _ = writeln!(io::stderr(), "uirapia error: {msg}");
+            ExitCode::from(2)
+        }
+        Err(CliError::Engine(msg)) => {
+            let _ = writeln!(io::stderr(), "uirapia engine error: {msg}");
+            ExitCode::from(3)
+        }
+    }
+}

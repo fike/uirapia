@@ -1,0 +1,21 @@
+{
+  "license": "Apache-2.0",
+  "case": "iac-mcp-unpinned-and-secret",
+  "expected_findings": [
+    {
+      "file": "unsafe.mcp.json",
+      "line": 5,
+      "cwe": "CWE-829",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe.mcp.json",
+      "line": 7,
+      "cwe": "CWE-798",
+      "severity": "critical"
+    }
+  ],
+  "must_be_clean_files": [
+    "safe.mcp.json"
+  ]
+}

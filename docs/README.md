@@ -1,0 +1,24 @@
+# Uirapia Documentation (Diátaxis)
+
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
+Documentation in Uirapia follows the four **Diátaxis** quadrants so contributors, security engineers, and AI Code Agents always find information in a predictable place:
+
+## 1. Tutorials (`docs/tutorials/`)
+- **[Quickstart: First Scan, Live OSV Sync & Baseline Suppression](./tutorials/quickstart.md)** — End-to-end walkthrough from building `uirapia` to triaging findings.
+
+## 2. How-To Guides (`docs/how-to/`)
+- **[Integrating with AI Code Agents (`MCP`, `Skills`), Editors (`LSP`), and GitHub Actions](./how-to/ai-agents-and-ci.md)** — Goal-oriented setup recipes for Antigravity, Claude Code, Cursor, GitHub Copilot, VS Code/Neovim, and SARIF CI pipelines.
+
+## 3. Reference (`docs/reference/`)
+- **[CLI Subcommands, Flags, Exit Codes & `uirapia.toml`](./reference/cli.md)** — Exact command specification and stream discipline.
+- **[Built-in Detection Rules Catalog (39 Rules)](./reference/rules.md)** — Complete table of SAST, Secrets, Reachable SCA, and IaC/Agentic rules with `CWE` and severity mappings.
+
+## 4. Explanation, Security & ADRs (`docs/explanation/`, `docs/security/`, `docs/adr/`)
+- **[Motivation & Single-Pass Engine Architecture](./explanation/motivation-and-architecture.md)** — Why Uirapia was created, lessons from legacy orchestrators, and how AST + SIMD + Reachable SCA work together.
+- **[Empirical Benchmarks & Competitor Comparison](./explanation/benchmarks-and-comparison.md)** — Reproducible latency, memory (`RSS`), binary size, and precision benchmarks across 40,409 files of 2025 open-source releases vs. OpenGrep/Semgrep, Trivy, OSV-Scanner, Gitleaks, and Horusec.
+- **[STRIDE Threat Model & Defensive Controls](./security/threat-model.md)** — Security invariants protecting Uirapia against malicious repositories and prompt injection.
+- **Architecture Decision Records (`docs/adr/`):**
+  - **[ADR 0001: Single-Binary Rust Architecture and Multi-Agent Engineering Harness](./adr/0001-architecture-and-agentic-workflow.md)**
+  - **[ADR 0002: MVP v0.1 Detection Engines, Protocols, and Vetted Dependencies](./adr/0002-mvp-v0-1-engine-and-protocols.md)**
+  - **[ADR 0003: Compact Core Binary and Modular Plugin Architecture](./adr/0003-modular-plugins-and-roadmap.md)**

@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-GO-002
+license: Apache-2.0
+engine: sast
+languages:
+  - go
+severity: high
+confidence: high
+cwe: CWE-295
+owasp: A07:2021
+message: "`TLS` certificate verification disabled via `InsecureSkipVerify: true`."
+remediation: "Remove `InsecureSkipVerify: true` and configure a trusted `RootCAs` `x509.CertPool`."
+ast_matcher:
+  node_kinds:
+    - keyed_element
+    - assignment_statement
+  field: InsecureSkipVerify
+  value: "true"
+references:
+  - https://cwe.mitre.org/data/definitions/295.html
+  - https://pkg.go.dev/crypto/tls#Config

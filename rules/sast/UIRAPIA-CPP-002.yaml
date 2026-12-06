@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-CPP-002
+license: Apache-2.0
+engine: sast
+languages:
+  - c
+  - cpp
+severity: high
+confidence: high
+cwe: CWE-134
+owasp: "A03:2021"
+message: "Non-literal format string passed to `printf`/`fprintf`/`snprintf`/`syslog` enables format-string exploitation."
+remediation: "Always pass a compile-time constant format string (e.g., `printf("%s", untrusted)`)."
+references:
+  - "https://cwe.mitre.org/data/definitions/134.html"

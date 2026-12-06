@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-PY-003
+license: Apache-2.0
+engine: sast
+languages:
+  - python
+severity: high
+confidence: high
+cwe: CWE-95
+owasp: A03:2021
+message: "Unsafe code evaluation or untrusted deserialization (`eval`/`exec`/`pickle`/`yaml.load`)."
+remediation: "Avoid `eval`/`exec` and `pickle` on untrusted data; use `yaml.safe_load()` or `SafeLoader`."
+ast_matcher:
+  node_kind: call
+  callees:
+    - eval
+    - exec
+    - pickle.loads
+    - pickle.load
+    - yaml.load
+  safe_exclusions:
+    - "yaml.load(..., Loader=yaml.SafeLoader)"
+    - "static string literal passed to eval/exec"
+references:
+  - https://cwe.mitre.org/data/definitions/95.html
+  - https://cwe.mitre.org/data/definitions/502.html

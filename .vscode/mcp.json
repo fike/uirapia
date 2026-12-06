@@ -1,0 +1,9 @@
+{
+  "servers": {
+    "uirapia": {
+      "type": "stdio",
+      "command": "cargo",
+      "args": ["run", "--quiet", "-p", "uirapia-cli", "--", "mcp"]
+    }
+  }
+}

@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-CPP-001
+license: Apache-2.0
+engine: sast
+languages:
+  - c
+  - cpp
+severity: high
+confidence: high
+cwe: CWE-120
+owasp: "A03:2021"
+message: "Unbounded buffer copy or formatted write (`gets`, `strcpy`, `strcat`, `sprintf`, unbounded `scanf %s`)."
+remediation: "Replace with bounded alternatives (`fgets`, `snprintf`, safe C++ `std::string`, width-bounded `scanf`)."
+references:
+  - "https://cwe.mitre.org/data/definitions/120.html"

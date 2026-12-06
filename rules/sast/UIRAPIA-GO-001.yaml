@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-GO-001
+license: Apache-2.0
+engine: sast
+languages:
+  - go
+severity: high
+confidence: high
+cwe: CWE-78
+owasp: A03:2021
+message: "`exec.Command` invokes `sh -c` / `bash -c` with a dynamic command string."
+remediation: "Invoke the target binary directly with discrete arguments (`exec.Command(\"bin\", arg1, arg2)`)."
+ast_matcher:
+  node_kind: call_expression
+  callees:
+    - exec.Command
+    - exec.CommandContext
+  shell_flags:
+    - ["sh", "-c"]
+    - ["bash", "-c"]
+  require_non_literal_cmd: true
+references:
+  - https://cwe.mitre.org/data/definitions/78.html
+  - https://pkg.go.dev/os/exec#Command

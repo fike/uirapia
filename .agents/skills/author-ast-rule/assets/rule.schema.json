@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Uirapia Detection Rule",
+  "type": "object",
+  "required": [
+    "id",
+    "license",
+    "engine",
+    "languages",
+    "severity",
+    "confidence",
+    "cwe",
+    "message",
+    "remediation"
+  ],
+  "properties": {
+    "id": { "type": "string", "pattern": "^UIRAPIA-[A-Z0-9-]+$" },
+    "license": { "const": "Apache-2.0" },
+    "engine": { "enum": ["sast", "secrets", "sca", "iac"] },
+    "languages": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+    "severity": { "enum": ["info", "low", "medium", "high", "critical"] },
+    "confidence": { "enum": ["low", "medium", "high"] },
+    "cwe": { "type": "string", "pattern": "^CWE-[1-9][0-9]*$" },
+    "owasp": { "type": "string" },
+    "message": { "type": "string", "minLength": 10 },
+    "remediation": { "type": "string", "minLength": 10 },
+    "query": { "type": "string" },
+    "references": { "type": "array", "items": { "type": "string", "format": "uri" } }
+  },
+  "additionalProperties": false
+}

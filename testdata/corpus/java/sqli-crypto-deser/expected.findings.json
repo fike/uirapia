@@ -1,0 +1,39 @@
+{
+  "license": "Apache-2.0",
+  "case": "java-sqli-cmdi-tls-crypto-deser",
+  "expected_findings": [
+    {
+      "file": "UnsafeApp.java",
+      "line": 14,
+      "cwe": "CWE-295",
+      "severity": "high"
+    },
+    {
+      "file": "UnsafeApp.java",
+      "line": 17,
+      "cwe": "CWE-78",
+      "severity": "high"
+    },
+    {
+      "file": "UnsafeApp.java",
+      "line": 19,
+      "cwe": "CWE-89",
+      "severity": "high"
+    },
+    {
+      "file": "UnsafeApp.java",
+      "line": 20,
+      "cwe": "CWE-327",
+      "severity": "medium"
+    },
+    {
+      "file": "UnsafeApp.java",
+      "line": 22,
+      "cwe": "CWE-502",
+      "severity": "high"
+    }
+  ],
+  "must_be_clean_files": [
+    "SafeApp.java"
+  ]
+}

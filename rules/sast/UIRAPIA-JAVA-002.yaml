@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-JAVA-002
+license: Apache-2.0
+engine: sast
+languages:
+  - java
+severity: high
+confidence: high
+cwe: CWE-89
+owasp: "A03:2021"
+message: "SQL or JPQL query constructed via dynamic string concatenation or formatting."
+remediation: "Use `PreparedStatement` with `?` bind parameters instead of concatenating values."
+references:
+  - "https://cwe.mitre.org/data/definitions/89.html"

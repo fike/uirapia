@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-CPP-004
+license: Apache-2.0
+engine: sast
+languages:
+  - c
+  - cpp
+severity: high
+confidence: high
+cwe: CWE-416
+owasp: "A06:2021"
+message: "Use-after-free, double-free (`CWE-415`), or insecure temporary file creation (`mktemp`/`tmpnam`)."
+remediation: "Use RAII smart pointers (`std::unique_ptr`), null out freed C pointers, and replace `mktemp`/`tmpnam` with `mkstemp`."
+references:
+  - "https://cwe.mitre.org/data/definitions/416.html"

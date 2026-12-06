@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-JS-001
+license: Apache-2.0
+engine: sast
+languages:
+  - javascript
+  - typescript
+severity: high
+confidence: high
+cwe: CWE-95
+owasp: A03:2021
+message: "Dynamic code evaluation via `eval()` or `new Function()`."
+remediation: "Eliminate dynamic `eval` / `Function` calls; parse structured data with `JSON.parse()`."
+ast_matcher:
+  node_kinds:
+    - call_expression
+    - new_expression
+  callees:
+    - eval
+    - Function
+  require_non_literal_arg: true
+references:
+  - https://cwe.mitre.org/data/definitions/95.html
+  - https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/eval#never_use_direct_eval!

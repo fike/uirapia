@@ -1,0 +1,502 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Workspace automation (`cargo xtask`) for Uirapia.
+//!
+//! Commands:
+//! - `cargo xtask sync-agents [--check]`: Projects `.agents/` single-source-of-truth definitions
+//!   into Antigravity, Claude Code, Cursor, GitHub Copilot, and VS Code/MCP adapter files, and
+//!   validates `AGENTS.md` size budgets + `SKILL.md` Apache-2.0 metadata.
+//! - `cargo xtask verify`: Runs `sync-agents --check`, SPDX Apache-2.0 header checks, `cargo fmt`,
+//!   `cargo clippy -- -D warnings`, `cargo test`, and `cargo deny` (when installed).
+
+use std::env;
+use std::fs;
+use std::io::{self, Write};
+use std::os::unix::fs as unix_fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, ExitCode};
+
+const MAX_AGENTS_MD_BYTES: usize = 24_000;
+
+#[derive(Debug, Clone)]
+struct SubagentSpec {
+    name: String,
+    description: String,
+    claude_tools: String,
+    copilot_tools: String,
+    body: String,
+}
+
+fn workspace_root() -> Result<PathBuf, String> {
+    let manifest_dir = env::var("CARGO_MANIFEST_DIR")
+        .map_err(|err| format!("CARGO_MANIFEST_DIR not set: {err}"))?;
+    Path::new(&manifest_dir)
+        .parent()
+        .map(Path::to_path_buf)
+        .ok_or_else(|| "failed to resolve workspace root from xtask".to_string())
+}
+
+fn parse_frontmatter(raw: &str, origin: &Path) -> Result<(Vec<(String, String)>, String), String> {
+    let normalized = raw.replace("\r\n", "\n");
+    let rest = normalized.strip_prefix("---\n").ok_or_else(|| {
+        format!(
+            "{}: missing YAML frontmatter opening `---`",
+            origin.display()
+        )
+    })?;
+    let (fm_block, body) = rest.split_once("\n---\n").ok_or_else(|| {
+        format!(
+            "{}: missing YAML frontmatter closing `---`",
+            origin.display()
+        )
+    })?;
+
+    let mut pairs = Vec::new();
+    for line in fm_block.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some((key, val)) = trimmed.split_once(':') {
+            let clean_val = val.trim().trim_matches('"').trim_matches('\'').to_string();
+            pairs.push((key.trim().to_string(), clean_val));
+        }
+    }
+    Ok((pairs, body.trim_start_matches('\n').to_string()))
+}
+
+fn get_field<'a>(pairs: &'a [(String, String)], key: &str) -> Option<&'a str> {
+    pairs
+        .iter()
+        .find(|(k, _)| k == key)
+        .map(|(_, v)| v.as_str())
+}
+
+fn load_subagents(root: &Path) -> Result<Vec<SubagentSpec>, String> {
+    let dir = root.join(".agents/subagents");
+    let entries =
+        fs::read_dir(&dir).map_err(|err| format!("failed to read {}: {err}", dir.display()))?;
+
+    let mut files = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|err| err.to_string())?;
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) == Some("md") {
+            files.push(path);
+        }
+    }
+    files.sort();
+
+    if files.is_empty() {
+        return Err(format!("no subagent specs found in {}", dir.display()));
+    }
+
+    let mut specs = Vec::with_capacity(files.len());
+    for path in files {
+        let raw = fs::read_to_string(&path)
+            .map_err(|err| format!("failed reading {}: {err}", path.display()))?;
+        let (pairs, body) = parse_frontmatter(&raw, &path)?;
+        let name = get_field(&pairs, "name")
+            .ok_or_else(|| format!("{}: missing `name` in frontmatter", path.display()))?
+            .to_string();
+        let description = get_field(&pairs, "description")
+            .ok_or_else(|| format!("{}: missing `description` in frontmatter", path.display()))?
+            .to_string();
+        let claude_tools = get_field(&pairs, "claude_tools")
+            .ok_or_else(|| format!("{}: missing `claude_tools` in frontmatter", path.display()))?
+            .to_string();
+        let copilot_tools = get_field(&pairs, "copilot_tools")
+            .ok_or_else(|| format!("{}: missing `copilot_tools` in frontmatter", path.display()))?
+            .to_string();
+        let license = get_field(&pairs, "license")
+            .ok_or_else(|| format!("{}: missing `license` in frontmatter", path.display()))?;
+        if license != "Apache-2.0" {
+            return Err(format!(
+                "{}: expected `license: Apache-2.0`, got `{license}`",
+                path.display()
+            ));
+        }
+
+        specs.push(SubagentSpec {
+            name,
+            description,
+            claude_tools,
+            copilot_tools,
+            body,
+        });
+    }
+    Ok(specs)
+}
+
+fn validate_skills_dir(dir: &Path) -> Result<usize, String> {
+    let entries = fs::read_dir(dir)
+        .map_err(|err| format!("failed to read skills directory {}: {err}", dir.display()))?;
+    let mut count = 0usize;
+    for entry in entries {
+        let entry = entry.map_err(|err| err.to_string())?;
+        let path = entry.path();
+        if !path.is_dir() {
+            continue;
+        }
+        let dir_name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or_else(|| format!("invalid UTF-8 skill directory: {}", path.display()))?;
+        let skill_md = path.join("SKILL.md");
+        let raw = fs::read_to_string(&skill_md)
+            .map_err(|err| format!("missing or unreadable {}: {err}", skill_md.display()))?;
+        let (pairs, _body) = parse_frontmatter(&raw, &skill_md)?;
+        let name = get_field(&pairs, "name")
+            .ok_or_else(|| format!("{}: missing `name`", skill_md.display()))?;
+        if name != dir_name {
+            return Err(format!(
+                "{}: skill `name` (`{name}`) must match directory (`{dir_name}`)",
+                skill_md.display()
+            ));
+        }
+        let desc = get_field(&pairs, "description")
+            .ok_or_else(|| format!("{}: missing `description`", skill_md.display()))?;
+        if desc.is_empty() || desc.len() > 1024 {
+            return Err(format!(
+                "{}: `description` must be 1..=1024 chars",
+                skill_md.display()
+            ));
+        }
+        let license = get_field(&pairs, "license")
+            .ok_or_else(|| format!("{}: missing `license: Apache-2.0`", skill_md.display()))?;
+        if license != "Apache-2.0" {
+            return Err(format!(
+                "{}: expected `license: Apache-2.0`, found `{license}`",
+                skill_md.display()
+            ));
+        }
+        count += 1;
+    }
+    Ok(count)
+}
+
+fn validate_agents_md_budgets(root: &Path) -> Result<(), String> {
+    for rel in ["AGENTS.md", "crates/AGENTS.md", "rules/AGENTS.md"] {
+        let p = root.join(rel);
+        let content = fs::read_to_string(&p)
+            .map_err(|err| format!("missing required rule file {}: {err}", p.display()))?;
+        if content.len() > MAX_AGENTS_MD_BYTES {
+            return Err(format!(
+                "{} exceeds {} byte rule cap ({} bytes)",
+                p.display(),
+                MAX_AGENTS_MD_BYTES,
+                content.len()
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn ensure_file(
+    path: &Path,
+    expected: &str,
+    check_only: bool,
+    drift: &mut Vec<String>,
+) -> Result<(), String> {
+    let current = fs::read_to_string(path).ok();
+    if current.as_deref() == Some(expected) {
+        return Ok(());
+    }
+    if check_only {
+        drift.push(format!("out-of-sync file: {}", path.display()));
+        return Ok(());
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|err| format!("failed creating dir {}: {err}", parent.display()))?;
+    }
+    fs::write(path, expected).map_err(|err| format!("failed writing {}: {err}", path.display()))
+}
+
+fn ensure_symlink(
+    link_path: &Path,
+    target: &str,
+    check_only: bool,
+    drift: &mut Vec<String>,
+) -> Result<(), String> {
+    if let Ok(existing) = fs::read_link(link_path)
+        && existing == Path::new(target)
+    {
+        return Ok(());
+    }
+    if check_only {
+        drift.push(format!(
+            "out-of-sync symlink: {} -> {target}",
+            link_path.display()
+        ));
+        return Ok(());
+    }
+    if let Some(parent) = link_path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|err| format!("failed creating dir {}: {err}", parent.display()))?;
+    }
+    if link_path.symlink_metadata().is_ok() {
+        fs::remove_file(link_path)
+            .or_else(|_| fs::remove_dir_all(link_path))
+            .map_err(|err| format!("failed removing stale {}: {err}", link_path.display()))?;
+    }
+    unix_fs::symlink(target, link_path)
+        .map_err(|err| format!("failed creating symlink {}: {err}", link_path.display()))
+}
+
+fn sync_subagent_projections(
+    root: &Path,
+    subagents: &[SubagentSpec],
+    check_only: bool,
+    drift: &mut Vec<String>,
+) -> Result<(), String> {
+    for spec in subagents {
+        let claude_agent = format!(
+            "---\nname: {}\ndescription: \"{}\"\ntools: {}\n---\n\n<!-- Generated by `cargo xtask sync-agents` from `.agents/subagents/{}.md` -->\n\n{}",
+            spec.name, spec.description, spec.claude_tools, spec.name, spec.body
+        );
+        ensure_file(
+            &root.join(format!(".claude/agents/{}.md", spec.name)),
+            &claude_agent,
+            check_only,
+            drift,
+        )?;
+
+        let cursor_agent = format!(
+            "---\nname: {}\ndescription: \"{}\"\n---\n\n<!-- Generated by `cargo xtask sync-agents` from `.agents/subagents/{}.md` -->\n\n{}",
+            spec.name, spec.description, spec.name, spec.body
+        );
+        ensure_file(
+            &root.join(format!(".cursor/agents/{}.md", spec.name)),
+            &cursor_agent,
+            check_only,
+            drift,
+        )?;
+
+        let copilot_agent = format!(
+            "---\nname: {}\ndescription: \"{}\"\ntools: {}\n---\n\n<!-- Generated by `cargo xtask sync-agents` from `.agents/subagents/{}.md` -->\n\n{}",
+            spec.name, spec.description, spec.copilot_tools, spec.name, spec.body
+        );
+        ensure_file(
+            &root.join(format!(".github/agents/{}.agent.md", spec.name)),
+            &copilot_agent,
+            check_only,
+            drift,
+        )?;
+    }
+    Ok(())
+}
+
+fn sync_agents(root: &Path, check_only: bool) -> Result<(), String> {
+    validate_agents_md_budgets(root)?;
+    let internal_skills = validate_skills_dir(&root.join(".agents/skills"))?;
+    let pack_skills = validate_skills_dir(&root.join("integrations/agent-pack/skills"))?;
+    let subagents = load_subagents(root)?;
+
+    let mut drift = Vec::new();
+
+    let claude_md = "<!-- SPDX-License-Identifier: Apache-2.0 -->\n\
+        <!-- Generated by `cargo xtask sync-agents` — edit `AGENTS.md` instead. -->\n\n\
+        @AGENTS.md\n";
+    ensure_file(&root.join("CLAUDE.md"), claude_md, check_only, &mut drift)?;
+    ensure_symlink(
+        &root.join(".claude/skills"),
+        "../.agents/skills",
+        check_only,
+        &mut drift,
+    )?;
+
+    let skills_json = "{\n  \"entries\": [\n    { \"path\": \".agents/skills\" },\n    { \"path\": \"integrations/agent-pack/skills\" }\n  ]\n}\n";
+    ensure_file(
+        &root.join(".agents/skills.json"),
+        skills_json,
+        check_only,
+        &mut drift,
+    )?;
+
+    let mcp_json = "{\n  \"mcpServers\": {\n    \"uirapia\": {\n      \"command\": \"cargo\",\n      \"args\": [\"run\", \"--quiet\", \"-p\", \"uirapia-cli\", \"--\", \"mcp\"]\n    }\n  }\n}\n";
+    for mcp_rel in [".agents/mcp_config.json", ".mcp.json", ".cursor/mcp.json"] {
+        ensure_file(&root.join(mcp_rel), mcp_json, check_only, &mut drift)?;
+    }
+    let vscode_mcp_json = "{\n  \"servers\": {\n    \"uirapia\": {\n      \"type\": \"stdio\",\n      \"command\": \"cargo\",\n      \"args\": [\"run\", \"--quiet\", \"-p\", \"uirapia-cli\", \"--\", \"mcp\"]\n    }\n  }\n}\n";
+    ensure_file(
+        &root.join(".vscode/mcp.json"),
+        vscode_mcp_json,
+        check_only,
+        &mut drift,
+    )?;
+
+    let crates_rules = fs::read_to_string(root.join("crates/AGENTS.md"))
+        .map_err(|err| format!("failed reading crates/AGENTS.md: {err}"))?;
+    let cursor_rust_mdc = format!(
+        "---\ndescription: \"Defensive Rust 2024 engineering rules for Uirapia crates\"\nglobs: \"crates/**/*.rs\"\nalwaysApply: false\n---\n\n{crates_rules}"
+    );
+    ensure_file(
+        &root.join(".cursor/rules/rust-crates.mdc"),
+        &cursor_rust_mdc,
+        check_only,
+        &mut drift,
+    )?;
+
+    let sec_rules = fs::read_to_string(root.join("rules/AGENTS.md"))
+        .map_err(|err| format!("failed reading rules/AGENTS.md: {err}"))?;
+    let cursor_rules_mdc = format!(
+        "---\ndescription: \"Uirapia detection rule authoring and precision standards\"\nglobs: \"rules/**/*\"\nalwaysApply: false\n---\n\n{sec_rules}"
+    );
+    ensure_file(
+        &root.join(".cursor/rules/detection-rules.mdc"),
+        &cursor_rules_mdc,
+        check_only,
+        &mut drift,
+    )?;
+
+    let root_agents_md = fs::read_to_string(root.join("AGENTS.md"))
+        .map_err(|err| format!("failed reading AGENTS.md: {err}"))?;
+    let copilot_instructions = format!(
+        "<!-- Generated by `cargo xtask sync-agents` from `AGENTS.md` — do not edit manually. -->\n\n{root_agents_md}"
+    );
+    ensure_file(
+        &root.join(".github/copilot-instructions.md"),
+        &copilot_instructions,
+        check_only,
+        &mut drift,
+    )?;
+
+    sync_subagent_projections(root, &subagents, check_only, &mut drift)?;
+
+    if !drift.is_empty() {
+        return Err(format!(
+            "agent adapter drift detected ({} item(s)):\n  - {}\nRun `cargo xtask sync-agents` to update.",
+            drift.len(),
+            drift.join("\n  - ")
+        ));
+    }
+
+    let mode = if check_only {
+        "verified"
+    } else {
+        "synchronized"
+    };
+    let _ = writeln!(
+        io::stdout(),
+        "xtask: {mode} {} subagents, {internal_skills} internal skills, and {pack_skills} distributable AppSec skills.",
+        subagents.len()
+    );
+    Ok(())
+}
+
+fn check_spdx_headers(root: &Path) -> Result<(), String> {
+    let mut missing = Vec::new();
+    let mut stack = vec![root.join("crates"), root.join("xtask")];
+    while let Some(dir) = stack.pop() {
+        let entries =
+            fs::read_dir(&dir).map_err(|err| format!("failed reading {}: {err}", dir.display()))?;
+        for entry in entries {
+            let entry = entry.map_err(|err| err.to_string())?;
+            let path = entry.path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            let check = path.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+                n == "Cargo.toml"
+                    || std::path::Path::new(n)
+                        .extension()
+                        .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"))
+            });
+            if check {
+                let text = fs::read_to_string(&path)
+                    .map_err(|err| format!("failed reading {}: {err}", path.display()))?;
+                let first_lines: String = text.lines().take(5).collect::<Vec<_>>().join("\n");
+                if !first_lines.contains("SPDX-License-Identifier: Apache-2.0") {
+                    missing.push(path.display().to_string());
+                }
+            }
+        }
+    }
+    if !missing.is_empty() {
+        missing.sort();
+        return Err(format!(
+            "missing `SPDX-License-Identifier: Apache-2.0` header in:\n  - {}",
+            missing.join("\n  - ")
+        ));
+    }
+    Ok(())
+}
+
+fn run_cmd(root: &Path, program: &str, args: &[&str]) -> Result<(), String> {
+    let _ = writeln!(
+        io::stdout(),
+        "xtask: running `{program} {}`",
+        args.join(" ")
+    );
+    let status = Command::new(program)
+        .args(args)
+        .current_dir(root)
+        .status()
+        .map_err(|err| format!("failed to spawn `{program}`: {err}"))?;
+    if !status.success() {
+        return Err(format!(
+            "command `{program} {}` failed with {status}",
+            args.join(" ")
+        ));
+    }
+    Ok(())
+}
+
+fn verify(root: &Path) -> Result<(), String> {
+    sync_agents(root, true)?;
+    check_spdx_headers(root)?;
+    run_cmd(root, "cargo", &["fmt", "--all", "--", "--check"])?;
+    run_cmd(
+        root,
+        "cargo",
+        &[
+            "clippy",
+            "--workspace",
+            "--all-targets",
+            "--",
+            "-D",
+            "warnings",
+        ],
+    )?;
+    run_cmd(root, "cargo", &["test", "--workspace"])?;
+
+    if Command::new("cargo")
+        .args(["deny", "--version"])
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        run_cmd(root, "cargo", &["deny", "check"])?;
+    } else {
+        let _ = writeln!(
+            io::stdout(),
+            "xtask: note: `cargo-deny` not installed locally; CI runs `cargo deny check` against deny.toml."
+        );
+    }
+    let _ = writeln!(io::stdout(), "xtask: all verification gates PASSED.");
+    Ok(())
+}
+
+fn main() -> ExitCode {
+    let result = (|| -> Result<(), String> {
+        let root = workspace_root()?;
+        let args: Vec<String> = env::args().skip(1).collect();
+        match args.first().map(String::as_str) {
+            Some("sync-agents") => {
+                let check_only = args.iter().any(|a| a == "--check");
+                sync_agents(&root, check_only)
+            }
+            Some("verify") => verify(&root),
+            _ => Err("usage: cargo xtask <sync-agents [--check] | verify>".to_string()),
+        }
+    })();
+
+    match result {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            let _ = writeln!(io::stderr(), "xtask error: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}

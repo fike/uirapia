@@ -1,0 +1,22 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-RS-001
+license: Apache-2.0
+engine: sast
+languages:
+  - rust
+severity: high
+confidence: high
+cwe: CWE-78
+owasp: A03:2021
+message: "`Command::new(\"sh\" | \"bash\")` chained with `-c` and a non-literal command string."
+remediation: "Invoke the target binary directly via `Command::new(program).args([...])` without a shell."
+ast_matcher:
+  node_kind: call_expression
+  root_constructors:
+    - Command::new("sh")
+    - Command::new("bash")
+  chained_flag: "-c"
+  require_non_literal_cmd: true
+references:
+  - https://cwe.mitre.org/data/definitions/78.html
+  - https://doc.rust-lang.org/std/process/struct.Command.html

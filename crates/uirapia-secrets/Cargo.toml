@@ -1,0 +1,23 @@
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "uirapia-secrets"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Contextual secret scanner (SIMD patterns, entropy, AST & Git history)."
+
+[dependencies]
+aho-corasick.workspace = true
+regex.workspace = true
+serde.workspace = true
+uirapia-core.workspace = true
+
+[dev-dependencies]
+proptest.workspace = true
+
+[lints]
+workspace = true

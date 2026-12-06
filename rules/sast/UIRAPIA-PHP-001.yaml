@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-PHP-001
+license: Apache-2.0
+engine: sast
+languages:
+  - php
+severity: high
+confidence: high
+cwe: CWE-78
+owasp: "A03:2021"
+message: "Dynamic OS command executed via PHP shell function or backtick operator."
+remediation: "Avoid shell wrappers; validate allowlisted arguments and escape tokens with `escapeshellarg()`."
+references:
+  - "https://cwe.mitre.org/data/definitions/78.html"

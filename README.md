@@ -1,0 +1,150 @@
+# Uirapia
+
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
+**Uirapia** *(pronounced `/ˌwɪr.əˈpiː.ə/` — **"wee-ruh-PEE-uh"**)* is an open-source, zero-Docker, single-binary **Application Security (AppSec) engine** written in **Rust 2024** under the **Apache License 2.0**—engineered from the ground up for **sub-second Developer Experience** and **AI Code Agents**.
+
+> **What's in the name?** **Uirapia** is a portmanteau of two iconic birds of the Americas: the **Uirapuru** *(the legendary Amazonian songbird whose clear call cuts through the noise of the rainforest — **high signal, zero noise**)* and the **Harpia** *(the Harpy Eagle, *Harpia harpyja*, an apex raptor renowned for razor-sharp canopy vision — **surgical vulnerability detection**)*.
+
+---
+
+## Motivation: Why Uirapia Exists
+
+Modern software engineering has fundamentally changed—AI Code Agents (**Antigravity / Gemini CLI**, **Claude Code**, **Cursor**, **GitHub Copilot**, **OpenAI Codex**, **OpenCode**) now generate and refactor thousands of lines of code per session. Yet existing open-source security scanners fall into three painful traps:
+
+1. **Legacy Container Orchestrators (e.g., Horusec):** Copy entire workspaces to temporary folders and spawn 12+ root-privileged Docker containers (`Bandit`, `Brakeman`, `SpotBugs`, `Gosec`), breaking rootless CI, stalling developer machines, and falling back to high-noise regexes when Docker is disabled.
+2. **Monolithic & High-Memory Scanners (e.g., Semgrep / OpenGrep, Trivy):** Consume `150–170 MiB` per binary (plus `~700 MB` of local databases), spike past `1 GiB` of RSS memory, take `10–35+ seconds` on mid-sized monorepos—too slow for synchronous AI-agent edit hooks—or shift critical capabilities (like SCA reachability) behind proprietary licenses.
+3. **Zero Awareness of the Agentic Attack Surface:** Traditional scanners flood teams with hundreds of unreachable transitive CVEs while completely ignoring **MCP server hijacking** (`mcp.json`), **prompt-injection poisoning** in `SKILL.md` / `AGENTS.md`, and **Trojan-Source BiDi** overrides (`CVE-2021-42574`).
+
+**Uirapia** solves all three in a single, memory-safe Rust binary (`#![forbid(unsafe_code)]`):
+- **Sub-500 ms Single-Pass Engine:** Reads and decodes each workspace file **once** in parallel (`ignore` + `rayon`), dispatching in-memory buffers across **Tree-sitter SAST**, **SIMD + Entropy Secrets**, **Reachable SCA**, and **IaC / Agentic Config** auditors simultaneously.
+- **72.5% Less SCA Noise via Source Reachability:** Correlates lockfile advisories (`OSV.dev`, `EPSS`, `CISA KEV`) against actual workspace `use` / `import` / `require` / `#include` statements across 9 language ecosystems.
+- **Offline by Default, Live OSV When Wanted:** `uirapia scan` makes zero network calls; `uirapia advisories sync` queries `OSV.dev` in batches over `rustls` and caches `.uirapia-advisories.json` locally.
+- **Native Protocols (`MCP` + `LSP` + `SARIF` + `OpenVEX`):** Ships built-in `uirapia mcp` and UTF-16 `uirapia lsp` stdio servers alongside OASIS **SARIF 2.1.0** deduplication/merging and **OpenVEX**-style baseline suppression.
+
+---
+
+## Language, Lockfile & Security Coverage (`v0.1.0` — 39 Built-in Rules)
+
+| Ecosystem | SAST (`Tree-sitter` AST) | SCA Lockfiles & Manifests | Import Reachability |
+| :--- | :--- | :--- | :--- |
+| **Python** | Command/SQL injection, `pickle`/`yaml.load`/`eval`, weak crypto/TLS (`PY-001..004`) | `requirements*.txt`, `poetry.lock`, `uv.lock` (`PyPI`) | `import` / `from ... import` (`yaml` -> `PyYAML`, `PIL` -> `Pillow`) |
+| **JavaScript / TypeScript / TSX** | `eval`/`new Function`, DOM XSS (`innerHTML`, `dangerouslySetInnerHTML`), shell exec (`JS-001..003`) | `package-lock.json` v1/v2/v3 (`npm`) | ESM `import`, dynamic `import()`, CJS `require()` (`@scope/pkg`) |
+| **Go** | `exec.Command` (`sh -c`), `InsecureSkipVerify`, `md5`/`sha1` (`GO-001..003`) | `go.mod` (`v2+` module-aware) | Single & block `import "..."` |
+| **Rust** | Shell `Command::new`, `unsafe` audit, `danger_accept_invalid_certs` (`RS-001..002`) | `Cargo.lock` (`crates.io`) | `use`, `extern crate`, path `crate_name::` |
+| **Java** | `Runtime.exec`/`ProcessBuilder`, JDBC/JPA SQLi, TLS/XXE/SHA-1, `ObjectInputStream` (`JAVA-001..004`) | `pom.xml` (`${prop}` aware), `build.gradle`, `build.gradle.kts` (`Maven`) | `import` (`log4j`, `snakeyaml`, `jackson`, `spring`, etc.) |
+| **PHP** | Shell exec, PDO/Eloquent/mysqli SQLi, `echo` XSS, `unserialize`/`eval`/LFI, `define` secrets (`PHP-001..005`) | `composer.lock` (`Packagist`) | PSR-4 `use Vendor\Package\...` |
+| **C / C++** | `gets`/`strcpy`/`sprintf`/`scanf("%s")`, format-string, `system`/`popen`, branch-aware UAF/double-free (`CPP-001..004`) | `conanfile.txt`, `vcpkg.json` | `#include <...>` / `"..."` |
+| **Ruby / Rails** | Single-arg `system`/backticks, ActiveRecord SQLi, `Marshal`/`YAML.load`/`eval`, `.html_safe`/CSRF bypass (`RB-001..004`) | `Gemfile.lock` (`RubyGems`, 4-segment SemVer) | `require`, `ActionController::`, `ActiveRecord::`, `puma.rb` |
+| **Secrets (Cross-Language)** | `Aho-Corasick` SIMD prefilter + `Regex` + Shannon entropy + cross-engine snippet scrubbing (`SEC-001..004`) | — | — |
+| **IaC, CI/CD & AI Agents** | `mcp.json` unpinned/shell/secrets (`MCP-001..002`), `SKILL.md`/`AGENTS.md` prompt injection & BiDi (`MCP-003`), GitHub Actions (`GHA-001..002`), multi-stage `Dockerfile` (`DOCKER-001..002`) | — | — |
+
+---
+
+## Empirical Performance & Accuracy Benchmark
+
+Measured via `/usr/bin/time -v` on Linux `x86_64` (`AMD Ryzen AI Max+ 395`, 32 threads) across the **latest 2025 releases of 8 flagship open-source repositories** (`django 6.0`, `nestjs v11.1.11`, `prometheus v3.8.1`, `astral-sh/uv 0.9.21`, `spring-boot v4.0.1`, `laravel/framework v12.44.0`, `curl 8.17.0`, and `mastodon v4.5.3` — **37,683 files total**):
+
+| Scanner | Active Engines | Binary Size | Peak RAM (`RSS`) | Total Time (8 Repos) | Uirapia Speedup |
+| :--- | :--- | ---: | ---: | ---: | :--- |
+| **Uirapia `v0.1.0` (Offline)** | **SAST + Secrets + Reachable SCA + IaC/MCP** | **17.5 MiB** | **180.8 MB** | **2.08 s** | **1.0x (baseline)** |
+| **Uirapia `v0.1.0` (+ Live OSV DB)** | **SAST + Secrets + Full OSV Reachable + IaC/MCP** | **17.5 MiB** | **183.3 MB** | **2.56 s** | **0.81x (`+0.48 s`)** |
+| **Gitleaks `v8.30.1`** | Secrets only | 20.9 MiB | 123.1 MB | 9.21 s | **4.4x faster** |
+| **Trivy `v0.77.0`** *(warmed DB)* | SCA + Secrets + IaC *(no SAST)* | 169.1 MiB *(+700 MB DB)* | 261.2 MB | 10.22 s | **4.9x faster** |
+| **Horusec `v2.8.0`** *(standalone)* | Partial Regex + Leaks *(no Docker)* | 21.0 MiB | 290.8 MB | 34.02 s | **16.4x faster** |
+| **OpenGrep `v2.1.0`** *(Semgrep OSS)* | SAST AST only | 154.2 MiB *(+YAML repo)* | **1,206.5 MB** | 37.18 s | **17.9x faster** |
+| **OSV-Scanner `v2.7.1`** | SCA only | 55.5 MiB | 114.1 MB | 66.32 s | **31.9x faster** |
+
+Key highlights from the [full benchmark & comparison study](./docs/explanation/benchmarks-and-comparison.md):
+- **Every single repository scanned in `< 500 ms`** (`spring-boot` `11,054` files in `365 ms`, `mastodon` `9,188` files in `127 ms`, `django` `5,529` files in `273 ms`, `curl` `4,149` files in `119 ms`)—fast enough for synchronous editor save hooks and AI-agent commit guards.
+- **72.5% SCA noise reduction:** Across `nest`, `prometheus`, `uv`, `mastodon`, and `spring-boot`, Uirapia separated **443 `reachable: true`** vulnerabilities from **1,167 `reachable: false`** transitive alerts (`1,610` total OSV findings).
+- **100% precision on paired ground-truth fixtures (`testdata/corpus`):** `24/24` unsafe code/secret hits, `3/3` MCP poisoning hits, and **`0` false positives** on safe idioms in `6.1 ms` (`11.4 MB` RSS).
+
+---
+
+## Quick Start
+
+### 1. Build & Verify from Source
+
+```bash
+# Verify multi-agent projections, Apache-2.0 SPDX headers, rustfmt, Clippy pedantic, and tests
+cargo xtask verify
+
+# Build optimized single binary
+cargo build --release -p uirapia-cli
+```
+
+### 2. Scan Codebases, Diffs, and Live OSV Advisories
+
+```bash
+# Fast 100% offline scan (SAST + Secrets + Built-in Reachable SCA + IaC/MCP)
+./target/release/uirapia scan .
+
+# Incremental PR/commit scan (only files changed relative to main)
+./target/release/uirapia scan . --diff origin/main --fail-on high
+
+# Optional: batch-sync live OSV.dev advisories into .uirapia-advisories.json, then scan offline
+./target/release/uirapia advisories sync .
+./target/release/uirapia scan . --format sarif > results.sarif
+
+# Merge multiple SARIF 2.1.0 reports with fingerprint deduplication
+./target/release/uirapia merge uirapia.sarif external.sarif > combined.sarif
+```
+
+### 3. Connect AI Code Agents (`MCP`, `LSP`, and Skills Pack)
+
+```bash
+# Generate uirapia.toml and install the 4 Apache-2.0 AppSec Agent Skills (.agents/skills/)
+./target/release/uirapia init --agents
+
+# Run Model Context Protocol (MCP 2024-11-05) server over stdio
+./target/release/uirapia mcp
+
+# Run Language Server Protocol (LSP) real-time diagnostics server over stdio
+./target/release/uirapia lsp
+```
+
+---
+
+## Workspace Architecture
+
+```text
+uirapia/
+├── crates/
+│   ├── uirapia-core/      # Single-pass walker, UTF-8/UTF-16 LineIndex, BiDi/ANSI sanitizer, OpenVEX baseline
+│   ├── uirapia-sast/      # Tree-sitter AST engine (Python, JS/TS/TSX, Go, Rust, Java, PHP, C/C++, Ruby)
+│   ├── uirapia-secrets/   # Aho-Corasick SIMD prefilter, Shannon entropy, cross-engine snippet scrubber
+│   ├── uirapia-sca/       # 12 lockfile parsers, OSV.dev batch sync, EPSS/KEV, import reachability
+│   ├── uirapia-iac/       # MCP/SKILL.md poisoning auditor, GitHub Actions, multi-stage Dockerfiles
+│   ├── uirapia-sarif/     # OASIS SARIF 2.1.0 serializer, parser, and fingerprint deduplicator
+│   ├── uirapia-mcp/       # Confined JSON-RPC 2.0 MCP server with untrusted-snippet fencing
+│   ├── uirapia-lsp/       # UTF-16 JSON-RPC 2.0 LSP server for editors and IDEs
+│   └── uirapia-cli/       # Single-binary CLI entry point (scan, advisories, rules, merge, mcp, lsp, init)
+├── integrations/agent-pack/ # Distributable Apache-2.0 AppSec skills & reviewer subagent
+├── rules/                 # Built-in Apache-2.0 rule descriptors (CWE & OWASP mapped)
+├── testdata/corpus/       # Paired unsafe/safe ground-truth fixtures across all engines
+└── xtask/                 # Multi-agent adapter projection (.claude, .cursor, .github, .vscode) & CI gates
+```
+
+## Documentation (Diátaxis)
+
+- **Documentation Hub:** [`docs/README.md`](./docs/README.md)
+- **Tutorial — Quickstart:** [`docs/tutorials/quickstart.md`](./docs/tutorials/quickstart.md)
+- **How-To — AI Agents, MCP, LSP & CI/CD:** [`docs/how-to/ai-agents-and-ci.md`](./docs/how-to/ai-agents-and-ci.md)
+- **Reference — CLI & Configuration:** [`docs/reference/cli.md`](./docs/reference/cli.md)
+- **Reference — Built-in Rule Catalog (39 Rules):** [`docs/reference/rules.md`](./docs/reference/rules.md)
+- **Explanation — Motivation & Engine Architecture:** [`docs/explanation/motivation-and-architecture.md`](./docs/explanation/motivation-and-architecture.md)
+- **Explanation — Empirical Benchmarks & Competitor Comparison:** [`docs/explanation/benchmarks-and-comparison.md`](./docs/explanation/benchmarks-and-comparison.md)
+- **Security — STRIDE Threat Model:** [`docs/security/threat-model.md`](./docs/security/threat-model.md)
+- **Architecture Decision Records:** [`docs/adr/`](./docs/adr/)
+
+## Multi-Agent Contributor Harness
+
+Uirapia uses a `Write Once, Sync Everywhere` agent harness verified by `cargo xtask verify`:
+- **Canonical Engineering Rules:** [`AGENTS.md`](./AGENTS.md)
+- **9 OSS Engineering Subagents:** [`.agents/subagents/`](./.agents/subagents/)
+- **10 Internal Engineering Skills:** [`.agents/skills/`](./.agents/skills/)
+
+## License
+
+Licensed under the [Apache License, Version 2.0](./LICENSE).

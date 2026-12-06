@@ -1,0 +1,33 @@
+{
+  "license": "Apache-2.0",
+  "case": "cpp-buffer-format-cmd-uaf",
+  "expected_findings": [
+    {
+      "file": "unsafe.cpp",
+      "line": 12,
+      "cwe": "CWE-120",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe.cpp",
+      "line": 13,
+      "cwe": "CWE-134",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe.cpp",
+      "line": 14,
+      "cwe": "CWE-78",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe.cpp",
+      "line": 18,
+      "cwe": "CWE-416",
+      "severity": "high"
+    }
+  ],
+  "must_be_clean_files": [
+    "safe.cpp"
+  ]
+}

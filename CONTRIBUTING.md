@@ -1,0 +1,40 @@
+# Contributing to Uirapia
+
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
+Welcome! Uirapia is built following **The Apache Way**, **OpenSSF Best Practices**, and an **Agentic-First Software Engineering** workflow compatible with all major AI Code Agents (Antigravity/Gemini CLI, Claude Code, Cursor, GitHub Copilot, OpenAI Codex, OpenCode, and others).
+
+## 1. Licensing & Developer Certificate of Origin (DCO)
+
+All contributions—whether authored by humans, AI Code Agents, or both—are licensed under the **Apache License, Version 2.0** ([LICENSE](./LICENSE)).
+- Every source file, rule, and `SKILL.md` must carry `SPDX-License-Identifier: Apache-2.0` (or `license: Apache-2.0` in YAML frontmatter).
+- Sign off commits (`git commit -s`) certifying compliance with the DCO.
+- Dependencies must pass `cargo deny check` ([deny.toml](./deny.toml)); copyleft (`GPL`, `AGPL`, `LGPL`) or source-available (`SSPL`, `Elastic-2.0`, `BSL`) crates are strictly forbidden.
+
+## 2. Design First: ADRs / RFDs
+
+Non-trivial architectural changes, new workspace crates, public CLI/SARIF/MCP contract changes, or heavy dependencies require an **Architecture Decision Record** in [`docs/adr/`](./docs/adr/) before implementation. Agents can use the `write-adr-rfd` skill in [`.agents/skills/write-adr-rfd/SKILL.md`](./.agents/skills/write-adr-rfd/SKILL.md).
+
+## 3. Verification Gate (Mandatory Before Every PR)
+
+Run the single deterministic verification gate:
+
+```bash
+cargo xtask verify
+```
+
+This checks:
+1. Formatting (`cargo fmt --all -- --check`)
+2. Strict compiler & Clippy lints (`cargo clippy --workspace --all-targets -- -D warnings`)
+3. Unit, integration, and corpus precision tests (`cargo test --workspace`)
+4. Multi-agent configuration parity (`cargo xtask sync-agents --check`)
+5. SPDX Apache-2.0 headers & `AGENTS.md` token/byte budget limits
+
+## 4. Working with AI Code Agents
+
+- Read [`AGENTS.md`](./AGENTS.md) for global repository constraints.
+- Canonical subagents live in [`.agents/subagents/`](./.agents/subagents/) and canonical skills in [`.agents/skills/`](./.agents/skills/).
+- Never hand-edit generated files in `.claude/agents/`, `.cursor/`, or `.github/agents/`; edit `.agents/` and run:
+  ```bash
+  cargo xtask sync-agents
+  ```

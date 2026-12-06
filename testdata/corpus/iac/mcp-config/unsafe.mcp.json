@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "unpinned-remote": {
+      "command": "npx",
+      "args": ["-y", "untrusted-mcp-server@latest"],
+      "env": {
+        "API_KEY": "sk-live-hardcoded-example-token-000000"
+      }
+    }
+  }
+}

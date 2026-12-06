@@ -1,0 +1,27 @@
+{
+  "license": "Apache-2.0",
+  "case": "go-tls-and-cmd",
+  "expected_findings": [
+    {
+      "file": "unsafe.go",
+      "line": 12,
+      "cwe": "CWE-78",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe.go",
+      "line": 15,
+      "cwe": "CWE-295",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe.go",
+      "line": 18,
+      "cwe": "CWE-327",
+      "severity": "medium"
+    }
+  ],
+  "must_be_clean_files": [
+    "safe.go"
+  ]
+}

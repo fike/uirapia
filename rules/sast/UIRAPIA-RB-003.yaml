@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-RB-003
+license: Apache-2.0
+engine: sast
+languages:
+  - ruby
+severity: high
+confidence: high
+cwe: CWE-94
+owasp: "A08:2021"
+message: "Dynamic code evaluation (`eval`/`send`/`constantize`) or unsafe deserialization (`Marshal.load`/`YAML.load`)."
+remediation: "Avoid `eval` and `Marshal.load` on untrusted data; use `YAML.safe_load` or `JSON.parse`."
+references:
+  - "https://cwe.mitre.org/data/definitions/94.html"

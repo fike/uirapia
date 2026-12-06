@@ -1,0 +1,39 @@
+{
+  "license": "Apache-2.0",
+  "case": "php-xss-sqli-cmdi-deser-lfi",
+  "expected_findings": [
+    {
+      "file": "unsafe.php",
+      "line": 6,
+      "cwe": "CWE-79",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe.php",
+      "line": 9,
+      "cwe": "CWE-89",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe.php",
+      "line": 11,
+      "cwe": "CWE-78",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe.php",
+      "line": 12,
+      "cwe": "CWE-502",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe.php",
+      "line": 13,
+      "cwe": "CWE-98",
+      "severity": "high"
+    }
+  ],
+  "must_be_clean_files": [
+    "safe.php"
+  ]
+}

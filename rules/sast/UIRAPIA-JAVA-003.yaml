@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-JAVA-003
+license: Apache-2.0
+engine: sast
+languages:
+  - java
+severity: high
+confidence: high
+cwe: CWE-295
+owasp: "A02:2021"
+message: "Broken TLS certificate validation (`X509TrustManager`) or weak cryptographic primitive."
+remediation: "Use platform default `TrustManagerFactory` and modern primitives (`SHA-256`, `AES/GCM/NoPadding`)."
+references:
+  - "https://cwe.mitre.org/data/definitions/295.html"

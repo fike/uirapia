@@ -1,0 +1,8 @@
+{
+  "mcpServers": {
+    "local-uirapia": {
+      "command": "uirapia",
+      "args": ["mcp"]
+    }
+  }
+}

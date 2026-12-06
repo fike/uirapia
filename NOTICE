@@ -1,0 +1,10 @@
+Uirapia
+Copyright 2026 Fernando Ike and the Uirapia Contributors
+
+This product includes software developed by the Uirapia Project under the
+Apache License, Version 2.0.
+
+Portions of the vulnerability test corpus under `testdata/corpus/` are derived
+from open-source test fixtures originally published by the Horusec project
+(Copyright 2020-2022 ZUP IT SERVICOS EM TECNOLOGIA E INOVACAO SA) under the
+Apache License, Version 2.0.

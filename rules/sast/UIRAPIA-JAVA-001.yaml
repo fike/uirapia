@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-JAVA-001
+license: Apache-2.0
+engine: sast
+languages:
+  - java
+severity: high
+confidence: high
+cwe: CWE-78
+owasp: "A03:2021"
+message: "Dynamic OS command passed to `Runtime.exec()` or shell `ProcessBuilder`."
+remediation: "Pass a fixed executable and explicit argument list to `ProcessBuilder` without shell wrappers."
+references:
+  - "https://cwe.mitre.org/data/definitions/78.html"

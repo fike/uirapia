@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-PHP-004
+license: Apache-2.0
+engine: sast
+languages:
+  - php
+severity: high
+confidence: high
+cwe: CWE-94
+owasp: "A03:2021"
+message: "Dynamic code evaluation (`eval`/`assert`/`preg_replace /e`), unsafe `unserialize()`, or dynamic file inclusion."
+remediation: "Remove `eval`/dynamic `include` paths; pass `['allowed_classes' => false]` to `unserialize()` or use `json_decode()`."
+references:
+  - "https://cwe.mitre.org/data/definitions/94.html"

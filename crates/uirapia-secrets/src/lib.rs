@@ -1,0 +1,601 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Contextual secret scanner combining `Aho-Corasick` SIMD prefiltering, linear-time `Regex`
+//! automata, `Shannon` entropy scoring, placeholder suppression, and mandatory secret redaction.
+
+use std::collections::{BTreeMap, HashSet};
+use std::ops::Range;
+use std::sync::LazyLock;
+
+use aho_corasick::AhoCorasick;
+use regex::Regex;
+use uirapia_core::{
+    Confidence, CweId, EngineKind, Finding, RuleMetadata, ScannedFile, Severity,
+    compute_fingerprint, redact_secret, sanitize_snippet,
+};
+
+/// Minimum `Shannon` entropy (bits per character) required for generic secret assignments.
+pub const MIN_GENERIC_ENTROPY: f64 = 3.5;
+
+const MASK_SEC_001: u8 = 0b0001;
+const MASK_SEC_002: u8 = 0b0010;
+const MASK_SEC_003: u8 = 0b0100;
+const MASK_SEC_004: u8 = 0b1000;
+
+const PREFILTER_NEEDLES: &[(&str, u8)] = &[
+    ("akia", MASK_SEC_001),
+    ("ghp_", MASK_SEC_001),
+    ("github_pat_", MASK_SEC_001),
+    ("sk-ant-", MASK_SEC_002),
+    ("sk-live-", MASK_SEC_002),
+    ("sk-proj-", MASK_SEC_002),
+    ("xoxb-", MASK_SEC_002),
+    ("xoxa-", MASK_SEC_002),
+    ("xoxp-", MASK_SEC_002),
+    ("xoxr-", MASK_SEC_002),
+    ("xoxs-", MASK_SEC_002),
+    ("private key-----", MASK_SEC_003),
+    ("api_key", MASK_SEC_004),
+    ("api-key", MASK_SEC_004),
+    ("apikey", MASK_SEC_004),
+    ("secret_key", MASK_SEC_004),
+    ("secret-key", MASK_SEC_004),
+    ("secretkey", MASK_SEC_004),
+    ("client_secret", MASK_SEC_004),
+    ("client-secret", MASK_SEC_004),
+    ("clientsecret", MASK_SEC_004),
+    ("access_token", MASK_SEC_004),
+    ("access-token", MASK_SEC_004),
+    ("accesstoken", MASK_SEC_004),
+    ("jwt_secret", MASK_SEC_004),
+    ("jwt-secret", MASK_SEC_004),
+    ("jwtsecret", MASK_SEC_004),
+];
+
+const PATTERN_SEC_001: &str =
+    r"\b(?:AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{50,})\b";
+const PATTERN_SEC_002: &str = r"\b(?:sk-ant-api[A-Za-z0-9_-]{20,}|sk-(?:live|proj)-[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{16,})\b";
+const PATTERN_SEC_003: &str = r"-----BEGIN (?:RSA |EC |OPENSSH |DSA |PRIVATE )?PRIVATE KEY-----(?:\\r?\\n|\r?\n)(?:Proc-Type:[ \t]*4,ENCRYPTED|[A-Za-z0-9+/=]{24,})[^\r\n]*";
+const PATTERN_SEC_004: &str = r#"(?i)(?:api[_-]?key|secret[_-]?key|client[_-]?secret|access[_-]?token|jwt[_-]?secret)[ \t]*[:=][ \t]*["']([^"'\s]{16,})["']"#;
+
+#[derive(Debug, Clone, Copy)]
+struct SecretRuleSpec {
+    id: &'static str,
+    severity: Severity,
+    confidence: Confidence,
+    owasp: &'static str,
+    description: &'static str,
+    remediation: &'static str,
+}
+
+const SEC_001: SecretRuleSpec = SecretRuleSpec {
+    id: "UIRAPIA-SEC-001",
+    severity: Severity::Critical,
+    confidence: Confidence::High,
+    owasp: "A07:2021",
+    description: "Hardcoded cloud or VCS credential (`AWS` access key or `GitHub` PAT) detected",
+    remediation: "Revoke the credential immediately and inject short-lived `OIDC` or secret-manager tokens.",
+};
+
+const SEC_002: SecretRuleSpec = SecretRuleSpec {
+    id: "UIRAPIA-SEC-002",
+    severity: Severity::Critical,
+    confidence: Confidence::High,
+    owasp: "A07:2021",
+    description: "Hardcoded AI or SaaS API token (`Anthropic`, `OpenAI`/`Stripe`, or `Slack`) detected",
+    remediation: "Rotate the exposed API key immediately and read credentials from environment or vault storage.",
+};
+
+const SEC_003: SecretRuleSpec = SecretRuleSpec {
+    id: "UIRAPIA-SEC-003",
+    severity: Severity::Critical,
+    confidence: Confidence::High,
+    owasp: "A02:2021",
+    description: "Hardcoded `PEM` private key block detected in source or configuration",
+    remediation: "Remove the private key from version control, rotate key material, and mount keys via a secret store.",
+};
+
+const SEC_004: SecretRuleSpec = SecretRuleSpec {
+    id: "UIRAPIA-SEC-004",
+    severity: Severity::High,
+    confidence: Confidence::Medium,
+    owasp: "A07:2021",
+    description: "High-entropy hardcoded secret assigned to credential variable",
+    remediation: "Externalize secrets into environment variables or a dedicated secret manager.",
+};
+
+impl SecretRuleSpec {
+    fn to_metadata(self) -> RuleMetadata {
+        RuleMetadata {
+            id: self.id.to_string(),
+            engine: EngineKind::Secrets,
+            languages: vec!["all".to_string()],
+            severity: self.severity,
+            confidence: self.confidence,
+            cwe: CweId::new(798),
+            owasp: Some(self.owasp.to_string()),
+            message: format!("{}.", self.description),
+            remediation: self.remediation.to_string(),
+            references: vec!["https://cwe.mitre.org/data/definitions/798.html".to_string()],
+        }
+    }
+}
+
+#[derive(Debug)]
+struct CompiledScanner {
+    prefilter: AhoCorasick,
+    needle_masks: Vec<u8>,
+    sec_001: Regex,
+    sec_002: Regex,
+    sec_003: Regex,
+    sec_004: Regex,
+}
+
+impl CompiledScanner {
+    fn build() -> Option<Self> {
+        let patterns: Vec<&str> = PREFILTER_NEEDLES.iter().map(|(p, _)| *p).collect();
+        let needle_masks: Vec<u8> = PREFILTER_NEEDLES.iter().map(|(_, m)| *m).collect();
+        let prefilter = AhoCorasick::builder()
+            .ascii_case_insensitive(true)
+            .build(&patterns)
+            .ok()?;
+        Some(Self {
+            prefilter,
+            needle_masks,
+            sec_001: Regex::new(PATTERN_SEC_001).ok()?,
+            sec_002: Regex::new(PATTERN_SEC_002).ok()?,
+            sec_003: Regex::new(PATTERN_SEC_003).ok()?,
+            sec_004: Regex::new(PATTERN_SEC_004).ok()?,
+        })
+    }
+
+    fn candidate_mask(&self, content: &str) -> u8 {
+        let mut mask = 0u8;
+        for mat in self.prefilter.find_iter(content) {
+            if let Some(bit) = self.needle_masks.get(mat.pattern().as_usize()) {
+                mask |= *bit;
+                if mask == (MASK_SEC_001 | MASK_SEC_002 | MASK_SEC_003 | MASK_SEC_004) {
+                    break;
+                }
+            }
+        }
+        mask
+    }
+}
+
+static SCANNER: LazyLock<Option<CompiledScanner>> = LazyLock::new(CompiledScanner::build);
+
+#[derive(Debug, Clone, Copy)]
+struct RawSecretHit<'a> {
+    spec: &'static SecretRuleSpec,
+    anchor_byte: usize,
+    secret_value: &'a str,
+}
+
+/// Returns the canonical identifier of the `secrets` subsystem.
+pub const fn subsystem_name() -> &'static str {
+    "uirapia-secrets"
+}
+
+/// Returns the canonical [`EngineKind`] emitted by `uirapia-secrets`.
+pub const fn default_engine_kind() -> EngineKind {
+    EngineKind::Secrets
+}
+
+/// Returns metadata for all built-in secret detection rules.
+pub fn builtin_rules() -> Vec<RuleMetadata> {
+    vec![
+        SEC_001.to_metadata(),
+        SEC_002.to_metadata(),
+        SEC_003.to_metadata(),
+        SEC_004.to_metadata(),
+    ]
+}
+
+/// Computes the `Shannon` entropy (in bits per Unicode scalar value) of `candidate`.
+pub fn shannon_entropy(candidate: &str) -> f64 {
+    let mut counts = BTreeMap::new();
+    let mut total: u32 = 0;
+    for ch in candidate.chars() {
+        total = total.saturating_add(1);
+        let entry = counts.entry(ch).or_insert(0u32);
+        *entry = entry.saturating_add(1);
+    }
+    if total == 0 {
+        return 0.0;
+    }
+    let total_f = f64::from(total);
+    let mut entropy = 0.0_f64;
+    for count in counts.into_values() {
+        let prob = f64::from(count) / total_f;
+        if prob > 0.0 {
+            entropy -= prob * prob.log2();
+        }
+    }
+    entropy
+}
+
+fn is_placeholder_or_env_ref(candidate: &str) -> bool {
+    let trimmed = candidate.trim();
+    if trimmed.is_empty()
+        || trimmed.contains("${")
+        || trimmed.contains("{{")
+        || trimmed.contains("$ENV")
+        || trimmed.contains("%s")
+        || trimmed.contains('<')
+        || trimmed.contains('>')
+    {
+        return true;
+    }
+    let lower = trimmed.to_ascii_lowercase();
+    let ignored_prefixes = [
+        "env::",
+        "std::env",
+        "process.env",
+        "os.environ",
+        "os.getenv",
+        "system.getenv",
+        "vault:",
+        "op://",
+        "arn:aws:secretsmanager:",
+        "changeme",
+        "your_api_key",
+        "your-api-key",
+        "your_secret",
+        "replace_me",
+        "replace-me",
+        "replace_with",
+        "todo",
+        "fixme",
+        "insert_key",
+    ];
+    if ignored_prefixes.iter().any(|p| lower.starts_with(p)) {
+        return true;
+    }
+    let distinct: HashSet<char> = trimmed.chars().collect();
+    distinct.len() < 4
+}
+
+fn is_non_secret_generic_identifier(candidate: &str) -> bool {
+    let trimmed = candidate.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower.starts_with("http://")
+        || lower.starts_with("https://")
+        || trimmed.starts_with('/')
+        || trimmed.starts_with("./")
+        || trimmed.starts_with("../")
+    {
+        return true;
+    }
+    // Exclude SCREAMING_SNAKE_CASE / storage-key constants (e.g. `HORUSEC_KEYCLOAK_CLIENT_SECRET`, `@HORUSEC:TOKEN`).
+    let all_screaming = trimmed.chars().all(|c| {
+        c.is_ascii_uppercase() || c.is_ascii_digit() || matches!(c, '_' | ':' | '@' | '.' | '-')
+    });
+    if all_screaming {
+        return true;
+    }
+    // Exclude plain snake_case / dotted config keys lacking uppercase or digits.
+    trimmed
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || matches!(c, '_' | '.' | '-'))
+}
+
+fn overlaps_any(span: &Range<usize>, claimed: &[Range<usize>]) -> bool {
+    claimed
+        .iter()
+        .any(|existing| span.start < existing.end && existing.start < span.end)
+}
+
+fn redacted_line_snippet(
+    content: &str,
+    byte_offset: usize,
+    secrets_sorted: &[&str],
+) -> Option<String> {
+    let clamped = byte_offset.min(content.len());
+    let line_start = content.get(..clamped)?.rfind('\n').map_or(0, |idx| idx + 1);
+    let line_end = content
+        .get(clamped..)?
+        .find('\n')
+        .map_or(content.len(), |rel| clamped + rel);
+    let mut line = content
+        .get(line_start..line_end)?
+        .trim_end_matches('\r')
+        .trim()
+        .to_string();
+    for secret in secrets_sorted {
+        if !secret.is_empty() && line.contains(secret) {
+            line = line.replace(secret, &redact_secret(secret));
+        }
+    }
+    Some(sanitize_snippet(&line))
+}
+
+fn collect_regex_hits<'a>(
+    re: &Regex,
+    spec: &'static SecretRuleSpec,
+    content: &'a str,
+    claimed_spans: &mut Vec<Range<usize>>,
+    hits: &mut Vec<RawSecretHit<'a>>,
+) {
+    for mat in re.find_iter(content) {
+        let val = mat.as_str();
+        if is_placeholder_or_env_ref(val) {
+            continue;
+        }
+        claimed_spans.push(mat.range());
+        hits.push(RawSecretHit {
+            spec,
+            anchor_byte: mat.start(),
+            secret_value: val,
+        });
+    }
+}
+
+/// Scrubs any detected secret tokens from an arbitrary snippet string (used for cross-engine
+/// snippet redaction so `SAST`/`IaC` findings never leak co-located credentials).
+pub fn scrub_secrets(raw: &str) -> String {
+    if raw.is_empty() {
+        return String::new();
+    }
+    let Some(scanner) = SCANNER.as_ref() else {
+        return raw.to_string();
+    };
+    let mask = scanner.candidate_mask(raw);
+    if mask == 0 {
+        return raw.to_string();
+    }
+    let mut to_mask: Vec<String> = Vec::new();
+    for (bit, re) in [
+        (MASK_SEC_001, &scanner.sec_001),
+        (MASK_SEC_002, &scanner.sec_002),
+        (MASK_SEC_003, &scanner.sec_003),
+    ] {
+        if mask & bit != 0 {
+            for m in re.find_iter(raw) {
+                if !is_placeholder_or_env_ref(m.as_str()) {
+                    to_mask.push(m.as_str().to_string());
+                }
+            }
+        }
+    }
+    if mask & MASK_SEC_004 != 0 {
+        for caps in scanner.sec_004.captures_iter(raw) {
+            if let Some(m) = caps.get(1) {
+                let v = m.as_str();
+                if !is_placeholder_or_env_ref(v)
+                    && !is_non_secret_generic_identifier(v)
+                    && shannon_entropy(v) >= MIN_GENERIC_ENTROPY
+                {
+                    to_mask.push(v.to_string());
+                }
+            }
+        }
+    }
+    to_mask.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    to_mask.dedup();
+    let mut out = raw.to_string();
+    for secret in &to_mask {
+        out = out.replace(secret, &redact_secret(secret));
+    }
+    out
+}
+
+/// Scans `file` in linear time using `Aho-Corasick` prefiltering and emits redacted [`Finding`]s.
+pub fn scan_file(file: &ScannedFile) -> Vec<Finding> {
+    if file.content.is_empty() {
+        return Vec::new();
+    }
+    let Some(scanner) = SCANNER.as_ref() else {
+        return Vec::new();
+    };
+    let content = &file.content;
+    let mask = scanner.candidate_mask(content);
+    if mask == 0 {
+        return Vec::new();
+    }
+
+    let mut claimed_spans: Vec<Range<usize>> = Vec::new();
+    let mut hits: Vec<RawSecretHit<'_>> = Vec::new();
+
+    if mask & MASK_SEC_001 != 0 {
+        collect_regex_hits(
+            &scanner.sec_001,
+            &SEC_001,
+            content,
+            &mut claimed_spans,
+            &mut hits,
+        );
+    }
+    if mask & MASK_SEC_002 != 0 {
+        collect_regex_hits(
+            &scanner.sec_002,
+            &SEC_002,
+            content,
+            &mut claimed_spans,
+            &mut hits,
+        );
+    }
+    if mask & MASK_SEC_003 != 0 {
+        collect_regex_hits(
+            &scanner.sec_003,
+            &SEC_003,
+            content,
+            &mut claimed_spans,
+            &mut hits,
+        );
+    }
+    if mask & MASK_SEC_004 != 0 {
+        for caps in scanner.sec_004.captures_iter(content) {
+            let Some(full) = caps.get(0) else {
+                continue;
+            };
+            let Some(val_match) = caps.get(1) else {
+                continue;
+            };
+            let span = val_match.range();
+            let val = val_match.as_str();
+            if overlaps_any(&span, &claimed_spans)
+                || is_placeholder_or_env_ref(val)
+                || is_non_secret_generic_identifier(val)
+                || shannon_entropy(val) < MIN_GENERIC_ENTROPY
+            {
+                continue;
+            }
+            hits.push(RawSecretHit {
+                spec: &SEC_004,
+                anchor_byte: full.start(),
+                secret_value: val,
+            });
+        }
+    }
+
+    build_redacted_findings(file, &hits)
+}
+
+fn build_redacted_findings(file: &ScannedFile, hits: &[RawSecretHit<'_>]) -> Vec<Finding> {
+    if hits.is_empty() {
+        return Vec::new();
+    }
+    let mut all_secrets: Vec<&str> = hits.iter().map(|h| h.secret_value).collect();
+    all_secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    all_secrets.dedup();
+
+    let rel_path = file.rel_path_str();
+    let mut findings: Vec<Finding> = hits
+        .iter()
+        .map(|hit| {
+            let start = file
+                .line_index
+                .position_at_byte(&file.content, hit.anchor_byte);
+            let redacted = redact_secret(hit.secret_value);
+            let snippet = redacted_line_snippet(&file.content, hit.anchor_byte, &all_secrets);
+            let fingerprint = compute_fingerprint(hit.spec.id, &rel_path, &redacted);
+            Finding {
+                rule_id: hit.spec.id.to_string(),
+                engine: EngineKind::Secrets,
+                severity: hit.spec.severity,
+                confidence: hit.spec.confidence,
+                cwe: CweId::new(798),
+                owasp: Some(hit.spec.owasp.to_string()),
+                message: format!("{} ({redacted}).", hit.spec.description),
+                remediation: Some(hit.spec.remediation.to_string()),
+                path: file.rel_path.clone(),
+                start,
+                end_line: Some(start.line),
+                snippet,
+                fingerprint,
+                reachable: None,
+                epss: None,
+                kev: None,
+            }
+        })
+        .collect();
+
+    findings.sort_by(|a, b| {
+        (a.start.line, a.start.column, &a.rule_id).cmp(&(b.start.line, b.start.column, &b.rule_id))
+    });
+    findings.dedup_by(|a, b| a.start == b.start && a.rule_id == b.rule_id);
+    findings
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    use uirapia_core::{LineIndex, ScannedFile, Severity};
+
+    use super::*;
+
+    fn mem_file(rel_path: &str, content: &str) -> ScannedFile {
+        ScannedFile {
+            abs_path: PathBuf::from(rel_path),
+            rel_path: PathBuf::from(rel_path),
+            content: content.to_string(),
+            line_index: LineIndex::new(content),
+        }
+    }
+
+    #[test]
+    fn scanner_automata_compile_and_rules_are_registered() {
+        assert!(SCANNER.is_some());
+        assert_eq!(builtin_rules().len(), 4);
+        assert_eq!(subsystem_name(), "uirapia-secrets");
+        assert_eq!(default_engine_kind(), EngineKind::Secrets);
+    }
+
+    #[test]
+    fn detects_all_secret_categories_and_never_leaks_raw_secret() {
+        let aws = concat!("AKIA", "9T7X2Q4M8L5P3R6K");
+        let ghp = concat!("ghp_", "1234567890abcdefghijklmnopqrstuvwxyz");
+        let ant = concat!("sk-ant-api03-", "AbCdEfGhIjKlMnOpQrStUvWxYz012345");
+        let pem = concat!(
+            "-----BEGIN RSA ",
+            "PRIVATE KEY-----\nMIIEowIBAAKCAQEAv3F9x8Z2m4Q7p1L6n5R0t2Y8u4I6o8P0a2S4d6F8g0H2j4K6"
+        );
+        let jwt = "9f8e7d6c5b4a39281726354455667788QvWz";
+
+        let src = format!(
+            "aws = \"{aws}\"\nvcs = \"{ghp}\"\nai = \"{ant}\"\n{pem}\njwt_secret = \"{jwt}\"\n"
+        );
+        let findings = scan_file(&mem_file("config.toml", &src));
+        assert_eq!(findings.len(), 5);
+
+        let rules_hit: Vec<&str> = findings.iter().map(|f| f.rule_id.as_str()).collect();
+        assert_eq!(
+            rules_hit,
+            vec![
+                "UIRAPIA-SEC-001",
+                "UIRAPIA-SEC-001",
+                "UIRAPIA-SEC-002",
+                "UIRAPIA-SEC-003",
+                "UIRAPIA-SEC-004",
+            ]
+        );
+
+        // Security invariant: raw secrets must NEVER appear in any field of Finding.
+        for f in &findings {
+            let debug_dump = format!("{f:?}");
+            for raw in [aws, ghp, ant, pem, jwt] {
+                assert!(!debug_dump.contains(raw));
+                assert!(!f.message.contains(raw));
+                assert!(f.snippet.as_deref().is_none_or(|s| !s.contains(raw)));
+            }
+        }
+    }
+
+    #[test]
+    fn suppresses_env_interpolations_placeholders_and_low_entropy_strings() {
+        let clean = "\
+api_key = \"${OPENAI_API_KEY}\"
+secret_key = \"<YOUR_SECRET_KEY_HERE>\"
+client_secret = \"changeme_changeme_changeme\"
+access_token = \"xxxxxxxxxxxxxxxxxxxxxxxx\"
+jwt_secret = \"aaaaaaaaaaaaaaaaaabbbbbb\"
+api_key = \"process.env.STRIPE_SECRET_KEY\"
+swagger_example = \"-----BEGIN RSA PRIVATE KEY-----\"
+";
+        assert!(scan_file(&mem_file(".env.example", clean)).is_empty());
+    }
+
+    #[test]
+    fn mcp_corpus_fixture_detects_single_critical_secret_and_keeps_safe_clean() {
+        let dir =
+            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/corpus/iac/mcp-config");
+        let unsafe_raw = fs::read_to_string(dir.join("unsafe.mcp.json")).unwrap_or_default();
+        let safe_raw = fs::read_to_string(dir.join("safe.mcp.json")).unwrap_or_default();
+        assert!(!unsafe_raw.is_empty());
+        assert!(!safe_raw.is_empty());
+
+        let findings = scan_file(&mem_file("unsafe.mcp.json", &unsafe_raw));
+        assert_eq!(findings.len(), 1);
+        if let Some(f) = findings.first() {
+            assert_eq!(f.rule_id, "UIRAPIA-SEC-002");
+            assert_eq!(f.severity, Severity::Critical);
+            assert_eq!(f.start.line.get(), 7);
+            let expected_raw = concat!("sk-live-", "hardcoded-example-token-000000");
+            assert!(!format!("{f:?}").contains(expected_raw));
+        }
+        assert!(scan_file(&mem_file("safe.mcp.json", &safe_raw)).is_empty());
+    }
+}

@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-MCP-001
+license: Apache-2.0
+engine: iac
+languages:
+  - json
+severity: high
+confidence: high
+cwe: CWE-829
+owasp: "LLM03:2025 Supply Chain / MCP Security"
+message: "Unpinned remote package execution (`npx -y ...@latest`) or shell pipe detected in MCP server configuration."
+remediation: "Pin exact immutable package versions or digests, avoid `sh -c` wrappers, and pass secrets via host environment references rather than inline literals."
+references:
+  - "https://cwe.mitre.org/data/definitions/829.html"

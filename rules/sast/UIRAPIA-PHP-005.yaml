@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-PHP-005
+license: Apache-2.0
+engine: sast
+languages:
+  - php
+severity: high
+confidence: high
+cwe: CWE-798
+owasp: "A07:2021"
+message: "Hardcoded credential constant defined via PHP `define()`."
+remediation: "Read secrets from `getenv()` / `$_ENV` instead of hardcoding literals in configuration files."
+references:
+  - "https://cwe.mitre.org/data/definitions/798.html"

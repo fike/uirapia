@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-RB-004
+license: Apache-2.0
+engine: sast
+languages:
+  - ruby
+severity: medium
+confidence: high
+cwe: CWE-79
+owasp: "A03:2021"
+message: "Unescaped dynamic HTML (`html_safe`/`raw`) or disabled Rails CSRF verification."
+remediation: "Escape dynamic values with `ERB::Util.html_escape` / `sanitize` and keep `verify_authenticity_token` enabled."
+references:
+  - "https://cwe.mitre.org/data/definitions/79.html"

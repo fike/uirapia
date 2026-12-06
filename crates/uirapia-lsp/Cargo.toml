@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "uirapia-lsp"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+description = "Built-in Language Server Protocol engine for real-time editor diagnostics."
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+uirapia-core.workspace = true
+
+[lints]
+workspace = true

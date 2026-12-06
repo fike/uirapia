@@ -1,0 +1,78 @@
+# Quickstart Tutorial: First Scan, Live OSV Sync & Baseline Suppression
+
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
+This tutorial walks through building `uirapia` from source, scanning a repository offline, synchronizing live `OSV.dev` dependency advisories, and suppressing reviewed findings with an **OpenVEX**-style baseline.
+
+## 1. Build the Single Binary
+
+```bash
+cargo build --release -p uirapia-cli
+./target/release/uirapia --version
+```
+
+## 2. Initialize Project Configuration (`uirapia.toml`)
+
+Inside your target repository:
+
+```bash
+# Creates uirapia.toml and (with --agents) installs the 4 Apache-2.0 AppSec skills
+uirapia init --agents
+```
+
+`uirapia.toml` configures default thresholds and excluded paths:
+
+```toml
+[scan]
+fail_on = "high"
+max_file_bytes = 4194304
+exclude = ["testdata/corpus"]
+```
+
+## 3. Run an Offline Scan
+
+```bash
+# Human-readable terminal output (findings on stdout, summary on stderr)
+uirapia scan .
+
+# Incremental scan restricted to files modified relative to main
+uirapia scan . --diff origin/main
+```
+
+Exit codes are deterministic for CI/CD scripts:
+- `0`: No active findings at or above `--fail-on`
+- `1`: One or more findings met or exceeded `--fail-on`
+- `2`: Invalid CLI flag or configuration/input file
+- `3`: Unexpected internal I/O or engine error
+
+## 4. Synchronize Live `OSV.dev` Advisories (Optional)
+
+`uirapia scan` never makes network requests. When you want fresh vulnerability intelligence for your lockfiles (`Cargo.lock`, `package-lock.json`, `requirements.txt`, `poetry.lock`, `uv.lock`, `go.mod`, `pom.xml`, `build.gradle`, `composer.lock`, `Gemfile.lock`):
+
+```bash
+# Queries OSV.dev in batch over HTTPS and writes .uirapia-advisories.json
+uirapia advisories sync .
+
+# Subsequent offline scans automatically load .uirapia-advisories.json
+# and compute import reachability (`reachable: true` vs `false`)
+uirapia scan . --format json
+```
+
+## 5. Triage & Suppress False Positives or Accepted Risks (`--baseline`)
+
+Each finding carries a stable `SHA-256` fingerprint (`uirapia/v1` in SARIF `partialFingerprints`). Create `.uirapia-baseline.json` in the repository root (auto-discovered on every scan):
+
+```json
+{
+  "entries": [
+    {
+      "fingerprint": "0123456789abcdef0123456789abcdef",
+      "rule_id": "UIRAPIA-GO-003",
+      "status": "not_affected",
+      "justification": "MD5 is used exclusively for non-cryptographic metric shard routing."
+    }
+  ]
+}
+```
+
+Re-running `uirapia scan .` suppresses matching fingerprints and reports the suppressed count on `stderr`.

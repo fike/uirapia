@@ -1,0 +1,150 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! `uirapia advisories sync` subcommand: queries `OSV.dev` for lockfile dependencies and exports
+//! a normalized JSON advisory bundle for offline `uirapia scan` execution.
+
+use std::fs;
+use std::io::{self, Write};
+use std::path::PathBuf;
+use std::process::ExitCode;
+
+use uirapia_core::{
+    DEFAULT_MAX_FILE_BYTES, UirapiaConfig, WalkConfig, collect_workspace_files,
+    discover_workspace_root,
+};
+use uirapia_sca::sync_osv_advisories;
+
+use crate::CliError;
+
+pub(crate) const DEFAULT_ADVISORY_CACHE_FILENAME: &str = ".uirapia-advisories.json";
+
+#[derive(Debug)]
+struct SyncArgs {
+    target: PathBuf,
+    output: Option<String>,
+    api_url: Option<String>,
+}
+
+fn parse_sync_args(args: &[String]) -> Result<SyncArgs, CliError> {
+    let mut target = PathBuf::from(".");
+    let mut target_set = false;
+    let mut output = None;
+    let mut api_url = None;
+
+    let mut idx = 0usize;
+    while let Some(arg) = args.get(idx) {
+        match arg.as_str() {
+            "--output" | "-o" => {
+                idx += 1;
+                let val = args
+                    .get(idx)
+                    .ok_or_else(|| CliError::Usage("--output requires a file path".to_string()))?;
+                output = Some(val.clone());
+            }
+            "--api-url" => {
+                idx += 1;
+                let val = args
+                    .get(idx)
+                    .ok_or_else(|| CliError::Usage("--api-url requires a URL".to_string()))?;
+                api_url = Some(val.clone());
+            }
+            flag if flag.starts_with('-') => {
+                return Err(CliError::Usage(format!(
+                    "unknown `advisories sync` option `{flag}`"
+                )));
+            }
+            positional => {
+                if target_set {
+                    return Err(CliError::Usage(format!(
+                        "unexpected extra path `{positional}`"
+                    )));
+                }
+                target = PathBuf::from(positional);
+                target_set = true;
+            }
+        }
+        idx += 1;
+    }
+
+    Ok(SyncArgs {
+        target,
+        output,
+        api_url,
+    })
+}
+
+pub(crate) fn cmd_advisories(args: &[String]) -> Result<ExitCode, CliError> {
+    let Some(subcmd) = args.first().map(String::as_str) else {
+        return Err(CliError::Usage(
+            "expected `uirapia advisories sync [PATH] [--output <FILE>]`".to_string(),
+        ));
+    };
+    if subcmd != "sync" {
+        return Err(CliError::Usage(format!(
+            "unknown advisories subcommand `{subcmd}` (expected `sync`)"
+        )));
+    }
+    let rest = args.get(1..).unwrap_or(&[]);
+    let parsed = parse_sync_args(rest)?;
+
+    if !parsed.target.exists() {
+        return Err(CliError::Usage(format!(
+            "advisories sync path does not exist: {}",
+            parsed.target.display()
+        )));
+    }
+
+    let ws_root = discover_workspace_root(&parsed.target);
+    let repo_cfg = UirapiaConfig::load_from_root(&ws_root).map_err(CliError::Usage)?;
+    let max_file_bytes = repo_cfg
+        .scan
+        .max_file_bytes
+        .unwrap_or(DEFAULT_MAX_FILE_BYTES);
+    let walk_cfg = WalkConfig {
+        max_file_bytes,
+        git_diff_ref: None,
+        exclude_prefixes: repo_cfg.scan.exclude,
+    };
+    let files = collect_workspace_files(&parsed.target, &walk_cfg).map_err(CliError::Engine)?;
+
+    let report =
+        sync_osv_advisories(&files, parsed.api_url.as_deref()).map_err(CliError::Engine)?;
+    let json = serde_json::to_string_pretty(&report.advisories)
+        .map_err(|e| CliError::Engine(format!("failed serializing advisories JSON: {e}")))?;
+
+    if parsed.output.as_deref() == Some("-") {
+        let mut stdout = io::stdout().lock();
+        writeln!(stdout, "{json}").map_err(|e| CliError::Engine(format!("stdout error: {e}")))?;
+        let _ = writeln!(
+            io::stderr(),
+            "uirapia advisories sync: {} lockfile(s), {} package(s) -> {} advisory record(s) written to stdout",
+            report.lockfiles_scanned,
+            report.unique_packages_queried,
+            report.advisories.len()
+        );
+    } else {
+        let dest = parsed.output.map_or_else(
+            || ws_root.join(DEFAULT_ADVISORY_CACHE_FILENAME),
+            PathBuf::from,
+        );
+        if let Some(parent) = dest.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent).map_err(|e| {
+                CliError::Engine(format!("failed creating `{}`: {e}", parent.display()))
+            })?;
+        }
+        fs::write(&dest, format!("{json}\n"))
+            .map_err(|e| CliError::Engine(format!("failed writing `{}`: {e}", dest.display())))?;
+        let _ = writeln!(
+            io::stderr(),
+            "uirapia advisories sync: {} lockfile(s), {} package(s) -> {} advisory record(s) saved to {}",
+            report.lockfiles_scanned,
+            report.unique_packages_queried,
+            report.advisories.len(),
+            dest.display()
+        );
+    }
+
+    Ok(ExitCode::SUCCESS)
+}

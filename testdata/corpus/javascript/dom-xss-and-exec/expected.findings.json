@@ -1,0 +1,27 @@
+{
+  "license": "Apache-2.0",
+  "case": "javascript-dom-xss-and-exec",
+  "expected_findings": [
+    {
+      "file": "unsafe.js",
+      "line": 6,
+      "cwe": "CWE-95",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe.js",
+      "line": 8,
+      "cwe": "CWE-79",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe.js",
+      "line": 10,
+      "cwe": "CWE-78",
+      "severity": "high"
+    }
+  ],
+  "must_be_clean_files": [
+    "safe.js"
+  ]
+}

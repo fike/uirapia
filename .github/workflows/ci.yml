@@ -1,0 +1,28 @@
+# SPDX-License-Identifier: Apache-2.0
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify:
+    name: Verify Workspace & Multi-Agent Parity
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: EmbarkStudios/cargo-deny-action@v2
+      - name: Run full verification gate
+        run: cargo xtask verify
+      - name: Self-dogfooding AppSec scan
+        run: cargo run --release -p uirapia-cli -- scan .

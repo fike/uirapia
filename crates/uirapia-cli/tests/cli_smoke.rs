@@ -1,0 +1,280 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! End-to-end integration tests for `uirapia` CLI (`scan`, `sarif`, `merge`, `rules`, `init`, `baseline`).
+
+use std::fs;
+use std::io::{Read, Write};
+use std::net::TcpListener;
+use std::path::PathBuf;
+use std::process::Command;
+use std::thread;
+
+use tempfile::TempDir;
+
+fn uirapia_bin() -> &'static str {
+    env!("CARGO_BIN_EXE_uirapia")
+}
+
+fn repo_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .and_then(|p| p.parent())
+        .map_or_else(|| PathBuf::from("."), PathBuf::from)
+}
+
+#[test]
+fn cli_help_and_version_respect_stream_separation_and_exit_codes() {
+    let version = Command::new(uirapia_bin()).arg("--version").output();
+    assert!(version.is_ok());
+    if let Ok(out) = version {
+        assert!(out.status.success());
+        assert!(String::from_utf8_lossy(&out.stdout).starts_with("uirapia 0.1.0"));
+        assert!(out.stderr.is_empty());
+    }
+
+    let bad = Command::new(uirapia_bin())
+        .arg("nonexistent-subcommand")
+        .output();
+    assert!(bad.is_ok());
+    if let Ok(out) = bad {
+        assert_eq!(out.status.code(), Some(2));
+        assert!(out.stdout.is_empty());
+        assert!(String::from_utf8_lossy(&out.stderr).contains("unknown command"));
+    }
+}
+
+#[test]
+fn cli_scan_sarif_merge_and_baseline_suppression_work_end_to_end() {
+    let tmp = TempDir::new();
+    assert!(tmp.is_ok());
+    let Ok(dir) = tmp else {
+        return;
+    };
+
+    let corpus_py = repo_root().join("testdata/corpus/python/cmd-injection");
+    let scan_out = Command::new(uirapia_bin())
+        .args(["scan", "--format", "sarif"])
+        .arg(&corpus_py)
+        .env("NO_COLOR", "1")
+        .output();
+    assert!(scan_out.is_ok());
+    let Ok(out) = scan_out else {
+        return;
+    };
+    // Unsafe fixture triggers exit code 1!
+    assert_eq!(out.status.code(), Some(1));
+
+    let sarif_str = String::from_utf8_lossy(&out.stdout);
+    let parsed: Result<serde_json::Value, _> = serde_json::from_str(&sarif_str);
+    assert!(parsed.is_ok());
+    let Ok(sarif_val) = parsed else {
+        return;
+    };
+    assert_eq!(
+        sarif_val.get("version").and_then(serde_json::Value::as_str),
+        Some("2.1.0")
+    );
+
+    let results = sarif_val
+        .pointer("/runs/0/results")
+        .and_then(serde_json::Value::as_array);
+    assert!(results.is_some_and(|r| r.len() == 1));
+
+    let fp = sarif_val
+        .pointer("/runs/0/results/0/partialFingerprints/uirapia~1v1")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or_default()
+        .to_string();
+    assert!(!fp.is_empty());
+
+    // Test `uirapia merge` deduplication across two copies of the SARIF report.
+    let s1 = dir.path().join("r1.sarif");
+    let s2 = dir.path().join("r2.sarif");
+    assert!(fs::write(&s1, sarif_str.as_bytes()).is_ok());
+    assert!(fs::write(&s2, sarif_str.as_bytes()).is_ok());
+
+    let merge_out = Command::new(uirapia_bin())
+        .arg("merge")
+        .arg(&s1)
+        .arg(&s2)
+        .output();
+    assert!(merge_out.is_ok());
+    if let Ok(m_out) = merge_out {
+        assert!(m_out.status.success());
+        let m_val: serde_json::Value =
+            serde_json::from_slice(&m_out.stdout).unwrap_or(serde_json::Value::Null);
+        let merged_len = m_val
+            .pointer("/runs/0/results")
+            .and_then(serde_json::Value::as_array)
+            .map_or(0, Vec::len);
+        assert_eq!(merged_len, 1);
+    }
+
+    // Test `--baseline` suppression yields exit code 0!
+    let baseline_file = dir.path().join(".uirapia-baseline.json");
+    let baseline_json = serde_json::json!({
+        "entries": [{
+            "fingerprint": fp,
+            "rule_id": "UIRAPIA-PY-001",
+            "status": "not_affected",
+            "justification": "Intentional test corpus fixture"
+        }]
+    });
+    assert!(fs::write(&baseline_file, baseline_json.to_string()).is_ok());
+
+    let suppressed_scan = Command::new(uirapia_bin())
+        .args(["scan", "--baseline"])
+        .arg(&baseline_file)
+        .arg(&corpus_py)
+        .output();
+    assert!(suppressed_scan.is_ok());
+    if let Ok(s_out) = suppressed_scan {
+        assert_eq!(s_out.status.code(), Some(0));
+    }
+}
+
+#[test]
+fn cli_init_with_agents_installs_config_and_scans_cleanly_without_self_poisoning() {
+    let tmp = TempDir::new();
+    assert!(tmp.is_ok());
+    let Ok(dir) = tmp else {
+        return;
+    };
+
+    let init_out = Command::new(uirapia_bin())
+        .args(["init", "--agents"])
+        .arg(dir.path())
+        .output();
+    assert!(init_out.is_ok_and(|o| o.status.success()));
+    assert!(dir.path().join("uirapia.toml").is_file());
+    for skill in [
+        "uirapia-scan-guard",
+        "uirapia-smart-triage",
+        "uirapia-safe-remediate",
+        "uirapia-audit-agentic-config",
+    ] {
+        assert!(
+            dir.path()
+                .join(".agents/skills")
+                .join(skill)
+                .join("SKILL.md")
+                .is_file()
+        );
+    }
+
+    // Regression (B1): scanning an initialized agent-pack workspace must exit 0 with 0 findings!
+    let scan_out = Command::new(uirapia_bin())
+        .arg("scan")
+        .arg(dir.path())
+        .output();
+    assert!(scan_out.is_ok_and(|o| o.status.code() == Some(0)));
+}
+
+#[test]
+fn cli_typescript_sast_and_cross_engine_secret_scrubbing_work() {
+    let tmp = TempDir::new();
+    assert!(tmp.is_ok());
+    let Ok(dir) = tmp else {
+        return;
+    };
+
+    let secret = concat!("sk-live-", "99887766554433221100aabbcc");
+    let py_code = format!(
+        "import subprocess\ndef f(h):\n    subprocess.run(f\"curl -H {secret} {{h}}\", shell=True)\n"
+    );
+    assert!(fs::write(dir.path().join("leak.py"), py_code).is_ok());
+    assert!(
+        fs::write(
+            dir.path().join("typed.ts"),
+            "import { exec } from 'child_process';\nexport function run(u: string): void { let c: string = 'ls '; c += u; exec(c); }\n"
+        )
+        .is_ok()
+    );
+
+    let out = Command::new(uirapia_bin())
+        .args(["scan", "--format", "json"])
+        .arg(dir.path())
+        .output();
+    assert!(out.is_ok());
+    if let Ok(res) = out {
+        assert_eq!(res.status.code(), Some(1));
+        let stdout = String::from_utf8_lossy(&res.stdout);
+        // Raw secret must NEVER appear anywhere in JSON output, even inside SAST PY-001 snippet!
+        assert!(!stdout.contains(secret));
+        assert!(stdout.contains("UIRAPIA-PY-001"));
+        assert!(stdout.contains("UIRAPIA-JS-003"));
+    }
+}
+
+#[test]
+fn cli_advisories_sync_and_offline_auto_discovery_work() {
+    let Ok(dir) = TempDir::new() else {
+        return;
+    };
+    let Ok(listener) = TcpListener::bind("127.0.0.1:0") else {
+        return;
+    };
+    let Ok(addr) = listener.local_addr() else {
+        return;
+    };
+
+    let server = thread::spawn(move || {
+        for _ in 0..2 {
+            let Ok((mut stream, _)) = listener.accept() else {
+                break;
+            };
+            let mut buf = [0u8; 2048];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(buf.get(..n).unwrap_or(&[]));
+            let body = if req.starts_with("POST /v1/querybatch") {
+                r#"{"results":[{"vulns":[{"id":"RUSTSEC-2099-0001"}]}]}"#
+            } else {
+                r#"{"id":"RUSTSEC-2099-0001","aliases":["CVE-2099-1234"],"summary":"Demo overflow","database_specific":{"severity":"HIGH","cwe_ids":["CWE-787"]},"affected":[{"ranges":[{"events":[{"fixed":"2.0.0"}]}]}]}"#
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        }
+    });
+
+    assert!(fs::write(dir.path().join(".git"), "").is_ok());
+    assert!(
+        fs::write(
+            dir.path().join("Cargo.lock"),
+            "[[package]]\nname = \"demo-net\"\nversion = \"1.4.0\"\n",
+        )
+        .is_ok()
+    );
+    assert!(
+        fs::write(
+            dir.path().join("lib.rs"),
+            "use demo_net::connect;\npub fn run() { connect(); }\n",
+        )
+        .is_ok()
+    );
+
+    let api_url = format!("http://{addr}/v1");
+    let sync_out = Command::new(uirapia_bin())
+        .args(["advisories", "sync", "--api-url", &api_url])
+        .arg(dir.path())
+        .output();
+    let _ = server.join();
+    assert!(sync_out.is_ok_and(|o| o.status.success()));
+    assert!(dir.path().join(".uirapia-advisories.json").is_file());
+
+    // Subsequent `uirapia scan` runs 100% offline (mock server is already closed!)
+    // and auto-loads `.uirapia-advisories.json`.
+    let scan_out = Command::new(uirapia_bin())
+        .args(["scan", "--format", "json"])
+        .arg(dir.path())
+        .output();
+    assert!(scan_out.is_ok());
+    if let Ok(res) = scan_out {
+        assert_eq!(res.status.code(), Some(1));
+        let stdout = String::from_utf8_lossy(&res.stdout);
+        assert!(stdout.contains("CVE-2099-1234"));
+        assert!(stdout.contains("\"reachable\": true"));
+    }
+}

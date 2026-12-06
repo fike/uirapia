@@ -1,0 +1,877 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Core domain model, single-pass workspace walker, UTF-8/UTF-16 `LineIndex`, `uirapia.toml`
+//! configuration loader, secret redaction, snippet sanitization, and `OpenVEX` baseline filtering.
+
+use std::collections::HashSet;
+use std::fmt;
+use std::fs;
+use std::num::NonZeroUsize;
+use std::path::{Component, Path, PathBuf};
+use std::process::Command;
+
+use ignore::WalkBuilder;
+use rayon::prelude::*;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+/// Default maximum file size read into memory during a scan (`4 MiB`).
+pub const DEFAULT_MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
+
+const ONE: NonZeroUsize = NonZeroUsize::MIN;
+
+/// Normalized vulnerability severity aligned with CVSS and SARIF 2.1.0 levels.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Severity {
+    Info,
+    Low,
+    Medium,
+    High,
+    Critical,
+}
+
+impl Severity {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Info => "info",
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Critical => "critical",
+        }
+    }
+
+    pub const fn as_sarif_level(self) -> &'static str {
+        match self {
+            Self::Info | Self::Low => "note",
+            Self::Medium => "warning",
+            Self::High | Self::Critical => "error",
+        }
+    }
+
+    /// Maps severity to LSP `DiagnosticSeverity` (`1` Error, `2` Warning, `3` Information).
+    pub const fn as_lsp_severity(self) -> u8 {
+        match self {
+            Self::Critical | Self::High => 1,
+            Self::Medium => 2,
+            Self::Low | Self::Info => 3,
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "info" => Some(Self::Info),
+            "low" => Some(Self::Low),
+            "medium" => Some(Self::Medium),
+            "high" => Some(Self::High),
+            "critical" => Some(Self::Critical),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for Severity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Detection confidence used alongside reachability, EPSS, and KEV for triage.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Confidence {
+    Low,
+    Medium,
+    High,
+}
+
+impl Confidence {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "low" => Some(Self::Low),
+            "medium" => Some(Self::Medium),
+            "high" => Some(Self::High),
+            _ => None,
+        }
+    }
+}
+
+/// Validated Common Weakness Enumeration identifier (e.g., `CWE-89`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct CweId(u32);
+
+impl CweId {
+    pub const fn new(number: u32) -> Option<Self> {
+        if number == 0 {
+            None
+        } else {
+            Some(Self(number))
+        }
+    }
+
+    pub fn parse(raw: &str) -> Option<Self> {
+        let trimmed = raw.trim();
+        let digits = trimmed
+            .strip_prefix("CWE-")
+            .or_else(|| trimmed.strip_prefix("cwe-"))
+            .unwrap_or(trimmed);
+        digits.parse::<u32>().ok().and_then(Self::new)
+    }
+
+    pub const fn number(self) -> u32 {
+        self.0
+    }
+}
+
+impl fmt::Display for CweId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "CWE-{}", self.0)
+    }
+}
+
+impl Serialize for CweId {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.serialize_str(&self.to_string())
+    }
+}
+
+impl<'de> Deserialize<'de> for CweId {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let raw = String::deserialize(deserializer)?;
+        Self::parse(&raw)
+            .ok_or_else(|| serde::de::Error::custom(format!("invalid CWE identifier: {raw}")))
+    }
+}
+
+/// 1-based UTF-8 source location.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct SourcePosition {
+    pub line: NonZeroUsize,
+    pub column: NonZeroUsize,
+}
+
+impl SourcePosition {
+    pub const fn new(line: NonZeroUsize, column: NonZeroUsize) -> Self {
+        Self { line, column }
+    }
+
+    pub const fn one() -> Self {
+        Self {
+            line: ONE,
+            column: ONE,
+        }
+    }
+
+    pub fn from_1_based(line: usize, column: usize) -> Self {
+        Self {
+            line: NonZeroUsize::new(line).unwrap_or(ONE),
+            column: NonZeroUsize::new(column).unwrap_or(ONE),
+        }
+    }
+}
+
+/// Engine category that produced a [`Finding`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EngineKind {
+    Sast,
+    Secrets,
+    Sca,
+    Iac,
+}
+
+impl EngineKind {
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "sast" => Some(Self::Sast),
+            "secrets" => Some(Self::Secrets),
+            "sca" => Some(Self::Sca),
+            "iac" => Some(Self::Iac),
+            _ => None,
+        }
+    }
+}
+
+/// Rule descriptor exported to CLI listings, MCP explanations, and SARIF `driver.rules`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RuleMetadata {
+    pub id: String,
+    pub engine: EngineKind,
+    pub languages: Vec<String>,
+    pub severity: Severity,
+    pub confidence: Confidence,
+    pub cwe: Option<CweId>,
+    pub owasp: Option<String>,
+    pub message: String,
+    pub remediation: String,
+    pub references: Vec<String>,
+}
+
+/// Canonical security finding emitted by any Uirapia engine.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Finding {
+    pub rule_id: String,
+    pub engine: EngineKind,
+    pub severity: Severity,
+    pub confidence: Confidence,
+    pub cwe: Option<CweId>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub owasp: Option<String>,
+    pub message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub remediation: Option<String>,
+    pub path: PathBuf,
+    pub start: SourcePosition,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub end_line: Option<NonZeroUsize>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub snippet: Option<String>,
+    pub fingerprint: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reachable: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub epss: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub kev: Option<bool>,
+}
+
+/// Precomputed line-offset table built once per scanned file.
+#[derive(Debug, Clone)]
+pub struct LineIndex {
+    line_starts: Vec<usize>,
+}
+
+impl LineIndex {
+    pub fn new(content: &str) -> Self {
+        let mut line_starts = vec![0usize];
+        for (idx, byte) in content.bytes().enumerate() {
+            if byte == b'\n' {
+                line_starts.push(idx + 1);
+            }
+        }
+        Self { line_starts }
+    }
+
+    /// Maps a byte offset in `content` to a 1-based `(line, utf8_char_column)` position.
+    pub fn position_at_byte(&self, content: &str, byte_offset: usize) -> SourcePosition {
+        let clamped = byte_offset.min(content.len());
+        let line_idx = match self.line_starts.binary_search(&clamped) {
+            Ok(exact) => exact,
+            Err(insert_pos) => insert_pos.saturating_sub(1),
+        };
+        let line_start = self.line_starts.get(line_idx).copied().unwrap_or(0);
+        let col_chars = content
+            .get(line_start..clamped)
+            .map_or(0, |slice| slice.chars().count());
+        SourcePosition::from_1_based(line_idx + 1, col_chars + 1)
+    }
+
+    /// Converts a 1-based [`SourcePosition`] (UTF-8 scalar column) into 0-based `(line, utf16_col)`
+    /// required by `LSP` 3.17 default `UTF-16` position encoding.
+    pub fn to_lsp_utf16(&self, content: &str, pos: SourcePosition) -> (usize, usize) {
+        let line_idx = pos.line.get().saturating_sub(1);
+        let char_offset = pos.column.get().saturating_sub(1);
+        let Some(&start) = self.line_starts.get(line_idx) else {
+            return (line_idx, char_offset);
+        };
+        let end = self
+            .line_starts
+            .get(line_idx + 1)
+            .map_or(content.len(), |next| next.saturating_sub(1));
+        let Some(line_str) = content.get(start..end) else {
+            return (line_idx, char_offset);
+        };
+        let utf16_col: usize = line_str
+            .chars()
+            .take(char_offset)
+            .map(char::len_utf16)
+            .sum();
+        (line_idx, utf16_col)
+    }
+
+    /// Returns the raw untrimmed slice for 1-based `line` (without trailing `\r`/`\n`).
+    pub fn raw_line<'a>(&self, content: &'a str, line: NonZeroUsize) -> Option<&'a str> {
+        let idx = line.get() - 1;
+        let start = *self.line_starts.get(idx)?;
+        let end = self
+            .line_starts
+            .get(idx + 1)
+            .map_or(content.len(), |next| next.saturating_sub(1));
+        content.get(start..end).map(|s| s.trim_end_matches('\r'))
+    }
+
+    /// Extracts a sanitized single-line preview for a 1-based `line`.
+    pub fn sanitized_line(&self, content: &str, line: NonZeroUsize) -> Option<String> {
+        self.raw_line(content, line)
+            .map(|raw| sanitize_snippet(raw.trim()))
+    }
+}
+
+/// Computes a deterministic SHA-256 hex fingerprint for deduplication and `OpenVEX` baselines.
+pub fn compute_fingerprint(rule_id: &str, rel_path: &str, structural_token: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(rule_id.as_bytes());
+    hasher.update(b":");
+    hasher.update(rel_path.as_bytes());
+    hasher.update(b":");
+    hasher.update(structural_token.trim().as_bytes());
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+/// Redacts a raw secret string so credentials are never leaked in SARIF, logs, or MCP payloads.
+///
+/// Short credentials (`<= 12` chars) are completely masked; medium (`13..=15`) keep only a 3-char
+/// prefix; longer tokens (`>= 16`) keep at most 4 prefix + 2 suffix characters.
+pub fn redact_secret(secret: &str) -> String {
+    let chars: Vec<char> = secret.chars().collect();
+    if chars.len() <= 12 {
+        return "********".to_string();
+    }
+    if chars.len() < 16 {
+        let prefix: String = chars.iter().take(3).collect();
+        return format!("{prefix}****");
+    }
+    let prefix: String = chars.iter().take(4).collect();
+    let suffix: String = chars.iter().skip(chars.len() - 2).collect();
+    format!("{prefix}****{suffix}")
+}
+
+/// Strips ANSI escape sequences and ASCII/Unicode control characters from untrusted code snippets,
+/// capping output length at 240 characters.
+pub fn sanitize_snippet(raw: &str) -> String {
+    let mut cleaned = String::with_capacity(raw.len().min(240));
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if cleaned.chars().count() >= 240 {
+            cleaned.push_str("...");
+            break;
+        }
+        if ch == '\x1b' {
+            if chars.peek() == Some(&'[') {
+                let _ = chars.next();
+                for esc_ch in chars.by_ref() {
+                    if ('@'..='~').contains(&esc_ch) {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        if ch == '\t' {
+            cleaned.push(' ');
+        } else if !ch.is_control() && !is_bidi_override(ch) {
+            cleaned.push(ch);
+        }
+    }
+    cleaned
+}
+
+/// Detects Unicode `BiDi` Trojan-Source control characters (`CVE-2021-42574`).
+pub const fn is_bidi_override(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{061C}'
+    )
+}
+
+const ELF_MAGIC: [u8; 4] = [0x7F, b'E', b'L', b'F'];
+const MACHO_MAGIC_64: [u8; 4] = [0xCF, 0xFA, 0xED, 0xFE];
+const WASM_MAGIC: [u8; 4] = [0x00, b'a', b's', b'm'];
+const PDF_MAGIC: [u8; 4] = *b"%PDF";
+const ZIP_MAGIC: [u8; 4] = [b'P', b'K', 0x03, 0x04];
+const UTF32_LE_BOM: [u8; 4] = [0xFF, 0xFE, 0x00, 0x00];
+const UTF32_BE_BOM: [u8; 4] = [0x00, 0x00, 0xFE, 0xFF];
+const PE_MZ_MAGIC: [u8; 2] = *b"MZ";
+
+/// Safely inspects up to the first 8 KiB of `bytes` to classify binary blobs without panicking.
+pub fn is_probably_binary(bytes: &[u8]) -> bool {
+    if bytes.is_empty() {
+        return false;
+    }
+    if let Some(head4) = bytes.get(..4)
+        && (head4 == ELF_MAGIC
+            || head4 == MACHO_MAGIC_64
+            || head4 == WASM_MAGIC
+            || head4 == PDF_MAGIC
+            || head4 == ZIP_MAGIC
+            || head4 == UTF32_LE_BOM
+            || head4 == UTF32_BE_BOM)
+    {
+        return true;
+    }
+    if bytes.get(..2) == Some(&PE_MZ_MAGIC) {
+        return true;
+    }
+    if bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]) {
+        return false;
+    }
+    let sample_len = bytes.len().min(8192);
+    bytes
+        .get(..sample_len)
+        .is_some_and(|window| window.contains(&0))
+}
+
+fn decode_text_bytes(bytes: &[u8]) -> Option<String> {
+    if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
+        if rest.len() % 2 != 0 {
+            return None;
+        }
+        let u16s: Vec<u16> = rest
+            .chunks_exact(2)
+            .filter_map(|pair| <[u8; 2]>::try_from(pair).ok().map(u16::from_le_bytes))
+            .collect();
+        return String::from_utf16(&u16s)
+            .ok()
+            .map(|s| s.strip_prefix('\u{FEFF}').map_or(s.clone(), str::to_owned));
+    }
+    if let Some(rest) = bytes.strip_prefix(&[0xFE, 0xFF]) {
+        if rest.len() % 2 != 0 {
+            return None;
+        }
+        let u16s: Vec<u16> = rest
+            .chunks_exact(2)
+            .filter_map(|pair| <[u8; 2]>::try_from(pair).ok().map(u16::from_be_bytes))
+            .collect();
+        return String::from_utf16(&u16s)
+            .ok()
+            .map(|s| s.strip_prefix('\u{FEFF}').map_or(s.clone(), str::to_owned));
+    }
+    let utf8_slice = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    std::str::from_utf8(utf8_slice).ok().map(str::to_owned)
+}
+
+/// Discovers the nearest enclosing workspace root containing `.git` or `uirapia.toml`.
+pub fn discover_workspace_root(start: &Path) -> PathBuf {
+    let initial = if start.is_file() {
+        start.parent().unwrap_or(start)
+    } else {
+        start
+    };
+    let canonical = fs::canonicalize(initial).unwrap_or_else(|_| initial.to_path_buf());
+    for ancestor in canonical.ancestors() {
+        if ancestor.join(".git").exists() || ancestor.join("uirapia.toml").is_file() {
+            return ancestor.to_path_buf();
+        }
+    }
+    canonical
+}
+
+/// Normalizes a path relative to `root` using forward slashes, rejecting parent (`..`) escapes.
+pub fn normalize_rel_path(root: &Path, full_path: &Path) -> Option<PathBuf> {
+    let stripped = full_path.strip_prefix(root).unwrap_or(full_path);
+    let mut parts = Vec::new();
+    for comp in stripped.components() {
+        match comp {
+            Component::Normal(seg) => parts.push(seg.to_string_lossy().into_owned()),
+            Component::CurDir => {}
+            Component::ParentDir | Component::RootDir | Component::Prefix(_) => return None,
+        }
+    }
+    if parts.is_empty() {
+        return full_path
+            .file_name()
+            .map(|n| PathBuf::from(n.to_string_lossy().into_owned()));
+    }
+    Some(PathBuf::from(parts.join("/")))
+}
+
+/// Parsed `uirapia.toml` workspace configuration.
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct UirapiaConfig {
+    #[serde(default)]
+    pub scan: ScanSectionConfig,
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct ScanSectionConfig {
+    pub fail_on: Option<Severity>,
+    pub max_file_bytes: Option<u64>,
+    #[serde(default)]
+    pub exclude: Vec<String>,
+}
+
+impl UirapiaConfig {
+    /// Loads `<workspace_root>/uirapia.toml` if present; returns `Ok(default)` when absent, or
+    /// `Err` if the TOML file is malformed.
+    pub fn load_from_root(workspace_root: &Path) -> Result<Self, String> {
+        let cfg_path = workspace_root.join("uirapia.toml");
+        if !cfg_path.is_file() {
+            return Ok(Self::default());
+        }
+        let raw = fs::read_to_string(&cfg_path)
+            .map_err(|err| format!("failed reading {}: {err}", cfg_path.display()))?;
+        toml::from_str(&raw).map_err(|err| format!("invalid TOML in {}: {err}", cfg_path.display()))
+    }
+}
+
+/// Pre-loaded text file produced once per scan and shared across all engines.
+#[derive(Debug, Clone)]
+pub struct ScannedFile {
+    pub abs_path: PathBuf,
+    pub rel_path: PathBuf,
+    pub content: String,
+    pub line_index: LineIndex,
+}
+
+impl ScannedFile {
+    pub fn rel_path_str(&self) -> String {
+        self.rel_path.to_string_lossy().replace('\\', "/")
+    }
+
+    pub fn abs_path_str(&self) -> String {
+        self.abs_path.to_string_lossy().replace('\\', "/")
+    }
+
+    pub fn extension_lower(&self) -> Option<String> {
+        self.rel_path
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(str::to_ascii_lowercase)
+    }
+
+    pub fn file_name_str(&self) -> Option<&str> {
+        self.rel_path.file_name().and_then(|s| s.to_str())
+    }
+}
+
+/// Configuration for [`collect_workspace_files`].
+#[derive(Debug, Clone)]
+pub struct WalkConfig {
+    pub max_file_bytes: u64,
+    pub git_diff_ref: Option<String>,
+    pub exclude_prefixes: Vec<String>,
+}
+
+impl Default for WalkConfig {
+    fn default() -> Self {
+        Self {
+            max_file_bytes: DEFAULT_MAX_FILE_BYTES,
+            git_diff_ref: None,
+            exclude_prefixes: Vec::new(),
+        }
+    }
+}
+
+fn should_skip_dir(name: &str) -> bool {
+    matches!(
+        name,
+        ".git"
+            | "target"
+            | "node_modules"
+            | "vendor"
+            | "dist"
+            | ".horusec"
+            | ".venv"
+            | "venv"
+            | "__pycache__"
+            | ".pytest_cache"
+            | ".mypy_cache"
+            | ".ruff_cache"
+            | ".next"
+            | ".beads"
+            | "coverage"
+    )
+}
+
+fn is_excluded_by_prefix(rel_path: &Path, exclude_prefixes: &[String]) -> bool {
+    let rel_str = rel_path.to_string_lossy().replace('\\', "/");
+    exclude_prefixes.iter().any(|prefix| {
+        let clean = prefix.trim().trim_matches('/');
+        !clean.is_empty()
+            && (rel_str == clean
+                || rel_str
+                    .strip_prefix(clean)
+                    .is_some_and(|rest| rest.starts_with('/')))
+    })
+}
+
+/// Queries `git -c core.quotepath=false diff --name-only --relative <git_ref> --` safely.
+pub fn git_changed_rel_paths(scan_dir: &Path, git_ref: &str) -> Result<HashSet<PathBuf>, String> {
+    let trimmed_ref = git_ref.trim();
+    if trimmed_ref.is_empty() || trimmed_ref.starts_with('-') {
+        return Err(format!("invalid git ref `{git_ref}`"));
+    }
+    let output = Command::new("git")
+        .args([
+            "-c",
+            "core.quotepath=false",
+            "diff",
+            "--name-only",
+            "--relative",
+            trimmed_ref,
+            "--",
+        ])
+        .current_dir(scan_dir)
+        .output()
+        .map_err(|err| format!("failed invoking `git diff`: {err}"))?;
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!("`git diff` failed: {}", stderr.trim()));
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let mut set = HashSet::new();
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if !trimmed.is_empty() {
+            set.insert(PathBuf::from(trimmed));
+        }
+    }
+    Ok(set)
+}
+
+fn has_symlink_between(root: &Path, target: &Path) -> bool {
+    let Ok(rel) = target.strip_prefix(root) else {
+        return fs::symlink_metadata(target).map_or(true, |m| m.file_type().is_symlink());
+    };
+    let mut cur = root.to_path_buf();
+    for comp in rel.components() {
+        cur.push(comp);
+        if fs::symlink_metadata(&cur).map_or(true, |m| m.file_type().is_symlink()) {
+            return true;
+        }
+    }
+    false
+}
+
+fn collect_single_file(target: &Path, cfg: &WalkConfig) -> Result<Vec<ScannedFile>, String> {
+    let ws_root = discover_workspace_root(target);
+    let abs_input = if target.is_absolute() {
+        target.to_path_buf()
+    } else {
+        std::env::current_dir()
+            .map_err(|e| format!("failed resolving CWD: {e}"))?
+            .join(target)
+    };
+    if has_symlink_between(&ws_root, &abs_input) {
+        return Ok(Vec::new());
+    }
+    let real = fs::canonicalize(&abs_input)
+        .map_err(|err| format!("failed canonicalizing {}: {err}", target.display()))?;
+    if !real.starts_with(&ws_root) {
+        return Ok(Vec::new());
+    }
+    let Some(rel_to_ws) = normalize_rel_path(&ws_root, &real) else {
+        return Ok(Vec::new());
+    };
+    if let Some(git_ref) = &cfg.git_diff_ref {
+        let changed = git_changed_rel_paths(&ws_root, git_ref)?;
+        if !changed.contains(&rel_to_ws) {
+            return Ok(Vec::new());
+        }
+    }
+    let meta = fs::metadata(&real).map_err(|e| e.to_string())?;
+    if meta.len() > cfg.max_file_bytes {
+        return Ok(Vec::new());
+    }
+    let bytes = fs::read(&real).map_err(|e| e.to_string())?;
+    if is_probably_binary(&bytes) {
+        return Ok(Vec::new());
+    }
+    let Some(content) = decode_text_bytes(&bytes) else {
+        return Ok(Vec::new());
+    };
+    let line_index = LineIndex::new(&content);
+    Ok(vec![ScannedFile {
+        abs_path: real,
+        rel_path: rel_to_ws,
+        content,
+        line_index,
+    }])
+}
+
+/// Walks `target` once, enforcing workspace containment (`follow_links(false)`), size caps,
+/// binary filtering, and parallel UTF-8/UTF-16 decoding + [`LineIndex`] construction.
+pub fn collect_workspace_files(
+    target: &Path,
+    cfg: &WalkConfig,
+) -> Result<Vec<ScannedFile>, String> {
+    if !target.exists() {
+        return Err(format!("scan path does not exist: {}", target.display()));
+    }
+    if target.is_file() {
+        return collect_single_file(target, cfg);
+    }
+
+    let canonical_root = fs::canonicalize(target)
+        .map_err(|err| format!("failed to canonicalize {}: {err}", target.display()))?;
+
+    let diff_filter = if let Some(git_ref) = &cfg.git_diff_ref {
+        Some(git_changed_rel_paths(&canonical_root, git_ref)?)
+    } else {
+        None
+    };
+
+    let mut candidate_paths = Vec::new();
+    let mut builder = WalkBuilder::new(&canonical_root);
+    builder
+        .follow_links(false)
+        .hidden(false)
+        .max_filesize(Some(cfg.max_file_bytes))
+        .filter_entry(|entry| {
+            if entry.depth() == 0 {
+                return true;
+            }
+            if entry.file_type().is_some_and(|ft| ft.is_dir())
+                && let Some(name) = entry.file_name().to_str()
+            {
+                return !should_skip_dir(name);
+            }
+            true
+        });
+
+    for result in builder.build() {
+        let Ok(entry) = result else {
+            continue;
+        };
+        if !entry.file_type().is_some_and(|ft| ft.is_file()) {
+            continue;
+        }
+        let path = entry.into_path();
+        let Some(rel_path) = normalize_rel_path(&canonical_root, &path) else {
+            continue;
+        };
+        if is_excluded_by_prefix(&rel_path, &cfg.exclude_prefixes) {
+            continue;
+        }
+        if let Some(allowed) = &diff_filter
+            && !allowed.contains(&rel_path)
+        {
+            continue;
+        }
+        candidate_paths.push((path, rel_path));
+    }
+
+    candidate_paths.sort_by(|a, b| a.1.cmp(&b.1));
+
+    let max_bytes = cfg.max_file_bytes;
+    let root_clone = canonical_root.clone();
+    let loaded: Vec<ScannedFile> = candidate_paths
+        .into_par_iter()
+        .filter_map(|(abs_path, rel_path)| {
+            let real = fs::canonicalize(&abs_path).ok()?;
+            if !real.starts_with(&root_clone) {
+                return None;
+            }
+            let meta = fs::metadata(&real).ok()?;
+            if meta.len() > max_bytes {
+                return None;
+            }
+            let bytes = fs::read(&real).ok()?;
+            if is_probably_binary(&bytes) {
+                return None;
+            }
+            let content = decode_text_bytes(&bytes)?;
+            let line_index = LineIndex::new(&content);
+            Some(ScannedFile {
+                abs_path: real,
+                rel_path,
+                content,
+                line_index,
+            })
+        })
+        .collect();
+
+    Ok(loaded)
+}
+
+/// Audit/triage baseline (`.uirapia-baseline.json`) aligned with `OpenVEX` justifications.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub struct Baseline {
+    pub entries: Vec<BaselineEntry>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BaselineEntry {
+    pub fingerprint: String,
+    pub rule_id: String,
+    pub status: String,
+    pub justification: String,
+}
+
+fn is_suppressing_vex_status(status: &str) -> bool {
+    matches!(
+        status.trim().to_ascii_lowercase().as_str(),
+        "not_affected" | "under_investigation" | "suppressed" | "risk_accepted"
+    )
+}
+
+impl Baseline {
+    pub fn load(path: &Path) -> Result<Self, String> {
+        let raw = fs::read_to_string(path)
+            .map_err(|err| format!("failed reading baseline {}: {err}", path.display()))?;
+        serde_json::from_str(&raw)
+            .map_err(|err| format!("invalid baseline JSON {}: {err}", path.display()))
+    }
+
+    pub fn filter_findings(&self, findings: Vec<Finding>) -> (Vec<Finding>, usize) {
+        let suppressed: HashSet<&str> = self
+            .entries
+            .iter()
+            .filter(|e| is_suppressing_vex_status(&e.status))
+            .map(|e| e.fingerprint.as_str())
+            .collect();
+        let before = findings.len();
+        let active: Vec<Finding> = findings
+            .into_iter()
+            .filter(|f| !suppressed.contains(f.fingerprint.as_str()))
+            .collect();
+        let suppressed_count = before.saturating_sub(active.len());
+        (active, suppressed_count)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn binary_detection_never_panics_on_tiny_or_empty_inputs() {
+        assert!(!is_probably_binary(b""));
+        assert!(!is_probably_binary(b"a"));
+        assert!(!is_probably_binary(b"ab"));
+        assert!(!is_probably_binary(b"abc"));
+        assert!(!is_probably_binary(b"fn main() {}"));
+    }
+
+    #[test]
+    fn binary_detection_identifies_elf_pe_utf32_and_preserves_utf16_bom() {
+        assert!(is_probably_binary(&[0x7F, b'E', b'L', b'F', 2, 1, 1, 0]));
+        assert!(is_probably_binary(b"MZ\x90\x00"));
+        assert!(is_probably_binary(&[0xFF, 0xFE, 0x00, 0x00]));
+        assert!(is_probably_binary(b"text with embedded \0 nul"));
+        assert!(!is_probably_binary(&[0xFF, 0xFE, b'h', 0x00, b'i', 0x00]));
+        assert!(!is_probably_binary(&[0xFE, 0xFF, 0x00, b'h', 0x00, b'i']));
+        assert_eq!(
+            decode_text_bytes(b"\xEF\xBB\xBF{\"ok\":true}").as_deref(),
+            Some("{\"ok\":true}")
+        );
+    }
+
+    #[test]
+    fn line_index_handles_missing_trailing_newline_multibyte_utf8_and_utf16_lsp() {
+        let src = "first\n🦀 = 1";
+        let idx = LineIndex::new(src);
+        let eq_offset = src.find('=').unwrap_or(0);
+        let pos = idx.position_at_byte(src, eq_offset);
+        assert_eq!(pos.line.get(), 2);
+        // '🦀' (1 scalar, 2 UTF-16 code units) + ' ' (1) -> '=' is char col 3, LSP UTF-16 col 3!
+        assert_eq!(pos.column.get(), 3);
+        assert_eq!(idx.to_lsp_utf16(src, pos), (1, 3));
+    }
+
+    #[test]
+    fn sanitize_snippet_strips_ansi_bidi_and_redact_masks_secrets() {
+        let hostile = "let x = \"\x1b[31mPWNED\u{202E}\x1b[0m\x07\";";
+        assert_eq!(sanitize_snippet(hostile), "let x = \"PWNED\";");
+        assert_eq!(redact_secret("short12chars"), "********");
+        let sample_tok = concat!("sk-live-", "1234567890abcdef");
+        assert_eq!(redact_secret(sample_tok), "sk-l****ef");
+    }
+}

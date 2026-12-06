@@ -1,0 +1,26 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-JS-003
+license: Apache-2.0
+engine: sast
+languages:
+  - javascript
+  - typescript
+severity: high
+confidence: high
+cwe: CWE-78
+owasp: A03:2021
+message: "Shell command string interpolated or concatenated in `exec()` / `execSync()`."
+remediation: "Use `execFile` / `execFileSync` or `spawn` with an explicit argument array and `shell: false`."
+ast_matcher:
+  node_kind: call_expression
+  callees:
+    - exec
+    - execSync
+    - child_process.exec
+    - child_process.execSync
+  first_arg_sinks:
+    - template_substitution
+    - binary_plus_concatenation
+references:
+  - https://cwe.mitre.org/data/definitions/78.html
+  - https://nodejs.org/api/child_process.html

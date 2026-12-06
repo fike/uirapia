@@ -12,7 +12,10 @@
 use std::env;
 use std::fs;
 use std::io::{self, Write};
+#[cfg(unix)]
 use std::os::unix::fs as unix_fs;
+#[cfg(windows)]
+use std::os::windows::fs as windows_fs;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitCode};
 
@@ -224,6 +227,10 @@ fn ensure_symlink(
     {
         return Ok(());
     }
+    #[cfg(windows)]
+    if fs::read_to_string(link_path).is_ok_and(|s| s.trim() == target) {
+        return Ok(());
+    }
     if check_only {
         drift.push(format!(
             "out-of-sync symlink: {} -> {target}",
@@ -240,8 +247,16 @@ fn ensure_symlink(
             .or_else(|_| fs::remove_dir_all(link_path))
             .map_err(|err| format!("failed removing stale {}: {err}", link_path.display()))?;
     }
-    unix_fs::symlink(target, link_path)
-        .map_err(|err| format!("failed creating symlink {}: {err}", link_path.display()))
+    #[cfg(unix)]
+    {
+        unix_fs::symlink(target, link_path)
+            .map_err(|err| format!("failed creating symlink {}: {err}", link_path.display()))
+    }
+    #[cfg(windows)]
+    {
+        windows_fs::symlink_dir(target, link_path)
+            .map_err(|err| format!("failed creating symlink {}: {err}", link_path.display()))
+    }
 }
 
 fn sync_subagent_projections(

@@ -64,7 +64,14 @@ Key highlights from the [full benchmark & comparison study](./docs/explanation/b
 
 ## Quick Start
 
-### 1. Build & Verify from Source
+### 1. Download Pre-Built Binary or Build from Source
+
+Pre-compiled standalone binaries (with `SHA256SUMS.txt`) are published on [GitHub Releases](https://github.com/fike/uirapia/releases) for:
+- **Linux:** `x86_64-unknown-linux-gnu` (AMD64) and `aarch64-unknown-linux-gnu` (ARM64)
+- **macOS:** `aarch64-apple-darwin` (Apple Silicon) and `x86_64-apple-darwin` (Intel)
+- **Windows:** `x86_64-pc-windows-msvc` (AMD64) and `aarch64-pc-windows-msvc` (ARM64)
+
+Or build from source (Rust `1.85+`):
 
 ```bash
 # Verify multi-agent projections, Apache-2.0 SPDX headers, rustfmt, Clippy pedantic, and tests

@@ -1,0 +1,151 @@
+# SPDX-License-Identifier: Apache-2.0
+name: Release Binaries
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to build and upload binaries to (e.g. v0.1.0)"
+        required: true
+        default: "v0.1.0"
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  build:
+    name: Build (${{ matrix.target }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-unknown-linux-gnu
+            os: ubuntu-latest
+            ext: ""
+            archive: tar.gz
+            smoke: "true"
+          - target: aarch64-unknown-linux-gnu
+            os: ubuntu-24.04-arm
+            ext: ""
+            archive: tar.gz
+            smoke: "true"
+          - target: aarch64-apple-darwin
+            os: macos-15
+            ext: ""
+            archive: tar.gz
+            smoke: "true"
+          - target: x86_64-apple-darwin
+            os: macos-15
+            ext: ""
+            archive: tar.gz
+            smoke: "false"
+          - target: x86_64-pc-windows-msvc
+            os: windows-latest
+            ext: ".exe"
+            archive: zip
+            smoke: "true"
+          - target: aarch64-pc-windows-msvc
+            os: windows-latest
+            ext: ".exe"
+            archive: zip
+            smoke: "false"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - name: Configure MSVC ARM64 toolchain
+        if: matrix.target == 'aarch64-pc-windows-msvc'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: amd64_arm64
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Build release binary
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: cargo build --release --locked -p uirapia-cli --target "$TARGET"
+
+      - name: Smoke-test native binary
+        if: matrix.smoke == 'true'
+        shell: bash
+        env:
+          BIN_PATH: target/${{ matrix.target }}/release/uirapia${{ matrix.ext }}
+        run: |
+          "$BIN_PATH" --version
+          "$BIN_PATH" rules > /dev/null
+
+      - name: Package release archive
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          TARGET: ${{ matrix.target }}
+          EXT: ${{ matrix.ext }}
+          ARCHIVE_FMT: ${{ matrix.archive }}
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+.*$ ]]; then
+            echo "Invalid release tag: $RELEASE_TAG" >&2
+            exit 1
+          fi
+          STAGE_NAME="uirapia-${RELEASE_TAG}-${TARGET}"
+          mkdir -p "dist/${STAGE_NAME}"
+          cp "target/${TARGET}/release/uirapia${EXT}" LICENSE NOTICE README.md "dist/${STAGE_NAME}/"
+          if [[ "$ARCHIVE_FMT" == "zip" ]]; then
+            (cd dist && 7z a -tzip "${STAGE_NAME}.zip" "${STAGE_NAME}" > /dev/null)
+          else
+            tar -C dist -czf "dist/${STAGE_NAME}.tar.gz" "${STAGE_NAME}"
+          fi
+          rm -rf "dist/${STAGE_NAME}"
+          ls -lh dist/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binary-${{ matrix.target }}
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: Upload Assets & SHA256SUMS to GitHub Release
+    needs: build
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Compute SHA256SUMS and upload to GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+.*$ ]]; then
+            echo "Invalid release tag: $RELEASE_TAG" >&2
+            exit 1
+          fi
+          cd artifacts
+          sha256sum uirapia-* > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" uirapia-* SHA256SUMS.txt --clobber
+          else
+            gh release create "$RELEASE_TAG" uirapia-* SHA256SUMS.txt --title "Uirapia ${RELEASE_TAG}" --generate-notes
+          fi

@@ -329,11 +329,11 @@ fn sync_agents(root: &Path, check_only: bool) -> Result<(), String> {
         &mut drift,
     )?;
 
-    let mcp_json = "{\n  \"mcpServers\": {\n    \"uirapia\": {\n      \"command\": \"cargo\",\n      \"args\": [\"run\", \"--quiet\", \"-p\", \"uirapia-cli\", \"--\", \"mcp\"]\n    }\n  }\n}\n";
+    let mcp_json = "{\n  \"mcpServers\": {\n    \"uirapia\": {\n      \"command\": \"cargo\",\n      \"args\": [\"run\", \"--quiet\", \"-p\", \"uirapia\", \"--\", \"mcp\"]\n    }\n  }\n}\n";
     for mcp_rel in [".agents/mcp_config.json", ".mcp.json", ".cursor/mcp.json"] {
         ensure_file(&root.join(mcp_rel), mcp_json, check_only, &mut drift)?;
     }
-    let vscode_mcp_json = "{\n  \"servers\": {\n    \"uirapia\": {\n      \"type\": \"stdio\",\n      \"command\": \"cargo\",\n      \"args\": [\"run\", \"--quiet\", \"-p\", \"uirapia-cli\", \"--\", \"mcp\"]\n    }\n  }\n}\n";
+    let vscode_mcp_json = "{\n  \"servers\": {\n    \"uirapia\": {\n      \"type\": \"stdio\",\n      \"command\": \"cargo\",\n      \"args\": [\"run\", \"--quiet\", \"-p\", \"uirapia\", \"--\", \"mcp\"]\n    }\n  }\n}\n";
     ensure_file(
         &root.join(".vscode/mcp.json"),
         vscode_mcp_json,
@@ -378,6 +378,7 @@ fn sync_agents(root: &Path, check_only: bool) -> Result<(), String> {
     )?;
 
     sync_subagent_projections(root, &subagents, check_only, &mut drift)?;
+    sync_cli_embedded_skills(root, check_only, &mut drift)?;
 
     if !drift.is_empty() {
         return Err(format!(
@@ -397,6 +398,32 @@ fn sync_agents(root: &Path, check_only: bool) -> Result<(), String> {
         "xtask: {mode} {} subagents, {internal_skills} internal skills, and {pack_skills} distributable AppSec skills.",
         subagents.len()
     );
+    Ok(())
+}
+
+fn sync_cli_embedded_skills(
+    root: &Path,
+    check_only: bool,
+    drift: &mut Vec<String>,
+) -> Result<(), String> {
+    for skill in [
+        "uirapia-scan-guard",
+        "uirapia-smart-triage",
+        "uirapia-safe-remediate",
+        "uirapia-audit-agentic-config",
+    ] {
+        let src = root
+            .join("integrations/agent-pack/skills")
+            .join(skill)
+            .join("SKILL.md");
+        let body = fs::read_to_string(&src)
+            .map_err(|err| format!("failed reading {}: {err}", src.display()))?;
+        let dest = root
+            .join("crates/uirapia-cli/assets/agent-pack")
+            .join(skill)
+            .join("SKILL.md");
+        ensure_file(&dest, &body, check_only, drift)?;
+    }
     Ok(())
 }
 

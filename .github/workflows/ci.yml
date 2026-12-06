@@ -25,4 +25,4 @@ jobs:
       - name: Run full verification gate
         run: cargo xtask verify
       - name: Self-dogfooding AppSec scan
-        run: cargo run --release -p uirapia-cli -- scan .
+        run: cargo run --release -p uirapia -- scan .

@@ -18,21 +18,19 @@ max_file_bytes = 4194304
 const EMBEDDED_SKILLS: &[(&str, &str)] = &[
     (
         "uirapia-scan-guard",
-        include_str!("../../../integrations/agent-pack/skills/uirapia-scan-guard/SKILL.md"),
+        include_str!("../assets/agent-pack/uirapia-scan-guard/SKILL.md"),
     ),
     (
         "uirapia-smart-triage",
-        include_str!("../../../integrations/agent-pack/skills/uirapia-smart-triage/SKILL.md"),
+        include_str!("../assets/agent-pack/uirapia-smart-triage/SKILL.md"),
     ),
     (
         "uirapia-safe-remediate",
-        include_str!("../../../integrations/agent-pack/skills/uirapia-safe-remediate/SKILL.md"),
+        include_str!("../assets/agent-pack/uirapia-safe-remediate/SKILL.md"),
     ),
     (
         "uirapia-audit-agentic-config",
-        include_str!(
-            "../../../integrations/agent-pack/skills/uirapia-audit-agentic-config/SKILL.md"
-        ),
+        include_str!("../assets/agent-pack/uirapia-audit-agentic-config/SKILL.md"),
     ),
 ];
 

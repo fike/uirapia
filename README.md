@@ -71,14 +71,15 @@ Pre-compiled standalone binaries (with `SHA256SUMS.txt`) are published on [GitHu
 - **macOS:** `aarch64-apple-darwin` (Apple Silicon) and `x86_64-apple-darwin` (Intel)
 - **Windows:** `x86_64-pc-windows-msvc` (AMD64) and `aarch64-pc-windows-msvc` (ARM64)
 
-Or build from source (Rust `1.85+`):
+Or install via Cargo (`crates.io`) / build from source (Rust `1.85+`):
 
 ```bash
-# Verify multi-agent projections, Apache-2.0 SPDX headers, rustfmt, Clippy pedantic, and tests
-cargo xtask verify
+# Install directly from crates.io (once published)
+cargo install uirapia
 
-# Build optimized single binary
-cargo build --release -p uirapia-cli
+# Or build & verify from a local clone
+cargo xtask verify
+cargo build --release -p uirapia
 ```
 
 ### 2. Scan Codebases, Diffs, and Live OSV Advisories

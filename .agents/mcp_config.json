@@ -2,7 +2,7 @@
   "mcpServers": {
     "uirapia": {
       "command": "cargo",
-      "args": ["run", "--quiet", "-p", "uirapia-cli", "--", "mcp"]
+      "args": ["run", "--quiet", "-p", "uirapia", "--", "mcp"]
     }
   }
 }

@@ -7,7 +7,11 @@ This tutorial walks through building `uirapia` from source, scanning a repositor
 ## 1. Build the Single Binary
 
 ```bash
-cargo build --release -p uirapia-cli
+# From crates.io:
+cargo install uirapia
+
+# Or from a local checkout:
+cargo build --release -p uirapia
 ./target/release/uirapia --version
 ```
 

@@ -14,6 +14,7 @@ jobs:
   publish:
     name: Publish Workspace Crates to crates.io
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -21,7 +22,57 @@ jobs:
           components: rustfmt, clippy
       - name: Verify workspace gates before publishing
         run: cargo xtask verify
-      - name: Publish all Uirapia crates in dependency order
+      - name: Publish remaining Uirapia crates in dependency order (with HTTP 429 retry)
         env:
           CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
-        run: cargo publish --workspace
+        run: |
+          set -euo pipefail
+          VERSION=$(grep -m1 '^version = "' Cargo.toml | sed 's/.*"\(.*\)".*/\1/')
+          CRATES=(
+            uirapia-core
+            uirapia-iac
+            uirapia-lsp
+            uirapia-mcp
+            uirapia-sarif
+            uirapia-sast
+            uirapia-sca
+            uirapia-secrets
+            uirapia
+          )
+          for crate in "${CRATES[@]}"; do
+            if curl -fsS -H "User-Agent: uirapia-ci" "https://crates.io/api/v1/crates/${crate}/${VERSION}" >/dev/null 2>&1; then
+              echo "Already published: ${crate}@${VERSION}"
+              continue
+            fi
+            published="false"
+            for attempt in 1 2 3 4 5 6; do
+              echo "Publishing ${crate}@${VERSION} (attempt ${attempt})..."
+              out_file=$(mktemp)
+              if cargo publish -p "$crate" 2>&1 | tee "$out_file"; then
+                rm -f "$out_file"
+                published="true"
+                break
+              fi
+              if grep -q "429 Too Many Requests" "$out_file"; then
+                wait_sec=615
+                retry_at=$(grep -oE 'after [A-Z][a-z]{2}, [0-9]{2} [A-Z][a-z]{2} [0-9]{4} [0-9]{2}:[0-9]{2}:[0-9]{2} GMT' "$out_file" | head -n1 | sed 's/^after //')
+                if [[ -n "$retry_at" ]]; then
+                  target_epoch=$(date -u -d "$retry_at" +%s 2>/dev/null || echo 0)
+                  now_epoch=$(date -u +%s)
+                  if (( target_epoch > now_epoch )); then
+                    wait_sec=$(( target_epoch - now_epoch + 15 ))
+                  fi
+                fi
+                echo "crates.io new-crate rate limit reached; sleeping ${wait_sec}s before retrying ${crate}..."
+                rm -f "$out_file"
+                sleep "$wait_sec"
+              else
+                rm -f "$out_file"
+                exit 1
+              fi
+            done
+            if [[ "$published" != "true" ]]; then
+              echo "Failed to publish ${crate}@${VERSION} after retries" >&2
+              exit 1
+            fi
+          done

@@ -64,17 +64,34 @@ Key highlights from the [full benchmark & comparison study](./docs/explanation/b
 
 ## Quick Start
 
-### 1. Download Pre-Built Binary or Build from Source
+### 1. Install `uirapia`
 
-Pre-compiled standalone binaries (with `SHA256SUMS.txt`) are published on [GitHub Releases](https://github.com/fike/uirapia/releases) for:
-- **Linux:** `x86_64-unknown-linux-gnu` (AMD64) and `aarch64-unknown-linux-gnu` (ARM64)
-- **macOS:** `aarch64-apple-darwin` (Apple Silicon) and `x86_64-apple-darwin` (Intel)
-- **Windows:** `x86_64-pc-windows-msvc` (AMD64) and `aarch64-pc-windows-msvc` (ARM64)
-
-Or install via Cargo (`crates.io`) / build from source (Rust `1.85+`):
+**Shell Installer (`curl | sh` — Linux & macOS `x86_64` / `ARM64`, verifies `SHA256SUMS.txt`):**
 
 ```bash
-# Install directly from crates.io (once published)
+# Install latest release to ~/.local/bin
+curl -fsSL https://raw.githubusercontent.com/fike/uirapia/main/install.sh | sh
+
+# Or pin a specific version & directory (recommended for CI/CD)
+curl -fsSL https://raw.githubusercontent.com/fike/uirapia/main/install.sh | sh -s -- --version v0.1.0 --dir /usr/local/bin
+```
+
+**Direct Binary Download (`curl` + `sha256sum` + `tar`, no wrapper script):**
+
+```bash
+curl -fsSLO https://github.com/fike/uirapia/releases/download/v0.1.0/uirapia-v0.1.0-x86_64-unknown-linux-gnu.tar.gz
+curl -fsSLO https://github.com/fike/uirapia/releases/download/v0.1.0/SHA256SUMS.txt
+sha256sum --check --ignore-missing SHA256SUMS.txt
+tar -xzf uirapia-v0.1.0-x86_64-unknown-linux-gnu.tar.gz
+sudo install -m 755 uirapia-v0.1.0-x86_64-unknown-linux-gnu/uirapia /usr/local/bin/uirapia
+```
+
+*(Pre-built archives for Linux, macOS, and Windows `AMD64`/`ARM64` are available on [GitHub Releases](https://github.com/fike/uirapia/releases).)*
+
+**Cargo (`crates.io`) or Build from Source (Rust `1.85+`):**
+
+```bash
+# Install from crates.io
 cargo install uirapia
 
 # Or build & verify from a local clone
@@ -86,30 +103,30 @@ cargo build --release -p uirapia
 
 ```bash
 # Fast 100% offline scan (SAST + Secrets + Built-in Reachable SCA + IaC/MCP)
-./target/release/uirapia scan .
+uirapia scan .
 
 # Incremental PR/commit scan (only files changed relative to main)
-./target/release/uirapia scan . --diff origin/main --fail-on high
+uirapia scan . --diff origin/main --fail-on high
 
 # Optional: batch-sync live OSV.dev advisories into .uirapia-advisories.json, then scan offline
-./target/release/uirapia advisories sync .
-./target/release/uirapia scan . --format sarif > results.sarif
+uirapia advisories sync .
+uirapia scan . --format sarif > results.sarif
 
 # Merge multiple SARIF 2.1.0 reports with fingerprint deduplication
-./target/release/uirapia merge uirapia.sarif external.sarif > combined.sarif
+uirapia merge uirapia.sarif external.sarif > combined.sarif
 ```
 
 ### 3. Connect AI Code Agents (`MCP`, `LSP`, and Skills Pack)
 
 ```bash
 # Generate uirapia.toml and install the 4 Apache-2.0 AppSec Agent Skills (.agents/skills/)
-./target/release/uirapia init --agents
+uirapia init --agents
 
 # Run Model Context Protocol (MCP 2024-11-05) server over stdio
-./target/release/uirapia mcp
+uirapia mcp
 
 # Run Language Server Protocol (LSP) real-time diagnostics server over stdio
-./target/release/uirapia lsp
+uirapia lsp
 ```
 
 ---

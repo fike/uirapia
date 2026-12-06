@@ -75,6 +75,7 @@ jobs:
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
+          CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_LINKER: rust-lld.exe
         run: cargo build --release --locked -p uirapia-cli --target "$TARGET"
 
       - name: Smoke-test native binary

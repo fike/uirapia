@@ -42,14 +42,14 @@ must_use_candidate = "allow"
 missing_errors_doc = "allow"
 
 [workspace.dependencies]
-uirapia-core = { path = "crates/uirapia-core" }
-uirapia-sast = { path = "crates/uirapia-sast" }
-uirapia-secrets = { path = "crates/uirapia-secrets" }
-uirapia-sca = { path = "crates/uirapia-sca" }
-uirapia-iac = { path = "crates/uirapia-iac" }
-uirapia-sarif = { path = "crates/uirapia-sarif" }
-uirapia-lsp = { path = "crates/uirapia-lsp" }
-uirapia-mcp = { path = "crates/uirapia-mcp" }
+uirapia-core = { path = "crates/uirapia-core", version = "0.1.0" }
+uirapia-sast = { path = "crates/uirapia-sast", version = "0.1.0" }
+uirapia-secrets = { path = "crates/uirapia-secrets", version = "0.1.0" }
+uirapia-sca = { path = "crates/uirapia-sca", version = "0.1.0" }
+uirapia-iac = { path = "crates/uirapia-iac", version = "0.1.0" }
+uirapia-sarif = { path = "crates/uirapia-sarif", version = "0.1.0" }
+uirapia-lsp = { path = "crates/uirapia-lsp", version = "0.1.0" }
+uirapia-mcp = { path = "crates/uirapia-mcp", version = "0.1.0" }
 
 aho-corasick = "1.1"
 ignore = "0.4"

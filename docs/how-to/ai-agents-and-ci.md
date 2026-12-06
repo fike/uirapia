@@ -12,9 +12,16 @@ Run `uirapia init --agents` in any repository to install four `agentskills.io`-c
 
 ## 2. Configure the Model Context Protocol (`MCP`) Server
 
-`uirapia mcp` speaks JSON-RPC 2.0 (`2024-11-05`) over `stdio`, confining all file access strictly within the workspace root and wrapping untrusted code snippets in explicit boundary delimiters.
+`uirapia mcp` speaks JSON-RPC 2.0 (`2024-11-05`) over `stdio`, confining all file access strictly within the workspace root and wrapping untrusted code snippets inside `<untrusted_code_snippet>` boundary tags.
 
-Add `.mcp.json` (Claude Code / Cursor / Antigravity) or `.vscode/mcp.json` (VS Code / GitHub Copilot):
+Exposed MCP tools:
+- `uirapia_scan`: Scans a workspace-relative `path` (defaults to `"."`) with an optional Git `diff` ref and returns structured findings.
+- `uirapia_explain_rule`: Explains a `rule_id` (e.g., `UIRAPIA-PY-001`) with `CWE`, `OWASP` mapping, and remediation guidance.
+- `uirapia_list_rules`: Returns the full catalog of built-in rules, severities, and `CWE` mappings.
+
+### 2.1. Claude Code, Cursor & Google Antigravity / Gemini CLI
+
+Create `.mcp.json` (Claude Code), `.cursor/mcp.json` (Cursor), or `.agents/mcp_config.json` (Antigravity) in the project root:
 
 ```json
 {
@@ -27,9 +34,62 @@ Add `.mcp.json` (Claude Code / Cursor / Antigravity) or `.vscode/mcp.json` (VS C
 }
 ```
 
-Exposed MCP tools:
-- `uirapia_scan`: Scans a workspace-relative path (with optional `diff_ref`) and returns structured findings.
-- `uirapia_rules`: Returns the full catalog of built-in rules, severities, and `CWE` mappings.
+### 2.2. VS Code & GitHub Copilot
+
+Create `.vscode/mcp.json`:
+
+```json
+{
+  "servers": {
+    "uirapia": {
+      "type": "stdio",
+      "command": "uirapia",
+      "args": ["mcp"]
+    }
+  }
+}
+```
+
+### 2.3. OpenCode (`v2.0+`)
+
+Register Uirapia in your project's `opencode.json` (pass `--global` to register in `~/.config/opencode/`):
+
+```bash
+opencode mcp add uirapia -- uirapia mcp
+```
+
+OpenCode `v2.0+` invokes MCP servers through its **Code Mode** `execute` tool (`tools.uirapia.uirapia_scan(...)`). If your global `~/.config/opencode/opencode.jsonc` sets `"action": "execute"` to `"deny"`, allow `execute` in your project's `opencode.json`:
+
+```json
+{
+  "$schema": "https://opencode.ai/config.json",
+  "permissions": [
+    {
+      "action": "execute",
+      "resource": "*",
+      "effect": "allow"
+    }
+  ],
+  "mcp": {
+    "servers": {
+      "uirapia": {
+        "type": "local",
+        "command": ["uirapia", "mcp"]
+      }
+    }
+  }
+}
+```
+
+**Verify end-to-end with OpenCode CLI:**
+- If using the background daemon, reload config with `opencode service restart`; or pass `--standalone` to test in an isolated server instance:
+
+```bash
+opencode run --standalone --auto --print-logs --log-level info \
+  "Use the uirapia_scan MCP tool on '.' and report any rule_id, line, and CWE."
+```
+
+In the `--print-logs` output, confirm `message="mcp connected" server=uirapia tools=3` and the `tools.uirapia.uirapia_scan` invocation.
 
 ## 3. Configure Real-Time Editor Diagnostics (`LSP`)
 

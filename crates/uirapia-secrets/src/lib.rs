@@ -575,7 +575,7 @@ jwt_secret = \"aaaaaaaaaaaaaaaaaabbbbbb\"
 api_key = \"process.env.STRIPE_SECRET_KEY\"
 swagger_example = \"-----BEGIN RSA PRIVATE KEY-----\"
 ";
-        assert!(scan_file(&mem_file(".env.example", clean)).is_empty());
+        assert_eq!(scan_file(&mem_file(".env.example", clean)).len(), 0);
     }
 
     #[test]
@@ -584,8 +584,8 @@ swagger_example = \"-----BEGIN RSA PRIVATE KEY-----\"
             Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testdata/corpus/iac/mcp-config");
         let unsafe_raw = fs::read_to_string(dir.join("unsafe.mcp.json")).unwrap_or_default();
         let safe_raw = fs::read_to_string(dir.join("safe.mcp.json")).unwrap_or_default();
-        assert!(!unsafe_raw.is_empty());
-        assert!(!safe_raw.is_empty());
+        assert_ne!(unsafe_raw.len(), 0);
+        assert_ne!(safe_raw.len(), 0);
 
         let findings = scan_file(&mem_file("unsafe.mcp.json", &unsafe_raw));
         assert_eq!(findings.len(), 1);
@@ -596,6 +596,6 @@ swagger_example = \"-----BEGIN RSA PRIVATE KEY-----\"
             let expected_raw = concat!("sk-live-", "hardcoded-example-token-000000");
             assert!(!format!("{f:?}").contains(expected_raw));
         }
-        assert!(scan_file(&mem_file("safe.mcp.json", &safe_raw)).is_empty());
+        assert_eq!(scan_file(&mem_file("safe.mcp.json", &safe_raw)).len(), 0);
     }
 }

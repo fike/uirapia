@@ -118,9 +118,9 @@ mod tests {
 
         for clean_name in &manifest.must_be_clean_files {
             let clean_src = fs::read_to_string(base.join(clean_name)).unwrap_or_default();
-            assert!(!clean_src.is_empty());
+            assert_ne!(clean_src.len(), 0);
             let scanned = mem_file(clean_name, &clean_src);
-            assert!(scan_file(&scanned).is_empty());
+            assert_eq!(scan_file(&scanned).len(), 0);
         }
 
         for exp in &manifest.expected_findings {
@@ -191,7 +191,7 @@ def safe(host, uid, raw):
     yaml.load(raw, Loader=yaml.SafeLoader)
     return msg
 ";
-        assert!(scan_file(&mem_file("safe.py", safe_py)).is_empty());
+        assert_eq!(scan_file(&mem_file("safe.py", safe_py)).len(), 0);
     }
 
     #[test]
@@ -231,7 +231,7 @@ function Safe({ host }) {
   return <div dangerouslySetInnerHTML={{ __html: '<b>Static</b>' }} />;
 }
 ";
-        assert!(scan_file(&mem_file("Safe.tsx", safe_jsx)).is_empty());
+        assert_eq!(scan_file(&mem_file("Safe.tsx", safe_jsx)).len(), 0);
     }
 
     #[test]
@@ -260,11 +260,11 @@ fn safe(host: &str) {
     let _ = Command::new(\"sh\").arg(\"-c\").arg(\"echo \\\"$1\\\"\").arg(\"sh\").arg(host).status();
 }
 ";
-        assert!(scan_file(&mem_file("safe.rs", safe_rs)).is_empty());
+        assert_eq!(scan_file(&mem_file("safe.rs", safe_rs)).len(), 0);
 
         // Deeply nested AST bomb (> MAX_AST_DEPTH) degrades gracefully without stack overflow.
         let deep = format!("x = {}1{}", "(".repeat(320), ")".repeat(320));
-        assert!(scan_file(&mem_file("bomb.py", &deep)).is_empty());
+        assert_eq!(scan_file(&mem_file("bomb.py", &deep)).len(), 0);
     }
 
     #[test]

@@ -29,7 +29,7 @@ fn cli_help_and_version_respect_stream_separation_and_exit_codes() {
     if let Ok(out) = version {
         assert!(out.status.success());
         assert!(String::from_utf8_lossy(&out.stdout).starts_with("uirapia 0.1.0"));
-        assert!(out.stderr.is_empty());
+        assert_eq!(out.stderr.len(), 0);
     }
 
     let bad = Command::new(uirapia_bin())
@@ -38,7 +38,7 @@ fn cli_help_and_version_respect_stream_separation_and_exit_codes() {
     assert!(bad.is_ok());
     if let Ok(out) = bad {
         assert_eq!(out.status.code(), Some(2));
-        assert!(out.stdout.is_empty());
+        assert_eq!(out.stdout.len(), 0);
         assert!(String::from_utf8_lossy(&out.stderr).contains("unknown command"));
     }
 }
@@ -85,7 +85,7 @@ fn cli_scan_sarif_merge_and_baseline_suppression_work_end_to_end() {
         .and_then(serde_json::Value::as_str)
         .unwrap_or_default()
         .to_string();
-    assert!(!fp.is_empty());
+    assert_ne!(fp.len(), 0);
 
     // Test `uirapia merge` deduplication across two copies of the SARIF report.
     let s1 = dir.path().join("r1.sarif");

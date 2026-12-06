@@ -13,11 +13,7 @@ description = "Contextual secret scanner (SIMD patterns, entropy, AST & Git hist
 [dependencies]
 aho-corasick.workspace = true
 regex.workspace = true
-serde.workspace = true
 uirapia-core.workspace = true
-
-[dev-dependencies]
-proptest.workspace = true
 
 [lints]
 workspace = true

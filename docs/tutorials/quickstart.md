@@ -4,10 +4,13 @@
 
 This tutorial walks through building `uirapia` from source, scanning a repository offline, synchronizing live `OSV.dev` dependency advisories, and suppressing reviewed findings with an **OpenVEX**-style baseline.
 
-## 1. Build the Single Binary
+## 1. Install `uirapia`
 
 ```bash
-# From crates.io:
+# Shell installer (Linux & macOS x86_64/ARM64 — verifies SHA256SUMS.txt):
+curl -fsSL https://raw.githubusercontent.com/fike/uirapia/main/install.sh | sh
+
+# Or from crates.io:
 cargo install uirapia
 
 # Or from a local checkout:

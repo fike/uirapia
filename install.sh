@@ -1,0 +1,165 @@
+#!/bin/sh
+# SPDX-License-Identifier: Apache-2.0
+#
+# Uirapia standalone binary installer (Linux & macOS, x86_64 & ARM64).
+# Downloads the official GitHub Release archive, verifies SHA256SUMS.txt,
+# and installs `uirapia` without requiring Rust or Docker.
+#
+# Usage:
+#   curl -fsSL https://raw.githubusercontent.com/fike/uirapia/main/install.sh | sh
+#   curl -fsSL https://raw.githubusercontent.com/fike/uirapia/main/install.sh | sh -s -- --version v0.1.0 --dir /usr/local/bin
+
+set -eu
+
+REPO="${UIRAPIA_REPO:-fike/uirapia}"
+VERSION="${UIRAPIA_VERSION:-latest}"
+INSTALL_DIR="${UIRAPIA_INSTALL_DIR:-$HOME/.local/bin}"
+
+usage() {
+  cat <<'EOF'
+Usage: install.sh [--version <vX.Y.Z|latest>] [--dir <install-dir>]
+
+Environment variables:
+  UIRAPIA_VERSION      Release tag to install (e.g., v0.1.0; default: latest)
+  UIRAPIA_INSTALL_DIR  Destination directory (default: $HOME/.local/bin)
+EOF
+}
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -v|--version)
+      [ "$#" -ge 2 ] || { echo "error: --version requires a value" >&2; exit 2; }
+      VERSION="$2"
+      shift 2
+      ;;
+    -d|--dir)
+      [ "$#" -ge 2 ] || { echo "error: --dir requires a value" >&2; exit 2; }
+      INSTALL_DIR="$2"
+      shift 2
+      ;;
+    -h|--help)
+      usage
+      exit 0
+      ;;
+    *)
+      echo "error: unknown argument '$1'" >&2
+      usage >&2
+      exit 2
+      ;;
+  esac
+done
+
+need_cmd() {
+  if ! command -v "$1" >/dev/null 2>&1; then
+    echo "error: required command '$1' not found in PATH" >&2
+    exit 1
+  fi
+}
+
+need_cmd curl
+need_cmd tar
+need_cmd uname
+need_cmd mktemp
+
+OS_RAW="$(uname -s)"
+ARCH_RAW="$(uname -m)"
+
+case "$OS_RAW" in
+  Linux)
+    OS_TRIPLE="unknown-linux-gnu"
+    ;;
+  Darwin)
+    OS_TRIPLE="apple-darwin"
+    ;;
+  *)
+    echo "error: unsupported OS '$OS_RAW' (use pre-built .zip on Windows or 'cargo install uirapia')" >&2
+    exit 1
+    ;;
+esac
+
+case "$ARCH_RAW" in
+  x86_64|amd64)
+    ARCH_TRIPLE="x86_64"
+    ;;
+  aarch64|arm64)
+    ARCH_TRIPLE="aarch64"
+    ;;
+  *)
+    echo "error: unsupported CPU architecture '$ARCH_RAW'" >&2
+    exit 1
+    ;;
+esac
+
+TARGET="${ARCH_TRIPLE}-${OS_TRIPLE}"
+
+if [ "$VERSION" = "latest" ]; then
+  EFFECTIVE_URL="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest")"
+  VERSION="${EFFECTIVE_URL##*/}"
+  case "$VERSION" in
+    v[0-9]*) ;;
+    *)
+      echo "error: failed to resolve latest release tag from GitHub (got '$VERSION')" >&2
+      exit 1
+      ;;
+  esac
+else
+  case "$VERSION" in
+    v*) ;;
+    *) VERSION="v${VERSION}" ;;
+  esac
+fi
+
+STAGE_NAME="uirapia-${VERSION}-${TARGET}"
+ARCHIVE="${STAGE_NAME}.tar.gz"
+BASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
+
+TMP_DIR="$(mktemp -d)"
+cleanup() {
+  rm -rf "$TMP_DIR"
+}
+trap cleanup EXIT INT TERM
+
+echo "==> Downloading ${ARCHIVE} (${TARGET})..."
+curl -fL --retry 3 -o "${TMP_DIR}/${ARCHIVE}" "${BASE_URL}/${ARCHIVE}"
+curl -fsSL --retry 3 -o "${TMP_DIR}/SHA256SUMS.txt" "${BASE_URL}/SHA256SUMS.txt"
+
+EXPECTED_SHA="$(awk -v f="$ARCHIVE" '$2 == f || $2 == "*"f { print $1; exit }' "${TMP_DIR}/SHA256SUMS.txt")"
+if [ -z "$EXPECTED_SHA" ]; then
+  echo "error: checksum entry for '${ARCHIVE}' not found in SHA256SUMS.txt" >&2
+  exit 1
+fi
+
+if command -v sha256sum >/dev/null 2>&1; then
+  ACTUAL_SHA="$(sha256sum "${TMP_DIR}/${ARCHIVE}" | awk '{ print $1 }')"
+elif command -v shasum >/dev/null 2>&1; then
+  ACTUAL_SHA="$(shasum -a 256 "${TMP_DIR}/${ARCHIVE}" | awk '{ print $1 }')"
+elif command -v openssl >/dev/null 2>&1; then
+  ACTUAL_SHA="$(openssl dgst -sha256 "${TMP_DIR}/${ARCHIVE}" | awk '{ print $NF }')"
+else
+  echo "error: none of sha256sum, shasum, or openssl found to verify SHA-256 checksum" >&2
+  exit 1
+fi
+
+if [ "$EXPECTED_SHA" != "$ACTUAL_SHA" ]; then
+  echo "error: SHA-256 mismatch for ${ARCHIVE}!" >&2
+  echo "  expected: ${EXPECTED_SHA}" >&2
+  echo "  actual:   ${ACTUAL_SHA}" >&2
+  exit 1
+fi
+echo "==> Verified SHA-256: ${ACTUAL_SHA}"
+
+tar -xzf "${TMP_DIR}/${ARCHIVE}" -C "$TMP_DIR"
+mkdir -p "$INSTALL_DIR"
+cp "${TMP_DIR}/${STAGE_NAME}/uirapia" "${INSTALL_DIR}/uirapia"
+chmod 755 "${INSTALL_DIR}/uirapia"
+
+echo "==> Installed $("${INSTALL_DIR}/uirapia" --version) to ${INSTALL_DIR}/uirapia"
+
+case ":${PATH:-}:" in
+  *":${INSTALL_DIR}:"*) ;;
+  *)
+    echo ""
+    echo "Note: '${INSTALL_DIR}' is not in your PATH. Add it with:"
+    echo "  export PATH=\"${INSTALL_DIR}:\$PATH\""
+    ;;
+esac

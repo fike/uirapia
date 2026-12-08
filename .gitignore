@@ -22,3 +22,6 @@ perf.data*
 .env.*
 *.sarif.tmp
 .uirapia-advisories.json
+.impeccable/config.local.json
+.impeccable/review/
+/.site-dist/

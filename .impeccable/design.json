@@ -1,0 +1,536 @@
+{
+  "schemaVersion": 2,
+  "generatedAt": "2026-12-08T14:36:00Z",
+  "title": "Design System: Uirapia",
+  "extensions": {
+    "colorMeta": {
+      "emerald-jade-light": {
+        "role": "primary",
+        "displayName": "Emerald-Jade Light",
+        "canonical": "#086646",
+        "tonalRamp": [
+          "oklch(20% 0.05 162)",
+          "oklch(28% 0.08 162)",
+          "oklch(38% 0.11 162)",
+          "oklch(45% 0.12 162)",
+          "oklch(58% 0.13 162)",
+          "oklch(72% 0.12 162)",
+          "oklch(86% 0.07 162)",
+          "oklch(95% 0.03 162)"
+        ]
+      },
+      "emerald-jade-dark": {
+        "role": "primary",
+        "displayName": "Emerald-Jade Dark",
+        "canonical": "#3cd89f",
+        "tonalRamp": [
+          "oklch(20% 0.06 162)",
+          "oklch(30% 0.09 162)",
+          "oklch(42% 0.12 162)",
+          "oklch(56% 0.14 162)",
+          "oklch(70% 0.15 162)",
+          "oklch(79% 0.14 162)",
+          "oklch(88% 0.09 162)",
+          "oklch(95% 0.04 162)"
+        ]
+      },
+      "emerald-ink-light": {
+        "role": "primary",
+        "displayName": "On-Emerald Ink Light",
+        "canonical": "#ffffff",
+        "tonalRamp": [
+          "oklch(16% 0.01 162)",
+          "oklch(28% 0.01 162)",
+          "oklch(42% 0.01 162)",
+          "oklch(56% 0.01 162)",
+          "oklch(70% 0.01 162)",
+          "oklch(82% 0.01 162)",
+          "oklch(92% 0.005 162)",
+          "oklch(100% 0 0)"
+        ]
+      },
+      "emerald-ink-dark": {
+        "role": "primary",
+        "displayName": "On-Emerald Ink Dark",
+        "canonical": "#071912",
+        "tonalRamp": [
+          "oklch(15% 0.03 162)",
+          "oklch(24% 0.04 162)",
+          "oklch(35% 0.04 162)",
+          "oklch(48% 0.04 162)",
+          "oklch(62% 0.04 162)",
+          "oklch(75% 0.03 162)",
+          "oklch(87% 0.02 162)",
+          "oklch(95% 0.01 162)"
+        ]
+      },
+      "jade-wash-light": {
+        "role": "primary",
+        "displayName": "Verified Jade Wash Light",
+        "canonical": "#ddeee7",
+        "tonalRamp": [
+          "oklch(20% 0.02 162)",
+          "oklch(31% 0.03 162)",
+          "oklch(44% 0.03 162)",
+          "oklch(58% 0.03 162)",
+          "oklch(72% 0.03 162)",
+          "oklch(84% 0.03 162)",
+          "oklch(92% 0.025 162)",
+          "oklch(97% 0.01 162)"
+        ]
+      },
+      "jade-wash-dark": {
+        "role": "primary",
+        "displayName": "Verified Jade Wash Dark",
+        "canonical": "#112b21",
+        "tonalRamp": [
+          "oklch(16% 0.03 162)",
+          "oklch(24% 0.04 162)",
+          "oklch(35% 0.05 162)",
+          "oklch(48% 0.05 162)",
+          "oklch(62% 0.04 162)",
+          "oklch(75% 0.03 162)",
+          "oklch(87% 0.02 162)",
+          "oklch(95% 0.01 162)"
+        ]
+      },
+      "signal-vermilion-light": {
+        "role": "secondary",
+        "displayName": "Signal Vermilion Light",
+        "canonical": "#b4360a",
+        "tonalRamp": [
+          "oklch(22% 0.08 38)",
+          "oklch(33% 0.12 38)",
+          "oklch(44% 0.15 38)",
+          "oklch(52% 0.16 38)",
+          "oklch(63% 0.15 38)",
+          "oklch(75% 0.12 38)",
+          "oklch(87% 0.07 38)",
+          "oklch(95% 0.03 38)"
+        ]
+      },
+      "signal-vermilion-dark": {
+        "role": "secondary",
+        "displayName": "Signal Vermilion Dark",
+        "canonical": "#ff8f5c",
+        "tonalRamp": [
+          "oklch(22% 0.08 38)",
+          "oklch(34% 0.12 38)",
+          "oklch(46% 0.14 38)",
+          "oklch(59% 0.15 38)",
+          "oklch(71% 0.15 38)",
+          "oklch(76% 0.14 38)",
+          "oklch(87% 0.08 38)",
+          "oklch(95% 0.03 38)"
+        ]
+      },
+      "breach-wash-light": {
+        "role": "secondary",
+        "displayName": "Threshold Breach Wash Light",
+        "canonical": "#f8e6df",
+        "tonalRamp": [
+          "oklch(20% 0.03 38)",
+          "oklch(32% 0.04 38)",
+          "oklch(45% 0.04 38)",
+          "oklch(60% 0.04 38)",
+          "oklch(74% 0.04 38)",
+          "oklch(85% 0.035 38)",
+          "oklch(93% 0.025 38)",
+          "oklch(97% 0.01 38)"
+        ]
+      },
+      "breach-wash-dark": {
+        "role": "secondary",
+        "displayName": "Threshold Breach Wash Dark",
+        "canonical": "#2b1812",
+        "tonalRamp": [
+          "oklch(15% 0.03 38)",
+          "oklch(23% 0.04 38)",
+          "oklch(34% 0.05 38)",
+          "oklch(47% 0.05 38)",
+          "oklch(61% 0.04 38)",
+          "oklch(74% 0.03 38)",
+          "oklch(86% 0.02 38)",
+          "oklch(95% 0.01 38)"
+        ]
+      },
+      "mineral-rag-bg": {
+        "role": "neutral",
+        "displayName": "Unbleached Mineral Rag",
+        "canonical": "#f2f3ed",
+        "tonalRamp": [
+          "oklch(18% 0.01 115)",
+          "oklch(30% 0.01 115)",
+          "oklch(44% 0.01 115)",
+          "oklch(58% 0.01 115)",
+          "oklch(72% 0.01 115)",
+          "oklch(85% 0.01 115)",
+          "oklch(94% 0.01 115)",
+          "oklch(97% 0.008 115)"
+        ]
+      },
+      "optical-slate-bg": {
+        "role": "neutral",
+        "displayName": "Deep Optical Slate",
+        "canonical": "#0b0f0e",
+        "tonalRamp": [
+          "oklch(15% 0.01 165)",
+          "oklch(23% 0.015 165)",
+          "oklch(34% 0.015 165)",
+          "oklch(47% 0.015 165)",
+          "oklch(61% 0.015 165)",
+          "oklch(74% 0.01 165)",
+          "oklch(86% 0.008 165)",
+          "oklch(95% 0.005 165)"
+        ]
+      },
+      "bright-rag-surface": {
+        "role": "neutral",
+        "displayName": "Bright Rag Paper",
+        "canonical": "#fafbf7",
+        "tonalRamp": [
+          "oklch(18% 0.008 115)",
+          "oklch(31% 0.008 115)",
+          "oklch(45% 0.008 115)",
+          "oklch(59% 0.008 115)",
+          "oklch(73% 0.008 115)",
+          "oklch(86% 0.008 115)",
+          "oklch(94% 0.008 115)",
+          "oklch(98% 0.006 115)"
+        ]
+      },
+      "raised-slate-surface": {
+        "role": "neutral",
+        "displayName": "Raised Optical Slate",
+        "canonical": "#131a18",
+        "tonalRamp": [
+          "oklch(15% 0.012 165)",
+          "oklch(21% 0.015 165)",
+          "oklch(32% 0.015 165)",
+          "oklch(45% 0.015 165)",
+          "oklch(59% 0.015 165)",
+          "oklch(73% 0.012 165)",
+          "oklch(86% 0.008 165)",
+          "oklch(95% 0.005 165)"
+        ]
+      },
+      "pressed-rag-surface": {
+        "role": "neutral",
+        "displayName": "Pressed Paper",
+        "canonical": "#e6e8df",
+        "tonalRamp": [
+          "oklch(18% 0.012 115)",
+          "oklch(30% 0.014 115)",
+          "oklch(43% 0.014 115)",
+          "oklch(57% 0.014 115)",
+          "oklch(71% 0.014 115)",
+          "oklch(83% 0.014 115)",
+          "oklch(91% 0.014 115)",
+          "oklch(96% 0.008 115)"
+        ]
+      },
+      "recessed-slate-surface": {
+        "role": "neutral",
+        "displayName": "Recessed Slate",
+        "canonical": "#1a2421",
+        "tonalRamp": [
+          "oklch(15% 0.014 165)",
+          "oklch(24% 0.016 165)",
+          "oklch(35% 0.016 165)",
+          "oklch(48% 0.016 165)",
+          "oklch(62% 0.014 165)",
+          "oklch(75% 0.012 165)",
+          "oklch(87% 0.008 165)",
+          "oklch(95% 0.005 165)"
+        ]
+      },
+      "carbon-ink": {
+        "role": "neutral",
+        "displayName": "Carbon Ink",
+        "canonical": "#101915",
+        "tonalRamp": [
+          "oklch(16% 0.015 160)",
+          "oklch(25% 0.015 160)",
+          "oklch(37% 0.015 160)",
+          "oklch(50% 0.015 160)",
+          "oklch(64% 0.012 160)",
+          "oklch(77% 0.01 160)",
+          "oklch(88% 0.008 160)",
+          "oklch(96% 0.004 160)"
+        ]
+      },
+      "mineral-chalk-ink": {
+        "role": "neutral",
+        "displayName": "Mineral Chalk",
+        "canonical": "#eef1ea",
+        "tonalRamp": [
+          "oklch(17% 0.01 125)",
+          "oklch(29% 0.01 125)",
+          "oklch(43% 0.01 125)",
+          "oklch(57% 0.01 125)",
+          "oklch(71% 0.01 125)",
+          "oklch(84% 0.01 125)",
+          "oklch(93% 0.01 125)",
+          "oklch(96% 0.008 125)"
+        ]
+      },
+      "graphite-slate-muted": {
+        "role": "neutral",
+        "displayName": "Graphite Slate",
+        "canonical": "#394841",
+        "tonalRamp": [
+          "oklch(17% 0.015 160)",
+          "oklch(27% 0.018 160)",
+          "oklch(39% 0.02 160)",
+          "oklch(52% 0.02 160)",
+          "oklch(66% 0.016 160)",
+          "oklch(78% 0.012 160)",
+          "oklch(89% 0.008 160)",
+          "oklch(96% 0.004 160)"
+        ]
+      },
+      "sage-ash-muted": {
+        "role": "neutral",
+        "displayName": "Sage-Ash",
+        "canonical": "#a2b3aa",
+        "tonalRamp": [
+          "oklch(17% 0.012 155)",
+          "oklch(28% 0.016 155)",
+          "oklch(41% 0.018 155)",
+          "oklch(55% 0.02 155)",
+          "oklch(69% 0.02 155)",
+          "oklch(75% 0.02 155)",
+          "oklch(87% 0.014 155)",
+          "oklch(95% 0.006 155)"
+        ]
+      },
+      "calibration-hairline-light": {
+        "role": "neutral",
+        "displayName": "Calibration Hairline Light",
+        "canonical": "#c5cbbd",
+        "tonalRamp": [
+          "oklch(18% 0.012 118)",
+          "oklch(30% 0.015 118)",
+          "oklch(44% 0.016 118)",
+          "oklch(58% 0.016 118)",
+          "oklch(72% 0.016 118)",
+          "oklch(83% 0.016 118)",
+          "oklch(91% 0.012 118)",
+          "oklch(96% 0.006 118)"
+        ]
+      },
+      "calibration-hairline-dark": {
+        "role": "neutral",
+        "displayName": "Calibration Hairline Dark",
+        "canonical": "#25332e",
+        "tonalRamp": [
+          "oklch(16% 0.015 162)",
+          "oklch(25% 0.018 162)",
+          "oklch(37% 0.018 162)",
+          "oklch(50% 0.018 162)",
+          "oklch(64% 0.016 162)",
+          "oklch(76% 0.012 162)",
+          "oklch(88% 0.008 162)",
+          "oklch(95% 0.004 162)"
+        ]
+      },
+      "instrument-bezel-light": {
+        "role": "neutral",
+        "displayName": "Instrument Bezel Light",
+        "canonical": "#16231d",
+        "tonalRamp": [
+          "oklch(15% 0.018 160)",
+          "oklch(24% 0.02 160)",
+          "oklch(36% 0.02 160)",
+          "oklch(49% 0.018 160)",
+          "oklch(63% 0.016 160)",
+          "oklch(76% 0.012 160)",
+          "oklch(88% 0.008 160)",
+          "oklch(96% 0.004 160)"
+        ]
+      },
+      "instrument-bezel-dark": {
+        "role": "neutral",
+        "displayName": "Instrument Bezel Dark",
+        "canonical": "#cfd6c8",
+        "tonalRamp": [
+          "oklch(18% 0.012 125)",
+          "oklch(30% 0.014 125)",
+          "oklch(44% 0.015 125)",
+          "oklch(58% 0.015 125)",
+          "oklch(72% 0.015 125)",
+          "oklch(86% 0.015 125)",
+          "oklch(92% 0.01 125)",
+          "oklch(97% 0.005 125)"
+        ]
+      }
+    },
+    "typographyMeta": {
+      "display": {
+        "displayName": "Display",
+        "purpose": "Hero thesis headline (h1) anchoring the first viewport."
+      },
+      "headline": {
+        "displayName": "Headline",
+        "purpose": "Major section titles (h2) with balanced line wrapping."
+      },
+      "title": {
+        "displayName": "Title",
+        "purpose": "Subsection headings inside workflow panels and navigation wordmark."
+      },
+      "body": {
+        "displayName": "Body",
+        "purpose": "Running technical prose, channel descriptions, and documentation text."
+      },
+      "label": {
+        "displayName": "Label",
+        "purpose": "Instrument headers, uppercase table headers, tolerance pills, and tabular telemetry."
+      }
+    },
+    "shadows": [],
+    "motion": [
+      {
+        "name": "tip-fade",
+        "value": "opacity 0.16s ease",
+        "purpose": "Copy feedback tooltip fade, disabled under prefers-reduced-motion: reduce."
+      },
+      {
+        "name": "scroll-smooth",
+        "value": "smooth",
+        "purpose": "Anchor navigation scroll behavior on html, reset to auto under prefers-reduced-motion: reduce."
+      },
+      {
+        "name": "tablist-edge-fade",
+        "value": "scroll(self inline)",
+        "purpose": "Scroll-driven edge gradient mask on overflowing workflow tab strips."
+      }
+    ],
+    "breakpoints": [
+      {
+        "name": "table-card",
+        "value": "42rem",
+        "purpose": "Container query width below which .data-table collapses into stacked data-label rows."
+      },
+      {
+        "name": "compact-stack",
+        "value": "44rem",
+        "purpose": "Viewport width below which .install-row wraps commands and .tablist shifts to a 2-column grid."
+      },
+      {
+        "name": "panel-stack",
+        "value": "52rem",
+        "purpose": "Viewport width below which .panel-inner stacks prose copy and code vertically."
+      },
+      {
+        "name": "hero-stack",
+        "value": "58rem",
+        "purpose": "Viewport width below which .hero-grid stacks hero thesis above the calibration plate."
+      }
+    ]
+  },
+  "components": [
+    {
+      "name": "Primary Button",
+      "kind": "button",
+      "refersTo": "button-primary",
+      "description": "High-contrast primary CTA for Quickstart and Documentation actions.",
+      "html": "<a class=\"ds-btn-primary\" href=\"./docs/tutorials/quickstart.html\">Read Quickstart</a>",
+      "css": ".ds-btn-primary { display: inline-flex; align-items: center; justify-content: center; gap: 0.5rem; min-block-size: 2.75rem; padding: 0.65rem 1.2rem; border: 1px solid var(--emerald, #086646); background: var(--emerald, #086646); color: var(--emerald-ink, #ffffff); font-family: var(--font-body, 'Work Sans', sans-serif); font-size: 0.94rem; font-weight: 600; text-decoration: none; cursor: pointer; } .ds-btn-primary:hover { background: var(--ink, #101915); border-color: var(--ink, #101915); color: var(--bg, #f2f3ed); } .ds-btn-primary:focus-visible { outline: 2px solid var(--emerald, #086646); outline-offset: 3px; }"
+    },
+    {
+      "name": "Secondary Button",
+      "kind": "button",
+      "refersTo": "button-secondary",
+      "description": "Framed secondary navigation button with tonal surface shift on hover.",
+      "html": "<a class=\"ds-btn-secondary\" href=\"./docs/\">Browse Documentation</a>",
+      "css": ".ds-btn-secondary { display: inline-flex; align-items: center; justify-content: center; gap: 0.5rem; min-block-size: 2.75rem; padding: 0.65rem 1.2rem; border: 1px solid var(--rule-strong, #16231d); background: var(--surface, #fafbf7); color: var(--ink, #101915); font-family: var(--font-body, 'Work Sans', sans-serif); font-size: 0.94rem; font-weight: 600; text-decoration: none; cursor: pointer; } .ds-btn-secondary:hover { background: var(--surface-alt, #e6e8df); } .ds-btn-secondary:focus-visible { outline: 2px solid var(--emerald, #086646); outline-offset: 3px; }"
+    },
+    {
+      "name": "Copy Button",
+      "kind": "button",
+      "refersTo": "button-copy",
+      "description": "Compact monospace clipboard action with inline SVG icon and copied/failed feedback states.",
+      "html": "<span class=\"ds-copy\"><button type=\"button\" class=\"ds-copy-button\"><svg width=\"14\" height=\"14\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" aria-hidden=\"true\"><rect x=\"9\" y=\"9\" width=\"13\" height=\"13\" rx=\"1\"/><path d=\"M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1\"/></svg><span>Copy</span></button></span>",
+      "css": ".ds-copy { position: relative; display: inline-flex; align-items: center; } .ds-copy-button { display: inline-flex; align-items: center; justify-content: center; gap: 0.35rem; min-inline-size: 2rem; min-block-size: 2rem; padding: 0.3rem 0.65rem; border: 1px solid var(--rule, #c5cbbd); background: var(--bg, #f2f3ed); color: var(--ink, #101915); font-family: var(--font-mono, 'JetBrains Mono', monospace); font-size: 0.75rem; font-weight: 500; cursor: pointer; } .ds-copy-button:hover { border-color: var(--rule-strong, #16231d); background: var(--surface-alt, #e6e8df); } .ds-copy-button:focus-visible { outline: 2px solid var(--emerald, #086646); outline-offset: 3px; }"
+    },
+    {
+      "name": "Tolerance Pill",
+      "kind": "chip",
+      "refersTo": "pill-tolerance",
+      "description": "Square-cornered monospace metric pill highlighting verified engine tolerances.",
+      "html": "<span class=\"ds-tolerance-pill\"><strong>2.08 s</strong> across 37,683 files</span>",
+      "css": ".ds-tolerance-pill { display: inline-flex; align-items: center; gap: 0.35rem; padding: 0.25rem 0.55rem; border: 1px solid var(--rule, #c5cbbd); background: var(--surface, #fafbf7); color: var(--ink, #101915); font-family: var(--font-mono, 'JetBrains Mono', monospace); font-variant-numeric: tabular-nums; font-size: 0.75rem; font-weight: 500; } .ds-tolerance-pill strong { color: var(--emerald, #086646); font-weight: 600; }"
+    },
+    {
+      "name": "Calibration Plate",
+      "kind": "card",
+      "refersTo": "plate-card",
+      "description": "Instrument-bezel readout panel stacking a status header, channel rows, and empirical footer.",
+      "html": "<aside class=\"ds-plate\"><div class=\"ds-plate-head\"><span>SINGLE-PASS DISPATCH · O(F + R)</span><span class=\"ds-plate-status\">OFFLINE BY DEFAULT</span></div><div class=\"ds-plate-row\"><div><strong>Structural AST SAST</strong><div class=\"ds-plate-meta\">Python, JS/TS/TSX, Go, Rust, Java, PHP, C/C++, Ruby</div></div><span class=\"ds-plate-badge\">27 RULES</span></div><div class=\"ds-plate-foot\"><span>PRECISION: <strong>100.0% (27/27 hits)</strong></span><span>6.1 ms / 11 MB RSS</span></div></aside>",
+      "css": ".ds-plate { border: 1px solid var(--rule-strong, #16231d); background: var(--surface, #fafbf7); color: var(--ink, #101915); font-family: var(--font-body, 'Work Sans', sans-serif); } .ds-plate-head, .ds-plate-foot { display: flex; justify-content: space-between; align-items: center; gap: 0.75rem; padding: 0.75rem 1rem; background: var(--surface-alt, #e6e8df); font-family: var(--font-mono, 'JetBrains Mono', monospace); font-size: 0.76rem; } .ds-plate-head { border-block-end: 1px solid var(--rule, #c5cbbd); font-weight: 600; } .ds-plate-foot { border-block-start: 1px solid var(--rule, #c5cbbd); color: var(--ink-muted, #394841); } .ds-plate-status { padding: 0.15rem 0.5rem; border: 1px solid var(--emerald, #086646); background: var(--emerald-tint, #ddeee7); color: var(--emerald, #086646); font-weight: 600; } .ds-plate-row { display: flex; justify-content: space-between; align-items: center; gap: 1rem; padding: 0.75rem 1rem; } .ds-plate-meta { font-size: 0.82rem; color: var(--ink-muted, #394841); } .ds-plate-badge { padding: 0.2rem 0.5rem; border: 1px solid var(--rule, #c5cbbd); background: var(--surface-alt, #e6e8df); font-family: var(--font-mono, 'JetBrains Mono', monospace); font-size: 0.75rem; font-weight: 600; }"
+    },
+    {
+      "name": "Header Control",
+      "kind": "nav",
+      "refersTo": "header-control",
+      "description": "Square-edged 40px utility button for the header popover menu and color-scheme switcher.",
+      "html": "<button type=\"button\" class=\"ds-header-control\"><svg width=\"17\" height=\"17\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" aria-hidden=\"true\"><path d=\"M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z\"/></svg><span>Theme</span></button>",
+      "css": ".ds-header-control { display: inline-flex; align-items: center; justify-content: center; gap: 0.45rem; min-block-size: 2.5rem; min-inline-size: 2.5rem; padding: 0.45rem 0.8rem; border: 1px solid var(--rule, #c5cbbd); background: var(--surface, #fafbf7); color: var(--ink, #101915); font-family: var(--font-body, 'Work Sans', sans-serif); font-size: 0.875rem; font-weight: 500; cursor: pointer; } .ds-header-control:hover { border-color: var(--rule-strong, #16231d); background: var(--surface-alt, #e6e8df); } .ds-header-control:focus-visible { outline: 2px solid var(--emerald, #086646); outline-offset: 3px; }"
+    },
+    {
+      "name": "Workflow Tab Bar",
+      "kind": "custom",
+      "refersTo": "tab-active",
+      "description": "Hairline-divided horizontal tablist with a 3px emerald active indicator.",
+      "html": "<div class=\"ds-tablist\" role=\"tablist\"><button type=\"button\" class=\"ds-tab\" role=\"tab\" aria-selected=\"true\">Offline &amp; Diff Scan</button><button type=\"button\" class=\"ds-tab\" role=\"tab\" aria-selected=\"false\">AI Agent MCP &amp; Skills</button></div>",
+      "css": ".ds-tablist { display: flex; border: 1px solid var(--rule-strong, #16231d); background: var(--surface-alt, #e6e8df); } .ds-tab { position: relative; padding: 0.9rem 1.25rem; border: 0; border-inline-end: 1px solid var(--rule, #c5cbbd); background: transparent; color: var(--ink-muted, #394841); font-family: var(--font-body, 'Work Sans', sans-serif); font-size: 0.92rem; font-weight: 600; cursor: pointer; } .ds-tab:hover { color: var(--ink, #101915); background: var(--surface, #fafbf7); } .ds-tab[aria-selected=\"true\"] { color: var(--ink, #101915); background: var(--surface, #fafbf7); } .ds-tab[aria-selected=\"true\"]::after { content: \"\"; position: absolute; inset: auto 0 0; border-block-end: 3px solid var(--emerald, #086646); } .ds-tab:focus-visible { outline: 2px solid var(--emerald, #086646); outline-offset: -2px; }"
+    }
+  ],
+  "narrative": {
+    "northStar": "The Optical Calibration Bench",
+    "overview": "Uirapia presents application security as an empirical metrology instrument rather than a neon-terminal or marketing-shield spectacle. Every surface—across the static landing site and the custom-themed `mdBook` documentation portal—is built from flat, unblended tonal planes divided by crisp `1px` calibration hairlines and high-contrast instrument bezels. Information sits at high density without visual noise: empirical timings, byte counts, and rule totals align in tabular monospace readouts next to plain, verifiable engineering prose.\n\nThe system operates natively in paired `light-dark()` polarity, pairing unbleached mineral rag in daylight with deep optical slate in low light. Both themes share identical geometry, type hierarchy, and hairline framing so switching polarity via `prefers-color-scheme` or the header toggle feels like flipping a physical optical filter rather than loading a different skin. Soft drop shadows, translucent frosted glass, gradient glows, and rounded pill corners are deliberately rejected in favor of razor-sharp `0px` corners and mechanical border-weight transitions.",
+    "keyCharacteristics": [
+      "Adaptive `light-dark()` polarity anchored on mineral rag (`#f2f3ed`) and deep optical slate (`#0b0f0e`), mirrored identically in the `mdBook` theme.",
+      "Zero drop shadows and zero corner rounding (`0px`); hierarchy comes exclusively from tonal surface stepping and `1px` hairline vs. bezel strokes.",
+      "Three-font hierarchy pairing self-hosted `Bricolage Grotesque` display headings, `Work Sans` body copy, and `JetBrains Mono` (`tabular-nums`) telemetry.",
+      "Disciplined two-accent signal grammar: Emerald-Jade for verified states, primary CTAs, and active indicators; Signal Vermilion reserved for warnings and threshold breaches.",
+      "Native HTML/CSS/JS interaction primitives (`popover=\"auto\"`, `focusgroup` tabs, `hidden=\"until-found\"`, `command=\"--copy\"`, container-query table reflow) with full `prefers-reduced-motion` and `forced-colors` support."
+    ],
+    "rules": [
+      {
+        "name": "The Signal Scarcity Rule",
+        "body": "Primary Emerald-Jade marks verified telemetry, active tab indicators, links, and at most one primary button per action cluster; Signal Vermilion appears strictly on threshold breaches, alert examples, and failure states—never as decorative ornament.",
+        "section": "colors"
+      },
+      {
+        "name": "The Adaptive Polarity Rule",
+        "body": "Every surface, ink, hairline, and accent token ships as a paired `light-dark()` value bound to `prefers-color-scheme` and `meta[name=\"color-scheme\"]`, mirrored across both the landing site and the `mdBook` documentation theme.",
+        "section": "colors"
+      },
+      {
+        "name": "The Tabular Telemetry Rule",
+        "body": "All code blocks, CLI commands, version tags, table numerics (`.num`), and calibration readouts render in `JetBrains Mono` with `font-variant-numeric: tabular-nums` so benchmarks, timings, and byte sizes align vertically without horizontal jitter.",
+        "section": "typography"
+      },
+      {
+        "name": "The Flat Calibration Plane Rule",
+        "body": "Surfaces remain completely flat (`0px` blur, `0` shadows) at rest and on hover; interactive state changes communicate strictly through border-weight shifts (`--rule` to `--rule-strong`), tonal surface steps (`--surface` to `--surface-alt`), and `3px` accent indicators.",
+        "section": "elevation"
+      }
+    ],
+    "dos": [
+      "Do preserve `0px` square corners and flat tonal layering (`--bg` -> `--surface` -> `--surface-alt`) bounded by `1px` `--rule` and `--rule-strong` strokes across every UI surface.",
+      "Do format all numbers, timings, rule counts, memory figures, and CLI snippets in `JetBrains Mono` with `font-variant-numeric: tabular-nums`.",
+      "Do support both `light` and `dark` color schemes via `light-dark()` tokens and `meta[name=\"color-scheme\"]`, keeping `mdBook` (`uirapia-book.css`) synchronized with the exact same palette hexes.",
+      "Do maintain accessible keyboard and platform ergonomics: `:focus-visible` outlines (`2px solid var(--emerald)`), `prefers-reduced-motion: reduce` overrides, `forced-colors: active` border rules, and `hidden=\"until-found\"` panel padding isolated inside `.panel-inner`.",
+      "Do trace every displayed benchmark, latency, and rule count directly to empirical repository documentation (`docs/explanation/benchmarks-and-comparison.md` and `docs/reference/rules.md`)."
+    ],
+    "donts": [
+      "Don't add `box-shadow`, glassmorphism `backdrop-filter`, or soft elevation halos to cards, tables, buttons, or popovers.",
+      "Don't apply rounded corners (`border-radius`) to buttons, pills, plates, consoles, tabs, or containers.",
+      "Don't use Signal Vermilion (`#b4360a` / `#ff8f5c`) for decorative highlights or primary actions; reserve it strictly for threshold warnings, CLI alerts, and copy failures.",
+      "Don't inject icon fonts, emoji glyphs, or unbundled external JS/CSS CDNs; keep icons as inline `<svg>` and fonts self-hosted under `site/assets/fonts/`.",
+      "Don't introduce commercial pricing tiers, customer logo walls, or fabricated metrics that violate `PRODUCT.md` evidence boundaries."
+    ]
+  }
+}

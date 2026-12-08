@@ -4,6 +4,9 @@
 
 **Uirapia** *(pronounced `/ˌwɪr.əˈpiː.ə/` — **"wee-ruh-PEE-uh"**)* is an open-source, zero-Docker, single-binary **Application Security (AppSec) engine** written in **Rust 2024** under the **Apache License 2.0**—engineered from the ground up for **sub-second Developer Experience** and **AI Code Agents**.
 
+- **Website:** [https://fike.github.io/uirapia/](https://fike.github.io/uirapia/)
+- **Documentation Portal:** [https://fike.github.io/uirapia/docs/](https://fike.github.io/uirapia/docs/)
+
 > **What's in the name?** **Uirapia** is a portmanteau of two iconic birds of the Americas: the **Uirapuru** *(the legendary Amazonian songbird whose clear call cuts through the noise of the rainforest — **high signal, zero noise**)* and the **Harpia** *(the Harpy Eagle, *Harpia harpyja*, an apex raptor renowned for razor-sharp canopy vision — **surgical vulnerability detection**)*.
 
 ---
@@ -153,6 +156,7 @@ uirapia/
 
 ## Documentation (Diátaxis)
 
+- **Online Website & Docs Portal:** [https://fike.github.io/uirapia/](https://fike.github.io/uirapia/) · [https://fike.github.io/uirapia/docs/](https://fike.github.io/uirapia/docs/)
 - **Documentation Hub:** [`docs/README.md`](./docs/README.md)
 - **Tutorial — Quickstart:** [`docs/tutorials/quickstart.md`](./docs/tutorials/quickstart.md)
 - **How-To — AI Agents, MCP, LSP & CI/CD:** [`docs/how-to/ai-agents-and-ci.md`](./docs/how-to/ai-agents-and-ci.md)
@@ -167,8 +171,8 @@ uirapia/
 
 Uirapia uses a `Write Once, Sync Everywhere` agent harness verified by `cargo xtask verify`:
 - **Canonical Engineering Rules:** [`AGENTS.md`](./AGENTS.md)
-- **9 OSS Engineering Subagents:** [`.agents/subagents/`](./.agents/subagents/)
-- **10 Internal Engineering Skills:** [`.agents/skills/`](./.agents/skills/)
+- **10 OSS Engineering Subagents:** [`.agents/subagents/`](./.agents/subagents/)
+- **11 Internal Engineering Skills:** [`.agents/skills/`](./.agents/skills/)
 
 ## License
 

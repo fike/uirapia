@@ -1,0 +1,31 @@
+# Summary
+
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
+[Documentation Hub](README.md)
+
+# Tutorials
+
+- [Quickstart: First Scan, OSV Sync & Baseline](tutorials/quickstart.md)
+
+# How-To Guides
+
+- [AI Code Agents (MCP, Skills), LSP & CI/CD](how-to/ai-agents-and-ci.md)
+
+# Reference
+
+- [CLI Subcommands, Flags & uirapia.toml](reference/cli.md)
+- [Built-in Detection Rules Catalog (39 Rules)](reference/rules.md)
+
+# Explanation & Security
+
+- [Motivation & Single-Pass Architecture](explanation/motivation-and-architecture.md)
+- [Empirical Benchmarks & Competitor Comparison](explanation/benchmarks-and-comparison.md)
+- [STRIDE Threat Model & Defensive Controls](security/threat-model.md)
+
+# Architecture Decision Records
+
+- [ADR 0001: Single-Binary Rust & Multi-Agent Harness](adr/0001-architecture-and-agentic-workflow.md)
+- [ADR 0002: MVP v0.1 Engines, Protocols & Dependencies](adr/0002-mvp-v0-1-engine-and-protocols.md)
+- [ADR 0003: Compact Core & Modular Plugin Architecture](adr/0003-modular-plugins-and-roadmap.md)
+- [ADR 0004: Static Website, mdBook & Tech Writer Harness](adr/0004-static-website-mdbook-and-tech-writer.md)

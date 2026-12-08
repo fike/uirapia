@@ -1,0 +1,647 @@
+<!DOCTYPE html>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <script>
+    try {
+      const saved = localStorage.getItem("color-scheme");
+      if (saved === "light" || saved === "dark") {
+        document.querySelector('meta[name="color-scheme"]').content = saved;
+      }
+    } catch {}
+  </script>
+  <title>Uirapia — Single-Binary Rust AppSec Engine for Developers &amp; AI Code Agents</title>
+  <meta name="description" content="Uirapia is a single-binary, zero-Docker Application Security (AppSec) engine in Rust 2024 (Apache-2.0) uniting Tree-sitter SAST, SIMD Secrets, Reachable OSV SCA, and MCP/SKILL.md auditing in sub-500 ms scans.">
+  <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
+  <link rel="stylesheet" href="./styles/main.css">
+  <script type="module" src="./scripts/main.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+
+  <header class="site-header">
+    <div class="header-inner">
+      <a class="site-logo" href="./">
+        <img src="./assets/favicon.svg" alt="" width="28" height="28">
+        <span>Uirapia</span>
+        <span class="logo-version">v0.1.0</span>
+      </a>
+
+      <div class="header-controls">
+        <nav class="site-nav" aria-label="Primary">
+          <button
+            class="menu-button"
+            type="button"
+            popovertarget="site-menu"
+            popovertargetaction="toggle"
+            aria-controls="site-menu"
+          >
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" aria-hidden="true">
+              <path d="M4 7h16M4 12h16M4 17h16"/>
+            </svg>
+            <span>Menu</span>
+          </button>
+
+          <ul id="site-menu" class="site-menu" popover="auto">
+            <li><a href="#workflows">Workflows</a></li>
+            <li><a href="#benchmarks">Benchmarks</a></li>
+            <li><a href="#coverage">Coverage</a></li>
+            <li><a href="#architecture">Architecture</a></li>
+            <li><a href="./docs/">Documentation</a></li>
+            <li><a href="https://github.com/fike/uirapia">GitHub</a></li>
+          </ul>
+        </nav>
+
+        <button id="theme-toggle" class="theme-toggle" type="button" aria-label="Switch color scheme">
+          <span class="icon-to-dark" aria-hidden="true">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>
+            </svg>
+          </span>
+          <span class="icon-to-light" aria-hidden="true">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="4"/>
+              <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
+            </svg>
+          </span>
+          <span class="visually-hidden">Toggle color scheme</span>
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main id="main-content">
+    <section class="dossier-hero" aria-labelledby="hero-heading">
+      <div class="container hero-grid">
+        <div class="hero-thesis">
+          <h1 id="hero-heading">Sub-500 ms AppSec in one static Rust binary.</h1>
+          <p class="hero-lead">
+            <strong>Uirapia</strong> replaces 12-container orchestrators and multi-hundred-megabyte scanners with a single <code>17.5 MiB</code> <strong>Rust 2024</strong> binary (<code>#![forbid(unsafe_code)]</code>, <code>Apache-2.0</code>). One parallel read dispatches <strong>Tree-sitter SAST</strong>, <strong>SIMD Secrets</strong>, <strong>Reachable OSV SCA</strong>, and <strong>MCP/SKILL.md</strong> auditing together.
+          </p>
+
+          <ul class="tolerance-strip" aria-label="Verified engine tolerances">
+            <li class="tolerance-pill"><strong>2.08 s</strong> across 37,683 files</li>
+            <li class="tolerance-pill"><strong>0</strong> Docker containers</li>
+            <li class="tolerance-pill"><strong>-72.5%</strong> SCA alert noise</li>
+            <li class="tolerance-pill"><strong>39</strong> built-in rules</li>
+          </ul>
+
+          <div class="install-console" aria-label="Quick installation commands">
+            <div class="install-console-head">
+              <span>INSTALL · LINUX / MACOS / CARGO · SHA-256 VERIFIED</span>
+              <span>APACHE-2.0</span>
+            </div>
+            <div class="install-row">
+              <pre><code id="cmd-install-sh">curl -fsSL https://raw.githubusercontent.com/fike/uirapia/main/install.sh | sh</code></pre>
+              <span class="copy">
+                <button type="button" class="copy-button" command="--copy" commandfor="cmd-install-sh" aria-label="Copy shell installer command">
+                  <svg class="icon-copy" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <rect x="9" y="9" width="13" height="13" rx="1"/>
+                    <path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/>
+                  </svg>
+                  <svg class="icon-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+                    <path d="M20 6 9 17l-5-5"/>
+                  </svg>
+                  <span>Copy</span>
+                </button>
+                <span class="tip" role="status"></span>
+              </span>
+            </div>
+            <div class="install-row">
+              <pre><code id="cmd-install-cargo">cargo install uirapia</code></pre>
+              <span class="copy">
+                <button type="button" class="copy-button" command="--copy" commandfor="cmd-install-cargo" aria-label="Copy cargo install command">
+                  <svg class="icon-copy" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                    <rect x="9" y="9" width="13" height="13" rx="1"/>
+                    <path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/>
+                  </svg>
+                  <svg class="icon-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+                    <path d="M20 6 9 17l-5-5"/>
+                  </svg>
+                  <span>Copy</span>
+                </button>
+                <span class="tip" role="status"></span>
+              </span>
+            </div>
+          </div>
+
+          <div class="hero-actions">
+            <a id="hero-primary-cta" class="btn-primary" href="./docs/tutorials/quickstart.html">Read Quickstart</a>
+            <a class="btn-secondary" href="./docs/">Browse Documentation</a>
+            <a class="btn-secondary" href="https://github.com/fike/uirapia/releases">Release Binaries</a>
+          </div>
+        </div>
+
+        <aside class="calibration-plate" aria-label="Single-pass engine dispatch readout">
+          <div class="plate-header">
+            <span class="plate-title">SINGLE-PASS DISPATCH · O(F + R)</span>
+            <span class="plate-status">OFFLINE BY DEFAULT</span>
+          </div>
+
+          <div class="plate-schematic">
+            <svg viewBox="0 0 520 156" role="img" aria-label="Diagram of single-pass parallel file reading fanning into SAST, Secrets, Reachable SCA, and IaC/MCP engines, then converging into SARIF, MCP, and LSP outputs">
+              <rect x="8" y="42" width="122" height="72" fill="none" stroke="currentColor" stroke-width="1.5"/>
+              <text x="69" y="72" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600" fill="currentColor">1× FILE READ</text>
+              <text x="69" y="91" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10" fill="currentColor" opacity="0.75">ignore + rayon</text>
+
+              <path d="M130 78h34M164 24v108M164 24h26M164 60h26M164 96h26M164 132h26" stroke="currentColor" stroke-width="1.4" fill="none"/>
+
+              <rect x="190" y="10" width="146" height="28" fill="none" stroke="currentColor" stroke-width="1.4"/>
+              <text x="263" y="28" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.5" fill="currentColor">Tree-sitter SAST (27)</text>
+
+              <rect x="190" y="46" width="146" height="28" fill="none" stroke="currentColor" stroke-width="1.4"/>
+              <text x="263" y="64" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.5" fill="currentColor">SIMD Secrets (4)</text>
+
+              <rect x="190" y="82" width="146" height="28" fill="none" stroke="currentColor" stroke-width="1.4"/>
+              <text x="263" y="100" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.5" fill="currentColor">Reachable SCA (1)</text>
+
+              <rect x="190" y="118" width="146" height="28" fill="none" stroke="currentColor" stroke-width="1.4"/>
+              <text x="263" y="136" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.5" fill="currentColor">IaC &amp; MCP Audit (7)</text>
+
+              <path d="M336 24h26M336 60h26M336 96h26M336 132h26M362 24v108M362 78h28" stroke="currentColor" stroke-width="1.4" fill="none"/>
+
+              <rect x="390" y="28" width="122" height="100" fill="none" stroke="var(--emerald)" stroke-width="1.8"/>
+              <text x="451" y="56" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600" fill="var(--emerald)">SARIF 2.1.0</text>
+              <text x="451" y="76" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.5" fill="currentColor">MCP · LSP · CLI</text>
+              <text x="451" y="96" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10" fill="currentColor" opacity="0.75">OpenVEX baseline</text>
+              <text x="451" y="114" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10" fill="var(--signal)">0/1/2/3 exits</text>
+            </svg>
+          </div>
+
+          <ul class="channel-list">
+            <li class="channel-item">
+              <span class="channel-name">Structural AST SAST</span>
+              <span class="channel-meta">Python, JS/TS/TSX, Go, Rust, Java, PHP, C/C++, Ruby</span>
+              <span class="channel-badge">27 RULES</span>
+            </li>
+            <li class="channel-item">
+              <span class="channel-name">Contextual SIMD + Entropy Secrets</span>
+              <span class="channel-meta">Aho-Corasick prefilter, Shannon entropy, cross-engine scrubbing</span>
+              <span class="channel-badge">4 RULES</span>
+            </li>
+            <li class="channel-item">
+              <span class="channel-name">Import-Reachable OSV.dev SCA</span>
+              <span class="channel-meta">Correlates lockfiles with workspace imports, EPSS, and CISA KEV</span>
+              <span class="channel-badge">1 RULE · 12 FMT</span>
+            </li>
+            <li class="channel-item">
+              <span class="channel-name">Agentic MCP, CI/CD &amp; Dockerfile</span>
+              <span class="channel-meta">Detects unpinned MCP servers, prompt injection, and BiDi overrides</span>
+              <span class="channel-badge">7 RULES</span>
+            </li>
+          </ul>
+
+          <div class="plate-footer">
+            <span>CORPUS PRECISION: <strong>100.0% (27/27 hits, 0 FP)</strong></span>
+            <span>TIME: <strong>6.1 ms / 11 MB RSS</strong></span>
+          </div>
+        </aside>
+      </div>
+    </section>
+
+    <section id="workflows" class="dossier-section" aria-labelledby="workflows-heading">
+      <div class="container">
+        <div class="section-header">
+          <h2 id="workflows-heading">Built for local edits, AI agent hooks, and SARIF gates</h2>
+          <p>Uirapia speaks native developer protocols out of the box—with deterministic exit codes, UTF-16 LSP diagnostics, confined MCP stdio tools, and OpenVEX baseline suppression.</p>
+        </div>
+
+        <div class="tabs">
+          <div class="tablist" focusgroup="tablist nomemory" role="tablist" aria-label="Uirapia workflows">
+            <button type="button" role="tab" id="tab-offline" aria-selected="true" focusgroupstart>Offline &amp; Diff Scan</button>
+            <button type="button" role="tab" id="tab-agents" aria-selected="false">AI Agent MCP &amp; Skills</button>
+            <button type="button" role="tab" id="tab-osv" aria-selected="false">Live OSV Reachability</button>
+            <button type="button" role="tab" id="tab-sarif" aria-selected="false">SARIF 2.1.0 &amp; OpenVEX</button>
+          </div>
+
+          <div role="tabpanel" id="panel-offline" aria-labelledby="tab-offline" tabindex="0">
+            <div class="panel-inner">
+              <div class="panel-copy">
+                <h3>Zero-network scans fast enough for pre-commit hooks</h3>
+                <p>By default, <code>uirapia scan</code> makes zero outbound network requests. Target only changed files on pull requests with <code>--diff</code> and enforce deterministic CI exit gates.</p>
+                <ul class="panel-facts">
+                  <li><span><code>stdout</code> vs <code>stderr</code></span><strong>SARIF/JSON data vs diagnostics</strong></li>
+                  <li><span>Exit code <code>0</code> / <code>1</code></span><strong>Clean vs findings &ge; threshold</strong></li>
+                  <li><span>Exit code <code>2</code> / <code>3</code></span><strong>CLI usage vs internal error</strong></li>
+                  <li><span><code>NO_COLOR</code> &amp; <code>TERM=dumb</code></span><strong>Respected automatically</strong></li>
+                </ul>
+              </div>
+              <div class="panel-code">
+                <div class="panel-code-head">
+                  <span>TERMINAL · OFFLINE &amp; DIFF GATE</span>
+                  <span class="copy">
+                    <button type="button" class="copy-button" command="--copy" commandfor="code-offline" aria-label="Copy offline scan commands">
+                      <svg class="icon-copy" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                        <rect x="9" y="9" width="13" height="13" rx="1"/>
+                        <path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/>
+                      </svg>
+                      <svg class="icon-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+                        <path d="M20 6 9 17l-5-5"/>
+                      </svg>
+                      <span>Copy</span>
+                    </button>
+                    <span class="tip" role="status"></span>
+                  </span>
+                </div>
+                <pre><code id="code-offline"><span class="code-comment"># 100% offline scan (SAST + Secrets + Built-in SCA + IaC/MCP)</span>
+uirapia scan .
+
+<span class="code-comment"># Incremental PR gate on files modified relative to main</span>
+uirapia scan . --diff origin/main --fail-on high
+
+<span class="code-ok">ok uirapia: scanned 4,149 files in 119 ms (0 active findings >= high)</span></code></pre>
+              </div>
+            </div>
+          </div>
+
+          <div role="tabpanel" id="panel-agents" aria-labelledby="tab-agents" hidden="until-found">
+            <div class="panel-inner">
+              <div class="panel-copy">
+                <h3>Defend AI Code Agents and run AppSec inside MCP &amp; LSP</h3>
+                <p>Run <code>uirapia init --agents</code> to scaffold <code>uirapia.toml</code> and install the 4 Apache-2.0 AppSec skills. Uirapia also audits <code>mcp.json</code>, <code>SKILL.md</code>, and <code>AGENTS.md</code> for unpinned execution and prompt injection.</p>
+                <ul class="panel-facts">
+                  <li><span><code>UIRAPIA-MCP-001</code></span><strong>Unpinned <code>@latest</code> / shell fetcher</strong></li>
+                  <li><span><code>UIRAPIA-MCP-002</code></span><strong>Hardcoded secrets in MCP <code>env</code></strong></li>
+                  <li><span><code>UIRAPIA-MCP-003</code></span><strong>Prompt injection &amp; BiDi overrides</strong></li>
+                  <li><span>Confined stdio server</span><strong><code>uirapia mcp</code> &amp; <code>uirapia lsp</code></strong></li>
+                </ul>
+              </div>
+              <div class="panel-code">
+                <div class="panel-code-head">
+                  <span>AGENT HARNESS · MCP &amp; LSP</span>
+                  <span class="copy">
+                    <button type="button" class="copy-button" command="--copy" commandfor="code-agents" aria-label="Copy agent setup commands">
+                      <svg class="icon-copy" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                        <rect x="9" y="9" width="13" height="13" rx="1"/>
+                        <path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/>
+                      </svg>
+                      <svg class="icon-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+                        <path d="M20 6 9 17l-5-5"/>
+                      </svg>
+                      <span>Copy</span>
+                    </button>
+                    <span class="tip" role="status"></span>
+                  </span>
+                </div>
+                <pre><code id="code-agents"><span class="code-comment"># Install uirapia.toml + 4 Apache-2.0 AppSec skills (.agents/skills/)</span>
+uirapia init --agents
+
+<span class="code-comment"># Start JSON-RPC 2.0 MCP server (2024-11-05) or UTF-16 LSP server</span>
+uirapia mcp
+uirapia lsp
+
+<span class="code-signal">! [UIRAPIA-MCP-003] SKILL.md:7 — Hidden HTML comment prompt override</span></code></pre>
+              </div>
+            </div>
+          </div>
+
+          <div role="tabpanel" id="panel-osv" aria-labelledby="tab-osv" hidden="until-found">
+            <div class="panel-inner">
+              <div class="panel-copy">
+                <h3>Cut 72.5% of transitive SCA noise using import reachability</h3>
+                <p>Sync live vulnerability batches from <code>OSV.dev</code> over <code>rustls</code> into <code>.uirapia-advisories.json</code>, then scan offline. Uirapia cross-checks advisories against actual workspace imports across 9 ecosystems.</p>
+                <ul class="panel-facts">
+                  <li><span>5-repo synced OSV test</span><strong>1,610 alerts triaged</strong></li>
+                  <li><span><code>reachable: true</code></span><strong>443 high-confidence hits</strong></li>
+                  <li><span><code>reachable: false</code></span><strong>1,167 unimported deps (-72.5%)</strong></li>
+                  <li><span>Priority enrichment</span><strong>EPSS probability &amp; CISA KEV</strong></li>
+                </ul>
+              </div>
+              <div class="panel-code">
+                <div class="panel-code-head">
+                  <span>OSV.DEV BATCH SYNC &amp; REACHABILITY</span>
+                  <span class="copy">
+                    <button type="button" class="copy-button" command="--copy" commandfor="code-osv" aria-label="Copy OSV sync commands">
+                      <svg class="icon-copy" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                        <rect x="9" y="9" width="13" height="13" rx="1"/>
+                        <path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/>
+                      </svg>
+                      <svg class="icon-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+                        <path d="M20 6 9 17l-5-5"/>
+                      </svg>
+                      <span>Copy</span>
+                    </button>
+                    <span class="tip" role="status"></span>
+                  </span>
+                </div>
+                <pre><code id="code-osv"><span class="code-comment"># Batch-query OSV.dev into .uirapia-advisories.json</span>
+uirapia advisories sync .
+
+<span class="code-comment"># Offline scan evaluates lockfiles + import reachability</span>
+uirapia scan . --format json
+
+<span class="code-ok">{ "rule_id": "UIRAPIA-SCA-001", "reachable": true, "confidence": "high" }</span></code></pre>
+              </div>
+            </div>
+          </div>
+
+          <div role="tabpanel" id="panel-sarif" aria-labelledby="tab-sarif" hidden="until-found">
+            <div class="panel-inner">
+              <div class="panel-copy">
+                <h3>OASIS SARIF 2.1.0 deduplication &amp; OpenVEX baselines</h3>
+                <p>Emit standards-compliant SARIF 2.1.0 for GitHub Code Scanning, merge multiple scanner reports by stable <code>SHA-256</code> fingerprint, and suppress reviewed risks cleanly in <code>.uirapia-baseline.json</code>.</p>
+                <ul class="panel-facts">
+                  <li><span>Fingerprints</span><strong><code>uirapia/v1</code> SHA-256 partialFingerprints</strong></li>
+                  <li><span>Multi-report merge</span><strong><code>uirapia merge a.sarif b.sarif</code></strong></li>
+                  <li><span>Baseline format</span><strong>OpenVEX-style status &amp; justification</strong></li>
+                  <li><span>Rule catalog API</span><strong><code>uirapia rules --format json</code></strong></li>
+                </ul>
+              </div>
+              <div class="panel-code">
+                <div class="panel-code-head">
+                  <span>SARIF 2.1.0 &amp; BASELINE SUPPRESSION</span>
+                  <span class="copy">
+                    <button type="button" class="copy-button" command="--copy" commandfor="code-sarif" aria-label="Copy SARIF and merge commands">
+                      <svg class="icon-copy" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+                        <rect x="9" y="9" width="13" height="13" rx="1"/>
+                        <path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/>
+                      </svg>
+                      <svg class="icon-check" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2" aria-hidden="true">
+                        <path d="M20 6 9 17l-5-5"/>
+                      </svg>
+                      <span>Copy</span>
+                    </button>
+                    <span class="tip" role="status"></span>
+                  </span>
+                </div>
+                <pre><code id="code-sarif"><span class="code-comment"># Export OASIS SARIF 2.1.0 (auto-loads .uirapia-baseline.json)</span>
+uirapia scan . --format sarif &gt; results.sarif
+
+<span class="code-comment"># Deduplicate and combine reports across tools</span>
+uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="benchmarks" class="dossier-section" aria-labelledby="benchmarks-heading">
+      <div class="container">
+        <div class="section-header">
+          <h2 id="benchmarks-heading">Empirical benchmarks across 37,683 production files</h2>
+          <p>Measured head-to-head via <code>/usr/bin/time -v</code> on Linux <code>x86_64</code> (<code>AMD Ryzen AI Max+ 395</code>, 32 threads) over eight 2025 flagship releases: <code>django 6.0</code>, <code>nestjs v11.1.11</code>, <code>prometheus v3.8.1</code>, <code>uv 0.9.21</code>, <code>spring-boot v4.0.1</code>, <code>laravel v12.44.0</code>, <code>curl 8.17.0</code>, and <code>mastodon v4.5.3</code>.</p>
+        </div>
+
+        <div tabindex="0" role="region" aria-labelledby="bench-caption" class="table-wrapper">
+          <div id="bench-caption" class="table-caption">Aggregate scanner comparison across 8 open-source 2025 repositories (37,683 files total)</div>
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th scope="col">Scanner</th>
+                <th scope="col">Active Engines</th>
+                <th scope="col" class="num">Binary Size</th>
+                <th scope="col" class="num">Peak RAM (RSS)</th>
+                <th scope="col" class="num">Total Time</th>
+                <th scope="col" class="num">Uirapia Speedup</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr class="row-baseline">
+                <th scope="row">Uirapia <code>v0.1.0</code> (Offline)</th>
+                <td data-label="Active Engines">SAST + Secrets + Reachable SCA + IaC/MCP</td>
+                <td data-label="Binary Size" class="num"><strong>17.5 MiB</strong></td>
+                <td data-label="Peak RAM (RSS)" class="num"><strong>180.8 MB</strong></td>
+                <td data-label="Total Time" class="num delta-good">2.08 s</td>
+                <td data-label="Uirapia Speedup" class="num delta-good">1.0x (baseline)</td>
+              </tr>
+              <tr>
+                <th scope="row">Uirapia <code>v0.1.0</code> (+ Live OSV DB)</th>
+                <td data-label="Active Engines">SAST + Secrets + Full OSV Reachable + IaC/MCP</td>
+                <td data-label="Binary Size" class="num">17.5 MiB</td>
+                <td data-label="Peak RAM (RSS)" class="num">183.3 MB</td>
+                <td data-label="Total Time" class="num delta-good">2.56 s</td>
+                <td data-label="Uirapia Speedup" class="num">0.81x (+0.48 s)</td>
+              </tr>
+              <tr>
+                <th scope="row">Gitleaks <code>v8.30.1</code></th>
+                <td data-label="Active Engines">Secrets only</td>
+                <td data-label="Binary Size" class="num">20.9 MiB</td>
+                <td data-label="Peak RAM (RSS)" class="num">123.1 MB</td>
+                <td data-label="Total Time" class="num">9.21 s</td>
+                <td data-label="Uirapia Speedup" class="num delta-good">4.4x faster</td>
+              </tr>
+              <tr>
+                <th scope="row">Trivy <code>v0.77.0</code> <span class="sub-note">(warmed DB)</span></th>
+                <td data-label="Active Engines">SCA + Secrets + IaC (no SAST)</td>
+                <td data-label="Binary Size" class="num">169.1 MiB <span class="sub-note">(+700 MB DB)</span></td>
+                <td data-label="Peak RAM (RSS)" class="num">261.2 MB</td>
+                <td data-label="Total Time" class="num">10.22 s</td>
+                <td data-label="Uirapia Speedup" class="num delta-good">4.9x faster</td>
+              </tr>
+              <tr>
+                <th scope="row">Horusec <code>v2.8.0</code> <span class="sub-note">(standalone)</span></th>
+                <td data-label="Active Engines">Partial Regex + Leaks (no Docker)</td>
+                <td data-label="Binary Size" class="num">21.0 MiB</td>
+                <td data-label="Peak RAM (RSS)" class="num">290.8 MB</td>
+                <td data-label="Total Time" class="num">34.02 s</td>
+                <td data-label="Uirapia Speedup" class="num delta-good">16.4x faster</td>
+              </tr>
+              <tr>
+                <th scope="row">OpenGrep <code>v2.1.0</code> <span class="sub-note">(Semgrep OSS)</span></th>
+                <td data-label="Active Engines">SAST AST only</td>
+                <td data-label="Binary Size" class="num">154.2 MiB <span class="sub-note">(+YAML repo)</span></td>
+                <td data-label="Peak RAM (RSS)" class="num delta-warn">1,206.5 MB</td>
+                <td data-label="Total Time" class="num">37.18 s</td>
+                <td data-label="Uirapia Speedup" class="num delta-good">17.9x faster</td>
+              </tr>
+              <tr>
+                <th scope="row">OSV-Scanner <code>v2.7.1</code></th>
+                <td data-label="Active Engines">SCA only</td>
+                <td data-label="Binary Size" class="num">55.5 MiB</td>
+                <td data-label="Peak RAM (RSS)" class="num">114.1 MB</td>
+                <td data-label="Total Time" class="num">66.32 s</td>
+                <td data-label="Uirapia Speedup" class="num delta-good">31.9x faster</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="bench-strip" aria-label="Selected single-repository offline latencies">
+          <div class="bench-cell">
+            <div class="bench-repo"><code>spring-boot v4.0.1</code><span>365 ms</span></div>
+            <p class="bench-detail">11,054 files · 99 MB RSS (vs. 10,357 ms OpenGrep)</p>
+          </div>
+          <div class="bench-cell">
+            <div class="bench-repo"><code>django 6.0</code><span>273 ms</span></div>
+            <p class="bench-detail">5,529 files · 156 MB RSS (vs. 10,638 ms OpenGrep)</p>
+          </div>
+          <div class="bench-cell">
+            <div class="bench-repo"><code>mastodon v4.5.3</code><span>127 ms</span></div>
+            <p class="bench-detail">9,188 files · 97 MB RSS (vs. 5,767 ms OpenGrep)</p>
+          </div>
+          <div class="bench-cell">
+            <div class="bench-repo"><code>curl 8.17.0</code><span>119 ms</span></div>
+            <p class="bench-detail">4,149 files · 79 MB RSS (vs. 2,230 ms OpenGrep)</p>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section id="coverage" class="dossier-section" aria-labelledby="coverage-heading">
+      <div class="container">
+        <div class="section-header">
+          <h2 id="coverage-heading">Language, lockfile, and agentic coverage (39 rules)</h2>
+          <p>Every built-in rule maps to CWE and OWASP categories and ships under Apache-2.0. Inspect the full rule catalog via <code>uirapia rules</code> or browse <a href="./docs/reference/rules.html">Rules Reference</a>.</p>
+        </div>
+
+        <div tabindex="0" role="region" aria-labelledby="coverage-caption" class="table-wrapper">
+          <div id="coverage-caption" class="table-caption">Uirapia v0.1.0 ecosystem coverage across Tree-sitter SAST, SCA lockfiles, import reachability, Secrets, and IaC/MCP</div>
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th scope="col">Ecosystem</th>
+                <th scope="col">AST / Rule Coverage</th>
+                <th scope="col">SCA Lockfiles &amp; Manifests</th>
+                <th scope="col">Import Reachability</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">Python</th>
+                <td data-label="AST / Rule Coverage">Command &amp; SQLi, <code>pickle</code>/<code>yaml.load</code>/<code>eval</code>, weak crypto/TLS (<code>PY-001..004</code>)</td>
+                <td data-label="SCA Lockfiles &amp; Manifests"><code>requirements*.txt</code>, <code>poetry.lock</code>, <code>uv.lock</code></td>
+                <td data-label="Import Reachability"><code>import</code> / <code>from ... import</code> (e.g. <code>yaml</code> &rarr; <code>PyYAML</code>)</td>
+              </tr>
+              <tr>
+                <th scope="row">JS / TS / TSX</th>
+                <td data-label="AST / Rule Coverage"><code>eval</code>/<code>new Function</code>, DOM XSS, <code>child_process</code> exec (<code>JS-001..003</code>)</td>
+                <td data-label="SCA Lockfiles &amp; Manifests"><code>package-lock.json</code> v1/v2/v3</td>
+                <td data-label="Import Reachability">ESM <code>import</code>, dynamic <code>import()</code>, CJS <code>require()</code></td>
+              </tr>
+              <tr>
+                <th scope="row">Go</th>
+                <td data-label="AST / Rule Coverage"><code>exec.Command</code> (<code>sh -c</code>), <code>InsecureSkipVerify</code>, <code>md5</code>/<code>sha1</code> (<code>GO-001..003</code>)</td>
+                <td data-label="SCA Lockfiles &amp; Manifests"><code>go.mod</code> (v2+ module-aware)</td>
+                <td data-label="Import Reachability">Single &amp; block <code>import "..."</code></td>
+              </tr>
+              <tr>
+                <th scope="row">Rust</th>
+                <td data-label="AST / Rule Coverage">Shell <code>Command::new</code>, <code>unsafe</code> audit, TLS bypass (<code>RS-001..002</code>)</td>
+                <td data-label="SCA Lockfiles &amp; Manifests"><code>Cargo.lock</code></td>
+                <td data-label="Import Reachability"><code>use</code>, <code>extern crate</code>, <code>crate_name::</code></td>
+              </tr>
+              <tr>
+                <th scope="row">Java</th>
+                <td data-label="AST / Rule Coverage"><code>Runtime.exec</code>, JDBC/JPA SQLi, XXE/TLS/SHA-1, <code>ObjectInputStream</code> (<code>JAVA-001..004</code>)</td>
+                <td data-label="SCA Lockfiles &amp; Manifests"><code>pom.xml</code> (<code>${prop}</code> aware), <code>build.gradle</code>, <code>.kts</code></td>
+                <td data-label="Import Reachability"><code>import</code> (<code>log4j</code>, <code>snakeyaml</code>, <code>jackson</code>, <code>spring</code>)</td>
+              </tr>
+              <tr>
+                <th scope="row">PHP</th>
+                <td data-label="AST / Rule Coverage">Shell exec, PDO/Eloquent/mysqli SQLi, XSS, <code>unserialize</code>/LFI (<code>PHP-001..005</code>)</td>
+                <td data-label="SCA Lockfiles &amp; Manifests"><code>composer.lock</code></td>
+                <td data-label="Import Reachability">PSR-4 <code>use Vendor\Package\...</code></td>
+              </tr>
+              <tr>
+                <th scope="row">C / C++</th>
+                <td data-label="AST / Rule Coverage"><code>gets</code>/<code>strcpy</code>/<code>sprintf</code>, format string, <code>system</code>/<code>popen</code>, branch UAF (<code>CPP-001..004</code>)</td>
+                <td data-label="SCA Lockfiles &amp; Manifests"><code>conanfile.txt</code>, <code>vcpkg.json</code></td>
+                <td data-label="Import Reachability"><code>#include &lt;...&gt;</code> / <code>"..."</code></td>
+              </tr>
+              <tr>
+                <th scope="row">Ruby / Rails</th>
+                <td data-label="AST / Rule Coverage">Shell exec, ActiveRecord SQLi, <code>Marshal</code>/<code>YAML.load</code>, CSRF/<code>html_safe</code> (<code>RB-001..004</code>)</td>
+                <td data-label="SCA Lockfiles &amp; Manifests"><code>Gemfile.lock</code> (4-segment SemVer)</td>
+                <td data-label="Import Reachability"><code>require</code>, <code>ActionController::</code>, <code>ActiveRecord::</code></td>
+              </tr>
+              <tr>
+                <th scope="row">Secrets (Cross-Language)</th>
+                <td data-label="AST / Rule Coverage">Aho-Corasick SIMD prefilter + Regex + Shannon entropy + cross-engine scrubbing (<code>SEC-001..004</code>)</td>
+                <td data-label="SCA Lockfiles &amp; Manifests">&mdash;</td>
+                <td data-label="Import Reachability">&mdash;</td>
+              </tr>
+              <tr>
+                <th scope="row">IaC, CI/CD &amp; AI Agents</th>
+                <td data-label="AST / Rule Coverage"><code>mcp.json</code> unpinned/secrets (<code>MCP-001..002</code>), <code>SKILL.md</code>/<code>AGENTS.md</code> prompt injection &amp; BiDi (<code>MCP-003</code>), GitHub Actions (<code>GHA-001..002</code>), <code>Dockerfile</code> (<code>DOCKER-001..002</code>)</td>
+                <td data-label="SCA Lockfiles &amp; Manifests">&mdash;</td>
+                <td data-label="Import Reachability">&mdash;</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </div>
+    </section>
+
+    <section id="architecture" class="dossier-section" aria-labelledby="architecture-heading">
+      <div class="container">
+        <div class="section-header">
+          <h2 id="architecture-heading">Modular Rust 2024 workspace with compiler-enforced safety</h2>
+          <p>Nine focused crates under <code>crates/</code> treat every scanned repository, lockfile, Git object, and MCP payload as hostile input—enforcing <code>#![forbid(unsafe_code)]</code> and forbidding <code>unwrap</code>, <code>expect</code>, and <code>panic!</code>.</p>
+        </div>
+
+        <div class="crate-grid">
+          <article class="crate-cell">
+            <h3>uirapia-core</h3>
+            <p>Single-pass parallel walker, UTF-8/UTF-16 <code>LineIndex</code>, BiDi/ANSI sanitizer, and OpenVEX baseline matching.</p>
+          </article>
+          <article class="crate-cell">
+            <h3>uirapia-sast</h3>
+            <p>Tree-sitter CST/AST pattern matching and intraprocedural taint tracking across 8 compiled languages.</p>
+          </article>
+          <article class="crate-cell">
+            <h3>uirapia-secrets</h3>
+            <p>Aho-Corasick SIMD prefilter, Shannon entropy scoring, and cross-engine snippet secret redaction.</p>
+          </article>
+          <article class="crate-cell">
+            <h3>uirapia-sca</h3>
+            <p>12 lockfile/manifest parsers, batch <code>OSV.dev</code> sync over <code>rustls</code>, EPSS/KEV enrichment, and import reachability.</p>
+          </article>
+          <article class="crate-cell">
+            <h3>uirapia-iac</h3>
+            <p><code>mcp.json</code>, <code>SKILL.md</code>, <code>AGENTS.md</code>, GitHub Actions, and multi-stage <code>Dockerfile</code> security checks.</p>
+          </article>
+          <article class="crate-cell">
+            <h3>uirapia-sarif</h3>
+            <p>OASIS SARIF 2.1.0 serialization, parsing, and <code>SHA-256</code> fingerprint deduplication via <code>uirapia merge</code>.</p>
+          </article>
+          <article class="crate-cell">
+            <h3>uirapia-mcp</h3>
+            <p>Confined JSON-RPC 2.0 MCP server (2024-11-05) with untrusted-snippet fencing over stdio.</p>
+          </article>
+          <article class="crate-cell">
+            <h3>uirapia-lsp</h3>
+            <p>UTF-16 JSON-RPC 2.0 Language Server delivering real-time security diagnostics in editors.</p>
+          </article>
+          <article class="crate-cell">
+            <h3>uirapia-cli</h3>
+            <p>Single binary entry point (<code>scan</code>, <code>advisories</code>, <code>rules</code>, <code>merge</code>, <code>mcp</code>, <code>lsp</code>, <code>init</code>).</p>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="dossier-close" aria-labelledby="close-heading">
+      <div class="container">
+        <div class="close-band">
+          <div>
+            <h2 id="close-heading">Inspect the full Di&aacute;taxis documentation</h2>
+            <p>Follow step-by-step tutorials, configure Antigravity, Claude Code, Cursor, and GitHub Actions, or review the STRIDE threat model and ADRs.</p>
+          </div>
+          <div class="hero-actions">
+            <a class="btn-primary" href="./docs/">Open Documentation Hub</a>
+            <a class="btn-secondary" href="./docs/how-to/ai-agents-and-ci.html">AI Agents &amp; CI Guide</a>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <p>Uirapia — Portmanteau of <em>Uirapuru</em> &amp; <em>Harpia</em>. Open-source under <a href="https://github.com/fike/uirapia/blob/main/LICENSE">Apache License 2.0</a>.</p>
+      <ul class="footer-links">
+        <li><a href="./docs/">Docs</a></li>
+        <li><a href="./docs/reference/cli.html">CLI Reference</a></li>
+        <li><a href="./docs/reference/rules.html">Rules Catalog</a></li>
+        <li><a href="./docs/security/threat-model.html">Threat Model</a></li>
+        <li><a href="https://crates.io/crates/uirapia">crates.io</a></li>
+        <li><a href="https://github.com/fike/uirapia">GitHub</a></li>
+      </ul>
+    </div>
+  </footer>
+</body>
+</html>

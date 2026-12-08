@@ -1,0 +1,61 @@
+# Product
+
+<!-- impeccable:product-schema 1 -->
+
+## Platform
+
+web
+
+## Stack
+
+Static HTML/CSS/JS landing page at root (`site/`) + zero-duplication custom-themed `mdBook` at `/docs/` (`site/mdbook/book.toml` reading `docs/`), assembled via `cargo xtask build-site` and deployed to GitHub Pages (`gh-pages` branch).
+
+## Users
+
+1. **Open-source & application developers** running pre-commit or PR checks locally without Docker daemons or multi-hundred-megabyte vulnerability DB downloads.
+2. **AppSec & DevSecOps engineers** triaging SAST, Secrets, Reachable SCA, and CI/CD findings in SARIF 2.1.0 and OpenVEX baselines.
+3. **AI Code Agent builders & users** operating Antigravity / Gemini CLI, Claude Code, Cursor, GitHub Copilot, OpenAI Codex, or OpenCode who need sub-500 ms synchronous security hooks, confined `uirapia mcp` stdio tools, and `MCP` / `SKILL.md` / `AGENTS.md` poisoning protection.
+
+## Product Purpose
+
+Deliver a single-binary, zero-Docker Application Security (AppSec) engine in Rust 2024 (`Apache-2.0`) that scans source repositories in a single parallel pass—combining Tree-sitter SAST, SIMD + Shannon-entropy Secrets, import-reachable SCA (`OSV.dev` / `EPSS` / `KEV`), and IaC / Agentic configuration auditing—and present both an immediate overview on the root landing page (`/`) and searchable Diátaxis documentation (`/docs/`).
+
+## Positioning
+
+- **Single-Pass `O(F + R)` Engine (`< 500 ms` per repo):** Reads and decodes each file once per scan, dispatching in-memory buffers across four engines simultaneously—achieving `2.08 s` offline across `37,683` files (`8` flagship 2025 repos), `4.4x–31.9x` faster than Gitleaks, Trivy, Horusec, OpenGrep, and OSV-Scanner.
+- **Compiler-Enforced Memory Safety:** `#![forbid(unsafe_code)]`, `deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)`, `17.5 MiB` static binary, and zero Docker containers.
+- **72.5% SCA Noise Reduction:** Separates `reachable: true` vs. `reachable: false` dependency advisories via workspace import analysis across `9` ecosystems.
+- **Native Agentic Attack-Surface Defense:** Detects unpinned/shell `mcp.json` servers (`UIRAPIA-MCP-001`), hardcoded MCP `env` credentials (`UIRAPIA-MCP-002`), and indirect prompt injection / covert exfiltration / Trojan-Source BiDi overrides in `SKILL.md` / `AGENTS.md` (`UIRAPIA-MCP-003`).
+
+## Operating Context
+
+- **CLI & CI/CD:** `uirapia scan .`, `--diff origin/main`, `--fail-on`, `--format sarif|json`, `uirapia advisories sync .`, `uirapia merge`, `uirapia init --agents`.
+- **Protocols:** Built-in `uirapia mcp` (JSON-RPC 2.0 stdio with untrusted-snippet fencing), `uirapia lsp` (UTF-16 IDE diagnostics), OASIS SARIF 2.1.0, and `.uirapia-baseline.json` OpenVEX suppression.
+- **Documentation & Repository Truth:** `README.md`, Diátaxis `docs/` (`tutorials/`, `how-to/`, `reference/`, `explanation/`, `security/`, `adr/`), `install.sh`, and `Cargo.toml`.
+
+## Capabilities and Constraints
+
+- **39 built-in rules (`v0.1.0`):** 27 SAST rules across Python, JS/TS/TSX, Go, Rust, Java, PHP, C/C++, and Ruby/Rails; 4 Secrets rules (`SEC-001..004`); 1 Reachable SCA rule (`SCA-001` across 12 lockfile/manifest formats); 7 IaC/CI/MCP rules (`MCP-001..003`, `GHA-001..002`, `DOCKER-001..002`).
+- **Offline by default:** `uirapia scan` makes zero network calls; `uirapia advisories sync` explicitly queries `OSV.dev` over `rustls`.
+- **Language:** English (`en`) across the site and documentation, matching the OSS repository.
+- **Security & License Constraints:** Strict `Apache-2.0` SPDX headers; zero `.innerHTML`/`.outerHTML`/`eval`/`new Function` in client JS; zero unpinned GitHub Actions or shell interpolation in workflows.
+
+## Brand Commitments
+
+- **Name & Etymology:** **Uirapia** (`/ˌwɪr.əˈpiː.ə/`, "wee-ruh-PEE-uh") — portmanteau of **Uirapuru** (the Amazonian songbird whose clear call cuts through rainforest noise: high signal, zero noise) and **Harpia** (the Harpy Eagle, *Harpia harpyja*: surgical canopy vision).
+- **License:** Open-source under `Apache-2.0` (`https://github.com/fike/uirapia`).
+
+## Evidence on Hand
+
+- `README.md` — Product overview, 9-ecosystem coverage table, quickstart (`install.sh`, `cargo install uirapia`), architecture tree.
+- `docs/explanation/benchmarks-and-comparison.md` — Empirical `/usr/bin/time -v` benchmarks (`AMD Ryzen AI Max+ 395`, 8 flagship 2025 repos, `37,683` files; `testdata/corpus` `24/24` + `3/3` MCP hits, `0` false positives in `6.1 ms` / `11.4 MB` RSS; `72.5%` SCA noise reduction).
+- `docs/reference/rules.md` — Full 39-rule catalog (`v0.1.0`).
+- `docs/reference/cli.md`, `docs/tutorials/quickstart.md`, `docs/how-to/ai-agents-and-ci.md`, `docs/security/threat-model.md`.
+- **Explicit Absences (Do Not Fabricate):** No commercial pricing tiers, no enterprise customer logos, no user testimonials, and no hosted SaaS endpoints exist.
+
+## Product Principles
+
+1. **Prove with empirical measurements, never vague claims:** Every performance and precision number on the site must trace directly to `docs/explanation/benchmarks-and-comparison.md` or `docs/reference/rules.md`.
+2. **Show the mechanism immediately:** Visitors should see real commands, outputs, and single-pass multi-engine telemetry in the first viewport.
+3. **Zero duplication across surfaces:** The root landing page persuades and routes; `mdBook` renders canonical `docs/` at `/docs/` without copying prose.
+4. **Respect user & platform defaults:** Honor `prefers-color-scheme` and `prefers-reduced-motion`, keep interactive controls accessible via keyboard and screen readers, and zero-dependency client scripts safe against Uirapia's own SAST checks.

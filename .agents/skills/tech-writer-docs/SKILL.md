@@ -24,6 +24,7 @@ license: Apache-2.0
 
 3. **Keep Navigation & Cross-Links Synchronized:**
    - Register every new or renamed documentation page in both `docs/README.md` and `docs/SUMMARY.md` so GitHub browsing and `mdBook` (`/docs/`) never diverge.
+   - When cutting or documenting a release, update `CHANGELOG.md`, `docs/reference/releases.md`, and the `#releases` section and `.logo-version` badges in `site/index.html` and `site/404.html` together.
    - Verify no broken relative links exist across `docs/` or `site/`.
 
 4. **Enforce Web Accessibility & Defensive JS Hygiene:**

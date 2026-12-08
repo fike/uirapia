@@ -50,6 +50,7 @@
             <li><a href="#benchmarks">Benchmarks</a></li>
             <li><a href="#coverage">Coverage</a></li>
             <li><a href="#architecture">Architecture</a></li>
+            <li><a href="#releases">Releases</a></li>
             <li><a href="./docs/">Documentation</a></li>
             <li><a href="https://github.com/fike/uirapia">GitHub</a></li>
           </ul>
@@ -131,7 +132,7 @@
           <div class="hero-actions">
             <a id="hero-primary-cta" class="btn-primary" href="./docs/tutorials/quickstart.html">Read Quickstart</a>
             <a class="btn-secondary" href="./docs/">Browse Documentation</a>
-            <a class="btn-secondary" href="https://github.com/fike/uirapia/releases">Release Binaries</a>
+            <a class="btn-secondary" href="#releases">Releases &amp; Binaries</a>
           </div>
         </div>
 
@@ -614,6 +615,102 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
       </div>
     </section>
 
+    <section id="releases" class="dossier-section" aria-labelledby="releases-heading">
+      <div class="container">
+        <div class="section-header">
+          <h2 id="releases-heading">Published releases and release notes</h2>
+          <p>Pre-built cross-platform binaries include reproducible <code>SHA256SUMS.txt</code> verification via <a href="https://github.com/fike/uirapia/releases">GitHub Releases</a> and source crates on <a href="https://crates.io/crates/uirapia">crates.io</a>. Browse the full history in <a href="./docs/reference/releases.html">Releases &amp; Changelog</a>.</p>
+        </div>
+
+        <div class="release-grid">
+          <article class="calibration-plate" aria-label="v0.1.0 release notes summary">
+            <div class="plate-header">
+              <span class="plate-title">RELEASE v0.1.0 · 2026-12-06</span>
+              <span class="plate-status">LATEST STABLE</span>
+            </div>
+
+            <ul class="channel-list">
+              <li class="channel-item">
+                <span class="channel-name">Four Concurrent Engines</span>
+                <span class="channel-meta">27 Tree-sitter SAST rules, 4 SIMD + entropy Secrets rules, 12-format Reachable SCA, and 7 IaC/MCP rules</span>
+                <span class="channel-badge">39 RULES</span>
+              </li>
+              <li class="channel-item">
+                <span class="channel-name">Native Protocols &amp; Agent Harness</span>
+                <span class="channel-meta">OASIS SARIF 2.1.0, OpenVEX baselines, confined <code>uirapia mcp</code>, UTF-16 <code>uirapia lsp</code>, and <code>init --agents</code></span>
+                <span class="channel-badge">MCP + LSP</span>
+              </li>
+              <li class="channel-item">
+                <span class="channel-name">Supply-Chain &amp; Memory Safety</span>
+                <span class="channel-meta">Rust 2024 with <code>#![forbid(unsafe_code)]</code>, Apache-2.0 license, offline default, and <code>SHA256SUMS.txt</code></span>
+                <span class="channel-badge">APACHE-2.0</span>
+              </li>
+              <li class="channel-item">
+                <span class="channel-name">Post-v0.1.0 Updates on main</span>
+                <span class="channel-meta">POSIX <code>install.sh</code>, GitHub Pages + <code>mdBook</code> docs portal, and <code>serde_json &gt;= 1.0.157</code></span>
+                <span class="channel-badge">UNRELEASED</span>
+              </li>
+            </ul>
+
+            <div class="plate-footer">
+              <a href="./docs/reference/releases.html">Full Release Notes &amp; Checksums</a>
+              <a href="https://github.com/fike/uirapia/releases/tag/v0.1.0">Tag v0.1.0</a>
+            </div>
+          </article>
+
+          <div tabindex="0" role="region" aria-labelledby="releases-table-caption" class="table-wrapper">
+            <div id="releases-table-caption" class="table-caption">Pre-built v0.1.0 release archives (verified with SHA256SUMS.txt)</div>
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th scope="col">Platform</th>
+                  <th scope="col">Target Triple</th>
+                  <th scope="col" class="num">Archive</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr>
+                  <th scope="row">Linux <code>x86_64</code></th>
+                  <td data-label="Target Triple"><code>x86_64-unknown-linux-gnu</code></td>
+                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.1.0/uirapia-v0.1.0-x86_64-unknown-linux-gnu.tar.gz">.tar.gz</a></td>
+                </tr>
+                <tr>
+                  <th scope="row">Linux <code>ARM64</code></th>
+                  <td data-label="Target Triple"><code>aarch64-unknown-linux-gnu</code></td>
+                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.1.0/uirapia-v0.1.0-aarch64-unknown-linux-gnu.tar.gz">.tar.gz</a></td>
+                </tr>
+                <tr>
+                  <th scope="row">macOS <code>ARM64</code></th>
+                  <td data-label="Target Triple"><code>aarch64-apple-darwin</code></td>
+                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.1.0/uirapia-v0.1.0-aarch64-apple-darwin.tar.gz">.tar.gz</a></td>
+                </tr>
+                <tr>
+                  <th scope="row">macOS <code>x86_64</code></th>
+                  <td data-label="Target Triple"><code>x86_64-apple-darwin</code></td>
+                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.1.0/uirapia-v0.1.0-x86_64-apple-darwin.tar.gz">.tar.gz</a></td>
+                </tr>
+                <tr>
+                  <th scope="row">Windows <code>x86_64</code></th>
+                  <td data-label="Target Triple"><code>x86_64-pc-windows-msvc</code></td>
+                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.1.0/uirapia-v0.1.0-x86_64-pc-windows-msvc.zip">.zip</a></td>
+                </tr>
+                <tr>
+                  <th scope="row">Windows <code>ARM64</code></th>
+                  <td data-label="Target Triple"><code>aarch64-pc-windows-msvc</code></td>
+                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.1.0/uirapia-v0.1.0-aarch64-pc-windows-msvc.zip">.zip</a></td>
+                </tr>
+                <tr>
+                  <th scope="row">Checksums</th>
+                  <td data-label="Target Triple">All 6 release targets</td>
+                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.1.0/SHA256SUMS.txt">SHA256SUMS.txt</a></td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </section>
+
     <section class="dossier-close" aria-labelledby="close-heading">
       <div class="container">
         <div class="close-band">
@@ -635,6 +732,8 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
       <p>Uirapia — Portmanteau of <em>Uirapuru</em> &amp; <em>Harpia</em>. Open-source under <a href="https://github.com/fike/uirapia/blob/main/LICENSE">Apache License 2.0</a>.</p>
       <ul class="footer-links">
         <li><a href="./docs/">Docs</a></li>
+        <li><a href="./docs/reference/releases.html">Releases</a></li>
+        <li><a href="https://github.com/fike/uirapia/blob/main/CHANGELOG.md">Changelog</a></li>
         <li><a href="./docs/reference/cli.html">CLI Reference</a></li>
         <li><a href="./docs/reference/rules.html">Rules Catalog</a></li>
         <li><a href="./docs/security/threat-model.html">Threat Model</a></li>

@@ -162,6 +162,7 @@ uirapia/
 - **How-To — AI Agents, MCP, LSP & CI/CD:** [`docs/how-to/ai-agents-and-ci.md`](./docs/how-to/ai-agents-and-ci.md)
 - **Reference — CLI & Configuration:** [`docs/reference/cli.md`](./docs/reference/cli.md)
 - **Reference — Built-in Rule Catalog (39 Rules):** [`docs/reference/rules.md`](./docs/reference/rules.md)
+- **Reference — Releases, Binaries & Changelog:** [`docs/reference/releases.md`](./docs/reference/releases.md) ([`CHANGELOG.md`](./CHANGELOG.md))
 - **Explanation — Motivation & Engine Architecture:** [`docs/explanation/motivation-and-architecture.md`](./docs/explanation/motivation-and-architecture.md)
 - **Explanation — Empirical Benchmarks & Competitor Comparison:** [`docs/explanation/benchmarks-and-comparison.md`](./docs/explanation/benchmarks-and-comparison.md)
 - **Security — STRIDE Threat Model:** [`docs/security/threat-model.md`](./docs/security/threat-model.md)

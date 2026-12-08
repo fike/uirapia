@@ -13,6 +13,7 @@ Documentation in Uirapia follows the four **Diátaxis** quadrants so contributor
 ## 3. Reference (`docs/reference/`)
 - **[CLI Subcommands, Flags, Exit Codes & `uirapia.toml`](./reference/cli.md)** — Exact command specification and stream discipline.
 - **[Built-in Detection Rules Catalog (39 Rules)](./reference/rules.md)** — Complete table of SAST, Secrets, Reachable SCA, and IaC/Agentic rules with `CWE` and severity mappings.
+- **[Releases, Pre-Built Binaries & Changelog](./reference/releases.md)** — Published versions, 6-target binary checksums, and release notes history.
 
 ## 4. Explanation, Security & ADRs (`docs/explanation/`, `docs/security/`, `docs/adr/`)
 - **[Motivation & Single-Pass Engine Architecture](./explanation/motivation-and-architecture.md)** — Why Uirapia was created, lessons from legacy orchestrators, and how AST + SIMD + Reachable SCA work together.

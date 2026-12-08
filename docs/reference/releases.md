@@ -1,0 +1,51 @@
+# Releases, Pre-Built Binaries & Changelog
+
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
+This reference tracks every published release of **Uirapia**, pre-built cross-platform binaries with `SHA-256` verification, and release notes synchronized with [`CHANGELOG.md`](https://github.com/fike/uirapia/blob/main/CHANGELOG.md).
+
+## 1. Published Versions
+
+| Version | Release Date | Status | Built-in Rules | Distribution Channels | Checksums |
+| :--- | :--- | :--- | ---: | :--- | :--- |
+| **[`v0.1.0`](https://github.com/fike/uirapia/releases/tag/v0.1.0)** | `2026-12-06` | **Latest Stable** | `39` (`27` SAST, `4` Secrets, `1` SCA, `7` IaC/MCP) | [GitHub Releases](https://github.com/fike/uirapia/releases/tag/v0.1.0) · [`crates.io`](https://crates.io/crates/uirapia) · `install.sh` | [`SHA256SUMS.txt`](https://github.com/fike/uirapia/releases/download/v0.1.0/SHA256SUMS.txt) |
+
+## 2. Pre-Built Archives (`v0.1.0`)
+
+Every tagged release builds 6 reproducible target archives and publishes a combined `SHA256SUMS.txt` manifest via [`.github/workflows/release.yml`](https://github.com/fike/uirapia/blob/main/.github/workflows/release.yml):
+
+| Platform | Architecture | Rust Target Triple | Archive |
+| :--- | :--- | :--- | :--- |
+| **Linux** | `x86_64` (`AMD64`) | `x86_64-unknown-linux-gnu` | [`uirapia-v0.1.0-x86_64-unknown-linux-gnu.tar.gz`](https://github.com/fike/uirapia/releases/download/v0.1.0/uirapia-v0.1.0-x86_64-unknown-linux-gnu.tar.gz) |
+| **Linux** | `ARM64` (`AArch64`) | `aarch64-unknown-linux-gnu` | [`uirapia-v0.1.0-aarch64-unknown-linux-gnu.tar.gz`](https://github.com/fike/uirapia/releases/download/v0.1.0/uirapia-v0.1.0-aarch64-unknown-linux-gnu.tar.gz) |
+| **macOS** | `ARM64` (`Apple Silicon`) | `aarch64-apple-darwin` | [`uirapia-v0.1.0-aarch64-apple-darwin.tar.gz`](https://github.com/fike/uirapia/releases/download/v0.1.0/uirapia-v0.1.0-aarch64-apple-darwin.tar.gz) |
+| **macOS** | `x86_64` (`Intel`) | `x86_64-apple-darwin` | [`uirapia-v0.1.0-x86_64-apple-darwin.tar.gz`](https://github.com/fike/uirapia/releases/download/v0.1.0/uirapia-v0.1.0-x86_64-apple-darwin.tar.gz) |
+| **Windows** | `x86_64` (`AMD64`) | `x86_64-pc-windows-msvc` | [`uirapia-v0.1.0-x86_64-pc-windows-msvc.zip`](https://github.com/fike/uirapia/releases/download/v0.1.0/uirapia-v0.1.0-x86_64-pc-windows-msvc.zip) |
+| **Windows** | `ARM64` (`AArch64`) | `aarch64-pc-windows-msvc` | [`uirapia-v0.1.0-aarch64-pc-windows-msvc.zip`](https://github.com/fike/uirapia/releases/download/v0.1.0/uirapia-v0.1.0-aarch64-pc-windows-msvc.zip) |
+
+Verify any downloaded archive against [`SHA256SUMS.txt`](https://github.com/fike/uirapia/releases/download/v0.1.0/SHA256SUMS.txt) before installing:
+
+```bash
+curl -fsSLO https://github.com/fike/uirapia/releases/download/v0.1.0/uirapia-v0.1.0-x86_64-unknown-linux-gnu.tar.gz
+curl -fsSLO https://github.com/fike/uirapia/releases/download/v0.1.0/SHA256SUMS.txt
+sha256sum --check --ignore-missing SHA256SUMS.txt
+```
+
+## 3. Release Notes
+
+### Unreleased (`main` since `v0.1.0`)
+
+- **POSIX Shell Installer (`install.sh`):** Added `install.sh` with `SHA256SUMS.txt` checksum verification, version pinning (`--version`), and custom install directory (`--dir`) (`#1`).
+- **GitHub Pages Website & `mdBook` Portal:** Launched the static landing page and zero-duplication Diátaxis `mdBook` documentation portal (`cargo xtask build-site`, ADR 0004) (`#2`, `#3`).
+- **Tech Writer Agent Harness:** Added `.agents/subagents/tech-writer.md` and `.agents/skills/tech-writer-docs/SKILL.md` (`#2`).
+- **OpenCode v2.0 Guide:** Added OpenCode v2.0 MCP setup, Code Mode permissions, and verification steps in [AI Agents & CI Guide](../how-to/ai-agents-and-ci.md).
+- **Security Dependency Update:** Upgraded `serde_json` to `>= 1.0.157` (`RUSTSEC-2026-0649`, `RUSTSEC-2026-0650`, `RUSTSEC-2026-0659`) (`#2`).
+
+### `v0.1.0` (`2026-12-06`) — Initial Public Release
+
+- **Single-Pass Engine (`Rust 2024`, `Apache-2.0`, `#![forbid(unsafe_code)]`):** Reads each file once in parallel (`ignore` + `rayon`) and dispatches SAST, Secrets, Reachable SCA, and IaC/MCP auditors simultaneously.
+- **Structural Tree-sitter SAST (`27` rules):** Python, JS/TS/TSX, Go, Rust, Java, PHP, C/C++, and Ruby/Rails.
+- **SIMD + Entropy Secrets (`4` rules):** `Aho-Corasick` prefiltering, Shannon entropy validation, and cross-engine snippet scrubbing.
+- **Reachable SCA (`12` lockfile/manifest formats):** Offline default scanning plus `uirapia advisories sync` batch `OSV.dev` queries over `rustls` with `EPSS` and `CISA KEV` enrichment (`-72.5%` transitive alert noise reduction).
+- **IaC, CI/CD & Agentic Security (`7` rules):** Audits `mcp.json`, `SKILL.md`/`AGENTS.md` prompt injection and BiDi overrides, GitHub Actions, and Dockerfiles.
+- **Native Protocols:** OASIS SARIF 2.1.0 export and deduplicating `uirapia merge`, OpenVEX `.uirapia-baseline.json`, confined `uirapia mcp` stdio server, UTF-16 `uirapia lsp` server, and `uirapia init --agents`.

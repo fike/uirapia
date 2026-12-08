@@ -16,6 +16,7 @@
 
 - [CLI Subcommands, Flags & uirapia.toml](reference/cli.md)
 - [Built-in Detection Rules Catalog (39 Rules)](reference/rules.md)
+- [Releases, Binaries & Changelog](reference/releases.md)
 
 # Explanation & Security
 

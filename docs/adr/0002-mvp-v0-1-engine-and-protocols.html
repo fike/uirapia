@@ -1,0 +1,282 @@
+<!DOCTYPE HTML>
+<html lang="en" class="light" dir="ltr">
+    <head>
+        <!-- Book generated using mdBook -->
+        <meta charset="UTF-8">
+        <title>ADR 0002: MVP v0.1 Engines, Protocols &amp; Dependencies - Uirapia Documentation</title>
+
+
+        <!-- Custom HTML head -->
+        
+        <meta name="description" content="">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="theme-color" content="#ffffff">
+
+        <link rel="icon" href="../favicon.svg">
+        <link rel="shortcut icon" href="../favicon.png">
+        <link rel="stylesheet" href="../css/variables.css">
+        <link rel="stylesheet" href="../css/general.css">
+        <link rel="stylesheet" href="../css/chrome.css">
+        <link rel="stylesheet" href="../css/print.css" media="print">
+
+        <!-- Fonts -->
+        <link rel="stylesheet" href="../FontAwesome/css/font-awesome.css">
+        <link rel="stylesheet" href="../fonts/fonts.css">
+
+        <!-- Highlight.js Stylesheets -->
+        <link rel="stylesheet" href="../highlight.css">
+        <link rel="stylesheet" href="../tomorrow-night.css">
+        <link rel="stylesheet" href="../ayu-highlight.css">
+
+        <!-- Custom theme stylesheets -->
+        <link rel="stylesheet" href="../theme/uirapia-book.css">
+
+    </head>
+    <body class="sidebar-visible no-js">
+    <div id="body-container">
+        <!-- Provide site root to javascript -->
+        <script>
+            var path_to_root = "../";
+            var default_theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? "navy" : "light";
+        </script>
+
+        <!-- Work around some values being stored in localStorage wrapped in quotes -->
+        <script>
+            try {
+                var theme = localStorage.getItem('mdbook-theme');
+                var sidebar = localStorage.getItem('mdbook-sidebar');
+
+                if (theme.startsWith('"') && theme.endsWith('"')) {
+                    localStorage.setItem('mdbook-theme', theme.slice(1, theme.length - 1));
+                }
+
+                if (sidebar.startsWith('"') && sidebar.endsWith('"')) {
+                    localStorage.setItem('mdbook-sidebar', sidebar.slice(1, sidebar.length - 1));
+                }
+            } catch (e) { }
+        </script>
+
+        <!-- Set the theme before any content is loaded, prevents flash -->
+        <script>
+            var theme;
+            try { theme = localStorage.getItem('mdbook-theme'); } catch(e) { }
+            if (theme === null || theme === undefined) { theme = default_theme; }
+            var html = document.querySelector('html');
+            html.classList.remove('light')
+            html.classList.add(theme);
+            var body = document.querySelector('body');
+            body.classList.remove('no-js')
+            body.classList.add('js');
+        </script>
+
+        <input type="checkbox" id="sidebar-toggle-anchor" class="hidden">
+
+        <!-- Hide / unhide sidebar before it is displayed -->
+        <script>
+            var body = document.querySelector('body');
+            var sidebar = null;
+            var sidebar_toggle = document.getElementById("sidebar-toggle-anchor");
+            if (document.body.clientWidth >= 1080) {
+                try { sidebar = localStorage.getItem('mdbook-sidebar'); } catch(e) { }
+                sidebar = sidebar || 'visible';
+            } else {
+                sidebar = 'hidden';
+            }
+            sidebar_toggle.checked = sidebar === 'visible';
+            body.classList.remove('sidebar-visible');
+            body.classList.add("sidebar-" + sidebar);
+        </script>
+
+        <nav id="sidebar" class="sidebar" aria-label="Table of contents">
+            <div class="sidebar-scrollbox">
+                <ol class="chapter"><li class="chapter-item expanded affix "><a href="../index.html">Documentation Hub</a></li><li class="chapter-item expanded affix "><li class="part-title">Tutorials</li><li class="chapter-item expanded "><a href="../tutorials/quickstart.html"><strong aria-hidden="true">1.</strong> Quickstart: First Scan, OSV Sync & Baseline</a></li><li class="chapter-item expanded affix "><li class="part-title">How-To Guides</li><li class="chapter-item expanded "><a href="../how-to/ai-agents-and-ci.html"><strong aria-hidden="true">2.</strong> AI Code Agents (MCP, Skills), LSP & CI/CD</a></li><li class="chapter-item expanded affix "><li class="part-title">Reference</li><li class="chapter-item expanded "><a href="../reference/cli.html"><strong aria-hidden="true">3.</strong> CLI Subcommands, Flags & uirapia.toml</a></li><li class="chapter-item expanded "><a href="../reference/rules.html"><strong aria-hidden="true">4.</strong> Built-in Detection Rules Catalog (39 Rules)</a></li><li class="chapter-item expanded affix "><li class="part-title">Explanation & Security</li><li class="chapter-item expanded "><a href="../explanation/motivation-and-architecture.html"><strong aria-hidden="true">5.</strong> Motivation & Single-Pass Architecture</a></li><li class="chapter-item expanded "><a href="../explanation/benchmarks-and-comparison.html"><strong aria-hidden="true">6.</strong> Empirical Benchmarks & Competitor Comparison</a></li><li class="chapter-item expanded "><a href="../security/threat-model.html"><strong aria-hidden="true">7.</strong> STRIDE Threat Model & Defensive Controls</a></li><li class="chapter-item expanded affix "><li class="part-title">Architecture Decision Records</li><li class="chapter-item expanded "><a href="../adr/0001-architecture-and-agentic-workflow.html"><strong aria-hidden="true">8.</strong> ADR 0001: Single-Binary Rust & Multi-Agent Harness</a></li><li class="chapter-item expanded "><a href="../adr/0002-mvp-v0-1-engine-and-protocols.html" class="active"><strong aria-hidden="true">9.</strong> ADR 0002: MVP v0.1 Engines, Protocols & Dependencies</a></li><li class="chapter-item expanded "><a href="../adr/0003-modular-plugins-and-roadmap.html"><strong aria-hidden="true">10.</strong> ADR 0003: Compact Core & Modular Plugin Architecture</a></li><li class="chapter-item expanded "><a href="../adr/0004-static-website-mdbook-and-tech-writer.html"><strong aria-hidden="true">11.</strong> ADR 0004: Static Website, mdBook & Tech Writer Harness</a></li></ol>
+            </div>
+            <div id="sidebar-resize-handle" class="sidebar-resize-handle">
+                <div class="sidebar-resize-indicator"></div>
+            </div>
+        </nav>
+
+        <!-- Track and set sidebar scroll position -->
+        <script>
+            var sidebarScrollbox = document.querySelector('#sidebar .sidebar-scrollbox');
+            sidebarScrollbox.addEventListener('click', function(e) {
+                if (e.target.tagName === 'A') {
+                    sessionStorage.setItem('sidebar-scroll', sidebarScrollbox.scrollTop);
+                }
+            }, { passive: true });
+            var sidebarScrollTop = sessionStorage.getItem('sidebar-scroll');
+            sessionStorage.removeItem('sidebar-scroll');
+            if (sidebarScrollTop) {
+                // preserve sidebar scroll position when navigating via links within sidebar
+                sidebarScrollbox.scrollTop = sidebarScrollTop;
+            } else {
+                // scroll sidebar to current active section when navigating via "next/previous chapter" buttons
+                var activeSection = document.querySelector('#sidebar .active');
+                if (activeSection) {
+                    activeSection.scrollIntoView({ block: 'center' });
+                }
+            }
+        </script>
+
+        <div id="page-wrapper" class="page-wrapper">
+
+            <div class="page">
+                                <div id="menu-bar-hover-placeholder"></div>
+                <div id="menu-bar" class="menu-bar sticky">
+                    <div class="left-buttons">
+                        <label id="sidebar-toggle" class="icon-button" for="sidebar-toggle-anchor" title="Toggle Table of Contents" aria-label="Toggle Table of Contents" aria-controls="sidebar">
+                            <i class="fa fa-bars"></i>
+                        </label>
+                        <button id="theme-toggle" class="icon-button" type="button" title="Change theme" aria-label="Change theme" aria-haspopup="true" aria-expanded="false" aria-controls="theme-list">
+                            <i class="fa fa-paint-brush"></i>
+                        </button>
+                        <ul id="theme-list" class="theme-popup" aria-label="Themes" role="menu">
+                            <li role="none"><button role="menuitem" class="theme" id="light">Light</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="rust">Rust</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="coal">Coal</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="navy">Navy</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="ayu">Ayu</button></li>
+                        </ul>
+                        <button id="search-toggle" class="icon-button" type="button" title="Search. (Shortkey: s)" aria-label="Toggle Searchbar" aria-expanded="false" aria-keyshortcuts="S" aria-controls="searchbar">
+                            <i class="fa fa-search"></i>
+                        </button>
+                    </div>
+
+                    <h1 class="menu-title">Uirapia Documentation</h1>
+
+                    <div class="right-buttons">
+                        <a href="../print.html" title="Print this book" aria-label="Print this book">
+                            <i id="print-button" class="fa fa-print"></i>
+                        </a>
+                        <a href="https://github.com/fike/uirapia" title="Git repository" aria-label="Git repository">
+                            <i id="git-repository-button" class="fa fa-github"></i>
+                        </a>
+                        <a href="https://github.com/fike/uirapia/edit/main/docs/../../docs/adr/0002-mvp-v0-1-engine-and-protocols.md" title="Suggest an edit" aria-label="Suggest an edit">
+                            <i id="git-edit-button" class="fa fa-edit"></i>
+                        </a>
+
+                    </div>
+                </div>
+
+                <div id="search-wrapper" class="hidden">
+                    <form id="searchbar-outer" class="searchbar-outer">
+                        <input type="search" id="searchbar" name="searchbar" placeholder="Search this book ..." aria-controls="searchresults-outer" aria-describedby="searchresults-header">
+                    </form>
+                    <div id="searchresults-outer" class="searchresults-outer hidden">
+                        <div id="searchresults-header" class="searchresults-header"></div>
+                        <ul id="searchresults">
+                        </ul>
+                    </div>
+                </div>
+
+                <!-- Apply ARIA attributes after the sidebar and the sidebar toggle button are added to the DOM -->
+                <script>
+                    document.getElementById('sidebar-toggle').setAttribute('aria-expanded', sidebar === 'visible');
+                    document.getElementById('sidebar').setAttribute('aria-hidden', sidebar !== 'visible');
+                    Array.from(document.querySelectorAll('#sidebar a')).forEach(function(link) {
+                        link.setAttribute('tabIndex', sidebar === 'visible' ? 0 : -1);
+                    });
+                </script>
+
+                <div id="content" class="content">
+                    <main>
+                        <h1 id="adr-0002-mvp-v01-detection-engines-protocols-and-vetted-dependencies"><a class="header" href="#adr-0002-mvp-v01-detection-engines-protocols-and-vetted-dependencies">ADR 0002: MVP v0.1 Detection Engines, Protocols, and Vetted Dependencies</a></h1>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<ul>
+<li><strong>Status:</strong> Accepted (Updated for full 9-language &amp; OSV sync scope)</li>
+<li><strong>Date:</strong> 2026-12-06</li>
+<li><strong>License:</strong> Apache-2.0</li>
+</ul>
+<h2 id="context"><a class="header" href="#context">Context</a></h2>
+<p>With Uirapia's Apache-2.0 workspace governance and multi-agent engineering harness established (ADR 0001), <code>v0.1.0</code> must deliver a production-grade, zero-Docker single binary (<code>uirapia</code>) providing structural SAST across 9 major languages, SIMD + entropy secret detection with cross-engine snippet scrubbing, reachable SCA across 12 lockfile formats with opt-in <code>OSV.dev</code> batch synchronization, IaC &amp; AI/MCP security auditing, SARIF 2.1.0 output/merging, and stdio <code>mcp</code>/<code>lsp</code> servers.</p>
+<h2 id="considered-alternatives"><a class="header" href="#considered-alternatives">Considered Alternatives</a></h2>
+<ol>
+<li><strong>Wrap external scanners via Docker/subprocesses:</strong> Reintroduces container daemon dependencies and multi-second startup overhead. Rejected for core checks; external tools integrate cleanly via <code>uirapia merge *.sarif</code>.</li>
+<li><strong>Use <code>tower-lsp</code> + <code>tokio</code> + <code>reqwest</code>/<code>openssl-sys</code>:</strong> Pulls in heavy async runtimes and C <code>OpenSSL</code>/CMake build dependencies. Rejected in favor of synchronous JSON-RPC 2.0 stdio loops and pure-Rust <code>ureq</code> + <code>rustls</code> (<code>ring</code> crypto provider), keeping builds fast, <code>unsafe</code>-free in workspace crates, and portable.</li>
+</ol>
+<h2 id="decision"><a class="header" href="#decision">Decision</a></h2>
+<ol>
+<li><strong>Vetted Permissive Dependencies (<code>deny.toml</code> enforced):</strong>
+<ul>
+<li>Serialization &amp; Config: <code>serde</code>, <code>serde_json</code>, <code>toml</code></li>
+<li>Traversal, Hashing &amp; Parallelism: <code>ignore</code>, <code>rayon</code>, <code>sha2</code></li>
+<li>SIMD &amp; AST Engines: <code>aho-corasick</code>, <code>regex</code>, <code>tree-sitter</code> + grammars for <code>python</code>, <code>javascript</code>, <code>typescript</code>, <code>go</code>, <code>rust</code>, <code>java</code>, <code>php</code>, <code>c</code>, <code>cpp</code>, and <code>ruby</code></li>
+<li>Opt-In HTTPS <code>OSV.dev</code> Client: <code>ureq</code> (<code>3.6</code>) + <code>rustls</code> (<code>0.23</code>, <code>ring</code> provider) + <code>webpki-roots</code></li>
+<li>Verification (<code>[dev-dependencies]</code>): <code>proptest</code>, <code>tempfile</code></li>
+</ul>
+</li>
+<li><strong>Offline-by-Default Scan + Opt-In OSV Batch Sync:</strong>
+<ul>
+<li><code>uirapia scan</code> never performs network I/O; it evaluates built-in advisories plus <code>.uirapia-advisories.json</code> (when present) or <code>--advisory-db &lt;FILE&gt;</code>.</li>
+<li><code>uirapia advisories sync</code> queries <code>https://api.osv.dev/v1/querybatch</code> and hydrates unique advisories in parallel, enforcing <code>HTTPS</code> (allowing <code>http://127.0.0.1</code> solely for local mirrors and hermetic tests).</li>
+</ul>
+</li>
+<li><strong>CLI Subcommands (<code>uirapia-cli</code>):</strong>
+<ul>
+<li><code>uirapia scan [PATH] [--format text|json|sarif] [--diff &lt;REF&gt;] [--fail-on &lt;SEVERITY&gt;] [--baseline &lt;FILE&gt;] [--advisory-db &lt;FILE&gt;]</code></li>
+<li><code>uirapia advisories sync [PATH] [--output &lt;FILE|-&gt;] [--api-url &lt;URL&gt;]</code></li>
+<li><code>uirapia rules [--format text|json]</code></li>
+<li><code>uirapia merge &lt;SARIF...&gt;</code></li>
+<li><code>uirapia mcp</code></li>
+<li><code>uirapia lsp</code></li>
+<li><code>uirapia init [PATH] [--agents]</code></li>
+</ul>
+</li>
+</ol>
+<h2 id="consequences"><a class="header" href="#consequences">Consequences</a></h2>
+<ul>
+<li><strong>Positive:</strong> Sub-500 ms scans across 10k+ file repositories, <code>0</code> <code>unsafe</code> blocks in Uirapia crates, <code>0</code> advisories in Uirapia's own <code>Cargo.lock</code>, and seamless offline/air-gapped operation with optional live OSV synchronization.</li>
+</ul>
+
+                    </main>
+
+                    <nav class="nav-wrapper" aria-label="Page navigation">
+                        <!-- Mobile navigation buttons -->
+                            <a rel="prev" href="../adr/0001-architecture-and-agentic-workflow.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                                <i class="fa fa-angle-left"></i>
+                            </a>
+
+                            <a rel="next prefetch" href="../adr/0003-modular-plugins-and-roadmap.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                                <i class="fa fa-angle-right"></i>
+                            </a>
+
+                        <div style="clear: both"></div>
+                    </nav>
+                </div>
+            </div>
+
+            <nav class="nav-wide-wrapper" aria-label="Page navigation">
+                    <a rel="prev" href="../adr/0001-architecture-and-agentic-workflow.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                        <i class="fa fa-angle-left"></i>
+                    </a>
+
+                    <a rel="next prefetch" href="../adr/0003-modular-plugins-and-roadmap.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                        <i class="fa fa-angle-right"></i>
+                    </a>
+            </nav>
+
+        </div>
+
+
+
+
+        <script>
+            window.playground_copyable = true;
+        </script>
+
+
+        <script src="../elasticlunr.min.js"></script>
+        <script src="../mark.min.js"></script>
+        <script src="../searcher.js"></script>
+
+        <script src="../clipboard.min.js"></script>
+        <script src="../highlight.js"></script>
+        <script src="../book.js"></script>
+
+        <!-- Custom JS scripts -->
+        <script src="../theme/uirapia-book.js"></script>
+
+
+    </div>
+    </body>
+</html>

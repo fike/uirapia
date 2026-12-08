@@ -1,0 +1,853 @@
+<!DOCTYPE HTML>
+<html lang="en" class="light" dir="ltr">
+    <head>
+        <!-- Book generated using mdBook -->
+        <meta charset="UTF-8">
+        <title>Uirapia Documentation</title>
+        <meta name="robots" content="noindex">
+
+
+        <!-- Custom HTML head -->
+        
+        <meta name="description" content="">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="theme-color" content="#ffffff">
+
+        <link rel="icon" href="favicon.svg">
+        <link rel="shortcut icon" href="favicon.png">
+        <link rel="stylesheet" href="css/variables.css">
+        <link rel="stylesheet" href="css/general.css">
+        <link rel="stylesheet" href="css/chrome.css">
+        <link rel="stylesheet" href="css/print.css" media="print">
+
+        <!-- Fonts -->
+        <link rel="stylesheet" href="FontAwesome/css/font-awesome.css">
+        <link rel="stylesheet" href="fonts/fonts.css">
+
+        <!-- Highlight.js Stylesheets -->
+        <link rel="stylesheet" href="highlight.css">
+        <link rel="stylesheet" href="tomorrow-night.css">
+        <link rel="stylesheet" href="ayu-highlight.css">
+
+        <!-- Custom theme stylesheets -->
+        <link rel="stylesheet" href="theme/uirapia-book.css">
+
+    </head>
+    <body class="sidebar-visible no-js">
+    <div id="body-container">
+        <!-- Provide site root to javascript -->
+        <script>
+            var path_to_root = "";
+            var default_theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? "navy" : "light";
+        </script>
+
+        <!-- Work around some values being stored in localStorage wrapped in quotes -->
+        <script>
+            try {
+                var theme = localStorage.getItem('mdbook-theme');
+                var sidebar = localStorage.getItem('mdbook-sidebar');
+
+                if (theme.startsWith('"') && theme.endsWith('"')) {
+                    localStorage.setItem('mdbook-theme', theme.slice(1, theme.length - 1));
+                }
+
+                if (sidebar.startsWith('"') && sidebar.endsWith('"')) {
+                    localStorage.setItem('mdbook-sidebar', sidebar.slice(1, sidebar.length - 1));
+                }
+            } catch (e) { }
+        </script>
+
+        <!-- Set the theme before any content is loaded, prevents flash -->
+        <script>
+            var theme;
+            try { theme = localStorage.getItem('mdbook-theme'); } catch(e) { }
+            if (theme === null || theme === undefined) { theme = default_theme; }
+            var html = document.querySelector('html');
+            html.classList.remove('light')
+            html.classList.add(theme);
+            var body = document.querySelector('body');
+            body.classList.remove('no-js')
+            body.classList.add('js');
+        </script>
+
+        <input type="checkbox" id="sidebar-toggle-anchor" class="hidden">
+
+        <!-- Hide / unhide sidebar before it is displayed -->
+        <script>
+            var body = document.querySelector('body');
+            var sidebar = null;
+            var sidebar_toggle = document.getElementById("sidebar-toggle-anchor");
+            if (document.body.clientWidth >= 1080) {
+                try { sidebar = localStorage.getItem('mdbook-sidebar'); } catch(e) { }
+                sidebar = sidebar || 'visible';
+            } else {
+                sidebar = 'hidden';
+            }
+            sidebar_toggle.checked = sidebar === 'visible';
+            body.classList.remove('sidebar-visible');
+            body.classList.add("sidebar-" + sidebar);
+        </script>
+
+        <nav id="sidebar" class="sidebar" aria-label="Table of contents">
+            <div class="sidebar-scrollbox">
+                <ol class="chapter"><li class="chapter-item expanded affix "><a href="index.html">Documentation Hub</a></li><li class="chapter-item expanded affix "><li class="part-title">Tutorials</li><li class="chapter-item expanded "><a href="tutorials/quickstart.html"><strong aria-hidden="true">1.</strong> Quickstart: First Scan, OSV Sync & Baseline</a></li><li class="chapter-item expanded affix "><li class="part-title">How-To Guides</li><li class="chapter-item expanded "><a href="how-to/ai-agents-and-ci.html"><strong aria-hidden="true">2.</strong> AI Code Agents (MCP, Skills), LSP & CI/CD</a></li><li class="chapter-item expanded affix "><li class="part-title">Reference</li><li class="chapter-item expanded "><a href="reference/cli.html"><strong aria-hidden="true">3.</strong> CLI Subcommands, Flags & uirapia.toml</a></li><li class="chapter-item expanded "><a href="reference/rules.html"><strong aria-hidden="true">4.</strong> Built-in Detection Rules Catalog (39 Rules)</a></li><li class="chapter-item expanded affix "><li class="part-title">Explanation & Security</li><li class="chapter-item expanded "><a href="explanation/motivation-and-architecture.html"><strong aria-hidden="true">5.</strong> Motivation & Single-Pass Architecture</a></li><li class="chapter-item expanded "><a href="explanation/benchmarks-and-comparison.html"><strong aria-hidden="true">6.</strong> Empirical Benchmarks & Competitor Comparison</a></li><li class="chapter-item expanded "><a href="security/threat-model.html"><strong aria-hidden="true">7.</strong> STRIDE Threat Model & Defensive Controls</a></li><li class="chapter-item expanded affix "><li class="part-title">Architecture Decision Records</li><li class="chapter-item expanded "><a href="adr/0001-architecture-and-agentic-workflow.html"><strong aria-hidden="true">8.</strong> ADR 0001: Single-Binary Rust & Multi-Agent Harness</a></li><li class="chapter-item expanded "><a href="adr/0002-mvp-v0-1-engine-and-protocols.html"><strong aria-hidden="true">9.</strong> ADR 0002: MVP v0.1 Engines, Protocols & Dependencies</a></li><li class="chapter-item expanded "><a href="adr/0003-modular-plugins-and-roadmap.html"><strong aria-hidden="true">10.</strong> ADR 0003: Compact Core & Modular Plugin Architecture</a></li><li class="chapter-item expanded "><a href="adr/0004-static-website-mdbook-and-tech-writer.html"><strong aria-hidden="true">11.</strong> ADR 0004: Static Website, mdBook & Tech Writer Harness</a></li></ol>
+            </div>
+            <div id="sidebar-resize-handle" class="sidebar-resize-handle">
+                <div class="sidebar-resize-indicator"></div>
+            </div>
+        </nav>
+
+        <!-- Track and set sidebar scroll position -->
+        <script>
+            var sidebarScrollbox = document.querySelector('#sidebar .sidebar-scrollbox');
+            sidebarScrollbox.addEventListener('click', function(e) {
+                if (e.target.tagName === 'A') {
+                    sessionStorage.setItem('sidebar-scroll', sidebarScrollbox.scrollTop);
+                }
+            }, { passive: true });
+            var sidebarScrollTop = sessionStorage.getItem('sidebar-scroll');
+            sessionStorage.removeItem('sidebar-scroll');
+            if (sidebarScrollTop) {
+                // preserve sidebar scroll position when navigating via links within sidebar
+                sidebarScrollbox.scrollTop = sidebarScrollTop;
+            } else {
+                // scroll sidebar to current active section when navigating via "next/previous chapter" buttons
+                var activeSection = document.querySelector('#sidebar .active');
+                if (activeSection) {
+                    activeSection.scrollIntoView({ block: 'center' });
+                }
+            }
+        </script>
+
+        <div id="page-wrapper" class="page-wrapper">
+
+            <div class="page">
+                                <div id="menu-bar-hover-placeholder"></div>
+                <div id="menu-bar" class="menu-bar sticky">
+                    <div class="left-buttons">
+                        <label id="sidebar-toggle" class="icon-button" for="sidebar-toggle-anchor" title="Toggle Table of Contents" aria-label="Toggle Table of Contents" aria-controls="sidebar">
+                            <i class="fa fa-bars"></i>
+                        </label>
+                        <button id="theme-toggle" class="icon-button" type="button" title="Change theme" aria-label="Change theme" aria-haspopup="true" aria-expanded="false" aria-controls="theme-list">
+                            <i class="fa fa-paint-brush"></i>
+                        </button>
+                        <ul id="theme-list" class="theme-popup" aria-label="Themes" role="menu">
+                            <li role="none"><button role="menuitem" class="theme" id="light">Light</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="rust">Rust</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="coal">Coal</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="navy">Navy</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="ayu">Ayu</button></li>
+                        </ul>
+                        <button id="search-toggle" class="icon-button" type="button" title="Search. (Shortkey: s)" aria-label="Toggle Searchbar" aria-expanded="false" aria-keyshortcuts="S" aria-controls="searchbar">
+                            <i class="fa fa-search"></i>
+                        </button>
+                    </div>
+
+                    <h1 class="menu-title">Uirapia Documentation</h1>
+
+                    <div class="right-buttons">
+                        <a href="print.html" title="Print this book" aria-label="Print this book">
+                            <i id="print-button" class="fa fa-print"></i>
+                        </a>
+                        <a href="https://github.com/fike/uirapia" title="Git repository" aria-label="Git repository">
+                            <i id="git-repository-button" class="fa fa-github"></i>
+                        </a>
+
+                    </div>
+                </div>
+
+                <div id="search-wrapper" class="hidden">
+                    <form id="searchbar-outer" class="searchbar-outer">
+                        <input type="search" id="searchbar" name="searchbar" placeholder="Search this book ..." aria-controls="searchresults-outer" aria-describedby="searchresults-header">
+                    </form>
+                    <div id="searchresults-outer" class="searchresults-outer hidden">
+                        <div id="searchresults-header" class="searchresults-header"></div>
+                        <ul id="searchresults">
+                        </ul>
+                    </div>
+                </div>
+
+                <!-- Apply ARIA attributes after the sidebar and the sidebar toggle button are added to the DOM -->
+                <script>
+                    document.getElementById('sidebar-toggle').setAttribute('aria-expanded', sidebar === 'visible');
+                    document.getElementById('sidebar').setAttribute('aria-hidden', sidebar !== 'visible');
+                    Array.from(document.querySelectorAll('#sidebar a')).forEach(function(link) {
+                        link.setAttribute('tabIndex', sidebar === 'visible' ? 0 : -1);
+                    });
+                </script>
+
+                <div id="content" class="content">
+                    <main>
+                        <h1 id="uirapia-documentation-diátaxis"><a class="header" href="#uirapia-documentation-diátaxis">Uirapia Documentation (Diátaxis)</a></h1>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<p>Documentation in Uirapia follows the four <strong>Diátaxis</strong> quadrants so contributors, security engineers, and AI Code Agents always find information in a predictable place:</p>
+<h2 id="1-tutorials-docstutorials"><a class="header" href="#1-tutorials-docstutorials">1. Tutorials (<code>docs/tutorials/</code>)</a></h2>
+<ul>
+<li><strong><a href="./tutorials/quickstart.html">Quickstart: First Scan, Live OSV Sync &amp; Baseline Suppression</a></strong> — End-to-end walkthrough from building <code>uirapia</code> to triaging findings.</li>
+</ul>
+<h2 id="2-how-to-guides-docshow-to"><a class="header" href="#2-how-to-guides-docshow-to">2. How-To Guides (<code>docs/how-to/</code>)</a></h2>
+<ul>
+<li><strong><a href="./how-to/ai-agents-and-ci.html">Integrating with AI Code Agents (<code>MCP</code>, <code>Skills</code>), Editors (<code>LSP</code>), and GitHub Actions</a></strong> — Goal-oriented setup recipes for Antigravity, Claude Code, Cursor, GitHub Copilot, VS Code/Neovim, and SARIF CI pipelines.</li>
+</ul>
+<h2 id="3-reference-docsreference"><a class="header" href="#3-reference-docsreference">3. Reference (<code>docs/reference/</code>)</a></h2>
+<ul>
+<li><strong><a href="./reference/cli.html">CLI Subcommands, Flags, Exit Codes &amp; <code>uirapia.toml</code></a></strong> — Exact command specification and stream discipline.</li>
+<li><strong><a href="./reference/rules.html">Built-in Detection Rules Catalog (39 Rules)</a></strong> — Complete table of SAST, Secrets, Reachable SCA, and IaC/Agentic rules with <code>CWE</code> and severity mappings.</li>
+</ul>
+<h2 id="4-explanation-security--adrs-docsexplanation-docssecurity-docsadr"><a class="header" href="#4-explanation-security--adrs-docsexplanation-docssecurity-docsadr">4. Explanation, Security &amp; ADRs (<code>docs/explanation/</code>, <code>docs/security/</code>, <code>docs/adr/</code>)</a></h2>
+<ul>
+<li><strong><a href="./explanation/motivation-and-architecture.html">Motivation &amp; Single-Pass Engine Architecture</a></strong> — Why Uirapia was created, lessons from legacy orchestrators, and how AST + SIMD + Reachable SCA work together.</li>
+<li><strong><a href="./explanation/benchmarks-and-comparison.html">Empirical Benchmarks &amp; Competitor Comparison</a></strong> — Reproducible latency, memory (<code>RSS</code>), binary size, and precision benchmarks across 40,409 files of 2025 open-source releases vs. OpenGrep/Semgrep, Trivy, OSV-Scanner, Gitleaks, and Horusec.</li>
+<li><strong><a href="./security/threat-model.html">STRIDE Threat Model &amp; Defensive Controls</a></strong> — Security invariants protecting Uirapia against malicious repositories and prompt injection.</li>
+<li><strong>Architecture Decision Records (<code>docs/adr/</code>):</strong>
+<ul>
+<li><strong><a href="./adr/0001-architecture-and-agentic-workflow.html">ADR 0001: Single-Binary Rust Architecture and Multi-Agent Engineering Harness</a></strong></li>
+<li><strong><a href="./adr/0002-mvp-v0-1-engine-and-protocols.html">ADR 0002: MVP v0.1 Detection Engines, Protocols, and Vetted Dependencies</a></strong></li>
+<li><strong><a href="./adr/0003-modular-plugins-and-roadmap.html">ADR 0003: Compact Core Binary and Modular Plugin Architecture</a></strong></li>
+<li><strong><a href="./adr/0004-static-website-mdbook-and-tech-writer.html">ADR 0004: Static Website, Zero-Duplication mdBook Portal, and Tech Writer Agent Harness</a></strong></li>
+</ul>
+</li>
+</ul>
+<div style="break-before: page; page-break-before: always;"></div><h1 id="quickstart-tutorial-first-scan-live-osv-sync--baseline-suppression"><a class="header" href="#quickstart-tutorial-first-scan-live-osv-sync--baseline-suppression">Quickstart Tutorial: First Scan, Live OSV Sync &amp; Baseline Suppression</a></h1>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<p>This tutorial walks through building <code>uirapia</code> from source, scanning a repository offline, synchronizing live <code>OSV.dev</code> dependency advisories, and suppressing reviewed findings with an <strong>OpenVEX</strong>-style baseline.</p>
+<h2 id="1-install-uirapia"><a class="header" href="#1-install-uirapia">1. Install <code>uirapia</code></a></h2>
+<pre><code class="language-bash"># Shell installer (Linux &amp; macOS x86_64/ARM64 — verifies SHA256SUMS.txt):
+curl -fsSL https://raw.githubusercontent.com/fike/uirapia/main/install.sh | sh
+
+# Or from crates.io:
+cargo install uirapia
+
+# Or from a local checkout:
+cargo build --release -p uirapia
+./target/release/uirapia --version
+</code></pre>
+<h2 id="2-initialize-project-configuration-uirapiatoml"><a class="header" href="#2-initialize-project-configuration-uirapiatoml">2. Initialize Project Configuration (<code>uirapia.toml</code>)</a></h2>
+<p>Inside your target repository:</p>
+<pre><code class="language-bash"># Creates uirapia.toml and (with --agents) installs the 4 Apache-2.0 AppSec skills
+uirapia init --agents
+</code></pre>
+<p><code>uirapia.toml</code> configures default thresholds and excluded paths:</p>
+<pre><code class="language-toml">[scan]
+fail_on = "high"
+max_file_bytes = 4194304
+exclude = ["testdata/corpus"]
+</code></pre>
+<h2 id="3-run-an-offline-scan"><a class="header" href="#3-run-an-offline-scan">3. Run an Offline Scan</a></h2>
+<pre><code class="language-bash"># Human-readable terminal output (findings on stdout, summary on stderr)
+uirapia scan .
+
+# Incremental scan restricted to files modified relative to main
+uirapia scan . --diff origin/main
+</code></pre>
+<p>Exit codes are deterministic for CI/CD scripts:</p>
+<ul>
+<li><code>0</code>: No active findings at or above <code>--fail-on</code></li>
+<li><code>1</code>: One or more findings met or exceeded <code>--fail-on</code></li>
+<li><code>2</code>: Invalid CLI flag or configuration/input file</li>
+<li><code>3</code>: Unexpected internal I/O or engine error</li>
+</ul>
+<h2 id="4-synchronize-live-osvdev-advisories-optional"><a class="header" href="#4-synchronize-live-osvdev-advisories-optional">4. Synchronize Live <code>OSV.dev</code> Advisories (Optional)</a></h2>
+<p><code>uirapia scan</code> never makes network requests. When you want fresh vulnerability intelligence for your lockfiles (<code>Cargo.lock</code>, <code>package-lock.json</code>, <code>requirements.txt</code>, <code>poetry.lock</code>, <code>uv.lock</code>, <code>go.mod</code>, <code>pom.xml</code>, <code>build.gradle</code>, <code>composer.lock</code>, <code>Gemfile.lock</code>):</p>
+<pre><code class="language-bash"># Queries OSV.dev in batch over HTTPS and writes .uirapia-advisories.json
+uirapia advisories sync .
+
+# Subsequent offline scans automatically load .uirapia-advisories.json
+# and compute import reachability (`reachable: true` vs `false`)
+uirapia scan . --format json
+</code></pre>
+<h2 id="5-triage--suppress-false-positives-or-accepted-risks---baseline"><a class="header" href="#5-triage--suppress-false-positives-or-accepted-risks---baseline">5. Triage &amp; Suppress False Positives or Accepted Risks (<code>--baseline</code>)</a></h2>
+<p>Each finding carries a stable <code>SHA-256</code> fingerprint (<code>uirapia/v1</code> in SARIF <code>partialFingerprints</code>). Create <code>.uirapia-baseline.json</code> in the repository root (auto-discovered on every scan):</p>
+<pre><code class="language-json">{
+  "entries": [
+    {
+      "fingerprint": "0123456789abcdef0123456789abcdef",
+      "rule_id": "UIRAPIA-GO-003",
+      "status": "not_affected",
+      "justification": "MD5 is used exclusively for non-cryptographic metric shard routing."
+    }
+  ]
+}
+</code></pre>
+<p>Re-running <code>uirapia scan .</code> suppresses matching fingerprints and reports the suppressed count on <code>stderr</code>.</p>
+<div style="break-before: page; page-break-before: always;"></div><h1 id="how-to-integrating-ai-code-agents-mcp-skills-editors-lsp-and-cicd"><a class="header" href="#how-to-integrating-ai-code-agents-mcp-skills-editors-lsp-and-cicd">How-To: Integrating AI Code Agents (<code>MCP</code>, <code>Skills</code>), Editors (<code>LSP</code>), and CI/CD</a></h1>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<h2 id="1-install-the-apache-20-appsec-skills-pack"><a class="header" href="#1-install-the-apache-20-appsec-skills-pack">1. Install the Apache-2.0 AppSec Skills Pack</a></h2>
+<p>Run <code>uirapia init --agents</code> in any repository to install four <code>agentskills.io</code>-compliant skills into <code>.agents/skills/</code>:</p>
+<ul>
+<li><code>uirapia-scan-guard</code>: Runs <code>uirapia scan --diff HEAD</code> before commits/PRs and blocks newly introduced high/critical vulnerabilities.</li>
+<li><code>uirapia-smart-triage</code>: Prioritizes findings using AST context, <code>reachable: true</code> SCA status, <code>EPSS</code>, and <code>CISA KEV</code>.</li>
+<li><code>uirapia-safe-remediate</code>: Guides structural fixes (parameterized queries, multi-arg process execution, SemVer lockfile upgrades) verified by re-running <code>uirapia scan</code>.</li>
+<li><code>uirapia-audit-agentic-config</code>: Audits <code>.mcp.json</code>, <code>.vscode/mcp.json</code>, <code>SKILL.md</code>, and <code>AGENTS.md</code> for unpinned servers, leaked tokens, and indirect prompt injection.</li>
+</ul>
+<h2 id="2-configure-the-model-context-protocol-mcp-server"><a class="header" href="#2-configure-the-model-context-protocol-mcp-server">2. Configure the Model Context Protocol (<code>MCP</code>) Server</a></h2>
+<p><code>uirapia mcp</code> speaks JSON-RPC 2.0 (<code>2024-11-05</code>) over <code>stdio</code>, confining all file access strictly within the workspace root and wrapping untrusted code snippets inside <code>&lt;untrusted_code_snippet&gt;</code> boundary tags.</p>
+<p>Exposed MCP tools:</p>
+<ul>
+<li><code>uirapia_scan</code>: Scans a workspace-relative <code>path</code> (defaults to <code>"."</code>) with an optional Git <code>diff</code> ref and returns structured findings.</li>
+<li><code>uirapia_explain_rule</code>: Explains a <code>rule_id</code> (e.g., <code>UIRAPIA-PY-001</code>) with <code>CWE</code>, <code>OWASP</code> mapping, and remediation guidance.</li>
+<li><code>uirapia_list_rules</code>: Returns the full catalog of built-in rules, severities, and <code>CWE</code> mappings.</li>
+</ul>
+<h3 id="21-claude-code-cursor--google-antigravity--gemini-cli"><a class="header" href="#21-claude-code-cursor--google-antigravity--gemini-cli">2.1. Claude Code, Cursor &amp; Google Antigravity / Gemini CLI</a></h3>
+<p>Create <code>.mcp.json</code> (Claude Code), <code>.cursor/mcp.json</code> (Cursor), or <code>.agents/mcp_config.json</code> (Antigravity) in the project root:</p>
+<pre><code class="language-json">{
+  "mcpServers": {
+    "uirapia": {
+      "command": "uirapia",
+      "args": ["mcp"]
+    }
+  }
+}
+</code></pre>
+<h3 id="22-vs-code--github-copilot"><a class="header" href="#22-vs-code--github-copilot">2.2. VS Code &amp; GitHub Copilot</a></h3>
+<p>Create <code>.vscode/mcp.json</code>:</p>
+<pre><code class="language-json">{
+  "servers": {
+    "uirapia": {
+      "type": "stdio",
+      "command": "uirapia",
+      "args": ["mcp"]
+    }
+  }
+}
+</code></pre>
+<h3 id="23-opencode-v20"><a class="header" href="#23-opencode-v20">2.3. OpenCode (<code>v2.0+</code>)</a></h3>
+<p>Register Uirapia in your project's <code>opencode.json</code> (pass <code>--global</code> to register in <code>~/.config/opencode/</code>):</p>
+<pre><code class="language-bash">opencode mcp add uirapia -- uirapia mcp
+</code></pre>
+<p>OpenCode <code>v2.0+</code> invokes MCP servers through its <strong>Code Mode</strong> <code>execute</code> tool (<code>tools.uirapia.uirapia_scan(...)</code>). If your global <code>~/.config/opencode/opencode.jsonc</code> sets <code>"action": "execute"</code> to <code>"deny"</code>, allow <code>execute</code> in your project's <code>opencode.json</code>:</p>
+<pre><code class="language-json">{
+  "$schema": "https://opencode.ai/config.json",
+  "permissions": [
+    {
+      "action": "execute",
+      "resource": "*",
+      "effect": "allow"
+    }
+  ],
+  "mcp": {
+    "servers": {
+      "uirapia": {
+        "type": "local",
+        "command": ["uirapia", "mcp"]
+      }
+    }
+  }
+}
+</code></pre>
+<p><strong>Verify end-to-end with OpenCode CLI:</strong></p>
+<ul>
+<li>If using the background daemon, reload config with <code>opencode service restart</code>; or pass <code>--standalone</code> to test in an isolated server instance:</li>
+</ul>
+<pre><code class="language-bash">opencode run --standalone --auto --print-logs --log-level info \
+  "Use the uirapia_scan MCP tool on '.' and report any rule_id, line, and CWE."
+</code></pre>
+<p>In the <code>--print-logs</code> output, confirm <code>message="mcp connected" server=uirapia tools=3</code> and the <code>tools.uirapia.uirapia_scan</code> invocation.</p>
+<h2 id="3-configure-real-time-editor-diagnostics-lsp"><a class="header" href="#3-configure-real-time-editor-diagnostics-lsp">3. Configure Real-Time Editor Diagnostics (<code>LSP</code>)</a></h2>
+<p><code>uirapia lsp</code> implements the Language Server Protocol over <code>Content-Length</code> framed <code>stdio</code> with accurate UTF-16 code-unit columns (<code>textDocument/didOpen</code>, <code>didChange</code>, <code>didSave</code>).</p>
+<p>Example Neovim (<code>vim.lsp.start</code>) setup:</p>
+<pre><code class="language-lua">vim.api.nvim_create_autocmd({ "FileType" }, {
+  pattern = { "rust", "python", "javascript", "typescript", "typescriptreact", "go", "java", "php", "c", "cpp", "ruby", "dockerfile", "yaml", "json" },
+  callback = function()
+    vim.lsp.start({
+      name = "uirapia",
+      cmd = { "uirapia", "lsp" },
+      root_dir = vim.fs.root(0, { "uirapia.toml", ".git" }),
+    })
+  end,
+})
+</code></pre>
+<h2 id="4-github-actions-sarif-code-scanning-pipeline"><a class="header" href="#4-github-actions-sarif-code-scanning-pipeline">4. GitHub Actions SARIF Code Scanning Pipeline</a></h2>
+<p>Always pin third-party GitHub Actions to full 40-character commit SHAs (<code>UIRAPIA-GHA-001</code>):</p>
+<pre><code class="language-yaml">name: Uirapia Security Scan
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  appsec:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - name: Sync live OSV advisories for workspace lockfiles
+        run: uirapia advisories sync .
+      - name: Run Uirapia SARIF scan
+        run: uirapia scan . --format sarif &gt; uirapia.sarif
+      - name: Upload SARIF to GitHub Code Scanning
+        if: always()
+        uses: github/codeql-action/upload-sarif@45775bd8235c68ba998cffa5171334d58593da47
+        with:
+          sarif_file: uirapia.sarif
+</code></pre>
+<div style="break-before: page; page-break-before: always;"></div><h1 id="cli--protocol-reference-uirapia-v01"><a class="header" href="#cli--protocol-reference-uirapia-v01">CLI &amp; Protocol Reference (<code>uirapia</code> v0.1)</a></h1>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<h2 id="commands"><a class="header" href="#commands">Commands</a></h2>
+<div class="table-wrapper"><table><thead><tr><th style="text-align: left">Command</th><th style="text-align: left">Purpose</th></tr></thead><tbody>
+<tr><td style="text-align: left"><code>uirapia scan [PATH]</code></td><td style="text-align: left">Run single-pass offline SAST (<code>Tree-sitter</code>), Secrets (SIMD + entropy), Reachable SCA, and <code>IaC</code>/<code>MCP</code> checks.</td></tr>
+<tr><td style="text-align: left"><code>uirapia advisories sync [PATH] [--output &lt;FILE&gt;]</code></td><td style="text-align: left">Query <code>OSV.dev</code> for workspace lockfiles and export <code>.uirapia-advisories.json</code> (auto-loaded offline by <code>scan</code>).</td></tr>
+<tr><td style="text-align: left"><code>uirapia rules [--format text|json]</code></td><td style="text-align: left">List all 39 built-in rules with engine, severity, and CWE metadata.</td></tr>
+<tr><td style="text-align: left"><code>uirapia merge &lt;SARIF...&gt;</code></td><td style="text-align: left">Deduplicate and consolidate multiple OASIS SARIF 2.1.0 reports into one run.</td></tr>
+<tr><td style="text-align: left"><code>uirapia mcp</code></td><td style="text-align: left">Start the JSON-RPC 2.0 Model Context Protocol (<code>2024-11-05</code>) server over <code>stdio</code>.</td></tr>
+<tr><td style="text-align: left"><code>uirapia lsp</code></td><td style="text-align: left">Start the JSON-RPC 2.0 Language Server Protocol (<code>Content-Length</code> stdio) server.</td></tr>
+<tr><td style="text-align: left"><code>uirapia init [PATH] [--agents]</code></td><td style="text-align: left">Generate <code>uirapia.toml</code> and (with <code>--agents</code>) install the 4 Apache-2.0 AppSec skills.</td></tr>
+</tbody></table>
+</div>
+<h2 id="exit-codes"><a class="header" href="#exit-codes">Exit Codes</a></h2>
+<ul>
+<li><code>0</code>: Clean scan (or all findings below <code>--fail-on</code> threshold) / successful command.</li>
+<li><code>1</code>: One or more active security findings met or exceeded <code>--fail-on</code> (default <code>high</code>).</li>
+<li><code>2</code>: Usage, CLI flag, or configuration/input validation error (<code>uirapia.toml</code>, <code>--baseline</code>, <code>--diff</code>).</li>
+<li><code>3</code>: Unexpected internal engine or I/O error.</li>
+</ul>
+<h2 id="configuration-uirapiatoml"><a class="header" href="#configuration-uirapiatoml">Configuration (<code>uirapia.toml</code>)</a></h2>
+<pre><code class="language-toml">[scan]
+fail_on = "high"
+max_file_bytes = 4194304
+exclude = ["testdata/corpus"]
+</code></pre>
+<h2 id="stream--environment-discipline"><a class="header" href="#stream--environment-discipline">Stream &amp; Environment Discipline</a></h2>
+<ul>
+<li>Structured outputs (<code>--format sarif</code>, <code>--format json</code>, and <code>text</code> findings) write strictly to <code>stdout</code>.</li>
+<li>Scan summaries, progress notes, and error diagnostics write strictly to <code>stderr</code>.</li>
+<li>Setting <code>NO_COLOR=1</code> or <code>TERM=dumb</code> disables all ANSI color sequences.</li>
+</ul>
+<div style="break-before: page; page-break-before: always;"></div><h1 id="built-in-detection-rules-catalog-v010--39-rules"><a class="header" href="#built-in-detection-rules-catalog-v010--39-rules">Built-in Detection Rules Catalog (<code>v0.1.0</code> — 39 Rules)</a></h1>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<p>Run <code>uirapia rules</code> (or <code>uirapia rules --format json</code>) to inspect this catalog programmatically.</p>
+<h2 id="1-structural-sast-uirapia-sast--27-rules"><a class="header" href="#1-structural-sast-uirapia-sast--27-rules">1. Structural SAST (<code>uirapia-sast</code> — 27 Rules)</a></h2>
+<div class="table-wrapper"><table><thead><tr><th style="text-align: left">Rule ID</th><th style="text-align: left">Ecosystem</th><th style="text-align: left">Default Severity</th><th style="text-align: left">Primary CWE</th><th style="text-align: left">Summary</th></tr></thead><tbody>
+<tr><td style="text-align: left"><code>UIRAPIA-PY-001</code></td><td style="text-align: left">Python</td><td style="text-align: left"><code>high</code></td><td style="text-align: left"><code>CWE-78</code></td><td style="text-align: left"><code>subprocess</code> / <code>os.system</code> invoked with shell execution on dynamic input.</td></tr>
+<tr><td style="text-align: left"><code>UIRAPIA-PY-002</code></td><td style="text-align: left">Python</td><td style="text-align: left"><code>high</code></td><td style="text-align: left"><code>CWE-89</code></td><td style="text-align: left">SQL query constructed dynamically inside <code>.execute()</code> / <code>.executemany()</code>.</td></tr>
+<tr><td style="text-align: left"><code>UIRAPIA-PY-003</code></td><td style="text-align: left">Python</td><td style="text-align: left"><code>high</code></td><td style="text-align: left"><code>CWE-95</code> / <code>CWE-502</code></td><td style="text-align: left">Unsafe code evaluation or deserialization (<code>eval</code>, <code>exec</code>, <code>pickle</code>, <code>yaml.load</code>).</td></tr>
+<tr><td style="text-align: left"><code>UIRAPIA-PY-004</code></td><td style="text-align: left">Python</td><td style="text-align: left"><code>medium</code></td><td style="text-align: left"><code>CWE-327</code> / <code>CWE-295</code></td><td style="text-align: left">Weak hash (<code>md5</code>/<code>sha1</code>) or disabled TLS verification (<code>verify=False</code>).</td></tr>
+<tr><td style="text-align: left"><code>UIRAPIA-JS-001</code></td><td style="text-align: left">JS / TS / TSX</td><td style="text-align: left"><code>high</code></td><td style="text-align: left"><code>CWE-95</code></td><td style="text-align: left">Dynamic code evaluation via <code>eval()</code> or <code>new Function()</code>.</td></tr>
+<tr><td style="text-align: left"><code>UIRAPIA-JS-002</code></td><td style="text-align: left">JS / TS / TSX</td><td style="text-align: left"><code>high</code></td><td style="text-align: left"><code>CWE-79</code></td><td style="text-align: left">Dynamic HTML assigned to <code>.innerHTML</code>, <code>outerHTML</code>, or <code>dangerouslySetInnerHTML</code>.</td></tr>
+<tr><td style="text-align: left"><code>UIRAPIA-JS-003</code></td><td style="text-align: left">JS / TS / TSX</td><td style="text-align: left"><code>high</code></td><td style="text-align: left"><code>CWE-78</code></td><td style="text-align: left">Shell command interpolated or concatenated in <code>child_process</code> <code>exec</code> / <code>execSync</code>.</td></tr>
+<tr><td style="text-align: left"><code>UIRAPIA-GO-001</code></td><td style="text-align: left">Go</td><td style="text-align: left"><code>high</code></td><td style="text-align: left"><code>CWE-78</code></td><td style="text-align: left"><code>exec.Command</code> invokes <code>sh -c</code> / <code>bash -c</code> with a dynamic command string.</td></tr>
+<tr><td style="text-align: left"><code>UIRAPIA-GO-002</code></td><td style="text-align: left">Go</td><td style="text-align: left"><code>high</code></td><td style="text-align: left"><code>CWE-295</code></td><td style="text-align: left">TLS certificate verification disabled via <code>InsecureSkipVerify: true</code>.</td></tr>
+<tr><td style="text-align: left"><code>UIRAPIA-GO-003</code></td><td style="text-align: left">Go</td><td style="text-align: left"><code>medium</code></td><td style="text-align: left"><code>CWE-327</code></td><td style="text-align: left">Use of broken cryptographic hash (<code>crypto/md5</code> or <code>crypto/sha1</code>).</td></tr>
+<tr><td style="text-align: left"><code>UIRAPIA-RS-001</code></td><td style="text-align: left">Rust</td><td style="text-align: left"><code>high</code></td><td style="text-align: left"><code>CWE-78</code></td><td style="text-align: left"><code>Command::new("sh" | "bash")</code> chained with <code>-c</code> and a non-literal command string.</td></tr>
+<tr><td style="text-align: left"><code>UIRAPIA-RS-002</code></td><td style="text-align: left">Rust</td><td style="text-align: left"><code>medium</code></td><td style="text-align: left"><code>CWE-295</code> / <code>CWE-676</code></td><td style="text-align: left">TLS verification bypass (<code>danger_accept_invalid_certs</code>) or <code>unsafe</code> block audit.</td></tr>
+<tr><td style="text-align: left"><code>UIRAPIA-JAVA-001</code></td><td style="text-align: left">Java</td><td style="text-align: left"><code>high</code></td><td style="text-align: left"><code>CWE-78</code></td><td style="text-align: left">Dynamic OS command passed to <code>Runtime.exec()</code> or shell <code>ProcessBuilder</code>.</td></tr>
+<tr><td style="text-align: left"><code>UIRAPIA-JAVA-002</code></td><td style="text-align: left">Java</td><td style="text-align: left"><code>high</code></td><td style="text-align: left"><code>CWE-89</code></td><td style="text-align: left">JDBC / JPA SQL or JPQL query constructed via string concatenation or <code>String.format</code>.</td></tr>
+<tr><td style="text-align: left"><code>UIRAPIA-JAVA-003</code></td><td style="text-align: left">Java</td><td style="text-align: left"><code>high</code></td><td style="text-align: left"><code>CWE-295</code> / <code>CWE-611</code></td><td style="text-align: left">Permissive <code>X509TrustManager</code> / <code>NoopHostnameVerifier</code>, XXE, or weak <code>MD5</code>/<code>SHA-1</code>/<code>ECB</code>.</td></tr>
+<tr><td style="text-align: left"><code>UIRAPIA-JAVA-004</code></td><td style="text-align: left">Java</td><td style="text-align: left"><code>high</code></td><td style="text-align: left"><code>CWE-502</code></td><td style="text-align: left">Unsafe Java deserialization via <code>ObjectInputStream.readObject()</code> or <code>XMLDecoder</code>.</td></tr>
+<tr><td style="text-align: left"><code>UIRAPIA-PHP-001</code></td><td style="text-align: left">PHP</td><td style="text-align: left"><code>high</code></td><td style="text-align: left"><code>CWE-78</code></td><td style="text-align: left">Unescaped dynamic command passed to <code>exec</code>, <code>system</code>, <code>shell_exec</code>, <code>passthru</code>, or backticks.</td></tr>
+<tr><td style="text-align: left"><code>UIRAPIA-PHP-002</code></td><td style="text-align: left">PHP</td><td style="text-align: left"><code>high</code></td><td style="text-align: left"><code>CWE-89</code></td><td style="text-align: left">SQL query constructed via concatenation/interpolation in PDO, <code>mysqli</code>, or <code>DB::raw</code>.</td></tr>
+<tr><td style="text-align: left"><code>UIRAPIA-PHP-003</code></td><td style="text-align: left">PHP</td><td style="text-align: left"><code>high</code></td><td style="text-align: left"><code>CWE-79</code></td><td style="text-align: left">Unescaped <code>$_GET</code>/<code>$_POST</code>/<code>$_REQUEST</code>/<code>$_COOKIE</code> taint echoed directly to HTML.</td></tr>
+<tr><td style="text-align: left"><code>UIRAPIA-PHP-004</code></td><td style="text-align: left">PHP</td><td style="text-align: left"><code>high</code></td><td style="text-align: left"><code>CWE-94</code> / <code>CWE-502</code></td><td style="text-align: left"><code>eval</code>, <code>preg_replace /e</code>, unrestricted <code>unserialize()</code>, or dynamic <code>include</code>/<code>require</code>.</td></tr>
+<tr><td style="text-align: left"><code>UIRAPIA-PHP-005</code></td><td style="text-align: left">PHP</td><td style="text-align: left"><code>high</code></td><td style="text-align: left"><code>CWE-798</code></td><td style="text-align: left">Hardcoded credential constant defined via <code>define('DB_PASSWORD', ...)</code>.</td></tr>
+<tr><td style="text-align: left"><code>UIRAPIA-CPP-001</code></td><td style="text-align: left">C / C++</td><td style="text-align: left"><code>high</code></td><td style="text-align: left"><code>CWE-120</code></td><td style="text-align: left">Unbounded write (<code>gets</code>, <code>strcpy</code>, <code>wcscpy</code>, <code>strcat</code>, <code>sprintf</code>, unbounded <code>scanf("%s")</code>).</td></tr>
+<tr><td style="text-align: left"><code>UIRAPIA-CPP-002</code></td><td style="text-align: left">C / C++</td><td style="text-align: left"><code>high</code></td><td style="text-align: left"><code>CWE-134</code></td><td style="text-align: left">Non-literal format string passed to <code>printf</code>, <code>fprintf</code>, <code>snprintf</code>, or <code>syslog</code>.</td></tr>
+<tr><td style="text-align: left"><code>UIRAPIA-CPP-003</code></td><td style="text-align: left">C / C++</td><td style="text-align: left"><code>high</code></td><td style="text-align: left"><code>CWE-78</code></td><td style="text-align: left">Dynamic command string passed to <code>system()</code>, <code>_wsystem()</code>, or <code>popen()</code>.</td></tr>
+<tr><td style="text-align: left"><code>UIRAPIA-CPP-004</code></td><td style="text-align: left">C / C++</td><td style="text-align: left"><code>high</code></td><td style="text-align: left"><code>CWE-416</code> / <code>CWE-415</code></td><td style="text-align: left">Branch-aware use-after-free, double <code>free</code>/<code>delete</code>, or insecure <code>mktemp</code>/<code>tmpnam</code>.</td></tr>
+<tr><td style="text-align: left"><code>UIRAPIA-RB-001</code></td><td style="text-align: left">Ruby / Rails</td><td style="text-align: left"><code>high</code></td><td style="text-align: left"><code>CWE-78</code></td><td style="text-align: left">Single-string dynamic <code>system</code>/<code>exec</code>/<code>popen</code>/<code>Open3</code> or interpolated backtick subshell.</td></tr>
+<tr><td style="text-align: left"><code>UIRAPIA-RB-002</code></td><td style="text-align: left">Ruby / Rails</td><td style="text-align: left"><code>high</code></td><td style="text-align: left"><code>CWE-89</code></td><td style="text-align: left">ActiveRecord / SQL query constructed via <code>#{...}</code> interpolation or <code>+</code> concatenation.</td></tr>
+<tr><td style="text-align: left"><code>UIRAPIA-RB-003</code></td><td style="text-align: left">Ruby / Rails</td><td style="text-align: left"><code>high</code></td><td style="text-align: left"><code>CWE-94</code> / <code>CWE-502</code></td><td style="text-align: left">Dynamic <code>eval</code>/<code>send</code>/<code>constantize</code> or unsafe <code>Marshal.load</code> / <code>YAML.load</code>.</td></tr>
+<tr><td style="text-align: left"><code>UIRAPIA-RB-004</code></td><td style="text-align: left">Ruby / Rails</td><td style="text-align: left"><code>medium</code></td><td style="text-align: left"><code>CWE-79</code> / <code>CWE-352</code></td><td style="text-align: left"><code>.html_safe</code> / <code>raw()</code> on unescaped dynamic expressions or skipped Rails CSRF protection.</td></tr>
+</tbody></table>
+</div>
+<p><em>(Note: <code>PY-004</code> and <code>RS-002</code> sub-checks emit under the 27 registered SAST rule descriptors returned by <code>uirapia rules</code>; see <code>rules/sast/*.yaml</code> for full metadata.)</em></p>
+<h2 id="2-contextual-secrets-uirapia-secrets--4-rules"><a class="header" href="#2-contextual-secrets-uirapia-secrets--4-rules">2. Contextual Secrets (<code>uirapia-secrets</code> — 4 Rules)</a></h2>
+<div class="table-wrapper"><table><thead><tr><th style="text-align: left">Rule ID</th><th style="text-align: left">Default Severity</th><th style="text-align: left">Primary CWE</th><th style="text-align: left">Summary</th></tr></thead><tbody>
+<tr><td style="text-align: left"><code>UIRAPIA-SEC-001</code></td><td style="text-align: left"><code>critical</code></td><td style="text-align: left"><code>CWE-798</code></td><td style="text-align: left">Hardcoded cloud or VCS credential (<code>AWS</code> access key or <code>GitHub</code> PAT).</td></tr>
+<tr><td style="text-align: left"><code>UIRAPIA-SEC-002</code></td><td style="text-align: left"><code>critical</code></td><td style="text-align: left"><code>CWE-798</code></td><td style="text-align: left">Hardcoded AI, payment, or collaboration API token (<code>Anthropic</code>, <code>OpenAI</code>/<code>Stripe</code>, <code>Slack</code>).</td></tr>
+<tr><td style="text-align: left"><code>UIRAPIA-SEC-003</code></td><td style="text-align: left"><code>critical</code></td><td style="text-align: left"><code>CWE-798</code></td><td style="text-align: left">Hardcoded <code>PEM</code> private key block with validated key body.</td></tr>
+<tr><td style="text-align: left"><code>UIRAPIA-SEC-004</code></td><td style="text-align: left"><code>high</code></td><td style="text-align: left"><code>CWE-798</code></td><td style="text-align: left">High-entropy secret literal assigned to a credential identifier.</td></tr>
+</tbody></table>
+</div>
+<h2 id="3-reachable-software-composition-analysis-uirapia-sca--1-rule"><a class="header" href="#3-reachable-software-composition-analysis-uirapia-sca--1-rule">3. Reachable Software Composition Analysis (<code>uirapia-sca</code> — 1 Rule)</a></h2>
+<div class="table-wrapper"><table><thead><tr><th style="text-align: left">Rule ID</th><th style="text-align: left">Default Severity</th><th style="text-align: left">Primary CWE</th><th style="text-align: left">Summary</th></tr></thead><tbody>
+<tr><td style="text-align: left"><code>UIRAPIA-SCA-001</code></td><td style="text-align: left">Advisory-driven (<code>low</code>–<code>critical</code>)</td><td style="text-align: left"><code>CWE-1395</code> (+ advisory <code>CWE</code>)</td><td style="text-align: left">Locked dependency version is older than <code>fixed_version</code> in built-in or synced <code>OSV.dev</code> catalog, enriched with <code>reachable</code>, <code>epss</code>, and <code>kev</code>.</td></tr>
+</tbody></table>
+</div>
+<h2 id="4-iac-cicd--agentic-security-uirapia-iac--7-rules"><a class="header" href="#4-iac-cicd--agentic-security-uirapia-iac--7-rules">4. IaC, CI/CD &amp; Agentic Security (<code>uirapia-iac</code> — 7 Rules)</a></h2>
+<div class="table-wrapper"><table><thead><tr><th style="text-align: left">Rule ID</th><th style="text-align: left">Target</th><th style="text-align: left">Default Severity</th><th style="text-align: left">Primary CWE</th><th style="text-align: left">Summary</th></tr></thead><tbody>
+<tr><td style="text-align: left"><code>UIRAPIA-MCP-001</code></td><td style="text-align: left"><code>mcp.json</code></td><td style="text-align: left"><code>high</code></td><td style="text-align: left"><code>CWE-829</code></td><td style="text-align: left">MCP server executes unpinned remote package (<code>@latest</code> / unpinned <code>npx -y</code>) or shell fetcher.</td></tr>
+<tr><td style="text-align: left"><code>UIRAPIA-MCP-002</code></td><td style="text-align: left"><code>mcp.json</code></td><td style="text-align: left"><code>critical</code></td><td style="text-align: left"><code>CWE-798</code></td><td style="text-align: left">Hardcoded credential literal stored inside MCP server <code>env</code> block.</td></tr>
+<tr><td style="text-align: left"><code>UIRAPIA-MCP-003</code></td><td style="text-align: left"><code>SKILL.md</code> / <code>AGENTS.md</code></td><td style="text-align: left"><code>high</code></td><td style="text-align: left"><code>CWE-74</code></td><td style="text-align: left">Indirect prompt injection, covert exfiltration command, or Trojan-Source BiDi override.</td></tr>
+<tr><td style="text-align: left"><code>UIRAPIA-GHA-001</code></td><td style="text-align: left"><code>.github/workflows/*.yml</code></td><td style="text-align: left"><code>medium</code></td><td style="text-align: left"><code>CWE-829</code></td><td style="text-align: left">GitHub Action referenced by mutable branch (<code>@main</code>, <code>@master</code>, <code>@latest</code>) instead of SHA/tag.</td></tr>
+<tr><td style="text-align: left"><code>UIRAPIA-GHA-002</code></td><td style="text-align: left"><code>.github/workflows/*.yml</code></td><td style="text-align: left"><code>high</code></td><td style="text-align: left"><code>CWE-78</code></td><td style="text-align: left">Injectable <code>${{ github.event.* }}</code> / <code>github.head_ref</code> interpolated directly into <code>run:</code>.</td></tr>
+<tr><td style="text-align: left"><code>UIRAPIA-DOCKER-001</code></td><td style="text-align: left"><code>Dockerfile*</code></td><td style="text-align: left"><code>high</code></td><td style="text-align: left"><code>CWE-295</code></td><td style="text-align: left">Dockerfile disables TLS verification or configures plaintext HTTP package registries.</td></tr>
+<tr><td style="text-align: left"><code>UIRAPIA-DOCKER-002</code></td><td style="text-align: left"><code>Dockerfile*</code></td><td style="text-align: left"><code>medium</code></td><td style="text-align: left"><code>CWE-250</code></td><td style="text-align: left">Final stage of Dockerfile explicitly runs container as <code>USER root</code> or <code>USER 0</code>.</td></tr>
+</tbody></table>
+</div><div style="break-before: page; page-break-before: always;"></div><h1 id="motivation--single-pass-engine-architecture"><a class="header" href="#motivation--single-pass-engine-architecture">Motivation &amp; Single-Pass Engine Architecture</a></h1>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<h2 id="1-origin-name--lessons-from-legacy-polyglot-orchestrators"><a class="header" href="#1-origin-name--lessons-from-legacy-polyglot-orchestrators">1. Origin: Name &amp; Lessons from Legacy Polyglot Orchestrators</a></h2>
+<p>The name <strong>Uirapia</strong> (<code>/ˌwɪr.əˈpiː.ə/</code>, <em>"wee-ruh-PEE-uh"</em>) blends <strong>Uirapuru</strong>—the Amazonian songbird famed for a clear, unmistakable call that silences surrounding forest noise (<em>high signal, low alert fatigue</em>)—with <strong>Harpia</strong>—the Harpy Eagle (<em>Harpia harpyja</em>), the apex raptor of the Americas known for acute visual precision (<em>structural AST vulnerability hunting</em>).</p>
+<p>Technically, Uirapia began with a comprehensive engineering post-mortem of legacy multi-scanner orchestrators—specifically a 9-repository audit of the archived <strong>Horusec</strong> ecosystem (<code>horusec</code>, <code>horusec-engine</code>, <code>horusec-devkit</code>, <code>horusec-platform</code>, <code>horusec-operator</code>, <code>horusec-vscode-plugin</code>).</p>
+<p>That audit surfaced four systemic architectural failure modes that still plague first-generation DevSecOps tooling:</p>
+<ol>
+<li><strong>Docker-in-Docker (<code>DinD</code>) Fragility:</strong> Cloning workspaces into <code>.horusec/</code> and launching 12+ root-privileged scanner containers (<code>Bandit</code>, <code>Brakeman</code>, <code>SpotBugs</code>, <code>Gosec</code>, <code>Semgrep</code>, <code>Gitleaks</code>) broke rootless CI runners (Kubernetes pods, GitHub Actions containers, Nix/Devbox shells) and froze bundled analyzer versions for years.</li>
+<li><strong>Regex Fallback Noise &amp; Quadratic I/O:</strong> When Docker was disabled, legacy engines fell back to line/file regular expressions that fired on comments, docstrings, and parameterized SQL, while re-reading files per ruleset (<code>O(files * rules)</code> disk I/O).</li>
+<li><strong>Unprioritized Vulnerability Floods:</strong> Traditional SCA scanners emit hundreds of flat alerts for transitive dependencies that the application never imports or invokes, causing alert fatigue and ignored CI gates.</li>
+<li><strong>Incompatibility with AI Code Agents:</strong> AI coding assistants iterate in tight <code>edit -&gt; verify -&gt; fix</code> loops lasting milliseconds to a few seconds. A scanner that requires <code>10–60 seconds</code> of startup, <code>1 GiB+</code> of RAM, or lacks <code>MCP</code>/<code>LSP</code> and prompt-injection checks cannot participate in agentic workflows.</li>
+</ol>
+<hr />
+<h2 id="2-core-design-principles"><a class="header" href="#2-core-design-principles">2. Core Design Principles</a></h2>
+<h3 id="21-zero-docker-single-pass-execution-uirapia-core"><a class="header" href="#21-zero-docker-single-pass-execution-uirapia-core">2.1. Zero-Docker Single-Pass Execution (<code>uirapia-core</code>)</a></h3>
+<p>Every <code>uirapia scan</code> performs <strong>exactly one parallel filesystem traversal</strong>:</p>
+<ul>
+<li><code>ignore::WalkBuilder</code> honors <code>.gitignore</code>, <code>.ignore</code>, and <code>uirapia.toml</code> exclusions while enforcing <code>follow_links(false)</code> and canonical workspace-root confinement (<code>CWE-22</code> / symlink escape prevention).</li>
+<li>Each non-binary source file (up to <code>4 MiB</code> default, UTF-8 and UTF-16 BOM aware) is decoded <strong>once</strong> into an immutable <code>ScannedFile</code> carrying a precomputed 1-based UTF-8 and UTF-16 <code>LineIndex</code>.</li>
+<li><code>rayon</code> dispatches <code>ScannedFile</code> slices across all CPU cores, running <code>uirapia-sast</code>, <code>uirapia-secrets</code>, and <code>uirapia-iac</code> in memory before <code>uirapia-sca</code> correlates lockfiles against collected workspace imports.</li>
+</ul>
+<h3 id="22-structural-ast-analysis-over-regex-uirapia-sast"><a class="header" href="#22-structural-ast-analysis-over-regex-uirapia-sast">2.2. Structural AST Analysis Over Regex (<code>uirapia-sast</code>)</a></h3>
+<p>Instead of fragile regular expressions, Uirapia embeds native <strong>Tree-sitter</strong> parsers across <strong>9 language ecosystems</strong>:</p>
+<ul>
+<li><strong>Python</strong> (<code>tree-sitter-python</code>)</li>
+<li><strong>JavaScript, TypeScript &amp; TSX</strong> (<code>tree-sitter-javascript</code>, <code>tree-sitter-typescript</code>)</li>
+<li><strong>Go</strong> (<code>tree-sitter-go</code>)</li>
+<li><strong>Rust</strong> (<code>tree-sitter-rust</code>)</li>
+<li><strong>Java</strong> (<code>tree-sitter-java</code>)</li>
+<li><strong>PHP</strong> (<code>tree-sitter-php</code>)</li>
+<li><strong>C &amp; C++</strong> (<code>tree-sitter-c</code>, <code>tree-sitter-cpp</code>)</li>
+<li><strong>Ruby / Rails</strong> (<code>tree-sitter-ruby</code>)</li>
+</ul>
+<p>Because rules inspect typed CST/AST nodes and intraprocedural variable scopes:</p>
+<ul>
+<li>Commented-out code and static string literals never trigger injection rules.</li>
+<li>Safe idioms—such as Python parameterized <code>cursor.execute(sql, (param,))</code>, Ruby multi-argument <code>system("ping", "-c", "1", host)</code> or <code>json_escape(x).html_safe</code>, PHP <code>escapeshellarg()</code>, and C <code>if { free(p); } else { use(p); }</code>—are structurally recognized and excluded.</li>
+<li>Pathological generated files are bounded by <code>MAX_AST_DEPTH</code> (<code>192</code>), guaranteeing deterministic linear-time traversal without stack overflows.</li>
+</ul>
+<h3 id="23-simd-prefiltered-secrets--cross-engine-scrubbing-uirapia-secrets"><a class="header" href="#23-simd-prefiltered-secrets--cross-engine-scrubbing-uirapia-secrets">2.3. SIMD Prefiltered Secrets + Cross-Engine Scrubbing (<code>uirapia-secrets</code>)</a></h3>
+<ul>
+<li>Known token prefixes (cloud keys, VCS tokens, payment keys, Slack/AI tokens, PEM private keys with validated base64 bodies) are prefiltered in a single SIMD pass via <code>aho-corasick</code> before confirmation regexes run.</li>
+<li>Generic credential assignments combine identifier heuristics (excluding <code>SCREAMING_SNAKE_CASE</code> enum constants, env-var interpolations <code>${VAR}</code>, and URLs) with <strong>Shannon entropy</strong> thresholds.</li>
+<li><strong>Cross-engine secret scrubbing:</strong> Every code snippet emitted by SAST, SCA, or IaC is passed through <code>uirapia_secrets::scrub_secrets</code> before reaching <code>text</code>, <code>json</code>, <code>sarif</code>, <code>lsp</code>, or <code>mcp</code> outputs—ensuring an injection finding on a line containing a live API key never leaks that secret into CI logs or LLM context windows.</li>
+</ul>
+<h3 id="24-source-level-reachable-sca--opt-in-osv-sync-uirapia-sca"><a class="header" href="#24-source-level-reachable-sca--opt-in-osv-sync-uirapia-sca">2.4. Source-Level Reachable SCA &amp; Opt-In OSV Sync (<code>uirapia-sca</code>)</a></h3>
+<ul>
+<li>Exact-line parsers extract locked versions from <strong>12 manifest/lockfile formats</strong>: <code>Cargo.lock</code>, <code>poetry.lock</code>, <code>uv.lock</code>, <code>requirements*.txt</code>, <code>package-lock.json</code>, <code>go.mod</code>, <code>pom.xml</code>, <code>build.gradle</code>, <code>build.gradle.kts</code>, <code>composer.lock</code>, <code>conanfile.txt</code>, <code>vcpkg.json</code>, and <code>Gemfile.lock</code>.</li>
+<li><code>uirapia scan</code> runs <strong>100% offline</strong> by default against Uirapia's built-in curated catalog (<code>OSV</code>, <code>EPSS</code>, <code>CISA KEV</code>) plus <code>.uirapia-advisories.json</code> when present.</li>
+<li><code>uirapia advisories sync</code> queries <code>OSV.dev</code> (<code>/v1/querybatch</code> + parallel <code>/v1/vulns/{id}</code> over <code>rustls</code>) to export up-to-date <code>.uirapia-advisories.json</code> bundles, automatically selecting the lowest patched version matching the installed release branch.</li>
+<li>Workspace import graphs (<code>use</code>, <code>import</code>, <code>require</code>, <code>#include</code>, framework base classes) classify each vulnerable dependency as <code>reachable: true</code> (<code>Confidence::High</code>) or <code>reachable: false</code> (<code>Confidence::Low</code>), cutting transitive alert noise by <strong>~72.5%</strong> on large real-world repositories.</li>
+</ul>
+<h3 id="25-agentic-security--defensive-output-hygiene-uirapia-iac-uirapia-mcp-uirapia-lsp"><a class="header" href="#25-agentic-security--defensive-output-hygiene-uirapia-iac-uirapia-mcp-uirapia-lsp">2.5. Agentic Security &amp; Defensive Output Hygiene (<code>uirapia-iac</code>, <code>uirapia-mcp</code>, <code>uirapia-lsp</code>)</a></h3>
+<ul>
+<li>Audits AI Code Agent configurations (<code>mcp.json</code> / <code>.vscode/mcp.json</code>) for unpinned remote execution (<code>npx -y pkg@latest</code>), shell command wrappers, and hardcoded <code>env</code> secrets (<code>UIRAPIA-MCP-001..002</code>).</li>
+<li>Audits <code>SKILL.md</code> and <code>AGENTS.md</code> files for hidden HTML comment prompt-injection overrides, covert remote script execution, and invisible Unicode <strong>Trojan-Source BiDi</strong> control characters (<code>UIRAPIA-MCP-003</code>).</li>
+<li>Strips ANSI terminal escapes (<code>CWE-150</code>) and Unicode BiDi overrides from all snippets, and wraps code returned by <code>uirapia mcp</code> in explicit untrusted-data boundary tags so malicious repository comments cannot hijack calling LLMs.</li>
+</ul>
+<div style="break-before: page; page-break-before: always;"></div><h1 id="empirical-benchmarks--competitor-comparison"><a class="header" href="#empirical-benchmarks--competitor-comparison">Empirical Benchmarks &amp; Competitor Comparison</a></h1>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<h2 id="1-benchmark-methodology"><a class="header" href="#1-benchmark-methodology">1. Benchmark Methodology</a></h2>
+<p>To evaluate Uirapia against established open-source AppSec scanners under realistic production workloads, all tools were benchmarked <strong>head-to-head on the same host</strong> (<code>AMD Ryzen AI Max+ 395</code>, 32 threads, 89 GiB RAM, Linux <code>x86_64</code>) using <code>/usr/bin/time -v</code> to record wall-clock latency and peak resident memory (<code>Max RSS</code>).</p>
+<h3 id="evaluated-scanners"><a class="header" href="#evaluated-scanners">Evaluated Scanners</a></h3>
+<ul>
+<li><strong>Uirapia <code>v0.1.0</code></strong> (<code>Rust 2024</code>, <code>Apache-2.0</code>) — All-in-one SAST (<code>Tree-sitter</code>), Secrets (<code>SIMD + entropy</code>), Reachable SCA, and <code>IaC</code>/<code>MCP</code>.</li>
+<li><strong>OpenGrep <code>v2.1.0</code></strong> (<code>OCaml + Python</code>, <code>LGPL-2.1</code>) — Community open-source fork of <strong>Semgrep</strong> running the official <code>opengrep-rules</code> repository.</li>
+<li><strong>Trivy <code>v0.77.0</code></strong> (<code>Go</code>, <code>Apache-2.0</code>) — <code>trivy fs --scanners vuln,secret,misconfig</code> with vulnerability and Java databases pre-warmed prior to timing (<code>--skip-db-update --skip-java-db-update</code>).</li>
+<li><strong>OSV-Scanner <code>v2.7.1</code></strong> (<code>Go</code>, <code>Apache-2.0</code>) — Google's official <code>OSV.dev</code> lockfile scanner.</li>
+<li><strong>Gitleaks <code>v8.30.1</code></strong> (<code>Go</code>, <code>MIT</code>) — <code>gitleaks dir</code> filesystem secret scanner.</li>
+<li><strong>Horusec <code>v2.8.0</code> (<code>stand_alone</code>)</strong> (<code>Go</code>, <code>Apache-2.0</code>) — Standalone zero-Docker release binary of legacy Horusec.</li>
+</ul>
+<h3 id="target-workloads-latest-2025-releases--ground-truth-corpora"><a class="header" href="#target-workloads-latest-2025-releases--ground-truth-corpora">Target Workloads (Latest 2025 Releases + Ground-Truth Corpora)</a></h3>
+<ol>
+<li><strong>Python:</strong> <code>django/django</code> (<code>6.0</code>, <code>5,529</code> files)</li>
+<li><strong>TypeScript / JS:</strong> <code>nestjs/nest</code> (<code>v11.1.11</code>, <code>2,110</code> files)</li>
+<li><strong>Go / React:</strong> <code>prometheus/prometheus</code> (<code>v3.8.1</code>, <code>1,506</code> files)</li>
+<li><strong>Rust:</strong> <code>astral-sh/uv</code> (<code>0.9.21</code>, <code>1,154</code> files)</li>
+<li><strong>Java:</strong> <code>spring-projects/spring-boot</code> (<code>v4.0.1</code>, <code>11,054</code> files)</li>
+<li><strong>PHP:</strong> <code>laravel/framework</code> (<code>v12.44.0</code>, <code>2,993</code> files)</li>
+<li><strong>C:</strong> <code>curl/curl</code> (<code>curl-8_17_0</code>, <code>4,149</code> files)</li>
+<li><strong>Ruby on Rails / TSX:</strong> <code>mastodon/mastodon</code> (<code>v4.5.3</code>, <code>9,188</code> files)</li>
+<li><strong>C++ (Additional Uirapia Scale Test):</strong> <code>bitcoin/bitcoin</code> (<code>v30.0</code>, <code>2,726</code> files — scanned in <code>2,480 ms</code>)</li>
+<li><strong>Controlled Corpora:</strong> <code>horusec-examples-vulnerabilities</code> and Uirapia's paired <code>unsafe</code>/<code>safe</code>/<code>MCP</code> ground-truth suite (<code>testdata/corpus</code>).</li>
+</ol>
+<hr />
+<h2 id="2-aggregate-footprint-memory--throughput-8-flagship-2025-repos--37683-files"><a class="header" href="#2-aggregate-footprint-memory--throughput-8-flagship-2025-repos--37683-files">2. Aggregate Footprint, Memory &amp; Throughput (8 Flagship 2025 Repos — 37,683 Files)</a></h2>
+<div class="table-wrapper"><table><thead><tr><th style="text-align: left">Scanner</th><th style="text-align: left">Engines Executed</th><th style="text-align: right">Binary (<code>MiB</code>)</th><th style="text-align: right">Peak RAM (<code>RSS</code>)</th><th style="text-align: right">Total Scan Time (<code>s</code>)</th><th style="text-align: left">Uirapia Speedup</th></tr></thead><tbody>
+<tr><td style="text-align: left"><strong>Uirapia <code>v0.1.0</code> (Offline)</strong></td><td style="text-align: left"><strong>SAST + Secrets + SCA + IaC/MCP</strong></td><td style="text-align: right"><strong>17.5</strong></td><td style="text-align: right"><strong>180.8 MB</strong></td><td style="text-align: right"><strong>2.08 s</strong></td><td style="text-align: left"><strong>1.0x (reference)</strong></td></tr>
+<tr><td style="text-align: left"><strong>Uirapia <code>v0.1.0</code> (+ OSV Cache)</strong></td><td style="text-align: left"><strong>SAST + Secrets + Full OSV Reachable + IaC/MCP</strong></td><td style="text-align: right"><strong>17.5</strong></td><td style="text-align: right"><strong>183.3 MB</strong></td><td style="text-align: right"><strong>2.56 s</strong></td><td style="text-align: left"><strong>0.81x (<code>+0.48 s</code>)</strong></td></tr>
+<tr><td style="text-align: left"><strong>Gitleaks <code>v8.30.1</code></strong></td><td style="text-align: left">Secrets only</td><td style="text-align: right">20.9</td><td style="text-align: right">123.1 MB</td><td style="text-align: right">9.21 s</td><td style="text-align: left"><strong>4.4x faster</strong></td></tr>
+<tr><td style="text-align: left"><strong>Trivy <code>v0.77.0</code></strong></td><td style="text-align: left">SCA + Secrets + IaC <em>(no SAST)</em></td><td style="text-align: right">169.1 <em>(+700 MB DB)</em></td><td style="text-align: right">261.2 MB</td><td style="text-align: right">10.22 s</td><td style="text-align: left"><strong>4.9x faster</strong></td></tr>
+<tr><td style="text-align: left"><strong>Horusec <code>v2.8.0</code> (<code>stand_alone</code>)</strong></td><td style="text-align: left">Partial Regex + Leaks <em>(no Docker)</em></td><td style="text-align: right">21.0</td><td style="text-align: right">290.8 MB</td><td style="text-align: right">34.02 s</td><td style="text-align: left"><strong>16.4x faster</strong></td></tr>
+<tr><td style="text-align: left"><strong>OpenGrep <code>v2.1.0</code> (Semgrep OSS)</strong></td><td style="text-align: left">SAST AST only</td><td style="text-align: right">154.2 <em>(+YAML repo)</em></td><td style="text-align: right"><strong>1,206.5 MB</strong></td><td style="text-align: right">37.18 s</td><td style="text-align: left"><strong>17.9x faster</strong></td></tr>
+<tr><td style="text-align: left"><strong>OSV-Scanner <code>v2.7.1</code></strong></td><td style="text-align: left">SCA only (<code>OSV.dev</code>)</td><td style="text-align: right">55.5</td><td style="text-align: right">114.1 MB</td><td style="text-align: right">66.32 s</td><td style="text-align: left"><strong>31.9x faster</strong></td></tr>
+</tbody></table>
+</div>
+<hr />
+<h2 id="3-per-repository-latency--peak-memory-ms--mb-rss"><a class="header" href="#3-per-repository-latency--peak-memory-ms--mb-rss">3. Per-Repository Latency &amp; Peak Memory (<code>ms</code> / <code>MB RSS</code>)</a></h2>
+<div class="table-wrapper"><table><thead><tr><th style="text-align: left">Workload (Files)</th><th style="text-align: right">Uirapia Offline</th><th style="text-align: right">Uirapia (+OSV)</th><th style="text-align: right">Trivy <code>v0.77</code></th><th style="text-align: right">Gitleaks <code>v8.30</code></th><th style="text-align: right">OpenGrep <code>v2.1</code></th><th style="text-align: right">Horusec <code>v2.8</code></th></tr></thead><tbody>
+<tr><td style="text-align: left"><strong><code>django</code></strong> (<code>5,529</code> py)</td><td style="text-align: right"><strong>273 ms</strong> (<code>156 MB</code>)</td><td style="text-align: right"><strong>227 ms</strong> (<code>161 MB</code>)</td><td style="text-align: right">994 ms (<code>232 MB</code>)</td><td style="text-align: right">1,328 ms (<code>107 MB</code>)</td><td style="text-align: right">10,638 ms (<code>908 MB</code>)</td><td style="text-align: right">3,294 ms (<code>286 MB</code>)</td></tr>
+<tr><td style="text-align: left"><strong><code>nest</code></strong> (<code>2,110</code> ts/js)</td><td style="text-align: right">490 ms (<strong><code>40 MB</code></strong>)</td><td style="text-align: right">689 ms (<code>41 MB</code>)</td><td style="text-align: right">693 ms (<code>231 MB</code>)</td><td style="text-align: right"><strong>355 ms</strong> (<code>93 MB</code>)</td><td style="text-align: right">1,122 ms (<code>651 MB</code>)</td><td style="text-align: right">1,774 ms (<code>150 MB</code>)</td></tr>
+<tr><td style="text-align: left"><strong><code>prometheus</code></strong> (<code>1,506</code> go/tsx)</td><td style="text-align: right"><strong>327 ms</strong> (<code>134 MB</code>)</td><td style="text-align: right"><strong>442 ms</strong> (<code>132 MB</code>)</td><td style="text-align: right">1,044 ms (<code>261 MB</code>)</td><td style="text-align: right">1,195 ms (<code>103 MB</code>)</td><td style="text-align: right">2,860 ms (<code>915 MB</code>)</td><td style="text-align: right">7,552 ms (<code>206 MB</code>)</td></tr>
+<tr><td style="text-align: left"><strong><code>uv</code></strong> (<code>1,154</code> rs)</td><td style="text-align: right"><strong>152 ms</strong> (<code>156 MB</code>)</td><td style="text-align: right"><strong>198 ms</strong> (<code>158 MB</code>)</td><td style="text-align: right">824 ms (<code>239 MB</code>)</td><td style="text-align: right">947 ms (<code>107 MB</code>)</td><td style="text-align: right">1,794 ms (<code>1,030 MB</code>)</td><td style="text-align: right">2,915 ms (<code>214 MB</code>)</td></tr>
+<tr><td style="text-align: left"><strong><code>spring-boot</code></strong> (<code>11,054</code> java)</td><td style="text-align: right"><strong>365 ms</strong> (<code>99 MB</code>)</td><td style="text-align: right"><strong>428 ms</strong> (<code>100 MB</code>)</td><td style="text-align: right">2,693 ms (<code>239 MB</code>)</td><td style="text-align: right">2,229 ms (<code>111 MB</code>)</td><td style="text-align: right">10,357 ms (<code>821 MB</code>)</td><td style="text-align: right">3,787 ms (<code>291 MB</code>)</td></tr>
+<tr><td style="text-align: left"><strong><code>laravel</code></strong> (<code>2,993</code> php)</td><td style="text-align: right"><strong>223 ms</strong> (<code>181 MB</code>)</td><td style="text-align: right"><strong>275 ms</strong> (<code>183 MB</code>)</td><td style="text-align: right">698 ms (<code>219 MB</code>)</td><td style="text-align: right">562 ms (<code>103 MB</code>)</td><td style="text-align: right">2,409 ms (<code>682 MB</code>)</td><td style="text-align: right">2,057 ms (<code>220 MB</code>)</td></tr>
+<tr><td style="text-align: left"><strong><code>curl</code></strong> (<code>4,149</code> c)</td><td style="text-align: right"><strong>119 ms</strong> (<code>79 MB</code>)</td><td style="text-align: right"><strong>130 ms</strong> (<code>83 MB</code>)</td><td style="text-align: right">760 ms (<code>217 MB</code>)</td><td style="text-align: right">891 ms (<code>103 MB</code>)</td><td style="text-align: right">2,230 ms (<code>1,207 MB</code>)</td><td style="text-align: right">1,527 ms (<code>153 MB</code>)</td></tr>
+<tr><td style="text-align: left"><strong><code>mastodon</code></strong> (<code>9,188</code> rb/tsx)</td><td style="text-align: right"><strong>127 ms</strong> (<code>97 MB</code>)</td><td style="text-align: right"><strong>169 ms</strong> (<code>100 MB</code>)</td><td style="text-align: right">2,516 ms (<code>259 MB</code>)</td><td style="text-align: right">1,708 ms (<code>123 MB</code>)</td><td style="text-align: right">5,767 ms (<code>830 MB</code>)</td><td style="text-align: right">11,113 ms (<code>259 MB</code>)</td></tr>
+<tr><td style="text-align: left"><strong><code>horusec-examples</code></strong> (multi)</td><td style="text-align: right"><strong>11.5 ms</strong> (<code>15 MB</code>)</td><td style="text-align: right"><strong>15.4 ms</strong> (<code>15 MB</code>)</td><td style="text-align: right">658 ms (<code>190 MB</code>)</td><td style="text-align: right">386 ms (<code>90 MB</code>)</td><td style="text-align: right">844 ms (<code>670 MB</code>)</td><td style="text-align: right">515 ms (<code>151 MB</code>)</td></tr>
+<tr><td style="text-align: left"><strong><code>testdata/corpus</code></strong> (ground-truth)</td><td style="text-align: right"><strong>6.1 ms</strong> (<strong><code>11 MB</code></strong>)</td><td style="text-align: right">—</td><td style="text-align: right">448 ms (<code>183 MB</code>)</td><td style="text-align: right">233 ms (<code>62 MB</code>)</td><td style="text-align: right">592 ms (<code>399 MB</code>)</td><td style="text-align: right">26 ms (<code>43 MB</code>)</td></tr>
+</tbody></table>
+</div>
+<hr />
+<h2 id="4-detection-precision-false-positives--reachability"><a class="header" href="#4-detection-precision-false-positives--reachability">4. Detection Precision, False Positives &amp; Reachability</a></h2>
+<h3 id="41-paired-ground-truth-corpus-testdatacorpus"><a class="header" href="#41-paired-ground-truth-corpus-testdatacorpus">4.1. Paired Ground-Truth Corpus (<code>testdata/corpus</code>)</a></h3>
+<p><code>testdata/corpus</code> pairs <code>unsafe.*</code> vulnerabilities across Python, JS/TS, Go, Rust, Java, PHP, C/C++, Ruby, Secrets, and <code>MCP</code> configs with <code>safe.*</code> false-positive traps (parameterized SQL, multi-argument <code>execvp</code>/<code>system</code>, comments, <code>${ENV_VAR}</code> placeholders, version-pinned <code>.mcp.json</code>):</p>
+<div class="table-wrapper"><table><thead><tr><th style="text-align: left">Metric</th><th style="text-align: right">Uirapia <code>v0.1.0</code></th><th style="text-align: right">OpenGrep <code>v2.1.0</code></th><th style="text-align: right">Horusec <code>v2.8.0</code></th><th style="text-align: right">Trivy <code>v0.77.0</code></th><th style="text-align: right">Gitleaks <code>v8.30.1</code></th></tr></thead><tbody>
+<tr><td style="text-align: left"><strong>True Positives on <code>unsafe.*</code></strong></td><td style="text-align: right"><strong>24</strong></td><td style="text-align: right">21</td><td style="text-align: right">2</td><td style="text-align: right">0 <em>(no SAST)</em></td><td style="text-align: right">0</td></tr>
+<tr><td style="text-align: left"><strong>Agentic <code>MCP</code> Detections</strong></td><td style="text-align: right"><strong>3 / 3</strong></td><td style="text-align: right">0 / 3</td><td style="text-align: right">0 / 3</td><td style="text-align: right">0 / 3</td><td style="text-align: right">0 / 3</td></tr>
+<tr><td style="text-align: left"><strong>False Positives on <code>safe.*</code></strong></td><td style="text-align: right"><strong>0</strong></td><td style="text-align: right">1</td><td style="text-align: right"><strong>3</strong></td><td style="text-align: right">0</td><td style="text-align: right">0</td></tr>
+<tr><td style="text-align: left"><strong>Corpus Precision</strong></td><td style="text-align: right"><strong>100.0%</strong></td><td style="text-align: right">95.5%</td><td style="text-align: right">40.0%</td><td style="text-align: right">N/A</td><td style="text-align: right">N/A</td></tr>
+</tbody></table>
+</div>
+<h3 id="42-sca-transitive-noise-reduction-via-reachability"><a class="header" href="#42-sca-transitive-noise-reduction-via-reachability">4.2. SCA Transitive Noise Reduction via Reachability</a></h3>
+<p>On the five 2025 repositories containing dependency lockfiles (<code>nest</code>, <code>prometheus</code>, <code>uv</code>, <code>mastodon</code>, <code>spring-boot</code>), flat vulnerability scanners (<code>OSV-Scanner</code>: <code>2,123</code> alerts; <code>Trivy</code>: <code>891</code> alerts) treat every transitive dependency equally. Uirapia's <code>advisories sync</code> + <code>scan</code> pipeline identified <code>1,610</code> unique package-CVE matches and automatically partitioned them by workspace import reachability:</p>
+<div class="table-wrapper"><table><thead><tr><th style="text-align: left">Repository (2025 Snapshot)</th><th style="text-align: right">Total Synced SCA Findings</th><th style="text-align: right"><code>reachable: true</code> (<code>High</code> Confidence)</th><th style="text-align: right"><code>reachable: false</code> (<code>Low</code> Confidence)</th><th style="text-align: right">Transitive Noise Reduction</th></tr></thead><tbody>
+<tr><td style="text-align: left"><strong><code>nest v11.1.11</code></strong> (<code>npm</code>)</td><td style="text-align: right">449</td><td style="text-align: right"><strong>74</strong></td><td style="text-align: right">375</td><td style="text-align: right"><strong>-83.5%</strong></td></tr>
+<tr><td style="text-align: left"><strong><code>prometheus v3.8.1</code></strong> (<code>Go</code> + <code>npm</code>)</td><td style="text-align: right">552</td><td style="text-align: right"><strong>230</strong></td><td style="text-align: right">322</td><td style="text-align: right"><strong>-58.3%</strong></td></tr>
+<tr><td style="text-align: left"><strong><code>uv 0.9.21</code></strong> (<code>Cargo</code> + <code>PyPI</code>)</td><td style="text-align: right">325</td><td style="text-align: right"><strong>71</strong></td><td style="text-align: right">254</td><td style="text-align: right"><strong>-78.2%</strong></td></tr>
+<tr><td style="text-align: left"><strong><code>mastodon v4.5.3</code></strong> (<code>RubyGems</code>)</td><td style="text-align: right">154</td><td style="text-align: right"><strong>58</strong></td><td style="text-align: right">96</td><td style="text-align: right"><strong>-62.3%</strong></td></tr>
+<tr><td style="text-align: left"><strong><code>spring-boot v4.0.1</code></strong> (<code>Gradle</code> + <code>npm</code>)</td><td style="text-align: right">130</td><td style="text-align: right"><strong>10</strong></td><td style="text-align: right">120</td><td style="text-align: right"><strong>-92.3%</strong></td></tr>
+<tr><td style="text-align: left"><strong>Combined Total</strong></td><td style="text-align: right"><strong>1,610</strong></td><td style="text-align: right"><strong>443</strong></td><td style="text-align: right"><strong>1,167</strong></td><td style="text-align: right"><strong>-72.5%</strong></td></tr>
+</tbody></table>
+</div>
+<p>For example, in <code>mastodon v4.5.3</code>, critical 2026 advisories on <code>activestorage@8.0.3</code> are automatically downgraded to <code>reachable: false</code> because Mastodon uses Paperclip rather than importing Rails <code>ActiveStorage</code>, whereas <code>doorkeeper@5.8.2</code> (<code>CVE-2026-115472</code>) is prioritized as <code>reachable: true</code>.</p>
+<hr />
+<h2 id="5-honest-capability-matrix--trade-offs"><a class="header" href="#5-honest-capability-matrix--trade-offs">5. Honest Capability Matrix &amp; Trade-Offs</a></h2>
+<div class="table-wrapper"><table><thead><tr><th style="text-align: left">Capability</th><th style="text-align: center">Uirapia <code>v0.1.0</code></th><th style="text-align: center">OpenGrep / Semgrep</th><th style="text-align: center">Trivy <code>v0.77</code></th><th style="text-align: center">OSV-Scanner <code>v2.7</code></th><th style="text-align: center">Horusec <code>v2.8</code></th></tr></thead><tbody>
+<tr><td style="text-align: left"><strong>Permissive License (<code>Apache-2.0</code> / <code>MIT</code>)</strong></td><td style="text-align: center">Yes (<code>Apache-2.0</code>)</td><td style="text-align: center">No (<code>LGPL-2.1</code> / Commercial Pro)</td><td style="text-align: center">Yes (<code>Apache-2.0</code>)</td><td style="text-align: center">Yes (<code>Apache-2.0</code>)</td><td style="text-align: center">Yes <em>(archived upstream)</em></td></tr>
+<tr><td style="text-align: left"><strong>Compact Zero-Docker Single Binary</strong></td><td style="text-align: center"><strong>17.5 MiB</strong></td><td style="text-align: center">154 MiB + YAML repo</td><td style="text-align: center">169 MiB + 700 MB DB</td><td style="text-align: center">55.5 MiB</td><td style="text-align: center">21 MiB <em>(crippled without Docker)</em></td></tr>
+<tr><td style="text-align: left"><strong>AST SAST Across 9 Languages</strong></td><td style="text-align: center">Built-in</td><td style="text-align: center">Built-in (<code>&gt;2,000</code> YAML rules)</td><td style="text-align: center">None</td><td style="text-align: center">None</td><td style="text-align: center">Partial regex without Docker</td></tr>
+<tr><td style="text-align: left"><strong>Source-Level SCA Reachability</strong></td><td style="text-align: center"><strong>Built-in (9 ecosystems)</strong></td><td style="text-align: center">Commercial Semgrep Supply Chain only</td><td style="text-align: center">None</td><td style="text-align: center">Experimental / limited</td><td style="text-align: center">None</td></tr>
+<tr><td style="text-align: left"><strong>AI Agent (<code>mcp.json</code> / <code>SKILL.md</code>) Audit</strong></td><td style="text-align: center"><strong>Built-in (<code>MCP-001..003</code>)</strong></td><td style="text-align: center">Not built-in</td><td style="text-align: center">None</td><td style="text-align: center">None</td><td style="text-align: center">None</td></tr>
+<tr><td style="text-align: left"><strong>Embedded <code>MCP</code> + UTF-16 <code>LSP</code> Servers</strong></td><td style="text-align: center"><strong>Built-in</strong></td><td style="text-align: center">Partial LSP</td><td style="text-align: center">Separate plugin</td><td style="text-align: center">None</td><td style="text-align: center">None</td></tr>
+<tr><td style="text-align: left"><strong>Cross-File / Inter-procedural Taint</strong></td><td style="text-align: center">Intraprocedural (<code>v0.1</code>)</td><td style="text-align: center">Commercial Semgrep Pro</td><td style="text-align: center">N/A</td><td style="text-align: center">N/A</td><td style="text-align: center">None</td></tr>
+<tr><td style="text-align: left"><strong>OCI Container Image &amp; Cloud CSPM</strong></td><td style="text-align: center">Planned (<code>ADR 0003</code>)</td><td style="text-align: center">None</td><td style="text-align: center"><strong>Market leader</strong></td><td style="text-align: center">Partial</td><td style="text-align: center">None</td></tr>
+<tr><td style="text-align: left"><strong>Terraform / Kubernetes / Helm IaC</strong></td><td style="text-align: center">Planned (<code>ADR 0003</code>)</td><td style="text-align: center">Yes</td><td style="text-align: center"><strong>Market leader</strong></td><td style="text-align: center">None</td><td style="text-align: center">Partial (Docker)</td></tr>
+</tbody></table>
+</div><div style="break-before: page; page-break-before: always;"></div><h1 id="uirapia-threat-model-stride"><a class="header" href="#uirapia-threat-model-stride">Uirapia Threat Model (STRIDE)</a></h1>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<p>Uirapia scans <strong>untrusted source trees, lockfiles, Git histories, and external SARIF files</strong>, and exposes findings to <strong>human terminals, IDEs (<code>lsp</code>), and AI Code Agents (<code>mcp</code>)</strong>. Every input from a scanned workspace is treated as adversarial.</p>
+<div class="table-wrapper"><table><thead><tr><th style="text-align: left">STRIDE Category</th><th style="text-align: left">Attack Vector Against Uirapia</th><th style="text-align: left">Required Mitigation / Invariant</th></tr></thead><tbody>
+<tr><td style="text-align: left"><strong>Spoofing</strong></td><td style="text-align: left">Malicious <code>.uirapia-baseline.json</code> or forged inline suppression comment hiding backdoors in a PR.</td><td style="text-align: left">Report suppressed findings explicitly in audit/CI summary mode; bind OpenVEX/baseline suppressions to AST structural fingerprints and git blame metadata.</td></tr>
+<tr><td style="text-align: left"><strong>Tampering</strong></td><td style="text-align: left">Symlink escape (<code>../../etc/passwd</code>) during workspace traversal or SARIF autofix path traversal writing outside repo root.</td><td style="text-align: left">Canonicalize paths against workspace root; never follow symlinks escaping root; restrict autofix writes strictly to tracked/in-root files.</td></tr>
+<tr><td style="text-align: left"><strong>Repudiation</strong></td><td style="text-align: left">Silent CI pass when an engine or rule fails to parse config (historical <code>-e=false</code> anti-pattern).</td><td style="text-align: left">Distinct non-zero exit codes for scan findings (<code>1</code>), configuration/CLI errors (<code>2</code>), and internal engine errors (<code>3</code>); never swallow engine failures silently.</td></tr>
+<tr><td style="text-align: left"><strong>Information Disclosure</strong></td><td style="text-align: left">Leaking raw secret values in SARIF artifacts, logs, or telemetry uploaded to shared CI logs.</td><td style="text-align: left">Redact matched secret values by default (<code>sha256</code> fingerprint + masked preview), requiring explicit <code>--unredacted</code> opt-in for local debugging.</td></tr>
+<tr><td style="text-align: left"><strong>Denial of Service</strong></td><td style="text-align: left">0–3 byte files, 2 GB single-line minified bundles, deeply nested AST bombs, <code>.git</code> pack bombs, or catastrophic regex backtracking (ReDoS).</td><td style="text-align: left">Linear-time DFA regexes (<code>regex</code>/<code>aho-corasick</code>), configurable max file size &amp; AST recursion depth, bounded Rayon threadpool, and <code>proptest</code>/<code>cargo-fuzz</code> gates.</td></tr>
+<tr><td style="text-align: left"><strong>Elevation of Privilege / Agent Hijacking</strong></td><td style="text-align: left"><strong>Indirect Prompt Injection / MCP Tool Poisoning:</strong> Adversarial instructions placed inside source code comments or vulnerability samples read by an AI Agent via <code>uirapia mcp</code>, or ANSI terminal escape sequences in source snippets.</td><td style="text-align: left">Strip control/ANSI escape characters in terminal output; wrap untrusted code snippets in explicit untrusted-data delimiters in MCP responses; never execute commands or scripts from scanned repositories.</td></tr>
+</tbody></table>
+</div><div style="break-before: page; page-break-before: always;"></div><h1 id="adr-0001-single-binary-rust-architecture-and-multi-agent-engineering-harness"><a class="header" href="#adr-0001-single-binary-rust-architecture-and-multi-agent-engineering-harness">ADR 0001: Single-Binary Rust Architecture and Multi-Agent Engineering Harness</a></h1>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<ul>
+<li><strong>Status:</strong> Accepted</li>
+<li><strong>Date:</strong> 2026-12-05</li>
+<li><strong>License:</strong> Apache-2.0</li>
+</ul>
+<h2 id="context"><a class="header" href="#context">Context</a></h2>
+<p>Our technical maturity audit of 9 legacy Horusec repositories revealed critical structural bottlenecks:</p>
+<ol>
+<li><strong>Docker-in-Docker (DinD) Friction &amp; Fragility:</strong> Copying entire workspaces to <code>.horusec/</code> and orchestrating 12+ root-privileged scanner containers broke rootless CI environments, leaked resources, and froze tool versions for years.</li>
+<li><strong>Engine Defects:</strong> Regex-only matching (<code>horusec-engine</code>) suffered from high false positives, $O(\text{files} \times \text{rules})$ disk reads, unbounded goroutine spawning, and panics on <code>&lt; 4</code>-byte files.</li>
+<li><strong>Kitchen-Sink Coupling &amp; Operational Sprawl:</strong> A single shared library (<code>horusec-devkit</code>) coupled database, AMQP, HTTP, and CLI concerns, while the web stack required 7 microservices, RabbitMQ, 2 PostgreSQL databases, and a custom Kubernetes Operator.</li>
+<li><strong>Silent Quality Gates:</strong> Copy-pasted CI checks (<code>-e=false</code>), 0% coverage gates, and mock-heavy unit tests masked regressions.</li>
+</ol>
+<p>Meanwhile, modern AppSec and software development have shifted toward <strong>AI Code Agents</strong>, <strong>Tree-sitter structural analysis</strong>, <strong>reachable SCA (OSV + EPSS + CISA KEV)</strong>, <strong>SARIF/OpenVEX standards</strong>, and <strong>MCP/LSP native developer workflows</strong>.</p>
+<h2 id="decision"><a class="header" href="#decision">Decision</a></h2>
+<ol>
+<li><strong>Single-Binary Zero-Docker Engine in Rust 2024:</strong> Build Uirapia as a modular Cargo workspace compiling into a single static binary (<code>uirapia</code>) licensed under <strong>Apache-2.0</strong>, with <code>#![forbid(unsafe_code)]</code> and <code>deny(unwrap_used, expect_used, panic)</code> enforced by Cargo workspace lints.</li>
+<li><strong>Standards-Based Interoperability:</strong> Emit and merge <strong>SARIF 2.1.0</strong>, <strong>CycloneDX</strong>, and <strong>OpenVEX</strong> natively; expose built-in <code>uirapia lsp</code> and <code>uirapia mcp</code> subcommands instead of maintaining Docker-bound IDE wrappers.</li>
+<li><strong>Two-Layer Multi-Agent Architecture (<code>Write Once, Sync Everywhere</code>):</strong>
+<ul>
+<li>Maintain canonical rules (<code>AGENTS.md</code>), <strong>9 specialized OSS subagents</strong> (<code>.agents/subagents/</code>), and <strong>10 internal engineering skills</strong> (<code>.agents/skills/</code>) following the AAIF <code>agentskills.io</code> specification.</li>
+<li>Project tool-specific adapters (<code>.claude/</code>, <code>.cursor/</code>, <code>.github/</code>, <code>.vscode/</code>) deterministically via <code>cargo xtask sync-agents</code> (validated in CI via <code>--check</code>).</li>
+<li>Ship a distributable <strong>Uirapia AppSec Agent Pack</strong> (<code>integrations/agent-pack/</code>) under Apache-2.0 and dogfood it inside Uirapia itself.</li>
+</ul>
+</li>
+</ol>
+<h2 id="consequences"><a class="header" href="#consequences">Consequences</a></h2>
+<ul>
+<li><strong>Positive:</strong> Sub-second incremental scans with zero container runtime; compiler-enforced elimination of panics/data races; seamless contributor experience across Antigravity, Claude Code, Cursor, GitHub Copilot, and Codex; permissive Apache-2.0 governance enforced by <code>deny.toml</code>.</li>
+<li><strong>Trade-offs:</strong> Deep interprocedural taint analysis across complex enterprise languages takes longer to build natively than wrapping legacy third-party containers; mitigated by supporting <code>uirapia merge *.sarif</code> to ingest external SARIF producers when needed.</li>
+</ul>
+<div style="break-before: page; page-break-before: always;"></div><h1 id="adr-0002-mvp-v01-detection-engines-protocols-and-vetted-dependencies"><a class="header" href="#adr-0002-mvp-v01-detection-engines-protocols-and-vetted-dependencies">ADR 0002: MVP v0.1 Detection Engines, Protocols, and Vetted Dependencies</a></h1>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<ul>
+<li><strong>Status:</strong> Accepted (Updated for full 9-language &amp; OSV sync scope)</li>
+<li><strong>Date:</strong> 2026-12-06</li>
+<li><strong>License:</strong> Apache-2.0</li>
+</ul>
+<h2 id="context-1"><a class="header" href="#context-1">Context</a></h2>
+<p>With Uirapia's Apache-2.0 workspace governance and multi-agent engineering harness established (ADR 0001), <code>v0.1.0</code> must deliver a production-grade, zero-Docker single binary (<code>uirapia</code>) providing structural SAST across 9 major languages, SIMD + entropy secret detection with cross-engine snippet scrubbing, reachable SCA across 12 lockfile formats with opt-in <code>OSV.dev</code> batch synchronization, IaC &amp; AI/MCP security auditing, SARIF 2.1.0 output/merging, and stdio <code>mcp</code>/<code>lsp</code> servers.</p>
+<h2 id="considered-alternatives"><a class="header" href="#considered-alternatives">Considered Alternatives</a></h2>
+<ol>
+<li><strong>Wrap external scanners via Docker/subprocesses:</strong> Reintroduces container daemon dependencies and multi-second startup overhead. Rejected for core checks; external tools integrate cleanly via <code>uirapia merge *.sarif</code>.</li>
+<li><strong>Use <code>tower-lsp</code> + <code>tokio</code> + <code>reqwest</code>/<code>openssl-sys</code>:</strong> Pulls in heavy async runtimes and C <code>OpenSSL</code>/CMake build dependencies. Rejected in favor of synchronous JSON-RPC 2.0 stdio loops and pure-Rust <code>ureq</code> + <code>rustls</code> (<code>ring</code> crypto provider), keeping builds fast, <code>unsafe</code>-free in workspace crates, and portable.</li>
+</ol>
+<h2 id="decision-1"><a class="header" href="#decision-1">Decision</a></h2>
+<ol>
+<li><strong>Vetted Permissive Dependencies (<code>deny.toml</code> enforced):</strong>
+<ul>
+<li>Serialization &amp; Config: <code>serde</code>, <code>serde_json</code>, <code>toml</code></li>
+<li>Traversal, Hashing &amp; Parallelism: <code>ignore</code>, <code>rayon</code>, <code>sha2</code></li>
+<li>SIMD &amp; AST Engines: <code>aho-corasick</code>, <code>regex</code>, <code>tree-sitter</code> + grammars for <code>python</code>, <code>javascript</code>, <code>typescript</code>, <code>go</code>, <code>rust</code>, <code>java</code>, <code>php</code>, <code>c</code>, <code>cpp</code>, and <code>ruby</code></li>
+<li>Opt-In HTTPS <code>OSV.dev</code> Client: <code>ureq</code> (<code>3.6</code>) + <code>rustls</code> (<code>0.23</code>, <code>ring</code> provider) + <code>webpki-roots</code></li>
+<li>Verification (<code>[dev-dependencies]</code>): <code>proptest</code>, <code>tempfile</code></li>
+</ul>
+</li>
+<li><strong>Offline-by-Default Scan + Opt-In OSV Batch Sync:</strong>
+<ul>
+<li><code>uirapia scan</code> never performs network I/O; it evaluates built-in advisories plus <code>.uirapia-advisories.json</code> (when present) or <code>--advisory-db &lt;FILE&gt;</code>.</li>
+<li><code>uirapia advisories sync</code> queries <code>https://api.osv.dev/v1/querybatch</code> and hydrates unique advisories in parallel, enforcing <code>HTTPS</code> (allowing <code>http://127.0.0.1</code> solely for local mirrors and hermetic tests).</li>
+</ul>
+</li>
+<li><strong>CLI Subcommands (<code>uirapia-cli</code>):</strong>
+<ul>
+<li><code>uirapia scan [PATH] [--format text|json|sarif] [--diff &lt;REF&gt;] [--fail-on &lt;SEVERITY&gt;] [--baseline &lt;FILE&gt;] [--advisory-db &lt;FILE&gt;]</code></li>
+<li><code>uirapia advisories sync [PATH] [--output &lt;FILE|-&gt;] [--api-url &lt;URL&gt;]</code></li>
+<li><code>uirapia rules [--format text|json]</code></li>
+<li><code>uirapia merge &lt;SARIF...&gt;</code></li>
+<li><code>uirapia mcp</code></li>
+<li><code>uirapia lsp</code></li>
+<li><code>uirapia init [PATH] [--agents]</code></li>
+</ul>
+</li>
+</ol>
+<h2 id="consequences-1"><a class="header" href="#consequences-1">Consequences</a></h2>
+<ul>
+<li><strong>Positive:</strong> Sub-500 ms scans across 10k+ file repositories, <code>0</code> <code>unsafe</code> blocks in Uirapia crates, <code>0</code> advisories in Uirapia's own <code>Cargo.lock</code>, and seamless offline/air-gapped operation with optional live OSV synchronization.</li>
+</ul>
+<div style="break-before: page; page-break-before: always;"></div><h1 id="adr-0003-compact-core-binary-and-modular-plugin-architecture-v02"><a class="header" href="#adr-0003-compact-core-binary-and-modular-plugin-architecture-v02">ADR 0003: Compact Core Binary and Modular Plugin Architecture (<code>v0.2+</code>)</a></h1>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<ul>
+<li><strong>Status:</strong> Accepted</li>
+<li><strong>Date:</strong> 2026-12-06</li>
+<li><strong>License:</strong> Apache-2.0</li>
+</ul>
+<h2 id="context-2"><a class="header" href="#context-2">Context</a></h2>
+<p>Benchmarking Uirapia (<code>~16–20 MiB</code>) against monolithic scanners such as Trivy (<code>169.1 MiB</code> binary + <code>~700 MB</code> local DB) and OpenGrep (<code>154.2 MiB</code>) highlighted why all-in-one security CLIs eventually bloat:</p>
+<ul>
+<li>Embedding live cloud-provider SDKs (<code>AWS</code>, <code>Azure</code>, <code>GCP</code>), Kubernetes <code>client-go</code>, VM disk drivers, and <code>OPA/Rego</code> runtimes into a single statically linked binary adds <code>120+ MiB</code> of code even for users who only run local repository scans.</li>
+<li>Conversely, lightweight artifact parsers—such as OCI container tar/zstd layers (<code>tar</code> + <code>ruzstd</code>, <code>~0.8 MiB</code>) and static <code>Terraform</code> HCL / <code>Kubernetes</code> YAML (<code>tree-sitter-hcl</code> / <code>hcl-rs</code> + pure-Rust YAML, <code>~0.6 MiB</code>)—have negligible binary impact in Rust.</li>
+</ul>
+<p>We want Uirapia to expand into container image scanning, static cloud IaC (<code>Terraform</code>/<code>Kubernetes</code>), custom organization rules, and optional live Cloud/CSPM integrations <strong>without ever sacrificing its <code>&lt; 20 MiB</code> core footprint, <code>#![forbid(unsafe_code)]</code> guarantee, or static <code>musl</code> portability</strong>.</p>
+<h2 id="considered-alternatives-1"><a class="header" href="#considered-alternatives-1">Considered Alternatives</a></h2>
+<ol>
+<li><strong>Monolithic static embedding of Cloud SDKs (Trivy model):</strong> Simple distribution for cloud CSPM, but penalizes every developer, editor LSP session, and CI container with <code>150+ MiB</code> binaries. Rejected.</li>
+<li><strong>Native shared-library plugins (<code>dlopen</code> / <code>.so</code> / <code>.dll</code> via <code>libloading</code>):</strong> Requires <code>unsafe</code> FFI, suffers from Rust ABI instability across compiler versions, breaks static <code>musl</code> builds, and introduces shared-object hijacking risks. Rejected.</li>
+<li><strong>Hybrid Core + Isolated Subprocess Plugins (Terraform Provider / Cargo model) + Sandboxed <code>.wasm</code>/YAML Rules:</strong> Keeps lightweight static artifact analyzers in core while isolating heavy live-cloud SDKs in on-demand signed subprocesses speaking JSON/SARIF over <code>stdio</code>. Selected.</li>
+</ol>
+<h2 id="decision-2"><a class="header" href="#decision-2">Decision</a></h2>
+<ol>
+<li><strong>Keep Fast Static Artifact Scanners in Core (<code>&lt; 20 MiB</code> budget with <code>strip</code> + <code>thin LTO</code>):</strong>
+<ul>
+<li>Future OCI/Docker container image scanning (<code>tar</code> + <code>ruzstd</code> + <code>apk</code>/<code>dpkg</code>/app lockfiles + registry <code>credHelpers</code> from <code>~/.docker/config.json</code>) and static <code>Terraform</code>/<code>Kubernetes</code> AST checks belong in core crates because they require <code>&lt; 1.5 MiB</code> combined and enable cross-layer source-to-image reachability.</li>
+</ul>
+</li>
+<li><strong>Isolate Heavy Cloud/Cluster SDKs as Signed Subprocess Plugins (<code>uirapia-&lt;plugin&gt;</code>):</strong>
+<ul>
+<li>Live cloud posture (<code>aws</code>, <code>gcp</code>, <code>azure</code>), live <code>kube-apiserver</code> cluster audits, and VM disk inspectors will be distributed as independent, cryptographically verified (<code>SHA-256</code> / Sigstore) binaries invoked on demand over <code>stdio</code> JSON-RPC / SARIF—mirroring <code>cargo-&lt;subcommand&gt;</code> and Terraform providers.</li>
+</ul>
+</li>
+<li><strong>Sandboxed Custom Policy Packs (<code>.yaml</code> Tree-sitter queries &amp; pure-Rust <code>wasmi</code> <code>.wasm</code>):</strong>
+<ul>
+<li>User-defined rules will use declarative <code>Tree-sitter</code> S-expression YAML packs first, with optional zero-trust <code>.wasm</code> policies evaluated via a pure-Rust interpreter (<code>wasmi</code>, <code>~400 KB</code>, zero host filesystem/network capabilities) rather than embedding a <code>45 MiB</code> <code>OPA/Rego</code> runtime.</li>
+</ul>
+</li>
+</ol>
+<h2 id="consequences-2"><a class="header" href="#consequences-2">Consequences</a></h2>
+<ul>
+<li><strong>Positive:</strong> Preserves <code>#![forbid(unsafe_code)]</code>, static <code>musl</code> builds, sub-500 ms local/agent latency, and a <code>&lt; 20 MiB</code> core binary while providing a clear, extensible path to full DevSecOps and cloud coverage.</li>
+</ul>
+<div style="break-before: page; page-break-before: always;"></div><h1 id="adr-0004-static-website-zero-duplication-mdbook-portal-and-tech-writer-agent-harness"><a class="header" href="#adr-0004-static-website-zero-duplication-mdbook-portal-and-tech-writer-agent-harness">ADR 0004: Static Website, Zero-Duplication mdBook Portal, and Tech Writer Agent Harness</a></h1>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<ul>
+<li><strong>Status:</strong> Accepted</li>
+<li><strong>Date:</strong> 2026-12-08</li>
+<li><strong>License:</strong> Apache-2.0</li>
+</ul>
+<h2 id="context-3"><a class="header" href="#context-3">Context</a></h2>
+<p>Uirapia needs a public website and searchable documentation portal hosted on GitHub Pages (<code>https://fike.github.io/uirapia/</code>, publishing to the <code>gh-pages</code> branch, following the same zero-ops deployment pattern used in <code>molock</code>), while keeping two invariants intact:</p>
+<ol>
+<li><strong>Dual-Mode Experience (<code>Persuade</code> + <code>Read</code>):</strong> First-time visitors (OSS developers, AppSec engineers, and AI Code Agent builders) need an immediate landing page demonstrating Uirapia's sub-500 ms single-pass engine, empirical 8-repository benchmarks, and one-line installer, while returning practitioners need a structured <strong>Diátaxis</strong> documentation portal (<code>tutorials/</code>, <code>how-to/</code>, <code>reference/</code>, <code>explanation/</code>).</li>
+<li><strong>Zero-Docker &amp; Supply-Chain Hygiene:</strong> Uirapia ships a single <code>17.5 MiB</code> Rust 2024 binary (<code>#![forbid(unsafe_code)]</code>) with strict Apache-2.0 licensing (<code>deny.toml</code>) and self-dogfooding AppSec scans (<code>uirapia scan .</code>). Adding heavy Node.js documentation frameworks or duplicating Markdown documentation across directories would violate both supply-chain minimalism and single-source-of-truth maintenance.</li>
+</ol>
+<h2 id="considered-alternatives-2"><a class="header" href="#considered-alternatives-2">Considered Alternatives</a></h2>
+<ol>
+<li><strong>Node.js / SPA Documentation Framework (Docusaurus, VitePress, Astro):</strong> Rich ecosystem, but introduces large <code>node_modules</code> dependency trees, npm supply-chain audit surface, and build-tool churn in a pure-Rust security project. Rejected.</li>
+<li><strong>Default <code>mdBook</code> at Repository Site Root (<code>/</code>):</strong> Simple to deploy (identical to <code>molock</code>), but stock <code>mdBook</code> is a <code>Read</code>-mode book frame that lacks a <code>Persuade</code>-mode first-viewport thesis, interactive workflow showcase, and brand-distinct layout. Rejected.</li>
+<li><strong>Hybrid Pure Static HTML/CSS/JS Landing Page (<code>site/</code>) + Zero-Duplication Custom-Themed <code>mdBook</code> (<code>site/mdbook/</code> -&gt; <code>/docs/</code>) + <code>cargo xtask build-site</code> + Tech Writer Agent Harness:</strong> Keeps the root surface bespoke and zero-dependency, compiles <code>docs/</code> directly into <code>/docs/</code> with zero Markdown duplication, and adds a dedicated <code>tech-writer</code> subagent and <code>tech-writer-docs</code> skill to keep prose synchronized with CLI truth. <strong>Selected.</strong></li>
+</ol>
+<h2 id="decision-3"><a class="header" href="#decision-3">Decision</a></h2>
+<ol>
+<li><strong>Bespoke Root Landing Page (<code>site/</code>):</strong>
+<ul>
+<li><code>site/index.html</code>, <code>site/404.html</code>, <code>site/styles/main.css</code>, <code>site/scripts/main.js</code>, <code>site/assets/favicon.svg</code>, and <code>site/.nojekyll</code> implement the landing surface in pure standards-based HTML/CSS/JS with zero third-party runtime dependencies or bundlers.</li>
+</ul>
+</li>
+<li><strong>Zero-Duplication <code>mdBook</code> Documentation (<code>docs/SUMMARY.md</code> + <code>site/mdbook/</code>):</strong>
+<ul>
+<li><code>site/mdbook/book.toml</code> sets <code>src = "../../docs"</code> so <code>docs/</code> remains the single canonical Markdown source for both GitHub browsing and the published <code>/docs/</code> site, styled with <code>site/mdbook/theme/uirapia-book.{css,js}</code>.</li>
+</ul>
+</li>
+<li><strong>Deterministic Build &amp; GitHub Pages Workflow (<code>xtask</code> + <code>.github/workflows/docs.yml</code>):</strong>
+<ul>
+<li><code>cargo xtask build-site [--out &lt;dir&gt;]</code> (default <code>.site-dist/</code>) assembles static assets and runs <code>mdbook build</code> via explicit argument arrays (no shell interpolation, zero new Cargo dependencies).</li>
+<li><code>.github/workflows/docs.yml</code> runs <code>cargo xtask build-site</code> on <code>main</code> and publishes <code>./.site-dist</code> to <code>gh-pages</code>.</li>
+</ul>
+</li>
+<li><strong>Tech Writer Agent Harness (<code>.agents/subagents/tech-writer.md</code> + <code>.agents/skills/tech-writer-docs/SKILL.md</code>):</strong>
+<ul>
+<li>Formalizes Diátaxis stewardship, CLI/benchmark ground-truth verification, and site accessibility/security checks, synchronized across agent adapters via <code>cargo xtask sync-agents</code>.</li>
+</ul>
+</li>
+</ol>
+<h2 id="consequences-3"><a class="header" href="#consequences-3">Consequences</a></h2>
+<ul>
+<li><strong>Positive:</strong> Zero new Rust crates or <code>npm</code> runtime dependencies; zero documentation duplication; strict compliance with <code>UIRAPIA-JS-*</code>, <code>UIRAPIA-GHA-*</code>, <code>UIRAPIA-MCP-*</code>, and Apache-2.0 SPDX checks.</li>
+<li><strong>Trade-offs / Risks:</strong> Local site builds require <code>mdbook</code> on <code>PATH</code> (handled automatically in CI via <code>peaceiris/actions-mdbook</code>), and <code>docs/SUMMARY.md</code> must be updated alongside <code>docs/README.md</code> when adding new documentation pages.</li>
+<li><strong>Security &amp; License Impact:</strong> <code>Cargo.toml</code> and <code>deny.toml</code> remain unchanged. Client-side JS strictly avoids <code>.innerHTML</code>, <code>.outerHTML</code>, <code>eval()</code>, and <code>new Function()</code>, and all <code>.github/workflows/docs.yml</code> actions are pinned to immutable major tags without <code>${{ ... }}</code> shell interpolation.</li>
+</ul>
+
+                    </main>
+
+                    <nav class="nav-wrapper" aria-label="Page navigation">
+                        <!-- Mobile navigation buttons -->
+
+
+                        <div style="clear: both"></div>
+                    </nav>
+                </div>
+            </div>
+
+            <nav class="nav-wide-wrapper" aria-label="Page navigation">
+
+            </nav>
+
+        </div>
+
+
+
+
+        <script>
+            window.playground_copyable = true;
+        </script>
+
+
+        <script src="elasticlunr.min.js"></script>
+        <script src="mark.min.js"></script>
+        <script src="searcher.js"></script>
+
+        <script src="clipboard.min.js"></script>
+        <script src="highlight.js"></script>
+        <script src="book.js"></script>
+
+        <!-- Custom JS scripts -->
+        <script src="theme/uirapia-book.js"></script>
+
+        <script>
+        window.addEventListener('load', function() {
+            window.setTimeout(window.print, 100);
+        });
+        </script>
+
+    </div>
+    </body>
+</html>

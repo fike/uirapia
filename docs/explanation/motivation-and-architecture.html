@@ -1,0 +1,293 @@
+<!DOCTYPE HTML>
+<html lang="en" class="light" dir="ltr">
+    <head>
+        <!-- Book generated using mdBook -->
+        <meta charset="UTF-8">
+        <title>Motivation &amp; Single-Pass Architecture - Uirapia Documentation</title>
+
+
+        <!-- Custom HTML head -->
+        
+        <meta name="description" content="">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="theme-color" content="#ffffff">
+
+        <link rel="icon" href="../favicon.svg">
+        <link rel="shortcut icon" href="../favicon.png">
+        <link rel="stylesheet" href="../css/variables.css">
+        <link rel="stylesheet" href="../css/general.css">
+        <link rel="stylesheet" href="../css/chrome.css">
+        <link rel="stylesheet" href="../css/print.css" media="print">
+
+        <!-- Fonts -->
+        <link rel="stylesheet" href="../FontAwesome/css/font-awesome.css">
+        <link rel="stylesheet" href="../fonts/fonts.css">
+
+        <!-- Highlight.js Stylesheets -->
+        <link rel="stylesheet" href="../highlight.css">
+        <link rel="stylesheet" href="../tomorrow-night.css">
+        <link rel="stylesheet" href="../ayu-highlight.css">
+
+        <!-- Custom theme stylesheets -->
+        <link rel="stylesheet" href="../theme/uirapia-book.css">
+
+    </head>
+    <body class="sidebar-visible no-js">
+    <div id="body-container">
+        <!-- Provide site root to javascript -->
+        <script>
+            var path_to_root = "../";
+            var default_theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? "navy" : "light";
+        </script>
+
+        <!-- Work around some values being stored in localStorage wrapped in quotes -->
+        <script>
+            try {
+                var theme = localStorage.getItem('mdbook-theme');
+                var sidebar = localStorage.getItem('mdbook-sidebar');
+
+                if (theme.startsWith('"') && theme.endsWith('"')) {
+                    localStorage.setItem('mdbook-theme', theme.slice(1, theme.length - 1));
+                }
+
+                if (sidebar.startsWith('"') && sidebar.endsWith('"')) {
+                    localStorage.setItem('mdbook-sidebar', sidebar.slice(1, sidebar.length - 1));
+                }
+            } catch (e) { }
+        </script>
+
+        <!-- Set the theme before any content is loaded, prevents flash -->
+        <script>
+            var theme;
+            try { theme = localStorage.getItem('mdbook-theme'); } catch(e) { }
+            if (theme === null || theme === undefined) { theme = default_theme; }
+            var html = document.querySelector('html');
+            html.classList.remove('light')
+            html.classList.add(theme);
+            var body = document.querySelector('body');
+            body.classList.remove('no-js')
+            body.classList.add('js');
+        </script>
+
+        <input type="checkbox" id="sidebar-toggle-anchor" class="hidden">
+
+        <!-- Hide / unhide sidebar before it is displayed -->
+        <script>
+            var body = document.querySelector('body');
+            var sidebar = null;
+            var sidebar_toggle = document.getElementById("sidebar-toggle-anchor");
+            if (document.body.clientWidth >= 1080) {
+                try { sidebar = localStorage.getItem('mdbook-sidebar'); } catch(e) { }
+                sidebar = sidebar || 'visible';
+            } else {
+                sidebar = 'hidden';
+            }
+            sidebar_toggle.checked = sidebar === 'visible';
+            body.classList.remove('sidebar-visible');
+            body.classList.add("sidebar-" + sidebar);
+        </script>
+
+        <nav id="sidebar" class="sidebar" aria-label="Table of contents">
+            <div class="sidebar-scrollbox">
+                <ol class="chapter"><li class="chapter-item expanded affix "><a href="../index.html">Documentation Hub</a></li><li class="chapter-item expanded affix "><li class="part-title">Tutorials</li><li class="chapter-item expanded "><a href="../tutorials/quickstart.html"><strong aria-hidden="true">1.</strong> Quickstart: First Scan, OSV Sync & Baseline</a></li><li class="chapter-item expanded affix "><li class="part-title">How-To Guides</li><li class="chapter-item expanded "><a href="../how-to/ai-agents-and-ci.html"><strong aria-hidden="true">2.</strong> AI Code Agents (MCP, Skills), LSP & CI/CD</a></li><li class="chapter-item expanded affix "><li class="part-title">Reference</li><li class="chapter-item expanded "><a href="../reference/cli.html"><strong aria-hidden="true">3.</strong> CLI Subcommands, Flags & uirapia.toml</a></li><li class="chapter-item expanded "><a href="../reference/rules.html"><strong aria-hidden="true">4.</strong> Built-in Detection Rules Catalog (39 Rules)</a></li><li class="chapter-item expanded affix "><li class="part-title">Explanation & Security</li><li class="chapter-item expanded "><a href="../explanation/motivation-and-architecture.html" class="active"><strong aria-hidden="true">5.</strong> Motivation & Single-Pass Architecture</a></li><li class="chapter-item expanded "><a href="../explanation/benchmarks-and-comparison.html"><strong aria-hidden="true">6.</strong> Empirical Benchmarks & Competitor Comparison</a></li><li class="chapter-item expanded "><a href="../security/threat-model.html"><strong aria-hidden="true">7.</strong> STRIDE Threat Model & Defensive Controls</a></li><li class="chapter-item expanded affix "><li class="part-title">Architecture Decision Records</li><li class="chapter-item expanded "><a href="../adr/0001-architecture-and-agentic-workflow.html"><strong aria-hidden="true">8.</strong> ADR 0001: Single-Binary Rust & Multi-Agent Harness</a></li><li class="chapter-item expanded "><a href="../adr/0002-mvp-v0-1-engine-and-protocols.html"><strong aria-hidden="true">9.</strong> ADR 0002: MVP v0.1 Engines, Protocols & Dependencies</a></li><li class="chapter-item expanded "><a href="../adr/0003-modular-plugins-and-roadmap.html"><strong aria-hidden="true">10.</strong> ADR 0003: Compact Core & Modular Plugin Architecture</a></li><li class="chapter-item expanded "><a href="../adr/0004-static-website-mdbook-and-tech-writer.html"><strong aria-hidden="true">11.</strong> ADR 0004: Static Website, mdBook & Tech Writer Harness</a></li></ol>
+            </div>
+            <div id="sidebar-resize-handle" class="sidebar-resize-handle">
+                <div class="sidebar-resize-indicator"></div>
+            </div>
+        </nav>
+
+        <!-- Track and set sidebar scroll position -->
+        <script>
+            var sidebarScrollbox = document.querySelector('#sidebar .sidebar-scrollbox');
+            sidebarScrollbox.addEventListener('click', function(e) {
+                if (e.target.tagName === 'A') {
+                    sessionStorage.setItem('sidebar-scroll', sidebarScrollbox.scrollTop);
+                }
+            }, { passive: true });
+            var sidebarScrollTop = sessionStorage.getItem('sidebar-scroll');
+            sessionStorage.removeItem('sidebar-scroll');
+            if (sidebarScrollTop) {
+                // preserve sidebar scroll position when navigating via links within sidebar
+                sidebarScrollbox.scrollTop = sidebarScrollTop;
+            } else {
+                // scroll sidebar to current active section when navigating via "next/previous chapter" buttons
+                var activeSection = document.querySelector('#sidebar .active');
+                if (activeSection) {
+                    activeSection.scrollIntoView({ block: 'center' });
+                }
+            }
+        </script>
+
+        <div id="page-wrapper" class="page-wrapper">
+
+            <div class="page">
+                                <div id="menu-bar-hover-placeholder"></div>
+                <div id="menu-bar" class="menu-bar sticky">
+                    <div class="left-buttons">
+                        <label id="sidebar-toggle" class="icon-button" for="sidebar-toggle-anchor" title="Toggle Table of Contents" aria-label="Toggle Table of Contents" aria-controls="sidebar">
+                            <i class="fa fa-bars"></i>
+                        </label>
+                        <button id="theme-toggle" class="icon-button" type="button" title="Change theme" aria-label="Change theme" aria-haspopup="true" aria-expanded="false" aria-controls="theme-list">
+                            <i class="fa fa-paint-brush"></i>
+                        </button>
+                        <ul id="theme-list" class="theme-popup" aria-label="Themes" role="menu">
+                            <li role="none"><button role="menuitem" class="theme" id="light">Light</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="rust">Rust</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="coal">Coal</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="navy">Navy</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="ayu">Ayu</button></li>
+                        </ul>
+                        <button id="search-toggle" class="icon-button" type="button" title="Search. (Shortkey: s)" aria-label="Toggle Searchbar" aria-expanded="false" aria-keyshortcuts="S" aria-controls="searchbar">
+                            <i class="fa fa-search"></i>
+                        </button>
+                    </div>
+
+                    <h1 class="menu-title">Uirapia Documentation</h1>
+
+                    <div class="right-buttons">
+                        <a href="../print.html" title="Print this book" aria-label="Print this book">
+                            <i id="print-button" class="fa fa-print"></i>
+                        </a>
+                        <a href="https://github.com/fike/uirapia" title="Git repository" aria-label="Git repository">
+                            <i id="git-repository-button" class="fa fa-github"></i>
+                        </a>
+                        <a href="https://github.com/fike/uirapia/edit/main/docs/../../docs/explanation/motivation-and-architecture.md" title="Suggest an edit" aria-label="Suggest an edit">
+                            <i id="git-edit-button" class="fa fa-edit"></i>
+                        </a>
+
+                    </div>
+                </div>
+
+                <div id="search-wrapper" class="hidden">
+                    <form id="searchbar-outer" class="searchbar-outer">
+                        <input type="search" id="searchbar" name="searchbar" placeholder="Search this book ..." aria-controls="searchresults-outer" aria-describedby="searchresults-header">
+                    </form>
+                    <div id="searchresults-outer" class="searchresults-outer hidden">
+                        <div id="searchresults-header" class="searchresults-header"></div>
+                        <ul id="searchresults">
+                        </ul>
+                    </div>
+                </div>
+
+                <!-- Apply ARIA attributes after the sidebar and the sidebar toggle button are added to the DOM -->
+                <script>
+                    document.getElementById('sidebar-toggle').setAttribute('aria-expanded', sidebar === 'visible');
+                    document.getElementById('sidebar').setAttribute('aria-hidden', sidebar !== 'visible');
+                    Array.from(document.querySelectorAll('#sidebar a')).forEach(function(link) {
+                        link.setAttribute('tabIndex', sidebar === 'visible' ? 0 : -1);
+                    });
+                </script>
+
+                <div id="content" class="content">
+                    <main>
+                        <h1 id="motivation--single-pass-engine-architecture"><a class="header" href="#motivation--single-pass-engine-architecture">Motivation &amp; Single-Pass Engine Architecture</a></h1>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<h2 id="1-origin-name--lessons-from-legacy-polyglot-orchestrators"><a class="header" href="#1-origin-name--lessons-from-legacy-polyglot-orchestrators">1. Origin: Name &amp; Lessons from Legacy Polyglot Orchestrators</a></h2>
+<p>The name <strong>Uirapia</strong> (<code>/ˌwɪr.əˈpiː.ə/</code>, <em>"wee-ruh-PEE-uh"</em>) blends <strong>Uirapuru</strong>—the Amazonian songbird famed for a clear, unmistakable call that silences surrounding forest noise (<em>high signal, low alert fatigue</em>)—with <strong>Harpia</strong>—the Harpy Eagle (<em>Harpia harpyja</em>), the apex raptor of the Americas known for acute visual precision (<em>structural AST vulnerability hunting</em>).</p>
+<p>Technically, Uirapia began with a comprehensive engineering post-mortem of legacy multi-scanner orchestrators—specifically a 9-repository audit of the archived <strong>Horusec</strong> ecosystem (<code>horusec</code>, <code>horusec-engine</code>, <code>horusec-devkit</code>, <code>horusec-platform</code>, <code>horusec-operator</code>, <code>horusec-vscode-plugin</code>).</p>
+<p>That audit surfaced four systemic architectural failure modes that still plague first-generation DevSecOps tooling:</p>
+<ol>
+<li><strong>Docker-in-Docker (<code>DinD</code>) Fragility:</strong> Cloning workspaces into <code>.horusec/</code> and launching 12+ root-privileged scanner containers (<code>Bandit</code>, <code>Brakeman</code>, <code>SpotBugs</code>, <code>Gosec</code>, <code>Semgrep</code>, <code>Gitleaks</code>) broke rootless CI runners (Kubernetes pods, GitHub Actions containers, Nix/Devbox shells) and froze bundled analyzer versions for years.</li>
+<li><strong>Regex Fallback Noise &amp; Quadratic I/O:</strong> When Docker was disabled, legacy engines fell back to line/file regular expressions that fired on comments, docstrings, and parameterized SQL, while re-reading files per ruleset (<code>O(files * rules)</code> disk I/O).</li>
+<li><strong>Unprioritized Vulnerability Floods:</strong> Traditional SCA scanners emit hundreds of flat alerts for transitive dependencies that the application never imports or invokes, causing alert fatigue and ignored CI gates.</li>
+<li><strong>Incompatibility with AI Code Agents:</strong> AI coding assistants iterate in tight <code>edit -&gt; verify -&gt; fix</code> loops lasting milliseconds to a few seconds. A scanner that requires <code>10–60 seconds</code> of startup, <code>1 GiB+</code> of RAM, or lacks <code>MCP</code>/<code>LSP</code> and prompt-injection checks cannot participate in agentic workflows.</li>
+</ol>
+<hr />
+<h2 id="2-core-design-principles"><a class="header" href="#2-core-design-principles">2. Core Design Principles</a></h2>
+<h3 id="21-zero-docker-single-pass-execution-uirapia-core"><a class="header" href="#21-zero-docker-single-pass-execution-uirapia-core">2.1. Zero-Docker Single-Pass Execution (<code>uirapia-core</code>)</a></h3>
+<p>Every <code>uirapia scan</code> performs <strong>exactly one parallel filesystem traversal</strong>:</p>
+<ul>
+<li><code>ignore::WalkBuilder</code> honors <code>.gitignore</code>, <code>.ignore</code>, and <code>uirapia.toml</code> exclusions while enforcing <code>follow_links(false)</code> and canonical workspace-root confinement (<code>CWE-22</code> / symlink escape prevention).</li>
+<li>Each non-binary source file (up to <code>4 MiB</code> default, UTF-8 and UTF-16 BOM aware) is decoded <strong>once</strong> into an immutable <code>ScannedFile</code> carrying a precomputed 1-based UTF-8 and UTF-16 <code>LineIndex</code>.</li>
+<li><code>rayon</code> dispatches <code>ScannedFile</code> slices across all CPU cores, running <code>uirapia-sast</code>, <code>uirapia-secrets</code>, and <code>uirapia-iac</code> in memory before <code>uirapia-sca</code> correlates lockfiles against collected workspace imports.</li>
+</ul>
+<h3 id="22-structural-ast-analysis-over-regex-uirapia-sast"><a class="header" href="#22-structural-ast-analysis-over-regex-uirapia-sast">2.2. Structural AST Analysis Over Regex (<code>uirapia-sast</code>)</a></h3>
+<p>Instead of fragile regular expressions, Uirapia embeds native <strong>Tree-sitter</strong> parsers across <strong>9 language ecosystems</strong>:</p>
+<ul>
+<li><strong>Python</strong> (<code>tree-sitter-python</code>)</li>
+<li><strong>JavaScript, TypeScript &amp; TSX</strong> (<code>tree-sitter-javascript</code>, <code>tree-sitter-typescript</code>)</li>
+<li><strong>Go</strong> (<code>tree-sitter-go</code>)</li>
+<li><strong>Rust</strong> (<code>tree-sitter-rust</code>)</li>
+<li><strong>Java</strong> (<code>tree-sitter-java</code>)</li>
+<li><strong>PHP</strong> (<code>tree-sitter-php</code>)</li>
+<li><strong>C &amp; C++</strong> (<code>tree-sitter-c</code>, <code>tree-sitter-cpp</code>)</li>
+<li><strong>Ruby / Rails</strong> (<code>tree-sitter-ruby</code>)</li>
+</ul>
+<p>Because rules inspect typed CST/AST nodes and intraprocedural variable scopes:</p>
+<ul>
+<li>Commented-out code and static string literals never trigger injection rules.</li>
+<li>Safe idioms—such as Python parameterized <code>cursor.execute(sql, (param,))</code>, Ruby multi-argument <code>system("ping", "-c", "1", host)</code> or <code>json_escape(x).html_safe</code>, PHP <code>escapeshellarg()</code>, and C <code>if { free(p); } else { use(p); }</code>—are structurally recognized and excluded.</li>
+<li>Pathological generated files are bounded by <code>MAX_AST_DEPTH</code> (<code>192</code>), guaranteeing deterministic linear-time traversal without stack overflows.</li>
+</ul>
+<h3 id="23-simd-prefiltered-secrets--cross-engine-scrubbing-uirapia-secrets"><a class="header" href="#23-simd-prefiltered-secrets--cross-engine-scrubbing-uirapia-secrets">2.3. SIMD Prefiltered Secrets + Cross-Engine Scrubbing (<code>uirapia-secrets</code>)</a></h3>
+<ul>
+<li>Known token prefixes (cloud keys, VCS tokens, payment keys, Slack/AI tokens, PEM private keys with validated base64 bodies) are prefiltered in a single SIMD pass via <code>aho-corasick</code> before confirmation regexes run.</li>
+<li>Generic credential assignments combine identifier heuristics (excluding <code>SCREAMING_SNAKE_CASE</code> enum constants, env-var interpolations <code>${VAR}</code>, and URLs) with <strong>Shannon entropy</strong> thresholds.</li>
+<li><strong>Cross-engine secret scrubbing:</strong> Every code snippet emitted by SAST, SCA, or IaC is passed through <code>uirapia_secrets::scrub_secrets</code> before reaching <code>text</code>, <code>json</code>, <code>sarif</code>, <code>lsp</code>, or <code>mcp</code> outputs—ensuring an injection finding on a line containing a live API key never leaks that secret into CI logs or LLM context windows.</li>
+</ul>
+<h3 id="24-source-level-reachable-sca--opt-in-osv-sync-uirapia-sca"><a class="header" href="#24-source-level-reachable-sca--opt-in-osv-sync-uirapia-sca">2.4. Source-Level Reachable SCA &amp; Opt-In OSV Sync (<code>uirapia-sca</code>)</a></h3>
+<ul>
+<li>Exact-line parsers extract locked versions from <strong>12 manifest/lockfile formats</strong>: <code>Cargo.lock</code>, <code>poetry.lock</code>, <code>uv.lock</code>, <code>requirements*.txt</code>, <code>package-lock.json</code>, <code>go.mod</code>, <code>pom.xml</code>, <code>build.gradle</code>, <code>build.gradle.kts</code>, <code>composer.lock</code>, <code>conanfile.txt</code>, <code>vcpkg.json</code>, and <code>Gemfile.lock</code>.</li>
+<li><code>uirapia scan</code> runs <strong>100% offline</strong> by default against Uirapia's built-in curated catalog (<code>OSV</code>, <code>EPSS</code>, <code>CISA KEV</code>) plus <code>.uirapia-advisories.json</code> when present.</li>
+<li><code>uirapia advisories sync</code> queries <code>OSV.dev</code> (<code>/v1/querybatch</code> + parallel <code>/v1/vulns/{id}</code> over <code>rustls</code>) to export up-to-date <code>.uirapia-advisories.json</code> bundles, automatically selecting the lowest patched version matching the installed release branch.</li>
+<li>Workspace import graphs (<code>use</code>, <code>import</code>, <code>require</code>, <code>#include</code>, framework base classes) classify each vulnerable dependency as <code>reachable: true</code> (<code>Confidence::High</code>) or <code>reachable: false</code> (<code>Confidence::Low</code>), cutting transitive alert noise by <strong>~72.5%</strong> on large real-world repositories.</li>
+</ul>
+<h3 id="25-agentic-security--defensive-output-hygiene-uirapia-iac-uirapia-mcp-uirapia-lsp"><a class="header" href="#25-agentic-security--defensive-output-hygiene-uirapia-iac-uirapia-mcp-uirapia-lsp">2.5. Agentic Security &amp; Defensive Output Hygiene (<code>uirapia-iac</code>, <code>uirapia-mcp</code>, <code>uirapia-lsp</code>)</a></h3>
+<ul>
+<li>Audits AI Code Agent configurations (<code>mcp.json</code> / <code>.vscode/mcp.json</code>) for unpinned remote execution (<code>npx -y pkg@latest</code>), shell command wrappers, and hardcoded <code>env</code> secrets (<code>UIRAPIA-MCP-001..002</code>).</li>
+<li>Audits <code>SKILL.md</code> and <code>AGENTS.md</code> files for hidden HTML comment prompt-injection overrides, covert remote script execution, and invisible Unicode <strong>Trojan-Source BiDi</strong> control characters (<code>UIRAPIA-MCP-003</code>).</li>
+<li>Strips ANSI terminal escapes (<code>CWE-150</code>) and Unicode BiDi overrides from all snippets, and wraps code returned by <code>uirapia mcp</code> in explicit untrusted-data boundary tags so malicious repository comments cannot hijack calling LLMs.</li>
+</ul>
+
+                    </main>
+
+                    <nav class="nav-wrapper" aria-label="Page navigation">
+                        <!-- Mobile navigation buttons -->
+                            <a rel="prev" href="../reference/rules.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                                <i class="fa fa-angle-left"></i>
+                            </a>
+
+                            <a rel="next prefetch" href="../explanation/benchmarks-and-comparison.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                                <i class="fa fa-angle-right"></i>
+                            </a>
+
+                        <div style="clear: both"></div>
+                    </nav>
+                </div>
+            </div>
+
+            <nav class="nav-wide-wrapper" aria-label="Page navigation">
+                    <a rel="prev" href="../reference/rules.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                        <i class="fa fa-angle-left"></i>
+                    </a>
+
+                    <a rel="next prefetch" href="../explanation/benchmarks-and-comparison.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                        <i class="fa fa-angle-right"></i>
+                    </a>
+            </nav>
+
+        </div>
+
+
+
+
+        <script>
+            window.playground_copyable = true;
+        </script>
+
+
+        <script src="../elasticlunr.min.js"></script>
+        <script src="../mark.min.js"></script>
+        <script src="../searcher.js"></script>
+
+        <script src="../clipboard.min.js"></script>
+        <script src="../highlight.js"></script>
+        <script src="../book.js"></script>
+
+        <!-- Custom JS scripts -->
+        <script src="../theme/uirapia-book.js"></script>
+
+
+    </div>
+    </body>
+</html>

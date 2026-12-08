@@ -1,0 +1,17 @@
+# SPDX-License-Identifier: Apache-2.0
+
+[book]
+authors = ["Uirapia Contributors"]
+language = "en"
+src = "../../docs"
+title = "Uirapia Documentation"
+
+[build]
+build-dir = "../../.site-dist/docs"
+create-missing = false
+
+[output.html]
+git-repository-url = "https://github.com/fike/uirapia"
+edit-url-template = "https://github.com/fike/uirapia/edit/main/docs/{path}"
+additional-css = ["theme/uirapia-book.css"]
+additional-js = ["theme/uirapia-book.js"]

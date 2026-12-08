@@ -8,6 +8,8 @@
 //!   validates `AGENTS.md` size budgets + `SKILL.md` Apache-2.0 metadata.
 //! - `cargo xtask verify`: Runs `sync-agents --check`, SPDX Apache-2.0 header checks, `cargo fmt`,
 //!   `cargo clippy -- -D warnings`, `cargo test`, and `cargo deny` (when installed).
+//! - `cargo xtask build-site [--out <dir>]`: Assembles static site assets (`site/`) and compiles
+//!   canonical `docs/` via `mdbook` into `.site-dist/` (or `--out <dir>`).
 
 use std::env;
 use std::fs;
@@ -520,6 +522,120 @@ fn verify(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
+    fs::create_dir_all(dst)
+        .map_err(|err| format!("failed creating directory {}: {err}", dst.display()))?;
+    let entries =
+        fs::read_dir(src).map_err(|err| format!("failed reading {}: {err}", src.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|err| err.to_string())?;
+        let path = entry.path();
+        let target = dst.join(entry.file_name());
+        if path.is_dir() {
+            copy_dir_recursive(&path, &target)?;
+        } else {
+            fs::copy(&path, &target).map_err(|err| {
+                format!(
+                    "failed copying {} to {}: {err}",
+                    path.display(),
+                    target.display()
+                )
+            })?;
+        }
+    }
+    Ok(())
+}
+
+fn build_site(root: &Path, out_dir: &Path) -> Result<(), String> {
+    let site_dir = root.join("site");
+    let mdbook_dir = site_dir.join("mdbook");
+    if !mdbook_dir.join("book.toml").is_file() {
+        return Err(format!(
+            "missing mdBook configuration at {}",
+            mdbook_dir.join("book.toml").display()
+        ));
+    }
+
+    if out_dir.exists() {
+        fs::remove_dir_all(out_dir)
+            .map_err(|err| format!("failed cleaning {}: {err}", out_dir.display()))?;
+    }
+    fs::create_dir_all(out_dir)
+        .map_err(|err| format!("failed creating {}: {err}", out_dir.display()))?;
+
+    for file_name in [".nojekyll", "index.html", "404.html"] {
+        let src = site_dir.join(file_name);
+        let dst = out_dir.join(file_name);
+        fs::copy(&src, &dst).map_err(|err| {
+            format!(
+                "failed copying {} to {}: {err}",
+                src.display(),
+                dst.display()
+            )
+        })?;
+    }
+
+    for dir_name in ["styles", "scripts", "assets"] {
+        let src = site_dir.join(dir_name);
+        if src.is_dir() {
+            copy_dir_recursive(&src, &out_dir.join(dir_name))?;
+        }
+    }
+
+    let docs_out = out_dir.join("docs");
+    let mdbook_arg = mdbook_dir
+        .to_str()
+        .ok_or_else(|| "non-UTF-8 path for site/mdbook".to_string())?;
+    let docs_out_arg = docs_out
+        .to_str()
+        .ok_or_else(|| "non-UTF-8 output path for docs".to_string())?;
+
+    if !Command::new("mdbook")
+        .arg("--version")
+        .output()
+        .is_ok_and(|o| o.status.success())
+    {
+        return Err(
+            "`mdbook` binary not found on PATH; install mdbook (v0.4.40+) to build /docs/"
+                .to_string(),
+        );
+    }
+
+    run_cmd(root, "mdbook", &["build", mdbook_arg, "-d", docs_out_arg])?;
+
+    for required in [out_dir.join("index.html"), docs_out.join("index.html")] {
+        if !required.is_file() {
+            return Err(format!(
+                "site build incomplete: missing {}",
+                required.display()
+            ));
+        }
+    }
+
+    let _ = writeln!(
+        io::stdout(),
+        "xtask: built static site and mdBook docs into {}",
+        out_dir.display()
+    );
+    Ok(())
+}
+
+fn parse_out_dir(root: &Path, args: &[String]) -> Result<PathBuf, String> {
+    match args.get(1..) {
+        None | Some([]) => Ok(root.join(".site-dist")),
+        Some([flag, val]) if flag == "--out" => {
+            let path = PathBuf::from(val);
+            Ok(if path.is_absolute() {
+                path
+            } else {
+                root.join(path)
+            })
+        }
+        Some([flag]) if flag == "--out" => Err("missing directory value after `--out`".to_string()),
+        Some([other, ..]) => Err(format!("unknown argument for `build-site`: {other}")),
+    }
+}
+
 fn main() -> ExitCode {
     let result = (|| -> Result<(), String> {
         let root = workspace_root()?;
@@ -530,7 +646,14 @@ fn main() -> ExitCode {
                 sync_agents(&root, check_only)
             }
             Some("verify") => verify(&root),
-            _ => Err("usage: cargo xtask <sync-agents [--check] | verify>".to_string()),
+            Some("build-site") => {
+                let out_dir = parse_out_dir(&root, &args)?;
+                build_site(&root, &out_dir)
+            }
+            _ => Err(
+                "usage: cargo xtask <sync-agents [--check] | verify | build-site [--out <dir>]>"
+                    .to_string(),
+            ),
         }
     })();
 

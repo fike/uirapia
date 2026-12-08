@@ -12,6 +12,8 @@ Uirapia is a single-binary, zero-Docker Application Security (AppSec) engine in 
   `cargo xtask verify`
 - **Sync multi-agent adapters after editing `.agents/`, `AGENTS.md`, or `integrations/agent-pack/`:**
   `cargo xtask sync-agents`
+- **Build static landing page (`site/`) and Diátaxis `mdBook` portal (`docs/` -> `.site-dist/docs`):**
+  `cargo xtask build-site`
 - **Fast compile & lint check:**
   `cargo clippy --workspace --all-targets -- -D warnings`
 - **Run tests:**
@@ -27,7 +29,8 @@ Uirapia is a single-binary, zero-Docker Application Security (AppSec) engine in 
 - `crates/uirapia-sarif`: SARIF 2.1.0, CycloneDX, and OpenVEX emission/deduplication.
 - `crates/uirapia-lsp` & `crates/uirapia-mcp`: Editor LSP server and AI Agent MCP server.
 - `crates/uirapia-cli`: Single binary entry point (`uirapia`).
-- `xtask`: Deterministic workspace automation (`sync-agents`, `verify`).
+- `xtask`: Deterministic workspace automation (`sync-agents`, `verify`, `build-site`).
+- `site/` & `docs/SUMMARY.md`: Zero-dependency static website (`/`) and custom-themed `mdBook` configuration reading `docs/` (`/docs/`).
 - `rules/` & `testdata/corpus/`: Apache-2.0 detection rules paired with `safe`/`unsafe` fixtures and ground-truth manifests.
 - `integrations/agent-pack/`: Distributable Apache-2.0 AppSec skills for end-user repositories.
 

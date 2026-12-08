@@ -1239,6 +1239,20 @@ kbd,
   color: var(--ink-muted);
 }
 
+/* Releases & Binary Matrix */
+.release-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1.05fr);
+  gap: 1.5rem;
+  align-items: start;
+}
+
+@media (width < 58rem) {
+  .release-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 /* Closing Callout & Footer */
 .dossier-close {
   padding-block: clamp(2.5rem, 5vw, 4rem);

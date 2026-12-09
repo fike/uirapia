@@ -48,6 +48,8 @@ Modern software engineering has fundamentally changed—AI Code Agents (**Antigr
 
 Measured via `/usr/bin/time -v` on Linux `x86_64` (`AMD Ryzen AI Max+ 395`, 32 threads) across the **latest 2025 releases of 8 flagship open-source repositories** (`django 6.0`, `nestjs v11.1.11`, `prometheus v3.8.1`, `astral-sh/uv 0.9.21`, `spring-boot v4.0.1`, `laravel/framework v12.44.0`, `curl 8.17.0`, and `mastodon v4.5.3` — **37,683 files total**):
 
+![Uirapia Empirical Throughput and Memory Benchmark](./docs/assets/benchmark-throughput-memory.svg)
+
 | Scanner | Active Engines | Binary Size | Peak RAM (`RSS`) | Total Time (8 Repos) | Uirapia Speedup |
 | :--- | :--- | ---: | ---: | ---: | :--- |
 | **Uirapia `v0.1.0` (Offline)** | **SAST + Secrets + Reachable SCA + IaC/MCP** | **17.5 MiB** | **180.8 MB** | **2.08 s** | **1.0x (baseline)** |

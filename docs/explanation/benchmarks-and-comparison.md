@@ -30,6 +30,8 @@ To evaluate Uirapia against established open-source AppSec scanners under realis
 
 ## 2. Aggregate Footprint, Memory & Throughput (8 Flagship 2025 Repos — 37,683 Files)
 
+![Aggregate Throughput and Peak Memory Benchmark Chart](../assets/benchmark-throughput-memory.svg)
+
 | Scanner | Engines Executed | Binary (`MiB`) | Peak RAM (`RSS`) | Total Scan Time (`s`) | Uirapia Speedup |
 | :--- | :--- | ---: | ---: | ---: | :--- |
 | **Uirapia `v0.1.0` (Offline)** | **SAST + Secrets + SCA + IaC/MCP** | **17.5** | **180.8 MB** | **2.08 s** | **1.0x (reference)** |
@@ -73,6 +75,8 @@ To evaluate Uirapia against established open-source AppSec scanners under realis
 
 ### 4.2. SCA Transitive Noise Reduction via Reachability
 On the five 2025 repositories containing dependency lockfiles (`nest`, `prometheus`, `uv`, `mastodon`, `spring-boot`), flat vulnerability scanners (`OSV-Scanner`: `2,123` alerts; `Trivy`: `891` alerts) treat every transitive dependency equally. Uirapia's `advisories sync` + `scan` pipeline identified `1,610` unique package-CVE matches and automatically partitioned them by workspace import reachability:
+
+![SCA Source Reachability Noise Reduction Chart](../assets/benchmark-sca-reachability.svg)
 
 | Repository (2025 Snapshot) | Total Synced SCA Findings | `reachable: true` (`High` Confidence) | `reachable: false` (`Low` Confidence) | Transitive Noise Reduction |
 | :--- | ---: | ---: | ---: | ---: |

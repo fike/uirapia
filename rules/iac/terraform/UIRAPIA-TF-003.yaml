@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-TF-003
+license: Apache-2.0
+engine: iac
+languages:
+  - hcl
+  - terraform
+severity: high
+confidence: high
+cwe: CWE-311
+owasp: "A02:2021-Cryptographic Failures"
+message: "Cloud block volume, storage account, or managed database disables or omits encryption at rest."
+remediation: "Explicitly enable encryption at rest (`encrypted = true` / `storage_encrypted = true`) using managed or customer-managed KMS keys."
+references:
+  - "https://cwe.mitre.org/data/definitions/311.html"

@@ -12,7 +12,7 @@ Documentation in Uirapia follows the four **Diátaxis** quadrants so contributor
 
 ## 3. Reference (`docs/reference/`)
 - **[CLI Subcommands, Flags, Exit Codes & `uirapia.toml`](./reference/cli.md)** — Exact command specification and stream discipline.
-- **[Built-in Detection Rules Catalog (39 Rules)](./reference/rules.md)** — Complete table of SAST, Secrets, Reachable SCA, and IaC/Agentic rules with `CWE` and severity mappings.
+- **[Built-in Detection Rules Catalog (49 Rules)](./reference/rules.md)** — Complete table of SAST, Secrets, Reachable SCA, and Cloud/IaC/Agentic rules with `CWE` and severity mappings.
 - **[Releases, Pre-Built Binaries & Changelog](./reference/releases.md)** — Published versions, 6-target binary checksums, and release notes history.
 
 ## 4. Explanation, Security & ADRs (`docs/explanation/`, `docs/security/`, `docs/adr/`)
@@ -24,3 +24,4 @@ Documentation in Uirapia follows the four **Diátaxis** quadrants so contributor
   - **[ADR 0002: MVP v0.1 Detection Engines, Protocols, and Vetted Dependencies](./adr/0002-mvp-v0-1-engine-and-protocols.md)**
   - **[ADR 0003: Compact Core Binary and Modular Plugin Architecture](./adr/0003-modular-plugins-and-roadmap.md)**
   - **[ADR 0004: Static Website, Zero-Duplication mdBook Portal, and Tech Writer Agent Harness](./adr/0004-static-website-mdbook-and-tech-writer.md)**
+  - **[ADR 0005: Zero-Allocation Kubernetes, Helm, and Terraform IaC Auditing](./adr/0005-zero-alloc-k8s-helm-terraform-iac.md)**

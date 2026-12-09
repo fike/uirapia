@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-K8S-005
+license: Apache-2.0
+engine: iac
+languages:
+  - yaml
+  - helm
+severity: medium
+confidence: high
+cwe: CWE-829
+owasp: "A08:2021-Software and Data Integrity Failures"
+message: "Kubernetes workload references a container image using mutable `:latest` or omitting an explicit version tag/`@sha256:` digest."
+remediation: "Pin workload container images to an immutable release tag and `@sha256:` content digest."
+references:
+  - "https://cwe.mitre.org/data/definitions/829.html"

@@ -1,0 +1,39 @@
+{
+  "license": "Apache-2.0",
+  "case": "iac-terraform-cloud-security",
+  "expected_findings": [
+    {
+      "file": "unsafe_main.tf",
+      "line": 8,
+      "cwe": "CWE-284",
+      "severity": "critical"
+    },
+    {
+      "file": "unsafe_main.tf",
+      "line": 14,
+      "cwe": "CWE-732",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe_main.tf",
+      "line": 19,
+      "cwe": "CWE-311",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe_main.tf",
+      "line": 24,
+      "cwe": "CWE-269",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe_main.tf",
+      "line": 38,
+      "cwe": "CWE-319",
+      "severity": "medium"
+    }
+  ],
+  "must_be_clean_files": [
+    "safe_main.tf"
+  ]
+}

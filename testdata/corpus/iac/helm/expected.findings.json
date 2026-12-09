@@ -1,0 +1,27 @@
+{
+  "license": "Apache-2.0",
+  "case": "iac-helm-template-security",
+  "expected_findings": [
+    {
+      "file": "templates/unsafe_deployment.yaml",
+      "line": 10,
+      "cwe": "CWE-250",
+      "severity": "high"
+    },
+    {
+      "file": "templates/unsafe_deployment.yaml",
+      "line": 13,
+      "cwe": "CWE-829",
+      "severity": "medium"
+    },
+    {
+      "file": "templates/unsafe_deployment.yaml",
+      "line": 15,
+      "cwe": "CWE-250",
+      "severity": "critical"
+    }
+  ],
+  "must_be_clean_files": [
+    "templates/safe_deployment.yaml"
+  ]
+}

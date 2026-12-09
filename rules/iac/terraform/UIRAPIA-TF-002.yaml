@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-TF-002
+license: Apache-2.0
+engine: iac
+languages:
+  - hcl
+  - terraform
+severity: high
+confidence: high
+cwe: CWE-732
+owasp: "A01:2021-Broken Access Control"
+message: "Cloud storage bucket, IAM binding, or database allows public/anonymous Internet access."
+remediation: "Enforce private bucket ACLs, enable `aws_s3_bucket_public_access_block`, remove `allUsers`/`allAuthenticatedUsers`, and disable `publicly_accessible` on databases."
+references:
+  - "https://cwe.mitre.org/data/definitions/732.html"

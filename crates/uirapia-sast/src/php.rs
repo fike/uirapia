@@ -4,11 +4,65 @@
 //! including transitive superglobal taint tracking (`$_GET`, `$_POST`, `$_REQUEST`, `$_COOKIE`).
 
 use std::collections::HashSet;
+use std::sync::LazyLock;
 
+use aho_corasick::AhoCorasick;
 use tree_sitter::{Language, Node};
 use uirapia_core::{Confidence, Finding, RuleMetadata, ScannedFile, Severity, redact_secret};
 
-use crate::common::{MAX_AST_DEPTH, RuleSpec, make_finding, node_text, parse_once};
+use crate::common::{
+    MAX_AST_DEPTH, RuleSpec, build_prefilter, make_finding, node_text, with_parsed_tree,
+};
+
+static PHP_PREFILTER: LazyLock<Option<AhoCorasick>> = LazyLock::new(|| {
+    build_prefilter(
+        &[
+            "`",
+            "include",
+            "require",
+            "exec",
+            "system",
+            "passthru",
+            "popen",
+            "proc_open",
+            "query",
+            "define",
+            "eval",
+            "assert",
+            "create_function",
+            "unserialize",
+            "preg_replace",
+            "prepare",
+            "raw",
+            "_get",
+            "_post",
+            "_request",
+            "_cookie",
+            "http_get_vars",
+            "http_post_vars",
+        ],
+        true,
+    )
+});
+
+fn php_has_candidate_sink(content: &str) -> bool {
+    let Some(matcher) = PHP_PREFILTER.as_ref() else {
+        return true;
+    };
+    let bytes = content.as_bytes();
+    for mat in matcher.find_iter(content) {
+        if mat.pattern().as_usize() < 3 {
+            return true;
+        }
+        if !bytes
+            .get(mat.end())
+            .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
+        {
+            return true;
+        }
+    }
+    false
+}
 
 const PHP_001: RuleSpec = RuleSpec {
     id: "UIRAPIA-PHP-001",
@@ -87,14 +141,16 @@ struct PhpScope {
 }
 
 pub(crate) fn scan(file: &ScannedFile) -> Vec<Finding> {
-    let language = Language::from(tree_sitter_php::LANGUAGE_PHP);
-    let Some(tree) = parse_once(file, &language) else {
+    if !php_has_candidate_sink(&file.content) {
         return Vec::new();
-    };
-    let mut findings = Vec::new();
-    let mut scope = PhpScope::default();
-    walk_php(tree.root_node(), file, &mut scope, &mut findings, 0);
-    findings
+    }
+    let language = Language::from(tree_sitter_php::LANGUAGE_PHP);
+    with_parsed_tree(file, &language, |root| {
+        let mut findings = Vec::new();
+        let mut scope = PhpScope::default();
+        walk_php(root, file, &mut scope, &mut findings, 0);
+        findings
+    })
 }
 
 fn walk_php(

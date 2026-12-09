@@ -3,7 +3,7 @@
 //! Single-pass multi-engine scan orchestration, cross-engine secret scrubbing, `uirapia.toml`
 //! policy resolution, and confined `MCP`/`LSP` backend glue.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::HashSet;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -96,16 +96,48 @@ fn dedup_and_sort(findings: Vec<Finding>) -> Vec<Finding> {
 struct StreamAcc {
     files_scanned: usize,
     findings: Vec<Finding>,
-    lockfiles: Vec<ScannedFile>,
-    imported: BTreeSet<String>,
+}
+
+fn scan_non_sca_engines(file: &ScannedFile) -> Vec<Finding> {
+    let mut local = uirapia_sast::scan_file(file);
+    local.extend(uirapia_secrets::scan_file(file));
+    local.extend(uirapia_iac::scan_file(file));
+    scrub_cross_engine_snippets(&mut local);
+    local
 }
 
 fn stream_scan_candidates(
     canonical_root: &Path,
     candidate_paths: Vec<(PathBuf, PathBuf)>,
     max_file_bytes: u64,
-) -> StreamAcc {
-    let mut acc = candidate_paths
+    advisory_db_path: Option<&Path>,
+) -> Result<StreamAcc, ScanError> {
+    let mut lockfile_paths = Vec::new();
+    let mut source_paths = Vec::with_capacity(candidate_paths.len());
+    for pair in candidate_paths {
+        if uirapia_sca::is_lockfile_path(&pair.1) {
+            lockfile_paths.push(pair);
+        } else {
+            source_paths.push(pair);
+        }
+    }
+    lockfile_paths.sort_by(|a, b| a.1.cmp(&b.1));
+
+    let mut sca_builder =
+        uirapia_sca::ScaWatchBuilder::new(advisory_db_path).map_err(ScanError::ConfigOrInput)?;
+    let mut lockfile_acc = StreamAcc::default();
+    for (abs_path, rel_path) in lockfile_paths {
+        let Some(file) = load_scanned_file(canonical_root, &abs_path, rel_path, max_file_bytes)
+        else {
+            continue;
+        };
+        lockfile_acc.files_scanned += 1;
+        lockfile_acc.findings.extend(scan_non_sca_engines(&file));
+        sca_builder.ingest_lockfile(&file);
+    }
+
+    let sca_plan = sca_builder.build();
+    let mut acc = source_paths
         .into_par_iter()
         .fold(StreamAcc::default, |mut worker, (abs_path, rel_path)| {
             let Some(file) = load_scanned_file(canonical_root, &abs_path, rel_path, max_file_bytes)
@@ -113,29 +145,20 @@ fn stream_scan_candidates(
                 return worker;
             };
             worker.files_scanned += 1;
-
-            let mut local = uirapia_sast::scan_file(&file);
-            local.extend(uirapia_secrets::scan_file(&file));
-            local.extend(uirapia_iac::scan_file(&file));
-            scrub_cross_engine_snippets(&mut local);
-            worker.findings.extend(local);
-
-            if uirapia_sca::is_sca_lockfile(&file) {
-                worker.lockfiles.push(file);
-            } else {
-                uirapia_sca::record_file_imports(&file, &mut worker.imported);
-            }
+            worker.findings.extend(scan_non_sca_engines(&file));
+            sca_plan.observe_source_file(&file);
             worker
         })
         .reduce(StreamAcc::default, |mut left, mut right| {
             left.files_scanned += right.files_scanned;
             left.findings.append(&mut right.findings);
-            left.lockfiles.append(&mut right.lockfiles);
-            left.imported.append(&mut right.imported);
             left
         });
-    acc.lockfiles.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
-    acc
+
+    acc.files_scanned += lockfile_acc.files_scanned;
+    acc.findings.append(&mut lockfile_acc.findings);
+    acc.findings.extend(sca_plan.finish());
+    Ok(acc)
 }
 
 /// Executes a single-pass parallel scan across SAST, Secrets, Reachable SCA, and `IaC`/`MCP`.
@@ -180,21 +203,18 @@ pub(crate) fn execute_scan(inv: &ScanInvocation) -> Result<ScanReport, ScanError
         }
     })?;
 
-    let mut acc = stream_scan_candidates(&canonical_root, candidate_paths, max_file_bytes);
-    let files_scanned = acc.files_scanned;
-
     let resolved_advisory_db = inv.advisory_db_path.clone().or_else(|| {
         let candidate = ws_root.join(crate::advisories_cmd::DEFAULT_ADVISORY_CACHE_FILENAME);
         candidate.is_file().then_some(candidate)
     });
 
-    let sca_findings = uirapia_sca::scan_lockfiles_with_imports(
-        &acc.lockfiles,
-        &acc.imported,
+    let acc = stream_scan_candidates(
+        &canonical_root,
+        candidate_paths,
+        max_file_bytes,
         resolved_advisory_db.as_deref(),
-    )
-    .map_err(ScanError::ConfigOrInput)?;
-    acc.findings.extend(sca_findings);
+    )?;
+    let files_scanned = acc.files_scanned;
 
     let sorted = dedup_and_sort(acc.findings);
 

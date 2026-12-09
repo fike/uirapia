@@ -8,7 +8,7 @@ use std::ops::Range;
 use std::sync::LazyLock;
 
 use aho_corasick::AhoCorasick;
-use regex::Regex;
+use regex::{Regex, RegexBuilder};
 use uirapia_core::{
     Confidence, CweId, EngineKind, Finding, RuleMetadata, ScannedFile, Severity,
     compute_fingerprint, redact_secret, sanitize_snippet,
@@ -132,6 +132,13 @@ struct CompiledScanner {
 }
 
 impl CompiledScanner {
+    fn compile_bounded_regex(pattern: &str) -> Option<Regex> {
+        RegexBuilder::new(pattern)
+            .dfa_size_limit(512 * 1024)
+            .build()
+            .ok()
+    }
+
     fn build() -> Option<Self> {
         let patterns: Vec<&str> = PREFILTER_NEEDLES.iter().map(|(p, _)| *p).collect();
         let needle_masks: Vec<u8> = PREFILTER_NEEDLES.iter().map(|(_, m)| *m).collect();
@@ -142,10 +149,10 @@ impl CompiledScanner {
         Some(Self {
             prefilter,
             needle_masks,
-            sec_001: Regex::new(PATTERN_SEC_001).ok()?,
-            sec_002: Regex::new(PATTERN_SEC_002).ok()?,
-            sec_003: Regex::new(PATTERN_SEC_003).ok()?,
-            sec_004: Regex::new(PATTERN_SEC_004).ok()?,
+            sec_001: Self::compile_bounded_regex(PATTERN_SEC_001)?,
+            sec_002: Self::compile_bounded_regex(PATTERN_SEC_002)?,
+            sec_003: Self::compile_bounded_regex(PATTERN_SEC_003)?,
+            sec_004: Self::compile_bounded_regex(PATTERN_SEC_004)?,
         })
     }
 

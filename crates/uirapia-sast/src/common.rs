@@ -3,8 +3,10 @@
 //! Shared `Tree-sitter` AST helpers, bounded recursion guards, and [`Finding`] constructors.
 
 use std::cell::RefCell;
+use std::sync::{Condvar, Mutex};
 
-use tree_sitter::{Language, Node, Parser, Tree};
+use aho_corasick::AhoCorasick;
+use tree_sitter::{Language, Node, Parser};
 use uirapia_core::{
     Confidence, CweId, EngineKind, Finding, RuleMetadata, ScannedFile, Severity,
     compute_fingerprint,
@@ -12,6 +14,72 @@ use uirapia_core::{
 
 /// Maximum recursion depth when walking untrusted `Tree-sitter` ASTs to prevent stack exhaustion.
 pub(crate) const MAX_AST_DEPTH: usize = 256;
+
+/// Files above this byte size acquire a bounded parse permit and drop their `Parser`/`Tree`
+/// immediately so concurrent 32-thread giant C/Go headers cannot spike `glibc` heap RSS.
+const LARGE_AST_THRESHOLD_BYTES: usize = 256 * 1024;
+const MAX_CONCURRENT_LARGE_ASTS: usize = 8;
+
+struct LargeAstLimiter {
+    in_flight: Mutex<usize>,
+    available: Condvar,
+}
+
+impl LargeAstLimiter {
+    const fn new() -> Self {
+        Self {
+            in_flight: Mutex::new(0),
+            available: Condvar::new(),
+        }
+    }
+
+    fn acquire(&self) -> LargeAstPermit<'_> {
+        let mut guard = self
+            .in_flight
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        while *guard >= MAX_CONCURRENT_LARGE_ASTS {
+            guard = self
+                .available
+                .wait(guard)
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+        }
+        *guard += 1;
+        LargeAstPermit { limiter: self }
+    }
+}
+
+struct LargeAstPermit<'a> {
+    limiter: &'a LargeAstLimiter,
+}
+
+impl Drop for LargeAstPermit<'_> {
+    fn drop(&mut self) {
+        let mut guard = self
+            .limiter
+            .in_flight
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        *guard = guard.saturating_sub(1);
+        self.limiter.available.notify_one();
+    }
+}
+
+static LARGE_AST_LIMITER: LargeAstLimiter = LargeAstLimiter::new();
+
+pub(crate) fn build_prefilter(
+    needles: &[&str],
+    ascii_case_insensitive: bool,
+) -> Option<AhoCorasick> {
+    AhoCorasick::builder()
+        .ascii_case_insensitive(ascii_case_insensitive)
+        .build(needles)
+        .ok()
+}
+
+pub(crate) fn prefilter_matches(ac: Option<&AhoCorasick>, content: &str) -> bool {
+    ac.is_none_or(|matcher| matcher.is_match(content))
+}
 
 /// Static specification for a built-in `SAST` rule.
 #[derive(Debug, Clone, Copy)]
@@ -51,22 +119,48 @@ thread_local! {
     static THREAD_PARSER: RefCell<Parser> = RefCell::new(Parser::new());
 }
 
-/// Parses `file` once with the provided `Tree-sitter` `language`, reusing the thread-local parser.
-pub(crate) fn parse_once(file: &ScannedFile, language: &Language) -> Option<Tree> {
+/// Parses `file` once with `language` and invokes `walk` on the root AST node.
+/// Giant files (`> 128 KiB`) run under a bounded concurrency gate with an ephemeral `Parser`
+/// that is freed along with its `Tree` before releasing the permit.
+pub(crate) fn with_parsed_tree<F>(file: &ScannedFile, language: &Language, walk: F) -> Vec<Finding>
+where
+    F: FnOnce(Node<'_>) -> Vec<Finding>,
+{
     if file.content.is_empty() {
-        return None;
+        return Vec::new();
     }
     let src = file.content.as_bytes();
+    if src.len() > LARGE_AST_THRESHOLD_BYTES {
+        let permit = LARGE_AST_LIMITER.acquire();
+        let findings = {
+            let mut parser = Parser::new();
+            if parser.set_language(language).is_err() {
+                Vec::new()
+            } else if let Some(tree) = parser.parse(src, None) {
+                walk(tree.root_node())
+            } else {
+                Vec::new()
+            }
+        };
+        drop(permit);
+        return findings;
+    }
+
     THREAD_PARSER.with(|cell| {
-        if let Ok(mut parser) = cell.try_borrow_mut() {
+        let tree = if let Ok(mut parser) = cell.try_borrow_mut() {
             parser.reset();
-            parser.set_language(language).ok()?;
+            if parser.set_language(language).is_err() {
+                return Vec::new();
+            }
             parser.parse(src, None)
         } else {
             let mut parser = Parser::new();
-            parser.set_language(language).ok()?;
+            if parser.set_language(language).is_err() {
+                return Vec::new();
+            }
             parser.parse(src, None)
-        }
+        };
+        tree.map_or_else(Vec::new, |t| walk(t.root_node()))
     })
 }
 

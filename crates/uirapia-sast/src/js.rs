@@ -3,11 +3,30 @@
 //! Structural `Tree-sitter` SAST rules for `JavaScript` and `TypeScript` (`.js`, `.jsx`, `.ts`, `.tsx`, `.mjs`, `.cjs`).
 
 use std::collections::HashSet;
+use std::sync::LazyLock;
 
+use aho_corasick::AhoCorasick;
 use tree_sitter::{Language, Node};
 use uirapia_core::{Confidence, Finding, RuleMetadata, ScannedFile, Severity};
 
-use crate::common::{MAX_AST_DEPTH, RuleSpec, contains_kind, make_finding, node_text, parse_once};
+use crate::common::{
+    MAX_AST_DEPTH, RuleSpec, build_prefilter, contains_kind, make_finding, node_text,
+    prefilter_matches, with_parsed_tree,
+};
+
+static JS_PREFILTER: LazyLock<Option<AhoCorasick>> = LazyLock::new(|| {
+    build_prefilter(
+        &[
+            "eval",
+            "Function",
+            "innerHTML",
+            "outerHTML",
+            "dangerouslySetInnerHTML",
+            "exec",
+        ],
+        false,
+    )
+});
 
 const JS_001: RuleSpec = RuleSpec {
     id: "UIRAPIA-JS-001",
@@ -49,6 +68,13 @@ pub(crate) fn rules() -> Vec<RuleMetadata> {
 }
 
 pub(crate) fn scan(file: &ScannedFile) -> Vec<Finding> {
+    let head = file.content.trim_start_matches('\u{feff}').trim_start();
+    if head.starts_with("<?xml") || head.starts_with("<!DOCTYPE TS") {
+        return Vec::new();
+    }
+    if !prefilter_matches(JS_PREFILTER.as_ref(), &file.content) {
+        return Vec::new();
+    }
     let language = match file.extension_str() {
         Some(ext) if ext.eq_ignore_ascii_case("ts") => {
             Language::from(tree_sitter_typescript::LANGUAGE_TYPESCRIPT)
@@ -58,19 +84,12 @@ pub(crate) fn scan(file: &ScannedFile) -> Vec<Finding> {
         }
         _ => Language::from(tree_sitter_javascript::LANGUAGE),
     };
-    let Some(tree) = parse_once(file, &language) else {
-        return Vec::new();
-    };
-    let mut findings = Vec::new();
-    let mut tainted_cmd_vars = HashSet::new();
-    walk_js(
-        tree.root_node(),
-        file,
-        &mut tainted_cmd_vars,
-        &mut findings,
-        0,
-    );
-    findings
+    with_parsed_tree(file, &language, |root| {
+        let mut findings = Vec::new();
+        let mut tainted_cmd_vars = HashSet::new();
+        walk_js(root, file, &mut tainted_cmd_vars, &mut findings, 0);
+        findings
+    })
 }
 
 fn walk_js(

@@ -4,11 +4,86 @@
 //! (`UIRAPIA-CPP-001..004`).
 
 use std::collections::HashSet;
+use std::sync::LazyLock;
 
+use aho_corasick::AhoCorasick;
 use tree_sitter::{Language, Node};
 use uirapia_core::{Confidence, Finding, RuleMetadata, ScannedFile, Severity};
 
-use crate::common::{MAX_AST_DEPTH, RuleSpec, make_finding, node_text, parse_once};
+use crate::common::{
+    MAX_AST_DEPTH, RuleSpec, build_prefilter, make_finding, node_text, with_parsed_tree,
+};
+
+static CPP_PREFILTER: LazyLock<Option<AhoCorasick>> = LazyLock::new(|| {
+    build_prefilter(
+        &[
+            "delete",
+            "free",
+            "gets",
+            "_gets",
+            "strcpy",
+            "wcscpy",
+            "strcat",
+            "wcscat",
+            "sprintf",
+            "vsprintf",
+            "scanf",
+            "fscanf",
+            "sscanf",
+            "printf",
+            "vprintf",
+            "fprintf",
+            "vfprintf",
+            "syslog",
+            "snprintf",
+            "vsnprintf",
+            "system",
+            "_wsystem",
+            "popen",
+            "_popen",
+            "mktemp",
+            "_mktemp",
+            "tmpnam",
+            "tempnam",
+        ],
+        false,
+    )
+});
+
+fn is_ident_byte(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_'
+}
+
+fn cpp_has_candidate_sink(content: &str, is_cpp: bool) -> bool {
+    let Some(matcher) = CPP_PREFILTER.as_ref() else {
+        return true;
+    };
+    let bytes = content.as_bytes();
+    for mat in matcher.find_iter(content) {
+        let start = mat.start();
+        let end = mat.end();
+        if start > 0 && bytes.get(start - 1).is_some_and(|&b| is_ident_byte(b)) {
+            continue;
+        }
+        if bytes.get(end).is_some_and(|&b| is_ident_byte(b)) {
+            continue;
+        }
+        if mat.pattern().as_usize() == 0 {
+            if is_cpp {
+                return true;
+            }
+            continue;
+        }
+        let mut i = end;
+        while bytes.get(i).is_some_and(u8::is_ascii_whitespace) {
+            i += 1;
+        }
+        if matches!(bytes.get(i), Some(b'(' | b')' | b'/' | b'\\')) {
+            return true;
+        }
+    }
+    false
+}
 
 const CPP_001: RuleSpec = RuleSpec {
     id: "UIRAPIA-CPP-001",
@@ -74,18 +149,20 @@ pub(crate) fn rules() -> Vec<RuleMetadata> {
 }
 
 pub(crate) fn scan(file: &ScannedFile, is_cpp: bool) -> Vec<Finding> {
+    if !cpp_has_candidate_sink(&file.content, is_cpp) {
+        return Vec::new();
+    }
     let language = if is_cpp {
         Language::from(tree_sitter_cpp::LANGUAGE)
     } else {
         Language::from(tree_sitter_c::LANGUAGE)
     };
-    let Some(tree) = parse_once(file, &language) else {
-        return Vec::new();
-    };
-    let mut findings = Vec::new();
-    let mut freed_ptrs = HashSet::new();
-    walk_c_cpp(tree.root_node(), file, &mut freed_ptrs, &mut findings, 0);
-    findings
+    with_parsed_tree(file, &language, |root| {
+        let mut findings = Vec::new();
+        let mut freed_ptrs = HashSet::new();
+        walk_c_cpp(root, file, &mut freed_ptrs, &mut findings, 0);
+        findings
+    })
 }
 
 fn walk_c_cpp(

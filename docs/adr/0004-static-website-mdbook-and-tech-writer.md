@@ -27,7 +27,7 @@ Uirapia needs a public website and searchable documentation portal hosted on Git
    - `site/mdbook/book.toml` sets `src = "../../docs"` so `docs/` remains the single canonical Markdown source for both GitHub browsing and the published `/docs/` site, styled with `site/mdbook/theme/uirapia-book.{css,js}`.
 3. **Deterministic Build & GitHub Pages Workflow (`xtask` + `.github/workflows/docs.yml`):**
    - `cargo xtask build-site [--out <dir>]` (default `.site-dist/`) assembles static assets and runs `mdbook build` via explicit argument arrays (no shell interpolation, zero new Cargo dependencies).
-   - `.github/workflows/docs.yml` runs `cargo xtask build-site` on `main` and publishes `./.site-dist` to `gh-pages`.
+   - `.github/workflows/docs.yml` validates `cargo xtask build-site` on pull requests and publishes `./.site-dist` to `gh-pages` only on `v*` release tags or manual `workflow_dispatch` (preventing unreleased `main` merges from deploying prematurely).
 4. **Tech Writer Agent Harness (`.agents/subagents/tech-writer.md` + `.agents/skills/tech-writer-docs/SKILL.md`):**
    - Formalizes Diátaxis stewardship, CLI/benchmark ground-truth verification, and site accessibility/security checks, synchronized across agent adapters via `cargo xtask sync-agents`.
 

@@ -9,43 +9,166 @@ use uirapia_core::ScannedFile;
 
 use crate::lockfiles::is_lockfile;
 
+pub(crate) const ECO_CARGO: u8 = 1 << 0;
+pub(crate) const ECO_PYPI: u8 = 1 << 1;
+pub(crate) const ECO_NPM: u8 = 1 << 2;
+pub(crate) const ECO_GO: u8 = 1 << 3;
+pub(crate) const ECO_MAVEN: u8 = 1 << 4;
+pub(crate) const ECO_PACKAGIST: u8 = 1 << 5;
+pub(crate) const ECO_CPP: u8 = 1 << 6;
+pub(crate) const ECO_RUBYGEMS: u8 = 1 << 7;
+pub(crate) const ECO_ALL: u8 = u8::MAX;
+
+pub(crate) fn ecosystem_mask_bit(ecosystem: &str) -> u8 {
+    if ecosystem.eq_ignore_ascii_case("cargo") {
+        ECO_CARGO
+    } else if ecosystem.eq_ignore_ascii_case("pypi") {
+        ECO_PYPI
+    } else if ecosystem.eq_ignore_ascii_case("npm") {
+        ECO_NPM
+    } else if ecosystem.eq_ignore_ascii_case("go") {
+        ECO_GO
+    } else if ecosystem.eq_ignore_ascii_case("maven") {
+        ECO_MAVEN
+    } else if ecosystem.eq_ignore_ascii_case("packagist") {
+        ECO_PACKAGIST
+    } else if ecosystem.eq_ignore_ascii_case("cpp") {
+        ECO_CPP
+    } else if ecosystem.eq_ignore_ascii_case("rubygems") {
+        ECO_RUBYGEMS
+    } else {
+        ECO_ALL
+    }
+}
+
 pub(crate) fn normalize_pkg_ident(raw: &str) -> String {
     raw.trim().to_ascii_lowercase().replace('-', "_")
+}
+
+fn emit_normalized<F: FnMut(&str)>(raw: &str, emit: &mut F) {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return;
+    }
+    if trimmed.is_ascii() && trimmed.len() <= 128 {
+        let mut buf = [0u8; 128];
+        for (dst, &src) in buf.iter_mut().zip(trimmed.as_bytes()) {
+            *dst = if src == b'-' {
+                b'_'
+            } else {
+                src.to_ascii_lowercase()
+            };
+        }
+        if let Some(slice) = buf.get(..trimmed.len())
+            && let Ok(norm) = std::str::from_utf8(slice)
+        {
+            emit(norm);
+            return;
+        }
+    }
+    let norm = normalize_pkg_ident(trimmed);
+    emit(&norm);
+}
+
+fn emit_joined_normalized<F: FnMut(&str)>(prefix: &str, sep: &str, suffix: &str, emit: &mut F) {
+    let total = prefix.len() + sep.len() + suffix.len();
+    if prefix.is_ascii() && sep.is_ascii() && suffix.is_ascii() && total <= 128 {
+        let mut buf = [0u8; 128];
+        for (dst, &src) in buf.iter_mut().zip(
+            prefix
+                .as_bytes()
+                .iter()
+                .chain(sep.as_bytes())
+                .chain(suffix.as_bytes()),
+        ) {
+            *dst = if src == b'-' {
+                b'_'
+            } else {
+                src.to_ascii_lowercase()
+            };
+        }
+        if let Some(slice) = buf.get(..total)
+            && let Ok(norm) = std::str::from_utf8(slice)
+        {
+            emit(norm);
+            return;
+        }
+    }
+    let norm = normalize_pkg_ident(&format!("{prefix}{sep}{suffix}"));
+    emit(&norm);
+}
+
+/// Visits normalized imported package identifiers from `file` when its language matches
+/// `active_ecosystems_mask`.
+pub(crate) fn visit_file_imports<F: FnMut(&str)>(
+    file: &ScannedFile,
+    active_ecosystems_mask: u8,
+    emit: &mut F,
+) {
+    if active_ecosystems_mask == 0 || is_lockfile(file) {
+        return;
+    }
+    let Some(ext) = file.extension_str() else {
+        return;
+    };
+    if ext.len() > 8 || !ext.is_ascii() {
+        return;
+    }
+    let mut lower = [0u8; 8];
+    for (dst, &src) in lower.iter_mut().zip(ext.as_bytes()) {
+        *dst = src.to_ascii_lowercase();
+    }
+    match lower.get(..ext.len()).unwrap_or(&[]) {
+        b"rs" if (active_ecosystems_mask & ECO_CARGO) != 0 => {
+            scan_rust_imports(&file.content, emit);
+        }
+        b"py" if (active_ecosystems_mask & ECO_PYPI) != 0 => {
+            scan_python_imports(&file.content, emit);
+        }
+        b"js" | b"ts" | b"tsx" | b"jsx" | b"mjs" | b"cjs"
+            if (active_ecosystems_mask & ECO_NPM) != 0 =>
+        {
+            scan_js_ts_imports(&file.content, emit);
+        }
+        b"go" if (active_ecosystems_mask & ECO_GO) != 0 => {
+            scan_go_imports(&file.content, emit);
+        }
+        b"java" if (active_ecosystems_mask & ECO_MAVEN) != 0 => {
+            scan_java_imports(&file.content, emit);
+        }
+        b"php" | b"phtml" | b"php5" | b"inc" if (active_ecosystems_mask & ECO_PACKAGIST) != 0 => {
+            scan_php_imports(&file.content, emit);
+        }
+        b"c" | b"h" | b"cc" | b"cpp" | b"cxx" | b"hpp" | b"hh" | b"hxx"
+            if (active_ecosystems_mask & ECO_CPP) != 0 =>
+        {
+            scan_cpp_includes(&file.content, emit);
+        }
+        b"rb" | b"rake" | b"ru" if (active_ecosystems_mask & ECO_RUBYGEMS) != 0 => {
+            if file
+                .file_name_str()
+                .is_some_and(|n| n.eq_ignore_ascii_case("puma.rb"))
+            {
+                emit("puma");
+            }
+            scan_ruby_imports(&file.content, emit);
+        }
+        _ => {}
+    }
+}
+
+/// Extracts normalized imported package identifiers from a single non-lockfile source file.
+pub fn record_file_imports(file: &ScannedFile, imported: &mut BTreeSet<String>) {
+    visit_file_imports(file, ECO_ALL, &mut |ident| {
+        imported.insert(ident.to_string());
+    });
 }
 
 /// Collects normalized package identifiers imported across non-lockfile workspace sources.
 pub(crate) fn collect_imported_packages(files: &[ScannedFile]) -> BTreeSet<String> {
     let mut imported = BTreeSet::new();
     for file in files {
-        if is_lockfile(file) {
-            continue;
-        }
-        let Some(ext) = file.extension_lower() else {
-            continue;
-        };
-        match ext.as_str() {
-            "rs" => scan_rust_imports(&file.content, &mut imported),
-            "py" => scan_python_imports(&file.content, &mut imported),
-            "js" | "ts" | "tsx" | "jsx" | "mjs" | "cjs" => {
-                scan_js_ts_imports(&file.content, &mut imported);
-            }
-            "go" => scan_go_imports(&file.content, &mut imported),
-            "java" => scan_java_imports(&file.content, &mut imported),
-            "php" | "phtml" | "php5" | "inc" => scan_php_imports(&file.content, &mut imported),
-            "c" | "h" | "cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" => {
-                scan_cpp_includes(&file.content, &mut imported);
-            }
-            "rb" | "rake" | "ru" => {
-                if file
-                    .file_name_str()
-                    .is_some_and(|n| n.eq_ignore_ascii_case("puma.rb"))
-                {
-                    imported.insert("puma".to_string());
-                }
-                scan_ruby_imports(&file.content, &mut imported);
-            }
-            _ => {}
-        }
+        record_file_imports(file, &mut imported);
     }
     imported
 }
@@ -65,7 +188,7 @@ fn is_ident_char(ch: char) -> bool {
     ch.is_ascii_alphanumeric() || ch == '_'
 }
 
-fn insert_rust_root(seg: &str, out: &mut BTreeSet<String>) {
+fn insert_rust_root<F: FnMut(&str)>(seg: &str, emit: &mut F) {
     let clean = seg.trim().trim_start_matches("::");
     let root = clean
         .split([':', ';', ' ', '{', '*'])
@@ -76,11 +199,11 @@ fn insert_rust_root(seg: &str, out: &mut BTreeSet<String>) {
         && !matches!(root, "std" | "core" | "alloc" | "crate" | "self" | "super")
         && root.chars().all(is_ident_char)
     {
-        out.insert(normalize_pkg_ident(root));
+        emit_normalized(root, emit);
     }
 }
 
-fn scan_rust_imports(content: &str, out: &mut BTreeSet<String>) {
+fn scan_rust_imports<F: FnMut(&str)>(content: &str, emit: &mut F) {
     for raw_line in content.lines() {
         let line = raw_line.split("//").next().unwrap_or("").trim();
         if line.is_empty() {
@@ -91,29 +214,32 @@ fn scan_rust_imports(content: &str, out: &mut BTreeSet<String>) {
             .or_else(|| line.strip_prefix("pub "))
             .unwrap_or(line);
         if let Some(rest) = stripped.strip_prefix("use ") {
-            insert_rust_root(rest, out);
+            insert_rust_root(rest, emit);
         } else if let Some(rest) = stripped.strip_prefix("extern crate ") {
-            insert_rust_root(rest, out);
+            insert_rust_root(rest, emit);
         }
         let mut rest = line;
         while let Some((before, after)) = rest.split_once("::") {
-            let ident: String = before
-                .chars()
-                .rev()
-                .take_while(|c| is_ident_char(*c))
-                .collect::<Vec<_>>()
-                .into_iter()
-                .rev()
-                .collect();
-            if !ident.is_empty() {
-                insert_rust_root(&ident, out);
+            let bytes = before.as_bytes();
+            let mut start = bytes.len();
+            while start > 0
+                && bytes
+                    .get(start - 1)
+                    .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
+            {
+                start -= 1;
+            }
+            if let Some(ident) = before.get(start..)
+                && !ident.is_empty()
+            {
+                insert_rust_root(ident, emit);
             }
             rest = after;
         }
     }
 }
 
-fn insert_python_module(mod_spec: &str, out: &mut BTreeSet<String>) {
+fn insert_python_module<F: FnMut(&str)>(mod_spec: &str, emit: &mut F) {
     let trimmed = mod_spec.trim();
     if trimmed.is_empty() || trimmed.starts_with('.') {
         return;
@@ -121,33 +247,32 @@ fn insert_python_module(mod_spec: &str, out: &mut BTreeSet<String>) {
     let first_tok = trimmed.split_whitespace().next().unwrap_or("");
     let root = first_tok.split('.').next().unwrap_or("");
     if !root.is_empty() && root.chars().all(is_ident_char) {
-        let norm = normalize_pkg_ident(root);
-        if norm == "yaml" {
-            out.insert("pyyaml".to_string());
+        if root.eq_ignore_ascii_case("yaml") {
+            emit("pyyaml");
         }
-        if norm == "pil" {
-            out.insert("pillow".to_string());
+        if root.eq_ignore_ascii_case("pil") {
+            emit("pillow");
         }
-        out.insert(norm);
+        emit_normalized(root, emit);
     }
 }
 
-fn scan_python_imports(content: &str, out: &mut BTreeSet<String>) {
+fn scan_python_imports<F: FnMut(&str)>(content: &str, emit: &mut F) {
     for raw_line in content.lines() {
         let line = raw_line.split('#').next().unwrap_or("").trim();
         if let Some(rest) = line.strip_prefix("import ") {
             for item in rest.split(',') {
-                insert_python_module(item, out);
+                insert_python_module(item, emit);
             }
         } else if let Some(rest) = line.strip_prefix("from ")
             && let Some((mod_part, _)) = rest.split_once(" import ")
         {
-            insert_python_module(mod_part, out);
+            insert_python_module(mod_part, emit);
         }
     }
 }
 
-fn record_js_specifier(spec: &str, out: &mut BTreeSet<String>) {
+fn record_js_specifier<F: FnMut(&str)>(spec: &str, emit: &mut F) {
     let trimmed = spec.trim();
     if trimmed.is_empty() || trimmed.starts_with('.') || trimmed.starts_with('/') {
         return;
@@ -156,24 +281,24 @@ fn record_js_specifier(spec: &str, out: &mut BTreeSet<String>) {
     if clean.starts_with('@') {
         let mut segs = clean.split('/');
         if let (Some(scope), Some(pkg)) = (segs.next(), segs.next()) {
-            out.insert(normalize_pkg_ident(&format!("{scope}/{pkg}")));
-            out.insert(normalize_pkg_ident(pkg));
+            emit_joined_normalized(scope, "/", pkg, emit);
+            emit_normalized(pkg, emit);
         }
     } else if let Some(root) = clean.split('/').next() {
-        out.insert(normalize_pkg_ident(root));
+        emit_normalized(root, emit);
     }
 }
 
-fn extract_quoted_literals(line: &str, quote: char, out: &mut BTreeSet<String>) {
+fn extract_quoted_literals<F: FnMut(&str)>(line: &str, quote: char, emit: &mut F) {
     let mut parts = line.split(quote);
     let _ = parts.next();
     while let Some(lit) = parts.next() {
-        record_js_specifier(lit, out);
+        record_js_specifier(lit, emit);
         let _ = parts.next();
     }
 }
 
-fn scan_js_ts_imports(content: &str, out: &mut BTreeSet<String>) {
+fn scan_js_ts_imports<F: FnMut(&str)>(content: &str, emit: &mut F) {
     for raw_line in content.lines() {
         let line = raw_line.split("//").next().unwrap_or("").trim();
         if line.contains("import ")
@@ -181,13 +306,13 @@ fn scan_js_ts_imports(content: &str, out: &mut BTreeSet<String>) {
             || line.contains("from ")
             || line.contains("require(")
         {
-            extract_quoted_literals(line, '\'', out);
-            extract_quoted_literals(line, '"', out);
+            extract_quoted_literals(line, '\'', emit);
+            extract_quoted_literals(line, '"', emit);
         }
     }
 }
 
-fn scan_go_imports(content: &str, out: &mut BTreeSet<String>) {
+fn scan_go_imports<F: FnMut(&str)>(content: &str, emit: &mut F) {
     let mut in_import_block = false;
     for raw_line in content.lines() {
         let line = raw_line.split("//").next().unwrap_or("").trim();
@@ -207,14 +332,14 @@ fn scan_go_imports(content: &str, out: &mut BTreeSet<String>) {
         if let Some(import_path) = parts.next() {
             for seg in import_path.split('/') {
                 if !seg.is_empty() && !seg.contains('.') {
-                    out.insert(normalize_pkg_ident(seg));
+                    emit_normalized(seg, emit);
                 }
             }
         }
     }
 }
 
-fn scan_java_imports(content: &str, out: &mut BTreeSet<String>) {
+fn scan_java_imports<F: FnMut(&str)>(content: &str, emit: &mut F) {
     for raw_line in content.lines() {
         let line = raw_line.split("//").next().unwrap_or("").trim();
         let Some(rest) = line.strip_prefix("import ") else {
@@ -230,34 +355,34 @@ fn scan_java_imports(content: &str, out: &mut BTreeSet<String>) {
         }
         let lower = path.to_ascii_lowercase();
         if lower.contains("org.apache.logging.log4j") {
-            out.insert("log4j_core".to_string());
-            out.insert("log4j_api".to_string());
+            emit("log4j_core");
+            emit("log4j_api");
         }
         if lower.contains("org.yaml.snakeyaml") {
-            out.insert("snakeyaml".to_string());
+            emit("snakeyaml");
         }
         if lower.contains("com.fasterxml.jackson.databind") {
-            out.insert("jackson_databind".to_string());
+            emit("jackson_databind");
         }
         if lower.contains("org.apache.commons.text") {
-            out.insert("commons_text".to_string());
+            emit("commons_text");
         }
         if lower.contains("org.springframework") {
-            out.insert("spring_beans".to_string());
-            out.insert("spring_webmvc".to_string());
+            emit("spring_beans");
+            emit("spring_webmvc");
         }
         for seg in lower.split('.') {
             if !seg.is_empty()
                 && !matches!(seg, "com" | "org" | "net" | "io" | "br" | "*")
                 && seg.chars().all(is_ident_char)
             {
-                out.insert(normalize_pkg_ident(seg));
+                emit_normalized(seg, emit);
             }
         }
     }
 }
 
-fn scan_php_imports(content: &str, out: &mut BTreeSet<String>) {
+fn scan_php_imports<F: FnMut(&str)>(content: &str, emit: &mut F) {
     for raw_line in content.lines() {
         let line = raw_line.split("//").next().unwrap_or("").trim();
         let Some(rest) = line.strip_prefix("use ") else {
@@ -275,34 +400,34 @@ fn scan_php_imports(content: &str, out: &mut BTreeSet<String>) {
             .trim()
             .to_ascii_lowercase();
         if ns.starts_with("guzzlehttp\\") {
-            out.insert(normalize_pkg_ident("guzzlehttp/guzzle"));
-            out.insert("guzzle".to_string());
+            emit("guzzlehttp/guzzle");
+            emit("guzzle");
         }
         if ns.starts_with("firebase\\jwt") {
-            out.insert(normalize_pkg_ident("firebase/php-jwt"));
-            out.insert("php_jwt".to_string());
+            emit("firebase/php_jwt");
+            emit("php_jwt");
         }
         if ns.starts_with("twig\\") {
-            out.insert(normalize_pkg_ident("twig/twig"));
-            out.insert("twig".to_string());
+            emit("twig/twig");
+            emit("twig");
         }
         if ns.starts_with("symfony\\component\\httpkernel") {
-            out.insert(normalize_pkg_ident("symfony/http-kernel"));
-            out.insert("http_kernel".to_string());
+            emit("symfony/http_kernel");
+            emit("http_kernel");
         }
         if ns.starts_with("facade\\ignition") {
-            out.insert(normalize_pkg_ident("facade/ignition"));
-            out.insert("ignition".to_string());
+            emit("facade/ignition");
+            emit("ignition");
         }
         let mut segs = ns.split('\\');
         if let (Some(vendor), Some(pkg)) = (segs.next(), segs.next()) {
-            out.insert(normalize_pkg_ident(&format!("{vendor}/{pkg}")));
-            out.insert(normalize_pkg_ident(pkg));
+            emit_joined_normalized(vendor, "/", pkg, emit);
+            emit_normalized(pkg, emit);
         }
     }
 }
 
-fn scan_cpp_includes(content: &str, out: &mut BTreeSet<String>) {
+fn scan_cpp_includes<F: FnMut(&str)>(content: &str, emit: &mut F) {
     for raw_line in content.lines() {
         let trimmed = raw_line.trim_start();
         let Some(after_hash) = trimmed.strip_prefix('#') else {
@@ -332,40 +457,41 @@ fn scan_cpp_includes(content: &str, out: &mut BTreeSet<String>) {
             .or_else(|| first_seg.strip_suffix(".h"))
             .unwrap_or(first_seg);
         if stem == "webp" {
-            out.insert("libwebp".to_string());
+            emit("libwebp");
         }
         if !stem.is_empty() && stem.chars().all(is_ident_char) {
-            out.insert(normalize_pkg_ident(stem));
-            out.insert(format!("lib{}", normalize_pkg_ident(stem)));
+            emit_normalized(stem, emit);
+            emit_joined_normalized("lib", "", stem, emit);
         }
     }
 }
 
-fn record_ruby_require(spec: &str, out: &mut BTreeSet<String>) {
+fn record_ruby_require<F: FnMut(&str)>(spec: &str, emit: &mut F) {
     let trimmed = spec.trim();
     if trimmed.is_empty() || trimmed.starts_with('.') || trimmed.starts_with('/') {
         return;
     }
     let root = trimmed.split('/').next().unwrap_or(trimmed);
-    let norm = normalize_pkg_ident(root);
-    if norm == "zip" {
-        out.insert("rubyzip".to_string());
+    if root.eq_ignore_ascii_case("zip") {
+        emit("rubyzip");
     }
-    if norm == "active_support" {
-        out.insert("activesupport".to_string());
+    if root.eq_ignore_ascii_case("active_support") {
+        emit("activesupport");
     }
-    if norm == "action_controller" || norm == "action_dispatch" {
-        out.insert("actionpack".to_string());
+    if root.eq_ignore_ascii_case("action_controller")
+        || root.eq_ignore_ascii_case("action_dispatch")
+    {
+        emit("actionpack");
     }
-    if norm == "active_record" {
-        out.insert("activerecord".to_string());
+    if root.eq_ignore_ascii_case("active_record") {
+        emit("activerecord");
     }
-    if !norm.is_empty() {
-        out.insert(norm);
+    if !root.is_empty() {
+        emit_normalized(root, emit);
     }
 }
 
-fn scan_ruby_imports(content: &str, out: &mut BTreeSet<String>) {
+fn scan_ruby_imports<F: FnMut(&str)>(content: &str, emit: &mut F) {
     for raw_line in content.lines() {
         let line = raw_line.split('#').next().unwrap_or("").trim();
         if line.is_empty() {
@@ -376,24 +502,24 @@ fn scan_ruby_imports(content: &str, out: &mut BTreeSet<String>) {
                 let mut parts = line.split(quote);
                 let _ = parts.next();
                 if let Some(lit) = parts.next() {
-                    record_ruby_require(lit, out);
+                    record_ruby_require(lit, emit);
                 }
             }
         }
         if line.contains("ActionController::") || line.contains("ActionDispatch::") {
-            out.insert("actionpack".to_string());
-            out.insert("rack".to_string());
-            out.insert("rails".to_string());
+            emit("actionpack");
+            emit("rack");
+            emit("rails");
         }
         if line.contains("ActiveRecord::") {
-            out.insert("activerecord".to_string());
-            out.insert("rails".to_string());
+            emit("activerecord");
+            emit("rails");
         }
         if line.contains("Nokogiri::") {
-            out.insert("nokogiri".to_string());
+            emit("nokogiri");
         }
         if line.contains("Zip::") {
-            out.insert("rubyzip".to_string());
+            emit("rubyzip");
         }
     }
 }

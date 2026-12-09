@@ -22,7 +22,7 @@ Deliver a single-binary, zero-Docker Application Security (AppSec) engine in Rus
 
 ## Positioning
 
-- **Fast Single-Pass `O(F + R)` Engine:** Reads and decodes each file once per scan, dispatching in-memory buffers across four engines simultaneously—achieving `2.08 s` offline across `37,683` files (`8` flagship 2025 repos), `4.4x–31.9x` faster than Gitleaks, Trivy, Horusec, OpenGrep, and OSV-Scanner.
+- **Fast Single-Pass `O(F + R)` Engine:** Reads and decodes each file once per scan, dispatching in-memory buffers across four engines simultaneously—achieving `1.29 s` offline across `37,683` files (`8` flagship 2025 repos), `7.1x–51.4x` faster than Gitleaks, Trivy, Horusec, OpenGrep, and OSV-Scanner.
 - **Compiler-Enforced Memory Safety:** `#![forbid(unsafe_code)]`, `deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)`, `17.5 MiB` static binary, and zero Docker containers.
 - **72.5% SCA Noise Reduction:** Separates `reachable: true` vs. `reachable: false` dependency advisories via workspace import analysis across `9` ecosystems.
 - **Native Agentic Attack-Surface Defense:** Detects unpinned/shell `mcp.json` servers (`UIRAPIA-MCP-001`), hardcoded MCP `env` credentials (`UIRAPIA-MCP-002`), and indirect prompt injection / covert exfiltration / Trojan-Source BiDi overrides in `SKILL.md` / `AGENTS.md` (`UIRAPIA-MCP-003`).
@@ -48,7 +48,7 @@ Deliver a single-binary, zero-Docker Application Security (AppSec) engine in Rus
 ## Evidence on Hand
 
 - `README.md` — Product overview, 9-ecosystem coverage table, quickstart (`install.sh`, `cargo install uirapia`), architecture tree.
-- `docs/explanation/benchmarks-and-comparison.md` — Empirical `/usr/bin/time -v` benchmarks (`AMD Ryzen AI Max+ 395`, 8 flagship 2025 repos, `37,683` files; `testdata/corpus` `24/24` + `3/3` MCP hits, `0` false positives in `6.1 ms` / `11.4 MB` RSS; `72.5%` SCA noise reduction).
+- `docs/explanation/benchmarks-and-comparison.md` — Empirical `/usr/bin/time -v` benchmarks (`AMD Ryzen AI Max+ 395`, 8 flagship 2025 repos, `37,683` files; `testdata/corpus` `24/24` + `3/3` MCP hits, `0` false positives in `3.5 ms` / `11.7 MB` RSS; `72.5%` SCA noise reduction).
 - `docs/reference/rules.md` — Full 39-rule catalog (`v0.1.0`).
 - `docs/reference/cli.md`, `docs/tutorials/quickstart.md`, `docs/how-to/ai-agents-and-ci.md`, `docs/security/threat-model.md`.
 - **Explicit Absences (Do Not Fabricate):** No commercial pricing tiers, no enterprise customer logos, no user testimonials, and no hosted SaaS endpoints exist.

@@ -3,11 +3,37 @@
 //! Structural `Java` `SAST` rules powered by `tree-sitter-java` (`UIRAPIA-JAVA-001..004`).
 
 use std::collections::HashSet;
+use std::sync::LazyLock;
 
+use aho_corasick::AhoCorasick;
 use tree_sitter::{Language, Node};
 use uirapia_core::{Confidence, Finding, RuleMetadata, ScannedFile, Severity};
 
-use crate::common::{MAX_AST_DEPTH, RuleSpec, make_finding, node_text, parse_once};
+use crate::common::{
+    MAX_AST_DEPTH, RuleSpec, build_prefilter, make_finding, node_text, prefilter_matches,
+    with_parsed_tree,
+};
+
+static JAVA_PREFILTER: LazyLock<Option<AhoCorasick>> = LazyLock::new(|| {
+    build_prefilter(
+        &[
+            "exec",
+            "ProcessBuilder",
+            "prepareStatement",
+            "prepareCall",
+            "createQuery",
+            "createNativeQuery",
+            "X509TrustManager",
+            "NoopHostnameVerifier",
+            "ALLOW_ALL_HOSTNAME_VERIFIER",
+            "XMLDecoder",
+            "getInstance",
+            "readObject",
+            "readUnshared",
+        ],
+        false,
+    )
+});
 
 const JAVA_001: RuleSpec = RuleSpec {
     id: "UIRAPIA-JAVA-001",
@@ -72,14 +98,16 @@ struct MethodScope {
 }
 
 pub(crate) fn scan(file: &ScannedFile) -> Vec<Finding> {
-    let language = Language::from(tree_sitter_java::LANGUAGE);
-    let Some(tree) = parse_once(file, &language) else {
+    if !prefilter_matches(JAVA_PREFILTER.as_ref(), &file.content) {
         return Vec::new();
-    };
-    let mut findings = Vec::new();
-    let mut scope = MethodScope::default();
-    walk_java(tree.root_node(), file, &mut scope, &mut findings, 0);
-    findings
+    }
+    let language = Language::from(tree_sitter_java::LANGUAGE);
+    with_parsed_tree(file, &language, |root| {
+        let mut findings = Vec::new();
+        let mut scope = MethodScope::default();
+        walk_java(root, file, &mut scope, &mut findings, 0);
+        findings
+    })
 }
 
 fn walk_java(

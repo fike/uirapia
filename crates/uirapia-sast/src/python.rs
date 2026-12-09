@@ -3,11 +3,35 @@
 //! Structural `Tree-sitter` SAST rules and local taint tracking for `Python` (`.py`).
 
 use std::collections::HashSet;
+use std::sync::LazyLock;
 
+use aho_corasick::AhoCorasick;
 use tree_sitter::{Language, Node};
 use uirapia_core::{Confidence, Finding, RuleMetadata, ScannedFile, Severity};
 
-use crate::common::{MAX_AST_DEPTH, RuleSpec, contains_kind, make_finding, node_text, parse_once};
+use crate::common::{
+    MAX_AST_DEPTH, RuleSpec, build_prefilter, contains_kind, make_finding, node_text,
+    prefilter_matches, with_parsed_tree,
+};
+
+static PY_PREFILTER: LazyLock<Option<AhoCorasick>> = LazyLock::new(|| {
+    build_prefilter(
+        &[
+            "subprocess",
+            "Popen",
+            "check_output",
+            "check_call",
+            "eval",
+            "exec",
+            "pickle",
+            "cPickle",
+            "dill",
+            "marshal",
+            "yaml",
+        ],
+        false,
+    )
+});
 
 const PY_001: RuleSpec = RuleSpec {
     id: "UIRAPIA-PY-001",
@@ -60,20 +84,16 @@ pub(crate) fn rules() -> Vec<RuleMetadata> {
 }
 
 pub(crate) fn scan(file: &ScannedFile) -> Vec<Finding> {
-    let language = Language::from(tree_sitter_python::LANGUAGE);
-    let Some(tree) = parse_once(file, &language) else {
+    if !prefilter_matches(PY_PREFILTER.as_ref(), &file.content) {
         return Vec::new();
-    };
-    let mut findings = Vec::new();
-    let mut tainted_sql_vars = HashSet::new();
-    walk_py(
-        tree.root_node(),
-        file,
-        &mut tainted_sql_vars,
-        &mut findings,
-        0,
-    );
-    findings
+    }
+    let language = Language::from(tree_sitter_python::LANGUAGE);
+    with_parsed_tree(file, &language, |root| {
+        let mut findings = Vec::new();
+        let mut tainted_sql_vars = HashSet::new();
+        walk_py(root, file, &mut tainted_sql_vars, &mut findings, 0);
+        findings
+    })
 }
 
 fn walk_py(

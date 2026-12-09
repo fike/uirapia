@@ -8,8 +8,9 @@ mod lockfiles;
 mod osv_sync;
 mod reachability;
 
-use std::collections::HashSet;
-use std::path::Path;
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use uirapia_core::{
     Confidence, CweId, EngineKind, Finding, RuleMetadata, ScannedFile, Severity,
@@ -19,11 +20,21 @@ use uirapia_core::{
 pub use advisories::{
     AdvisoryEntry, builtin_advisories, is_version_vulnerable, parse_semver_tuple,
 };
+pub use lockfiles::is_lockfile_path;
 pub use osv_sync::{DEFAULT_OSV_API_URL, OsvSyncReport, sync_osv_advisories};
+pub use reachability::record_file_imports;
 
 use advisories::{load_advisories, matches_package};
-use lockfiles::{is_lockfile, parse_lockfile};
-use reachability::{collect_imported_packages, is_package_reachable};
+use lockfiles::{ParsedDependency, is_lockfile, parse_lockfile};
+use reachability::{
+    collect_imported_packages, ecosystem_mask_bit, is_package_reachable, normalize_pkg_ident,
+    visit_file_imports,
+};
+
+/// Returns `true` when `file` is a supported lockfile or dependency manifest.
+pub fn is_sca_lockfile(file: &ScannedFile) -> bool {
+    is_lockfile(file)
+}
 
 /// Rule identifier for vulnerable third-party dependencies.
 pub const RULE_SCA_VULNERABLE_DEP: &str = "UIRAPIA-SCA-001";
@@ -65,9 +76,11 @@ pub fn builtin_rules() -> Vec<RuleMetadata> {
     }]
 }
 
-fn build_sca_finding(
-    file: &ScannedFile,
-    dep: &lockfiles::ParsedDependency,
+fn build_sca_finding_from_parts(
+    rel_path: &Path,
+    rel_path_str: &str,
+    snippet: Option<String>,
+    dep: &ParsedDependency,
     adv: &AdvisoryEntry,
     reachable: bool,
 ) -> Finding {
@@ -95,9 +108,7 @@ fn build_sca_finding(
         "Upgrade `{}` from `{}` to `{}` or newer to remediate {}.",
         dep.name, dep.version, adv.fixed_version, adv.cve
     ));
-    let rel = file.rel_path_str();
     let token = format!("{}@{}@{}", dep.name, dep.version, adv.cve);
-    let snippet = file.line_index.sanitized_line(&file.content, dep.pos.line);
 
     Finding {
         rule_id: RULE_SCA_VULNERABLE_DEP.to_string(),
@@ -108,29 +119,207 @@ fn build_sca_finding(
         owasp: Some("A06:2021-Vulnerable and Outdated Components".to_string()),
         message,
         remediation,
-        path: file.rel_path.clone(),
+        path: rel_path.to_path_buf(),
         start: dep.pos,
         end_line: Some(dep.pos.line),
         snippet,
-        fingerprint: compute_fingerprint(RULE_SCA_VULNERABLE_DEP, &rel, &token),
+        fingerprint: compute_fingerprint(RULE_SCA_VULNERABLE_DEP, rel_path_str, &token),
         reachable: Some(reachable),
         epss: Some(adv.epss),
         kev: Some(adv.kev),
     }
 }
 
-/// Scans workspace lockfiles against built-in and optional custom JSON advisories,
-/// enriching findings with `EPSS`, `CISA` `KEV`, and source import reachability.
-pub fn scan_workspace(
-    files: &[ScannedFile],
+fn build_sca_finding(
+    file: &ScannedFile,
+    dep: &ParsedDependency,
+    adv: &AdvisoryEntry,
+    reachable: bool,
+) -> Finding {
+    let rel = file.rel_path_str();
+    let snippet = file.line_index.sanitized_line(&file.content, dep.pos.line);
+    build_sca_finding_from_parts(&file.rel_path, &rel, snippet, dep, adv, reachable)
+}
+
+#[derive(Debug)]
+struct PendingScaHit {
+    rel_path: PathBuf,
+    rel_path_str: String,
+    snippet: Option<String>,
+    dep: ParsedDependency,
+    adv: AdvisoryEntry,
+    slot_idx: usize,
+}
+
+/// Incrementally builds a lockfile-first reachability watch plan before streaming workspace
+/// source files, avoiding per-worker `BTreeSet` import collection and retained lockfile buffers.
+#[derive(Debug)]
+pub struct ScaWatchBuilder {
+    advisories: Vec<AdvisoryEntry>,
+    slot_by_pkg: HashMap<String, usize>,
+    watch_ident_to_slots: HashMap<String, Vec<usize>>,
+    active_ecosystems_mask: u8,
+    pending_hits: Vec<PendingScaHit>,
+}
+
+impl ScaWatchBuilder {
+    /// Initializes an incremental `SCA` watch builder from built-in and optional custom advisories.
+    pub fn new(advisory_db_path: Option<&Path>) -> Result<Self, String> {
+        Ok(Self {
+            advisories: load_advisories(advisory_db_path)?,
+            slot_by_pkg: HashMap::new(),
+            watch_ident_to_slots: HashMap::new(),
+            active_ecosystems_mask: 0,
+            pending_hits: Vec::new(),
+        })
+    }
+
+    fn ensure_watch_slot(&mut self, pkg_name: &str) -> usize {
+        let norm = normalize_pkg_ident(pkg_name);
+        if let Some(&slot) = self.slot_by_pkg.get(&norm) {
+            return slot;
+        }
+        let slot_idx = self.slot_by_pkg.len();
+        self.slot_by_pkg.insert(norm.clone(), slot_idx);
+        let slots = self.watch_ident_to_slots.entry(norm).or_default();
+        if !slots.contains(&slot_idx) {
+            slots.push(slot_idx);
+        }
+        if let Some((_, unscoped)) = pkg_name.rsplit_once('/') {
+            let unscoped_norm = normalize_pkg_ident(unscoped);
+            let unscoped_slots = self.watch_ident_to_slots.entry(unscoped_norm).or_default();
+            if !unscoped_slots.contains(&slot_idx) {
+                unscoped_slots.push(slot_idx);
+            }
+        }
+        slot_idx
+    }
+
+    /// Parses a single lockfile, records matching vulnerable dependencies, and pre-extracts their
+    /// source snippets so the caller can drop `file` immediately afterwards.
+    pub fn ingest_lockfile(&mut self, file: &ScannedFile) {
+        if !is_lockfile(file) {
+            return;
+        }
+        let deps = parse_lockfile(file);
+        if deps.is_empty() {
+            return;
+        }
+        let rel_str = file.rel_path_str();
+        let advisories = &self.advisories;
+        let mut matched: Vec<(ParsedDependency, AdvisoryEntry)> = Vec::new();
+        for dep in deps {
+            for adv in advisories {
+                if matches_package(adv, dep.ecosystem, &dep.name)
+                    && is_version_vulnerable(&dep.version, &adv.fixed_version)
+                {
+                    matched.push((dep.clone(), adv.clone()));
+                }
+            }
+        }
+        for (dep, adv) in matched {
+            self.active_ecosystems_mask |= ecosystem_mask_bit(dep.ecosystem);
+            let slot_idx = self.ensure_watch_slot(&dep.name);
+            let snippet = file.line_index.sanitized_line(&file.content, dep.pos.line);
+            self.pending_hits.push(PendingScaHit {
+                rel_path: file.rel_path.clone(),
+                rel_path_str: rel_str.clone(),
+                snippet,
+                dep,
+                adv,
+                slot_idx,
+            });
+        }
+    }
+
+    /// Freezes the collected watch targets into a thread-safe lock-free [`ScaWatchPlan`].
+    pub fn build(self) -> ScaWatchPlan {
+        let slot_count = self.slot_by_pkg.len();
+        let reachable_flags: Vec<AtomicBool> =
+            (0..slot_count).map(|_| AtomicBool::new(false)).collect();
+        ScaWatchPlan {
+            watch_ident_to_slots: self.watch_ident_to_slots,
+            active_ecosystems_mask: self.active_ecosystems_mask,
+            reachable_flags: reachable_flags.into_boxed_slice(),
+            remaining_slots: AtomicUsize::new(slot_count),
+            pending_hits: self.pending_hits,
+        }
+    }
+}
+
+/// Thread-safe, zero-allocation reachability watch plan shared across streaming source workers.
+#[derive(Debug)]
+pub struct ScaWatchPlan {
+    watch_ident_to_slots: HashMap<String, Vec<usize>>,
+    active_ecosystems_mask: u8,
+    reachable_flags: Box<[AtomicBool]>,
+    remaining_slots: AtomicUsize,
+    pending_hits: Vec<PendingScaHit>,
+}
+
+impl ScaWatchPlan {
+    /// Returns `true` when at least one watched dependency has not yet been observed as reachable.
+    pub fn has_active_watches(&self) -> bool {
+        self.active_ecosystems_mask != 0 && self.remaining_slots.load(Ordering::Relaxed) > 0
+    }
+
+    /// Inspects imports of a single non-lockfile source file only when its ecosystem has
+    /// remaining unwatched vulnerable packages, flipping atomic flags in place.
+    pub fn observe_source_file(&self, file: &ScannedFile) {
+        if !self.has_active_watches() {
+            return;
+        }
+        visit_file_imports(file, self.active_ecosystems_mask, &mut |ident| {
+            if let Some(slots) = self.watch_ident_to_slots.get(ident) {
+                for &slot in slots {
+                    if let Some(flag) = self.reachable_flags.get(slot)
+                        && !flag.swap(true, Ordering::Relaxed)
+                    {
+                        self.remaining_slots.fetch_sub(1, Ordering::Relaxed);
+                    }
+                }
+            }
+        });
+    }
+
+    /// Materializes final deduplicated `SCA` [`Finding`] values using observed reachability flags.
+    pub fn finish(self) -> Vec<Finding> {
+        let mut seen = HashSet::new();
+        let mut findings = Vec::with_capacity(self.pending_hits.len());
+        for hit in &self.pending_hits {
+            let reachable = self
+                .reachable_flags
+                .get(hit.slot_idx)
+                .is_some_and(|flag| flag.load(Ordering::Relaxed));
+            let finding = build_sca_finding_from_parts(
+                &hit.rel_path,
+                &hit.rel_path_str,
+                hit.snippet.clone(),
+                &hit.dep,
+                &hit.adv,
+                reachable,
+            );
+            if seen.insert(finding.fingerprint.clone()) {
+                findings.push(finding);
+            }
+        }
+        findings
+    }
+}
+
+/// Scans `lockfiles` against built-in and optional custom JSON advisories using pre-collected
+/// `imported` workspace identifiers (enabling streaming single-pass workspace scans without
+/// retaining source file buffers in memory).
+pub fn scan_lockfiles_with_imports(
+    lockfiles: &[ScannedFile],
+    imported: &BTreeSet<String>,
     advisory_db_path: Option<&Path>,
 ) -> Result<Vec<Finding>, String> {
     let advisories = load_advisories(advisory_db_path)?;
-    let imported = collect_imported_packages(files);
     let mut seen = HashSet::new();
     let mut findings = Vec::new();
 
-    for file in files {
+    for file in lockfiles {
         if !is_lockfile(file) {
             continue;
         }
@@ -140,7 +329,7 @@ pub fn scan_workspace(
                 if matches_package(adv, dep.ecosystem, &dep.name)
                     && is_version_vulnerable(&dep.version, &adv.fixed_version)
                 {
-                    let reachable = is_package_reachable(&dep.name, &imported);
+                    let reachable = is_package_reachable(&dep.name, imported);
                     let finding = build_sca_finding(file, dep, adv, reachable);
                     if seen.insert(finding.fingerprint.clone()) {
                         findings.push(finding);
@@ -150,6 +339,16 @@ pub fn scan_workspace(
         }
     }
     Ok(findings)
+}
+
+/// Scans workspace lockfiles against built-in and optional custom JSON advisories,
+/// enriching findings with `EPSS`, `CISA` `KEV`, and source import reachability.
+pub fn scan_workspace(
+    files: &[ScannedFile],
+    advisory_db_path: Option<&Path>,
+) -> Result<Vec<Finding>, String> {
+    let imported = collect_imported_packages(files);
+    scan_lockfiles_with_imports(files, &imported, advisory_db_path)
 }
 
 #[cfg(test)]
@@ -463,6 +662,39 @@ end
         if let Some(f) = rubyzip {
             assert_eq!(f.start.line.get(), 9);
             assert_eq!(f.reachable, Some(false));
+        }
+    }
+
+    #[test]
+    fn watch_plan_matches_scan_workspace_across_ecosystems() {
+        let pkg_lock = "{\n\
+  \"name\": \"demo\",\n\
+  \"packages\": {\n\
+    \"\": { \"name\": \"demo\", \"version\": \"1.0.0\" },\n\
+    \"node_modules/@grpc/grpc-js\": { \"version\": \"1.14.0\" },\n\
+    \"node_modules/lodash\": { \"version\": \"4.17.20\" }\n\
+  }\n\
+}\n";
+        let cargo_lock = "[[package]]\nname = \"openssl\"\nversion = \"0.10.50\"\n";
+        let ts_src = "import * as grpc from '@grpc/grpc-js';\n";
+        let files = vec![
+            mem_file("Cargo.lock", cargo_lock),
+            mem_file("package-lock.json", pkg_lock),
+            mem_file("src/client.ts", ts_src),
+        ];
+        let expected = scan_workspace(&files, None).unwrap_or_default();
+        let builder_res = ScaWatchBuilder::new(None);
+        assert!(builder_res.is_ok());
+        if let Ok(mut builder) = builder_res {
+            for f in &files {
+                builder.ingest_lockfile(f);
+            }
+            let plan = builder.build();
+            for f in &files {
+                plan.observe_source_file(f);
+            }
+            let actual = plan.finish();
+            assert_eq!(actual, expected);
         }
     }
 }

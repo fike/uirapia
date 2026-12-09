@@ -5,7 +5,7 @@
 use tree_sitter::{Language, Node};
 use uirapia_core::{Confidence, Finding, RuleMetadata, ScannedFile, Severity};
 
-use crate::common::{MAX_AST_DEPTH, RuleSpec, make_finding, node_text, parse_once};
+use crate::common::{MAX_AST_DEPTH, RuleSpec, make_finding, node_text, with_parsed_tree};
 
 const RS_001: RuleSpec = RuleSpec {
     id: "UIRAPIA-RS-001",
@@ -25,13 +25,15 @@ pub(crate) fn rules() -> Vec<RuleMetadata> {
 }
 
 pub(crate) fn scan(file: &ScannedFile) -> Vec<Finding> {
-    let language = Language::from(tree_sitter_rust::LANGUAGE);
-    let Some(tree) = parse_once(file, &language) else {
+    if !file.content.contains("Command") || !file.content.contains("\"-c\"") {
         return Vec::new();
-    };
-    let mut findings = Vec::new();
-    walk_rust(tree.root_node(), file, &mut findings, 0);
-    findings
+    }
+    let language = Language::from(tree_sitter_rust::LANGUAGE);
+    with_parsed_tree(file, &language, |root| {
+        let mut findings = Vec::new();
+        walk_rust(root, file, &mut findings, 0);
+        findings
+    })
 }
 
 fn walk_rust(node: Node<'_>, file: &ScannedFile, findings: &mut Vec<Finding>, depth: usize) {

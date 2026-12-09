@@ -4,11 +4,48 @@
 //! (`UIRAPIA-RB-001..004`).
 
 use std::collections::HashSet;
+use std::sync::LazyLock;
 
+use aho_corasick::AhoCorasick;
 use tree_sitter::{Language, Node};
 use uirapia_core::{Confidence, Finding, RuleMetadata, ScannedFile, Severity};
 
-use crate::common::{MAX_AST_DEPTH, RuleSpec, make_finding, node_text, parse_once};
+use crate::common::{
+    MAX_AST_DEPTH, RuleSpec, build_prefilter, make_finding, node_text, prefilter_matches,
+    with_parsed_tree,
+};
+
+static RUBY_PREFILTER: LazyLock<Option<AhoCorasick>> = LazyLock::new(|| {
+    build_prefilter(
+        &[
+            "`",
+            "%x",
+            "system",
+            "exec",
+            "spawn",
+            "popen",
+            "capture2",
+            "capture3",
+            "where",
+            "_by_sql",
+            "order",
+            "having",
+            "pluck",
+            "delete_all",
+            "destroy_all",
+            "eval",
+            "send",
+            "constantize",
+            "Marshal",
+            "YAML",
+            "html_safe",
+            "raw",
+            "skip_before_action",
+            "skip_forgery_protection",
+        ],
+        false,
+    )
+});
 
 const RB_001: RuleSpec = RuleSpec {
     id: "UIRAPIA-RB-001",
@@ -73,14 +110,16 @@ pub(crate) fn rules() -> Vec<RuleMetadata> {
 }
 
 pub(crate) fn scan(file: &ScannedFile) -> Vec<Finding> {
-    let language = Language::from(tree_sitter_ruby::LANGUAGE);
-    let Some(tree) = parse_once(file, &language) else {
+    if !prefilter_matches(RUBY_PREFILTER.as_ref(), &file.content) {
         return Vec::new();
-    };
-    let mut findings = Vec::new();
-    let mut tainted_vars = HashSet::new();
-    walk_ruby(tree.root_node(), file, &mut tainted_vars, &mut findings, 0);
-    findings
+    }
+    let language = Language::from(tree_sitter_ruby::LANGUAGE);
+    with_parsed_tree(file, &language, |root| {
+        let mut findings = Vec::new();
+        let mut tainted_vars = HashSet::new();
+        walk_ruby(root, file, &mut tainted_vars, &mut findings, 0);
+        findings
+    })
 }
 
 fn walk_ruby(

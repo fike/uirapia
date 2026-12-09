@@ -8,7 +8,7 @@ use std::ops::Range;
 use std::sync::LazyLock;
 
 use aho_corasick::AhoCorasick;
-use regex::Regex;
+use regex::{Regex, RegexBuilder};
 use uirapia_core::{
     Confidence, CweId, EngineKind, Finding, RuleMetadata, ScannedFile, Severity,
     compute_fingerprint, redact_secret, sanitize_snippet,
@@ -132,6 +132,13 @@ struct CompiledScanner {
 }
 
 impl CompiledScanner {
+    fn compile_bounded_regex(pattern: &str) -> Option<Regex> {
+        RegexBuilder::new(pattern)
+            .dfa_size_limit(512 * 1024)
+            .build()
+            .ok()
+    }
+
     fn build() -> Option<Self> {
         let patterns: Vec<&str> = PREFILTER_NEEDLES.iter().map(|(p, _)| *p).collect();
         let needle_masks: Vec<u8> = PREFILTER_NEEDLES.iter().map(|(_, m)| *m).collect();
@@ -142,10 +149,10 @@ impl CompiledScanner {
         Some(Self {
             prefilter,
             needle_masks,
-            sec_001: Regex::new(PATTERN_SEC_001).ok()?,
-            sec_002: Regex::new(PATTERN_SEC_002).ok()?,
-            sec_003: Regex::new(PATTERN_SEC_003).ok()?,
-            sec_004: Regex::new(PATTERN_SEC_004).ok()?,
+            sec_001: Self::compile_bounded_regex(PATTERN_SEC_001)?,
+            sec_002: Self::compile_bounded_regex(PATTERN_SEC_002)?,
+            sec_003: Self::compile_bounded_regex(PATTERN_SEC_003)?,
+            sec_004: Self::compile_bounded_regex(PATTERN_SEC_004)?,
         })
     }
 
@@ -194,6 +201,28 @@ pub fn builtin_rules() -> Vec<RuleMetadata> {
 
 /// Computes the `Shannon` entropy (in bits per Unicode scalar value) of `candidate`.
 pub fn shannon_entropy(candidate: &str) -> f64 {
+    if candidate.is_empty() {
+        return 0.0;
+    }
+    if candidate.is_ascii() {
+        let mut counts = [0u32; 128];
+        let mut total: u32 = 0;
+        for &byte in candidate.as_bytes() {
+            total = total.saturating_add(1);
+            if let Some(slot) = counts.get_mut(usize::from(byte)) {
+                *slot = slot.saturating_add(1);
+            }
+        }
+        let total_f = f64::from(total);
+        let mut entropy = 0.0_f64;
+        for count in counts {
+            if count > 0 {
+                let prob = f64::from(count) / total_f;
+                entropy -= prob * prob.log2();
+            }
+        }
+        return entropy;
+    }
     let mut counts = BTreeMap::new();
     let mut total: u32 = 0;
     for ch in candidate.chars() {
@@ -215,6 +244,33 @@ pub fn shannon_entropy(candidate: &str) -> f64 {
     entropy
 }
 
+fn starts_with_ignore_ascii_case(haystack: &str, prefix: &str) -> bool {
+    haystack
+        .get(..prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+}
+
+fn has_at_least_four_distinct_chars(s: &str) -> bool {
+    if s.is_ascii() {
+        let mut mask = 0u128;
+        for &b in s.as_bytes() {
+            mask |= 1u128 << b;
+            if mask.count_ones() >= 4 {
+                return true;
+            }
+        }
+        return false;
+    }
+    let mut distinct = HashSet::new();
+    for ch in s.chars() {
+        distinct.insert(ch);
+        if distinct.len() >= 4 {
+            return true;
+        }
+    }
+    false
+}
+
 fn is_placeholder_or_env_ref(candidate: &str) -> bool {
     let trimmed = candidate.trim();
     if trimmed.is_empty()
@@ -227,7 +283,6 @@ fn is_placeholder_or_env_ref(candidate: &str) -> bool {
     {
         return true;
     }
-    let lower = trimmed.to_ascii_lowercase();
     let ignored_prefixes = [
         "env::",
         "std::env",
@@ -249,18 +304,19 @@ fn is_placeholder_or_env_ref(candidate: &str) -> bool {
         "fixme",
         "insert_key",
     ];
-    if ignored_prefixes.iter().any(|p| lower.starts_with(p)) {
+    if ignored_prefixes
+        .iter()
+        .any(|p| starts_with_ignore_ascii_case(trimmed, p))
+    {
         return true;
     }
-    let distinct: HashSet<char> = trimmed.chars().collect();
-    distinct.len() < 4
+    !has_at_least_four_distinct_chars(trimmed)
 }
 
 fn is_non_secret_generic_identifier(candidate: &str) -> bool {
     let trimmed = candidate.trim();
-    let lower = trimmed.to_ascii_lowercase();
-    if lower.starts_with("http://")
-        || lower.starts_with("https://")
+    if starts_with_ignore_ascii_case(trimmed, "http://")
+        || starts_with_ignore_ascii_case(trimmed, "https://")
         || trimmed.starts_with('/')
         || trimmed.starts_with("./")
         || trimmed.starts_with("../")

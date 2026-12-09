@@ -9,6 +9,7 @@ use std::fs;
 use std::num::NonZeroUsize;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+use std::sync::OnceLock;
 
 use ignore::WalkBuilder;
 use rayon::prelude::*;
@@ -236,31 +237,46 @@ pub struct Finding {
     pub kev: Option<bool>,
 }
 
-/// Precomputed line-offset table built once per scanned file.
+/// Lazy line-offset table materialized on first position or snippet lookup (`u32` offsets).
 #[derive(Debug, Clone)]
 pub struct LineIndex {
-    line_starts: Vec<usize>,
+    line_starts: OnceLock<Box<[u32]>>,
 }
 
 impl LineIndex {
-    pub fn new(content: &str) -> Self {
-        let mut line_starts = vec![0usize];
-        for (idx, byte) in content.bytes().enumerate() {
-            if byte == b'\n' {
-                line_starts.push(idx + 1);
-            }
+    /// Creates an unmaterialized [`LineIndex`] (zero heap allocation until queried).
+    pub const fn lazy() -> Self {
+        Self {
+            line_starts: OnceLock::new(),
         }
-        Self { line_starts }
+    }
+
+    pub fn new(_content: &str) -> Self {
+        Self::lazy()
+    }
+
+    fn offsets(&self, content: &str) -> &[u32] {
+        self.line_starts.get_or_init(|| {
+            let mut line_starts = vec![0u32];
+            for (idx, byte) in content.bytes().enumerate() {
+                if byte == b'\n' {
+                    line_starts.push(u32::try_from(idx + 1).unwrap_or(u32::MAX));
+                }
+            }
+            line_starts.into_boxed_slice()
+        })
     }
 
     /// Maps a byte offset in `content` to a 1-based `(line, utf8_char_column)` position.
     pub fn position_at_byte(&self, content: &str, byte_offset: usize) -> SourcePosition {
         let clamped = byte_offset.min(content.len());
-        let line_idx = match self.line_starts.binary_search(&clamped) {
+        let needle = u32::try_from(clamped).unwrap_or(u32::MAX);
+        let starts = self.offsets(content);
+        let line_idx = match starts.binary_search(&needle) {
             Ok(exact) => exact,
             Err(insert_pos) => insert_pos.saturating_sub(1),
         };
-        let line_start = self.line_starts.get(line_idx).copied().unwrap_or(0);
+        let line_start = starts.get(line_idx).map_or(0, |&v| v as usize);
         let col_chars = content
             .get(line_start..clamped)
             .map_or(0, |slice| slice.chars().count());
@@ -272,13 +288,14 @@ impl LineIndex {
     pub fn to_lsp_utf16(&self, content: &str, pos: SourcePosition) -> (usize, usize) {
         let line_idx = pos.line.get().saturating_sub(1);
         let char_offset = pos.column.get().saturating_sub(1);
-        let Some(&start) = self.line_starts.get(line_idx) else {
+        let starts = self.offsets(content);
+        let Some(&start_u32) = starts.get(line_idx) else {
             return (line_idx, char_offset);
         };
-        let end = self
-            .line_starts
+        let start = start_u32 as usize;
+        let end = starts
             .get(line_idx + 1)
-            .map_or(content.len(), |next| next.saturating_sub(1));
+            .map_or(content.len(), |&next| (next as usize).saturating_sub(1));
         let Some(line_str) = content.get(start..end) else {
             return (line_idx, char_offset);
         };
@@ -293,11 +310,11 @@ impl LineIndex {
     /// Returns the raw untrimmed slice for 1-based `line` (without trailing `\r`/`\n`).
     pub fn raw_line<'a>(&self, content: &'a str, line: NonZeroUsize) -> Option<&'a str> {
         let idx = line.get() - 1;
-        let start = *self.line_starts.get(idx)?;
-        let end = self
-            .line_starts
+        let starts = self.offsets(content);
+        let start = *starts.get(idx)? as usize;
+        let end = starts
             .get(idx + 1)
-            .map_or(content.len(), |next| next.saturating_sub(1));
+            .map_or(content.len(), |&next| (next as usize).saturating_sub(1));
         content.get(start..end).map(|s| s.trim_end_matches('\r'))
     }
 
@@ -447,6 +464,16 @@ fn decode_text_bytes(bytes: &[u8]) -> Option<String> {
     std::str::from_utf8(utf8_slice).ok().map(str::to_owned)
 }
 
+fn decode_text_owned(mut bytes: Vec<u8>) -> Option<String> {
+    if bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]) {
+        return decode_text_bytes(&bytes);
+    }
+    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        bytes.drain(..3);
+    }
+    String::from_utf8(bytes).ok()
+}
+
 /// Discovers the nearest enclosing workspace root containing `.git` or `uirapia.toml`.
 pub fn discover_workspace_root(start: &Path) -> PathBuf {
     let initial = if start.is_file() {
@@ -529,11 +556,12 @@ impl ScannedFile {
         self.abs_path.to_string_lossy().replace('\\', "/")
     }
 
+    pub fn extension_str(&self) -> Option<&str> {
+        self.rel_path.extension().and_then(|s| s.to_str())
+    }
+
     pub fn extension_lower(&self) -> Option<String> {
-        self.rel_path
-            .extension()
-            .and_then(|s| s.to_str())
-            .map(str::to_ascii_lowercase)
+        self.extension_str().map(str::to_ascii_lowercase)
     }
 
     pub fn file_name_str(&self) -> Option<&str> {
@@ -640,63 +668,70 @@ fn has_symlink_between(root: &Path, target: &Path) -> bool {
     false
 }
 
-fn collect_single_file(target: &Path, cfg: &WalkConfig) -> Result<Vec<ScannedFile>, String> {
-    let ws_root = discover_workspace_root(target);
-    let abs_input = if target.is_absolute() {
-        target.to_path_buf()
-    } else {
-        std::env::current_dir()
-            .map_err(|e| format!("failed resolving CWD: {e}"))?
-            .join(target)
-    };
-    if has_symlink_between(&ws_root, &abs_input) {
-        return Ok(Vec::new());
+/// Safely loads a single candidate file into a [`ScannedFile`] if it stays contained inside
+/// `canonical_root`, fits within `max_bytes`, and decodes as non-binary text.
+pub fn load_scanned_file(
+    canonical_root: &Path,
+    abs_path: &Path,
+    rel_path: PathBuf,
+    max_bytes: u64,
+) -> Option<ScannedFile> {
+    let real = fs::canonicalize(abs_path).ok()?;
+    if !real.starts_with(canonical_root) {
+        return None;
     }
-    let real = fs::canonicalize(&abs_input)
-        .map_err(|err| format!("failed canonicalizing {}: {err}", target.display()))?;
-    if !real.starts_with(&ws_root) {
-        return Ok(Vec::new());
+    let meta = fs::metadata(&real).ok()?;
+    if meta.len() > max_bytes {
+        return None;
     }
-    let Some(rel_to_ws) = normalize_rel_path(&ws_root, &real) else {
-        return Ok(Vec::new());
-    };
-    if let Some(git_ref) = &cfg.git_diff_ref {
-        let changed = git_changed_rel_paths(&ws_root, git_ref)?;
-        if !changed.contains(&rel_to_ws) {
-            return Ok(Vec::new());
-        }
-    }
-    let meta = fs::metadata(&real).map_err(|e| e.to_string())?;
-    if meta.len() > cfg.max_file_bytes {
-        return Ok(Vec::new());
-    }
-    let bytes = fs::read(&real).map_err(|e| e.to_string())?;
+    let bytes = fs::read(&real).ok()?;
     if is_probably_binary(&bytes) {
-        return Ok(Vec::new());
+        return None;
     }
-    let Some(content) = decode_text_bytes(&bytes) else {
-        return Ok(Vec::new());
-    };
-    let line_index = LineIndex::new(&content);
-    Ok(vec![ScannedFile {
+    let content = decode_text_owned(bytes)?;
+    Some(ScannedFile {
         abs_path: real,
-        rel_path: rel_to_ws,
+        rel_path,
         content,
-        line_index,
-    }])
+        line_index: LineIndex::lazy(),
+    })
 }
 
-/// Walks `target` once, enforcing workspace containment (`follow_links(false)`), size caps,
-/// binary filtering, and parallel UTF-8/UTF-16 decoding + [`LineIndex`] construction.
-pub fn collect_workspace_files(
+/// Discovers sorted `(abs_path, rel_path)` workspace candidates without eagerly reading contents.
+pub fn discover_workspace_candidates(
     target: &Path,
     cfg: &WalkConfig,
-) -> Result<Vec<ScannedFile>, String> {
+) -> Result<(PathBuf, Vec<(PathBuf, PathBuf)>), String> {
     if !target.exists() {
         return Err(format!("scan path does not exist: {}", target.display()));
     }
     if target.is_file() {
-        return collect_single_file(target, cfg);
+        let ws_root = discover_workspace_root(target);
+        let abs_input = if target.is_absolute() {
+            target.to_path_buf()
+        } else {
+            std::env::current_dir()
+                .map_err(|e| format!("failed resolving CWD: {e}"))?
+                .join(target)
+        };
+        if has_symlink_between(&ws_root, &abs_input) {
+            return Ok((ws_root, Vec::new()));
+        }
+        let real = fs::canonicalize(&abs_input)
+            .map_err(|err| format!("failed canonicalizing {}: {err}", target.display()))?;
+        if !real.starts_with(&ws_root) {
+            return Ok((ws_root, Vec::new()));
+        }
+        let Some(rel_to_ws) = normalize_rel_path(&ws_root, &real) else {
+            return Ok((ws_root, Vec::new()));
+        };
+        if let Some(git_ref) = &cfg.git_diff_ref {
+            let changed = git_changed_rel_paths(&ws_root, git_ref)?;
+            if !changed.contains(&rel_to_ws) {
+                return Ok((ws_root, Vec::new()));
+            }
+        }
+        return Ok((ws_root, vec![(real, rel_to_ws)]));
     }
 
     let canonical_root = fs::canonicalize(target)
@@ -749,32 +784,21 @@ pub fn collect_workspace_files(
     }
 
     candidate_paths.sort_by(|a, b| a.1.cmp(&b.1));
+    Ok((canonical_root, candidate_paths))
+}
 
+/// Walks `target` once, enforcing workspace containment (`follow_links(false)`), size caps,
+/// binary filtering, and parallel UTF-8/UTF-16 decoding with lazy [`LineIndex`] construction.
+pub fn collect_workspace_files(
+    target: &Path,
+    cfg: &WalkConfig,
+) -> Result<Vec<ScannedFile>, String> {
+    let (canonical_root, candidate_paths) = discover_workspace_candidates(target, cfg)?;
     let max_bytes = cfg.max_file_bytes;
-    let root_clone = canonical_root.clone();
     let loaded: Vec<ScannedFile> = candidate_paths
         .into_par_iter()
         .filter_map(|(abs_path, rel_path)| {
-            let real = fs::canonicalize(&abs_path).ok()?;
-            if !real.starts_with(&root_clone) {
-                return None;
-            }
-            let meta = fs::metadata(&real).ok()?;
-            if meta.len() > max_bytes {
-                return None;
-            }
-            let bytes = fs::read(&real).ok()?;
-            if is_probably_binary(&bytes) {
-                return None;
-            }
-            let content = decode_text_bytes(&bytes)?;
-            let line_index = LineIndex::new(&content);
-            Some(ScannedFile {
-                abs_path: real,
-                rel_path,
-                content,
-                line_index,
-            })
+            load_scanned_file(&canonical_root, &abs_path, rel_path, max_bytes)
         })
         .collect();
 

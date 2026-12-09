@@ -8,9 +8,10 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use rayon::prelude::*;
 use uirapia_core::{
-    DEFAULT_MAX_FILE_BYTES, UirapiaConfig, WalkConfig, collect_workspace_files,
-    discover_workspace_root,
+    DEFAULT_MAX_FILE_BYTES, ScannedFile, UirapiaConfig, WalkConfig, discover_workspace_candidates,
+    discover_workspace_root, load_scanned_file,
 };
 use uirapia_sca::sync_osv_advisories;
 
@@ -105,7 +106,13 @@ pub(crate) fn cmd_advisories(args: &[String]) -> Result<ExitCode, CliError> {
         git_diff_ref: None,
         exclude_prefixes: repo_cfg.scan.exclude,
     };
-    let files = collect_workspace_files(&parsed.target, &walk_cfg).map_err(CliError::Engine)?;
+    let (canonical_root, candidates) =
+        discover_workspace_candidates(&parsed.target, &walk_cfg).map_err(CliError::Engine)?;
+    let files: Vec<ScannedFile> = candidates
+        .into_par_iter()
+        .filter(|(_, rel)| uirapia_sca::is_lockfile_path(rel))
+        .filter_map(|(abs, rel)| load_scanned_file(&canonical_root, &abs, rel, max_file_bytes))
+        .collect();
 
     let report =
         sync_osv_advisories(&files, parsed.api_url.as_deref()).map_err(CliError::Engine)?;

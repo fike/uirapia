@@ -15,7 +15,7 @@
 # Reference
 
 - [CLI Subcommands, Flags & uirapia.toml](reference/cli.md)
-- [Built-in Detection Rules Catalog (39 Rules)](reference/rules.md)
+- [Built-in Detection Rules Catalog (49 Rules)](reference/rules.md)
 - [Releases, Binaries & Changelog](reference/releases.md)
 
 # Explanation & Security
@@ -30,3 +30,4 @@
 - [ADR 0002: MVP v0.1 Engines, Protocols & Dependencies](adr/0002-mvp-v0-1-engine-and-protocols.md)
 - [ADR 0003: Compact Core & Modular Plugin Architecture](adr/0003-modular-plugins-and-roadmap.md)
 - [ADR 0004: Static Website, mdBook & Tech Writer Harness](adr/0004-static-website-mdbook-and-tech-writer.md)
+- [ADR 0005: Zero-Allocation Kubernetes, Helm & Terraform IaC](adr/0005-zero-alloc-k8s-helm-terraform-iac.md)

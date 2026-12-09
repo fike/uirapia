@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-K8S-002
+license: Apache-2.0
+engine: iac
+languages:
+  - yaml
+  - helm
+severity: high
+confidence: high
+cwe: CWE-250
+owasp: "A05:2021-Security Misconfiguration"
+message: "Kubernetes workload enables `hostNetwork`/`hostPID`/`hostIPC` namespace sharing or mounts a sensitive `hostPath` (root, `/etc`, `/proc`, or Docker/containerd socket)."
+remediation: "Disable `hostNetwork`, `hostPID`, and `hostIPC`, and replace sensitive `hostPath` mounts with isolated `emptyDir` or CSI storage."
+references:
+  - "https://cwe.mitre.org/data/definitions/250.html"

@@ -1,0 +1,57 @@
+{
+  "license": "Apache-2.0",
+  "case": "iac-kubernetes-workloads-and-rbac",
+  "expected_findings": [
+    {
+      "file": "unsafe_workloads_and_rbac.yaml",
+      "line": 9,
+      "cwe": "CWE-250",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe_workloads_and_rbac.yaml",
+      "line": 12,
+      "cwe": "CWE-829",
+      "severity": "medium"
+    },
+    {
+      "file": "unsafe_workloads_and_rbac.yaml",
+      "line": 14,
+      "cwe": "CWE-250",
+      "severity": "critical"
+    },
+    {
+      "file": "unsafe_workloads_and_rbac.yaml",
+      "line": 15,
+      "cwe": "CWE-250",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe_workloads_and_rbac.yaml",
+      "line": 16,
+      "cwe": "CWE-250",
+      "severity": "medium"
+    },
+    {
+      "file": "unsafe_workloads_and_rbac.yaml",
+      "line": 19,
+      "cwe": "CWE-250",
+      "severity": "critical"
+    },
+    {
+      "file": "unsafe_workloads_and_rbac.yaml",
+      "line": 26,
+      "cwe": "CWE-250",
+      "severity": "critical"
+    },
+    {
+      "file": "unsafe_workloads_and_rbac.yaml",
+      "line": 33,
+      "cwe": "CWE-269",
+      "severity": "high"
+    }
+  ],
+  "must_be_clean_files": [
+    "safe_workloads_and_rbac.yaml"
+  ]
+}

@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-K8S-001
+license: Apache-2.0
+engine: iac
+languages:
+  - yaml
+  - helm
+severity: critical
+confidence: high
+cwe: CWE-250
+owasp: "A05:2021-Security Misconfiguration"
+message: "Kubernetes or Helm workload enables `privileged: true` or adds dangerous Linux capabilities (`SYS_ADMIN`, `ALL`, `NET_ADMIN`, `SYS_PTRACE`, `SYS_MODULE`)."
+remediation: "Set `securityContext.privileged: false`, configure `capabilities.drop: [\"ALL\"]`, and avoid adding dangerous kernel capabilities."
+references:
+  - "https://cwe.mitre.org/data/definitions/250.html"

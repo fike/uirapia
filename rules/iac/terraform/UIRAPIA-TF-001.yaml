@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-TF-001
+license: Apache-2.0
+engine: iac
+languages:
+  - hcl
+  - terraform
+severity: high
+confidence: high
+cwe: CWE-284
+owasp: "A05:2021-Security Misconfiguration"
+message: "Cloud security group or firewall allows unrestricted `0.0.0.0/0` or `::/0` ingress to all ports or sensitive admin/database ports."
+remediation: "Restrict inbound CIDR ranges to trusted private subnets or bastion hosts and avoid exposing SSH/RDP/database ports publicly."
+references:
+  - "https://cwe.mitre.org/data/definitions/284.html"

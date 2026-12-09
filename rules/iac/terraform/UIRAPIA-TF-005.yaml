@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-TF-005
+license: Apache-2.0
+engine: iac
+languages:
+  - hcl
+  - terraform
+severity: medium
+confidence: high
+cwe: CWE-319
+owasp: "A02:2021-Cryptographic Failures"
+message: "Load balancer listener, gateway, CDN, or storage endpoint uses plaintext HTTP without HTTPS redirection or allows deprecated TLS 1.0/1.1 protocols."
+remediation: "Enforce HTTPS (`protocol = \"HTTPS\"` or HTTP-to-HTTPS redirect) and require TLS 1.2+ security policies."
+references:
+  - "https://cwe.mitre.org/data/definitions/319.html"

@@ -1,8 +1,8 @@
-# Built-in Detection Rules Catalog (`v0.1.0` — 39 Rules)
+# Built-in Detection Rules Catalog (49 Rules)
 
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 
-Run `uirapia rules` (or `uirapia rules --format json`) to inspect this catalog programmatically.
+Run `uirapia rules` (or `uirapia rules --format json`) to inspect all `49` built-in rules (`39` in `v0.1.0` + `10` Kubernetes/Helm/Terraform IaC rules on `main`).
 
 ## 1. Structural SAST (`uirapia-sast` — 27 Rules)
 
@@ -55,7 +55,7 @@ Run `uirapia rules` (or `uirapia rules --format json`) to inspect this catalog p
 | :--- | :--- | :--- | :--- |
 | `UIRAPIA-SCA-001` | Advisory-driven (`low`–`critical`) | `CWE-1395` (+ advisory `CWE`) | Locked dependency version is older than `fixed_version` in built-in or synced `OSV.dev` catalog, enriched with `reachable`, `epss`, and `kev`. |
 
-## 4. IaC, CI/CD & Agentic Security (`uirapia-iac` — 7 Rules)
+## 4. IaC, CI/CD, Cloud & Agentic Security (`uirapia-iac` — 17 Rules)
 
 | Rule ID | Target | Default Severity | Primary CWE | Summary |
 | :--- | :--- | :--- | :--- | :--- |
@@ -66,3 +66,13 @@ Run `uirapia rules` (or `uirapia rules --format json`) to inspect this catalog p
 | `UIRAPIA-GHA-002` | `.github/workflows/*.yml` | `high` | `CWE-78` | Injectable `${{ github.event.* }}` / `github.head_ref` interpolated directly into `run:`. |
 | `UIRAPIA-DOCKER-001` | `Dockerfile*` | `high` | `CWE-295` | Dockerfile disables TLS verification or configures plaintext HTTP package registries. |
 | `UIRAPIA-DOCKER-002` | `Dockerfile*` | `medium` | `CWE-250` | Final stage of Dockerfile explicitly runs container as `USER root` or `USER 0`. |
+| `UIRAPIA-K8S-001` | Kubernetes / Helm YAML | `critical` | `CWE-250` | Workload enables `privileged: true` or dangerous Linux capabilities (`SYS_ADMIN`, `ALL`, `NET_ADMIN`, `SYS_PTRACE`, `SYS_MODULE`). |
+| `UIRAPIA-K8S-002` | Kubernetes / Helm YAML | `high` | `CWE-250` | Workload enables `hostNetwork`/`hostPID`/`hostIPC` or mounts sensitive `hostPath` (`/` / `/etc` / `/proc` / container sockets). |
+| `UIRAPIA-K8S-003` | Kubernetes / Helm YAML | `medium` | `CWE-250` | Workload `securityContext` sets `runAsUser: 0`, `runAsNonRoot: false`, or `allowPrivilegeEscalation: true`. |
+| `UIRAPIA-K8S-004` | RBAC `Role` / `ClusterRole` | `high` | `CWE-269` | RBAC policy grants wildcard `*` verbs/resources, wildcard access to `secrets`, or `escalate`/`bind`/`impersonate` verbs. |
+| `UIRAPIA-K8S-005` | Kubernetes / Helm YAML | `medium` | `CWE-829` | Workload container image uses `:latest` or omits an immutable version tag/`@sha256:` digest (ignoring dynamic Helm templates). |
+| `UIRAPIA-TF-001` | Terraform (`.tf` / `.tf.json`) | `high` | `CWE-284` | AWS/GCP/Azure security group or firewall opens all ports or admin/DB ports to `0.0.0.0/0` / `::/0` ingress. |
+| `UIRAPIA-TF-002` | Terraform (`.tf` / `.tf.json`) | `high` | `CWE-732` | S3 bucket/ACL/public-access-block, GCS IAM (`allUsers`), Azure Storage, or RDS enables public access. |
+| `UIRAPIA-TF-003` | Terraform (`.tf` / `.tf.json`) | `high` | `CWE-311` | RDS, EBS/EFS, Azure Disk/Storage, or Cloud SQL disables or omits encryption at rest (`storage_encrypted` / `encrypted` / `require_ssl`). |
+| `UIRAPIA-TF-004` | Terraform (`.tf` / `.tf.json`) | `high` | `CWE-269` | IAM policy (`aws_iam_policy_document`, `jsonencode`, JSON heredoc) grants `Action: "*"` on `Resource: "*"` or GCP `roles/owner`. |
+| `UIRAPIA-TF-005` | Terraform (`.tf` / `.tf.json`) | `medium` | `CWE-319` | LB listener uses plaintext `HTTP` (without HTTPS redirect) or legacy TLS 1.0/1.1 policy across AWS/GCP/Azure. |

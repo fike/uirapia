@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-TF-004
+license: Apache-2.0
+engine: iac
+languages:
+  - hcl
+  - terraform
+severity: high
+confidence: high
+cwe: CWE-269
+owasp: "A01:2021-Broken Access Control"
+message: "Cloud IAM policy grants wildcard administrator permissions (`Action: \"*\"` on `Resource: \"*\"` or `roles/owner`)."
+remediation: "Apply least-privilege IAM actions and scoped resource ARNs instead of `*` wildcards or primitive owner roles."
+references:
+  - "https://cwe.mitre.org/data/definitions/269.html"

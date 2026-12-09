@@ -27,7 +27,7 @@ Modern software engineering has fundamentally changed—AI Code Agents (**Antigr
 
 ---
 
-## Language, Lockfile & Security Coverage (`v0.1.0` — 39 Built-in Rules)
+## Language, Lockfile & Security Coverage (`main` — 49 Built-in Rules)
 
 | Ecosystem | SAST (`Tree-sitter` AST) | SCA Lockfiles & Manifests | Import Reachability |
 | :--- | :--- | :--- | :--- |
@@ -40,7 +40,7 @@ Modern software engineering has fundamentally changed—AI Code Agents (**Antigr
 | **C / C++** | `gets`/`strcpy`/`sprintf`/`scanf("%s")`, format-string, `system`/`popen`, branch-aware UAF/double-free (`CPP-001..004`) | `conanfile.txt`, `vcpkg.json` | `#include <...>` / `"..."` |
 | **Ruby / Rails** | Single-arg `system`/backticks, ActiveRecord SQLi, `Marshal`/`YAML.load`/`eval`, `.html_safe`/CSRF bypass (`RB-001..004`) | `Gemfile.lock` (`RubyGems`, 4-segment SemVer) | `require`, `ActionController::`, `ActiveRecord::`, `puma.rb` |
 | **Secrets (Cross-Language)** | `Aho-Corasick` SIMD prefilter + `Regex` + Shannon entropy + cross-engine snippet scrubbing (`SEC-001..004`) | — | — |
-| **IaC, CI/CD & AI Agents** | `mcp.json` unpinned/shell/secrets (`MCP-001..002`), `SKILL.md`/`AGENTS.md` prompt injection & BiDi (`MCP-003`), GitHub Actions (`GHA-001..002`), multi-stage `Dockerfile` (`DOCKER-001..002`) | — | — |
+| **IaC, Cloud & AI Agents** | Kubernetes & Helm YAML (`K8S-001..005`), Terraform `.tf`/`.tf.json` (`TF-001..005`), `mcp.json` (`MCP-001..002`), `SKILL.md`/`AGENTS.md` prompt injection & BiDi (`MCP-003`), GitHub Actions (`GHA-001..002`), `Dockerfile` (`DOCKER-001..002`) | — | — |
 
 ---
 
@@ -146,7 +146,7 @@ uirapia/
 │   ├── uirapia-sast/      # Tree-sitter AST engine (Python, JS/TS/TSX, Go, Rust, Java, PHP, C/C++, Ruby)
 │   ├── uirapia-secrets/   # Aho-Corasick SIMD prefilter, Shannon entropy, cross-engine snippet scrubber
 │   ├── uirapia-sca/       # 12 lockfile parsers, OSV.dev batch sync, EPSS/KEV, import reachability
-│   ├── uirapia-iac/       # MCP/SKILL.md poisoning auditor, GitHub Actions, multi-stage Dockerfiles
+│   ├── uirapia-iac/       # Kubernetes/Helm, Terraform, MCP/SKILL.md, GitHub Actions, Dockerfiles
 │   ├── uirapia-sarif/     # OASIS SARIF 2.1.0 serializer, parser, and fingerprint deduplicator
 │   ├── uirapia-mcp/       # Confined JSON-RPC 2.0 MCP server with untrusted-snippet fencing
 │   ├── uirapia-lsp/       # UTF-16 JSON-RPC 2.0 LSP server for editors and IDEs
@@ -164,7 +164,7 @@ uirapia/
 - **Tutorial — Quickstart:** [`docs/tutorials/quickstart.md`](./docs/tutorials/quickstart.md)
 - **How-To — AI Agents, MCP, LSP & CI/CD:** [`docs/how-to/ai-agents-and-ci.md`](./docs/how-to/ai-agents-and-ci.md)
 - **Reference — CLI & Configuration:** [`docs/reference/cli.md`](./docs/reference/cli.md)
-- **Reference — Built-in Rule Catalog (39 Rules):** [`docs/reference/rules.md`](./docs/reference/rules.md)
+- **Reference — Built-in Rule Catalog (49 Rules):** [`docs/reference/rules.md`](./docs/reference/rules.md)
 - **Reference — Releases, Binaries & Changelog:** [`docs/reference/releases.md`](./docs/reference/releases.md) ([`CHANGELOG.md`](./CHANGELOG.md))
 - **Explanation — Motivation & Engine Architecture:** [`docs/explanation/motivation-and-architecture.md`](./docs/explanation/motivation-and-architecture.md)
 - **Explanation — Empirical Benchmarks & Competitor Comparison:** [`docs/explanation/benchmarks-and-comparison.md`](./docs/explanation/benchmarks-and-comparison.md)

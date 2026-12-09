@@ -29,8 +29,8 @@ Deliver a single-binary, zero-Docker Application Security (AppSec) engine in Rus
 
 ## Operating Context
 
-- **CLI & CI/CD:** `uirapia scan .`, `--diff origin/main`, `--fail-on`, `--format sarif|json`, `uirapia advisories sync .`, `uirapia merge`, `uirapia init --agents`.
-- **Protocols:** Built-in `uirapia mcp` (JSON-RPC 2.0 stdio with untrusted-snippet fencing), `uirapia lsp` (UTF-16 IDE diagnostics), OASIS SARIF 2.1.0, and `.uirapia-baseline.json` OpenVEX suppression.
+- **CLI & CI/CD:** `uirapia scan .`, `uirapia sbom . --with-vex`, `--diff origin/main`, `--fail-on`, `--format sarif|json|cyclonedx|openvex`, `uirapia advisories sync .`, `uirapia merge`, `uirapia init --agents`.
+- **Protocols:** Built-in `uirapia mcp` (`uirapia_scan`, `uirapia_sbom`, `uirapia_explain_rule`, `uirapia_list_rules`), `uirapia lsp` (UTF-16 IDE diagnostics), OASIS SARIF 2.1.0, native `CycloneDX 1.6` SBOM, and bidirectional `OpenVEX v0.2.0` (`--baseline`).
 - **Documentation & Repository Truth:** `README.md`, Diátaxis `docs/` (`tutorials/`, `how-to/`, `reference/`, `explanation/`, `security/`, `adr/`), `install.sh`, and `Cargo.toml`.
 
 ## Capabilities and Constraints

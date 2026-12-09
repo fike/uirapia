@@ -26,6 +26,9 @@ pub trait McpBackend {
     /// Scans `path` (optionally scoped to `diff_ref`) and returns discovered findings.
     fn scan(&self, path: &str, diff_ref: Option<&str>) -> Result<Vec<Finding>, String>;
 
+    /// Generates a `CycloneDX` 1.6 `SBOM` or `OpenVEX` v0.2.0 `JSON` document for `path`.
+    fn sbom(&self, path: &str, format: &str, with_vex: bool) -> Result<String, String>;
+
     /// Returns metadata for all active rules exposed to AI Code Agents.
     fn rules(&self) -> Vec<RuleMetadata>;
 }
@@ -188,6 +191,15 @@ mod tests {
             }])
         }
 
+        fn sbom(&self, path: &str, format: &str, with_vex: bool) -> Result<String, String> {
+            if path == "/nonexistent" {
+                return Err("target missing".to_string());
+            }
+            Ok(format!(
+                r#"{{"bomFormat":"CycloneDX","format":"{format}","with_vex":{with_vex},"target":"{path}"}}"#
+            ))
+        }
+
         fn rules(&self) -> Vec<RuleMetadata> {
             vec![RuleMetadata {
                 id: "UIRAPIA-TEST-001".to_string(),
@@ -214,6 +226,7 @@ mod tests {
             r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"uirapia_scan","arguments":{"path":"src/main.rs","diff":"HEAD~1"}}}"#,
             r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"uirapia_explain_rule","arguments":{"rule_id":"UIRAPIA-TEST-001"}}}"#,
             r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"uirapia_list_rules","arguments":{}}}"#,
+            r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"uirapia_sbom","arguments":{"path":"Cargo.lock","format":"cyclonedx","with_vex":true}}}"#,
         ]
         .join("\n")
             + "\n";
@@ -225,8 +238,8 @@ mod tests {
 
         let text = String::from_utf8(out).unwrap_or_default();
         let lines: Vec<&str> = text.lines().collect();
-        // 6 requests with `id` (notification produces no output line).
-        assert_eq!(lines.len(), 6);
+        // 7 requests with `id` (notification produces no output line).
+        assert_eq!(lines.len(), 7);
 
         if let Some(init_line) = lines.first() {
             let v: Value = serde_json::from_str(init_line).unwrap_or(Value::Null);
@@ -244,6 +257,7 @@ mod tests {
             assert!(tools_line.contains("uirapia_scan"));
             assert!(tools_line.contains("uirapia_explain_rule"));
             assert!(tools_line.contains("uirapia_list_rules"));
+            assert!(tools_line.contains("uirapia_sbom"));
         }
 
         if let Some(scan_line) = lines.get(3) {
@@ -260,6 +274,10 @@ mod tests {
 
         if let Some(explain_line) = lines.get(4) {
             assert!(explain_line.contains("Avoid `sh -c`"));
+        }
+        if let Some(sbom_line) = lines.get(6) {
+            assert!(sbom_line.contains("CycloneDX"));
+            assert!(sbom_line.contains("with_vex"));
         }
     }
 }

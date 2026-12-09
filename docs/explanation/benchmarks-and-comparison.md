@@ -118,3 +118,4 @@ For example, in `mastodon v4.5.3`, critical 2026 advisories on `activestorage@8.
 | **Cross-File / Inter-procedural Taint** | Intraprocedural (`v0.1`) | Commercial Semgrep Pro | N/A | N/A | None |
 | **OCI Container Image & Cloud CSPM** | Planned (`ADR 0003`) | None | **Market leader** | Partial | None |
 | **Terraform / Kubernetes / Helm IaC** | Built-in (`K8S-001..005`, `TF-001..005`, `main`) | Yes | **Market leader** | None | Partial (Docker) |
+| **CycloneDX 1.6 SBOM & OpenVEX** | **Built-in (`CycloneDX 1.6` + `OpenVEX v0.2.0`, `main`)** | None | Built-in (`CycloneDX`/`SPDX` + `OpenVEX`) | SPDX / CycloneDX | None |

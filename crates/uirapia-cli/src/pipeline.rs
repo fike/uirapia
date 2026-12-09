@@ -10,11 +10,14 @@ use std::path::{Path, PathBuf};
 
 use rayon::prelude::*;
 use uirapia_core::{
-    Baseline, DEFAULT_MAX_FILE_BYTES, Finding, LineIndex, RuleMetadata, ScannedFile, Severity,
-    UirapiaConfig, WalkConfig, discover_workspace_candidates, discover_workspace_root,
+    Baseline, DEFAULT_MAX_FILE_BYTES, Finding, LineIndex, RuleMetadata, SbomReport, ScannedFile,
+    Severity, UirapiaConfig, WalkConfig, discover_workspace_candidates, discover_workspace_root,
     load_scanned_file, normalize_rel_path,
 };
 use uirapia_mcp::McpBackend;
+use uirapia_sarif::{
+    build_cyclonedx_bom, build_openvex_document, to_cyclonedx_json_pretty, to_openvex_json_pretty,
+};
 
 #[derive(Debug, Clone)]
 pub(crate) enum ScanError {
@@ -30,6 +33,7 @@ pub(crate) struct ScanInvocation {
     pub(crate) diff_ref: Option<String>,
     pub(crate) baseline_path: Option<PathBuf>,
     pub(crate) advisory_db_path: Option<PathBuf>,
+    pub(crate) collect_sbom: bool,
 }
 
 /// Summary returned by [`execute_scan`].
@@ -39,6 +43,18 @@ pub(crate) struct ScanReport {
     pub(crate) files_scanned: usize,
     pub(crate) suppressed_count: usize,
     pub(crate) effective_fail_on: Severity,
+    pub(crate) workspace_name: String,
+    pub(crate) sbom_report: SbomReport,
+    pub(crate) loaded_baseline: Option<Baseline>,
+}
+
+/// Output returned by [`generate_workspace_sbom`].
+#[derive(Debug)]
+pub(crate) struct SbomOutput {
+    pub(crate) workspace_name: String,
+    pub(crate) report: SbomReport,
+    pub(crate) loaded_baseline: Option<Baseline>,
+    pub(crate) files_scanned: usize,
 }
 
 /// Aggregates metadata from all four built-in Uirapia engines.
@@ -96,6 +112,7 @@ fn dedup_and_sort(findings: Vec<Finding>) -> Vec<Finding> {
 struct StreamAcc {
     files_scanned: usize,
     findings: Vec<Finding>,
+    sbom_report: SbomReport,
 }
 
 fn scan_non_sca_engines(file: &ScannedFile) -> Vec<Finding> {
@@ -111,6 +128,7 @@ fn stream_scan_candidates(
     candidate_paths: Vec<(PathBuf, PathBuf)>,
     max_file_bytes: u64,
     advisory_db_path: Option<&Path>,
+    collect_sbom: bool,
 ) -> Result<StreamAcc, ScanError> {
     let mut lockfile_paths = Vec::new();
     let mut source_paths = Vec::with_capacity(candidate_paths.len());
@@ -124,7 +142,8 @@ fn stream_scan_candidates(
     lockfile_paths.sort_by(|a, b| a.1.cmp(&b.1));
 
     let mut sca_builder =
-        uirapia_sca::ScaWatchBuilder::new(advisory_db_path).map_err(ScanError::ConfigOrInput)?;
+        uirapia_sca::ScaWatchBuilder::new_with_inventory(advisory_db_path, collect_sbom)
+            .map_err(ScanError::ConfigOrInput)?;
     let mut lockfile_acc = StreamAcc::default();
     for (abs_path, rel_path) in lockfile_paths {
         let Some(file) = load_scanned_file(canonical_root, &abs_path, rel_path, max_file_bytes)
@@ -157,75 +176,120 @@ fn stream_scan_candidates(
 
     acc.files_scanned += lockfile_acc.files_scanned;
     acc.findings.append(&mut lockfile_acc.findings);
-    acc.findings.extend(sca_plan.finish());
+    let (sca_findings, sbom_report) = sca_plan.finish_with_sbom();
+    acc.findings.extend(sca_findings);
+    acc.sbom_report = sbom_report;
     Ok(acc)
 }
 
-/// Executes a single-pass parallel scan across SAST, Secrets, Reachable SCA, and `IaC`/`MCP`.
-pub(crate) fn execute_scan(inv: &ScanInvocation) -> Result<ScanReport, ScanError> {
-    if !inv.target.exists() {
+fn workspace_display_name(ws_root: &Path, canonical_root: &Path) -> String {
+    ws_root
+        .file_name()
+        .or_else(|| canonical_root.file_name())
+        .map_or_else(
+            || "workspace".to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        )
+}
+
+struct PreparedTarget {
+    ws_root: PathBuf,
+    canonical_root: PathBuf,
+    candidate_paths: Vec<(PathBuf, PathBuf)>,
+    repo_cfg: UirapiaConfig,
+    max_file_bytes: u64,
+    resolved_advisory_db: Option<PathBuf>,
+    resolved_baseline: Option<PathBuf>,
+}
+
+fn prepare_target(
+    target: &Path,
+    diff_ref: Option<&str>,
+    advisory_db_path: Option<&Path>,
+    baseline_path: Option<&Path>,
+) -> Result<PreparedTarget, ScanError> {
+    if !target.exists() {
         return Err(ScanError::ConfigOrInput(format!(
             "scan path does not exist: {}",
-            inv.target.display()
+            target.display()
         )));
     }
-
-    let ws_root = discover_workspace_root(&inv.target);
+    let ws_root = discover_workspace_root(target);
     let repo_cfg = UirapiaConfig::load_from_root(&ws_root).map_err(ScanError::ConfigOrInput)?;
-    let effective_fail_on = inv
-        .fail_on_override
-        .or(repo_cfg.scan.fail_on)
-        .unwrap_or(Severity::High);
     let max_file_bytes = repo_cfg
         .scan
         .max_file_bytes
         .unwrap_or(DEFAULT_MAX_FILE_BYTES);
-
-    let canonical_target = fs::canonicalize(&inv.target).ok();
-    let scanning_workspace_root = canonical_target.as_deref() == Some(ws_root.as_path());
-    let exclude_prefixes = if scanning_workspace_root {
-        repo_cfg.scan.exclude
+    let canonical_target = fs::canonicalize(target).ok();
+    let scanning_root = canonical_target.as_deref() == Some(ws_root.as_path());
+    let exclude_prefixes = if scanning_root {
+        repo_cfg.scan.exclude.clone()
     } else {
         Vec::new()
     };
-
     let walk_cfg = WalkConfig {
         max_file_bytes,
-        git_diff_ref: inv.diff_ref.clone(),
+        git_diff_ref: diff_ref.map(str::to_owned),
         exclude_prefixes,
     };
-    let (canonical_root, candidate_paths) = discover_workspace_candidates(&inv.target, &walk_cfg)
+    let (canonical_root, candidate_paths) = discover_workspace_candidates(target, &walk_cfg)
         .map_err(|err| {
-        if err.contains("invalid git ref") || err.contains("`git diff` failed") {
-            ScanError::ConfigOrInput(err)
-        } else {
-            ScanError::Engine(err)
-        }
-    })?;
-
-    let resolved_advisory_db = inv.advisory_db_path.clone().or_else(|| {
+            if err.contains("invalid git ref") || err.contains("`git diff` failed") {
+                ScanError::ConfigOrInput(err)
+            } else {
+                ScanError::Engine(err)
+            }
+        })?;
+    let resolved_advisory_db = advisory_db_path.map(Path::to_path_buf).or_else(|| {
         let candidate = ws_root.join(crate::advisories_cmd::DEFAULT_ADVISORY_CACHE_FILENAME);
         candidate.is_file().then_some(candidate)
     });
-
-    let acc = stream_scan_candidates(
-        &canonical_root,
-        candidate_paths,
-        max_file_bytes,
-        resolved_advisory_db.as_deref(),
-    )?;
-    let files_scanned = acc.files_scanned;
-
-    let sorted = dedup_and_sort(acc.findings);
-
-    let resolved_baseline = inv.baseline_path.clone().or_else(|| {
+    let resolved_baseline = baseline_path.map(Path::to_path_buf).or_else(|| {
         let candidate = ws_root.join(".uirapia-baseline.json");
         candidate.is_file().then_some(candidate)
     });
 
-    let (findings, suppressed_count) = if let Some(bp) = resolved_baseline {
-        let baseline = Baseline::load(&bp).map_err(ScanError::ConfigOrInput)?;
-        baseline.filter_findings(sorted)
+    Ok(PreparedTarget {
+        ws_root,
+        canonical_root,
+        candidate_paths,
+        repo_cfg,
+        max_file_bytes,
+        resolved_advisory_db,
+        resolved_baseline,
+    })
+}
+
+/// Executes a single-pass parallel scan across SAST, Secrets, Reachable SCA, and `IaC`/`MCP`.
+pub(crate) fn execute_scan(inv: &ScanInvocation) -> Result<ScanReport, ScanError> {
+    let prep = prepare_target(
+        &inv.target,
+        inv.diff_ref.as_deref(),
+        inv.advisory_db_path.as_deref(),
+        inv.baseline_path.as_deref(),
+    )?;
+    let effective_fail_on = inv
+        .fail_on_override
+        .or(prep.repo_cfg.scan.fail_on)
+        .unwrap_or(Severity::High);
+
+    let acc = stream_scan_candidates(
+        &prep.canonical_root,
+        prep.candidate_paths,
+        prep.max_file_bytes,
+        prep.resolved_advisory_db.as_deref(),
+        inv.collect_sbom,
+    )?;
+    let files_scanned = acc.files_scanned;
+    let sorted = dedup_and_sort(acc.findings);
+
+    let loaded_baseline = if let Some(bp) = &prep.resolved_baseline {
+        Some(Baseline::load(bp).map_err(ScanError::ConfigOrInput)?)
+    } else {
+        None
+    };
+    let (findings, suppressed_count) = if let Some(bl) = &loaded_baseline {
+        bl.filter_findings(sorted)
     } else {
         (sorted, 0)
     };
@@ -235,6 +299,105 @@ pub(crate) fn execute_scan(inv: &ScanInvocation) -> Result<ScanReport, ScanError
         files_scanned,
         suppressed_count,
         effective_fail_on,
+        workspace_name: workspace_display_name(&prep.ws_root, &prep.canonical_root),
+        sbom_report: acc.sbom_report,
+        loaded_baseline,
+    })
+}
+
+/// Generates an `SBOM` / `VEX` inventory for `target`: `O(L)` lockfile-only fast path when
+/// `with_vex == false`, or lockfiles + parallel import reachability when `with_vex == true`.
+pub(crate) fn generate_workspace_sbom(
+    target: &Path,
+    with_vex: bool,
+    advisory_db_path: Option<&Path>,
+    baseline_path: Option<&Path>,
+) -> Result<SbomOutput, ScanError> {
+    let prep = prepare_target(target, None, advisory_db_path, baseline_path)?;
+    let workspace_name = workspace_display_name(&prep.ws_root, &prep.canonical_root);
+    let loaded_baseline = if let Some(bp) = &prep.resolved_baseline {
+        Some(Baseline::load(bp).map_err(ScanError::ConfigOrInput)?)
+    } else {
+        None
+    };
+
+    let mut lockfile_paths = Vec::new();
+    let mut source_paths = Vec::new();
+    for pair in prep.candidate_paths {
+        if uirapia_sca::is_lockfile_path(&pair.1) {
+            lockfile_paths.push(pair);
+        } else if with_vex {
+            source_paths.push(pair);
+        }
+    }
+    lockfile_paths.sort_by(|a, b| a.1.cmp(&b.1));
+
+    if !with_vex {
+        let mut lockfiles = Vec::with_capacity(lockfile_paths.len());
+        for (abs_path, rel_path) in lockfile_paths {
+            if let Some(f) = load_scanned_file(
+                &prep.canonical_root,
+                &abs_path,
+                rel_path,
+                prep.max_file_bytes,
+            ) {
+                lockfiles.push(f);
+            }
+        }
+        let files_scanned = lockfiles.len();
+        let components = uirapia_sca::collect_lockfile_components(&lockfiles);
+        return Ok(SbomOutput {
+            workspace_name,
+            report: SbomReport {
+                components,
+                vulnerabilities: Vec::new(),
+            },
+            loaded_baseline,
+            files_scanned,
+        });
+    }
+
+    let mut builder = uirapia_sca::ScaWatchBuilder::new_with_inventory(
+        prep.resolved_advisory_db.as_deref(),
+        true,
+    )
+    .map_err(ScanError::ConfigOrInput)?;
+    let mut files_scanned = 0usize;
+    for (abs_path, rel_path) in lockfile_paths {
+        if let Some(f) = load_scanned_file(
+            &prep.canonical_root,
+            &abs_path,
+            rel_path,
+            prep.max_file_bytes,
+        ) {
+            files_scanned += 1;
+            builder.ingest_lockfile(&f);
+        }
+    }
+    let plan = builder.build();
+    let src_count: usize = source_paths
+        .into_par_iter()
+        .map(|(abs_path, rel_path)| {
+            if let Some(f) = load_scanned_file(
+                &prep.canonical_root,
+                &abs_path,
+                rel_path,
+                prep.max_file_bytes,
+            ) {
+                plan.observe_source_file(&f);
+                1usize
+            } else {
+                0usize
+            }
+        })
+        .sum();
+    files_scanned += src_count;
+    let (_findings, report) = plan.finish_with_sbom();
+    Ok(SbomOutput {
+        workspace_name,
+        report,
+        loaded_baseline,
+        files_scanned,
     })
 }
 
@@ -251,10 +414,8 @@ impl UirapiaMcpEngine {
             allowed_root: discover_workspace_root(&cwd),
         })
     }
-}
 
-impl McpBackend for UirapiaMcpEngine {
-    fn scan(&self, path: &str, diff_ref: Option<&str>) -> Result<Vec<Finding>, String> {
+    fn resolve_confined_path(&self, path: &str) -> Result<PathBuf, String> {
         let candidate = Path::new(path);
         let joined = if candidate.is_absolute() {
             candidate.to_path_buf()
@@ -269,19 +430,59 @@ impl McpBackend for UirapiaMcpEngine {
                 self.allowed_root.display()
             ));
         }
+        Ok(canonical)
+    }
+}
 
+impl McpBackend for UirapiaMcpEngine {
+    fn scan(&self, path: &str, diff_ref: Option<&str>) -> Result<Vec<Finding>, String> {
+        let canonical = self.resolve_confined_path(path)?;
         let inv = ScanInvocation {
             target: canonical,
             fail_on_override: None,
             diff_ref: diff_ref.map(str::to_owned),
             baseline_path: None,
             advisory_db_path: None,
+            collect_sbom: false,
         };
         execute_scan(&inv)
             .map(|report| report.findings)
             .map_err(|err| match err {
                 ScanError::ConfigOrInput(m) | ScanError::Engine(m) => m,
             })
+    }
+
+    fn sbom(&self, path: &str, format: &str, with_vex: bool) -> Result<String, String> {
+        let canonical = self.resolve_confined_path(path)?;
+        let fmt = crate::sbom_cmd::SbomFormat::parse(format)?;
+        let effective_vex = with_vex || fmt == crate::sbom_cmd::SbomFormat::OpenVex;
+        let out = generate_workspace_sbom(&canonical, effective_vex, None, None).map_err(
+            |err| match err {
+                ScanError::ConfigOrInput(m) | ScanError::Engine(m) => m,
+            },
+        )?;
+        match fmt {
+            crate::sbom_cmd::SbomFormat::CycloneDx => {
+                let bom = build_cyclonedx_bom(
+                    &out.workspace_name,
+                    &out.report,
+                    effective_vex,
+                    crate::VERSION,
+                    None,
+                );
+                to_cyclonedx_json_pretty(&bom)
+            }
+            crate::sbom_cmd::SbomFormat::OpenVex => {
+                let doc = build_openvex_document(
+                    &out.workspace_name,
+                    &out.report,
+                    out.loaded_baseline.as_ref(),
+                    crate::VERSION,
+                    None,
+                );
+                to_openvex_json_pretty(&doc)
+            }
+        }
     }
 
     fn rules(&self) -> Vec<RuleMetadata> {

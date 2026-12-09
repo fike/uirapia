@@ -83,3 +83,19 @@ Each finding carries a stable `SHA-256` fingerprint (`uirapia/v1` in SARIF `part
 ```
 
 Re-running `uirapia scan .` suppresses matching fingerprints and reports the suppressed count on `stderr`.
+
+## 6. Generate CycloneDX 1.6 SBOMs & OpenVEX v0.2.0 Statements
+
+Emit an `O(L)` lockfile-only `CycloneDX 1.6` SBOM (`0` exit code), embed reachability-backed VEX triage (`--with-vex`), or export standard `OpenVEX v0.2.0` JSON-LD directly usable as `--baseline`:
+
+```bash
+# Fast CycloneDX 1.6 software inventory (no vulnerability scan overhead)
+uirapia sbom . --output bom.cdx.json
+
+# CycloneDX 1.6 SBOM + reachable VEX analysis (`not_affected` vs `in_triage`)
+uirapia sbom . --with-vex --output bom-vex.cdx.json
+
+# Standard OpenVEX v0.2.0 JSON-LD document usable directly in `--baseline`
+uirapia scan . --format openvex > triage.openvex.json
+uirapia scan . --baseline triage.openvex.json
+```

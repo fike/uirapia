@@ -23,7 +23,7 @@ Modern software engineering has fundamentally changed—AI Code Agents (**Antigr
 - **Fast Single-Pass Engine:** Reads and decodes each workspace file **once** in parallel (`ignore` + `rayon`), dispatching in-memory buffers across **Tree-sitter SAST**, **SIMD + Entropy Secrets**, **Reachable SCA**, and **IaC / Agentic Config** auditors simultaneously.
 - **72.5% Less SCA Noise via Source Reachability:** Correlates lockfile advisories (`OSV.dev`, `EPSS`, `CISA KEV`) against actual workspace `use` / `import` / `require` / `#include` statements across 9 language ecosystems.
 - **Offline by Default, Live OSV When Wanted:** `uirapia scan` makes zero network calls; `uirapia advisories sync` queries `OSV.dev` in batches over `rustls` and caches `.uirapia-advisories.json` locally.
-- **Native Protocols (`MCP` + `LSP` + `SARIF` + `OpenVEX`):** Ships built-in `uirapia mcp` and UTF-16 `uirapia lsp` stdio servers alongside OASIS **SARIF 2.1.0** deduplication/merging and **OpenVEX**-style baseline suppression.
+- **Native Protocols (`SARIF` + `CycloneDX 1.6` + `OpenVEX v0.2.0` + `MCP` + `LSP`):** Emits native `CycloneDX 1.6` SBOMs (`uirapia sbom`) and reachability-backed `OpenVEX v0.2.0` triage documents (`--format openvex`, bidirectional `--baseline`), alongside `uirapia mcp`, UTF-16 `uirapia lsp`, and OASIS SARIF 2.1.0 merging.
 
 ---
 
@@ -120,6 +120,10 @@ uirapia scan . --format sarif > results.sarif
 
 # Merge multiple SARIF 2.1.0 reports with fingerprint deduplication
 uirapia merge uirapia.sarif external.sarif > combined.sarif
+
+# Emit CycloneDX 1.6 SBOM (fast O(L) inventory or reachability-backed VEX) & OpenVEX v0.2.0
+uirapia sbom . --output bom.cdx.json
+uirapia scan . --format openvex > triage.openvex.json
 ```
 
 ### 3. Connect AI Code Agents (`MCP`, `LSP`, and Skills Pack)
@@ -147,10 +151,10 @@ uirapia/
 │   ├── uirapia-secrets/   # Aho-Corasick SIMD prefilter, Shannon entropy, cross-engine snippet scrubber
 │   ├── uirapia-sca/       # 12 lockfile parsers, OSV.dev batch sync, EPSS/KEV, import reachability
 │   ├── uirapia-iac/       # Kubernetes/Helm, Terraform, MCP/SKILL.md, GitHub Actions, Dockerfiles
-│   ├── uirapia-sarif/     # OASIS SARIF 2.1.0 serializer, parser, and fingerprint deduplicator
+│   ├── uirapia-sarif/     # OASIS SARIF 2.1.0, CycloneDX 1.6 SBOM, OpenVEX v0.2.0, and deduplicator
 │   ├── uirapia-mcp/       # Confined JSON-RPC 2.0 MCP server with untrusted-snippet fencing
 │   ├── uirapia-lsp/       # UTF-16 JSON-RPC 2.0 LSP server for editors and IDEs
-│   └── uirapia-cli/       # Single-binary CLI entry point (scan, advisories, rules, merge, mcp, lsp, init)
+│   └── uirapia-cli/       # Single-binary CLI entry point (scan, sbom, advisories, rules, merge, mcp, lsp, init)
 ├── integrations/agent-pack/ # Distributable Apache-2.0 AppSec skills & reviewer subagent
 ├── rules/                 # Built-in Apache-2.0 rule descriptors (CWE & OWASP mapped)
 ├── testdata/corpus/       # Paired unsafe/safe ground-truth fixtures across all engines

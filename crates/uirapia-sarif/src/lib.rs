@@ -1,11 +1,26 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! OASIS SARIF 2.1.0 serialization, parsing, and cross-tool deduplication (`uirapia merge`).
+//! OASIS SARIF 2.1.0, `CycloneDX` 1.6 `SBOM`, and `OpenVEX` v0.2.0 serialization, parsing,
+//! and cross-tool deduplication (`uirapia merge`).
+
+mod cyclonedx;
+mod openvex;
 
 use std::collections::{BTreeMap, HashSet};
 
 use serde::{Deserialize, Serialize};
 use uirapia_core::{Finding, RuleMetadata};
+
+pub use cyclonedx::{
+    CYCLONEDX_SCHEMA_URL, CYCLONEDX_SPEC_VERSION, CdxAffect, CdxAnalysis, CdxComponent,
+    CdxDependency, CdxMetadata, CdxProperty, CdxRating, CdxRootComponent, CdxToolComponent,
+    CdxTools, CdxVulnSource, CdxVulnerability, CycloneDxBom, build_cyclonedx_bom,
+    parse_cyclonedx_json, to_cyclonedx_json_pretty,
+};
+pub use openvex::{
+    OPENVEX_CONTEXT_URL, OpenVexDocument, OpenVexIdentifiers, OpenVexProduct, OpenVexStatement,
+    OpenVexVulnerability, build_openvex_document, parse_openvex_json, to_openvex_json_pretty,
+};
 
 pub const SARIF_SCHEMA_URL: &str =
     "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json";
@@ -307,5 +322,109 @@ mod tests {
             assert_eq!(merged.runs.len(), 1);
             assert_eq!(merged.runs.first().map_or(0, |r| r.results.len()), 1);
         }
+    }
+
+    #[test]
+    fn cyclonedx_16_and_openvex_020_serialize_reachability_and_roundtrip_baseline() {
+        use uirapia_core::{Baseline, SbomComponent, SbomReport, SbomVulnerability};
+
+        let report = SbomReport {
+            components: vec![
+                SbomComponent {
+                    name: "lodash".to_string(),
+                    group: None,
+                    version: "4.17.20".to_string(),
+                    ecosystem: "npm".to_string(),
+                    purl: "pkg:npm/lodash@4.17.20".to_string(),
+                    manifest_paths: vec!["package-lock.json".to_string()],
+                },
+                SbomComponent {
+                    name: "openssl".to_string(),
+                    group: None,
+                    version: "0.10.50".to_string(),
+                    ecosystem: "cargo".to_string(),
+                    purl: "pkg:cargo/openssl@0.10.50".to_string(),
+                    manifest_paths: vec!["Cargo.lock".to_string()],
+                },
+            ],
+            vulnerabilities: vec![
+                SbomVulnerability {
+                    id: "CVE-2021-23337".to_string(),
+                    purl: "pkg:npm/lodash@4.17.20".to_string(),
+                    package_name: "lodash".to_string(),
+                    installed_version: "4.17.20".to_string(),
+                    fixed_version: "4.17.21".to_string(),
+                    ecosystem: "npm".to_string(),
+                    manifest_path: "package-lock.json".to_string(),
+                    severity: Severity::High,
+                    cwe: CweId::new(94),
+                    summary: "Command injection in lodash template".to_string(),
+                    reachable: false,
+                    epss: 0.052,
+                    kev: false,
+                    fingerprint: compute_fingerprint("UIRAPIA-SCA-001", "package-lock.json", "l"),
+                },
+                SbomVulnerability {
+                    id: "CVE-2023-2650".to_string(),
+                    purl: "pkg:cargo/openssl@0.10.50".to_string(),
+                    package_name: "openssl".to_string(),
+                    installed_version: "0.10.50".to_string(),
+                    fixed_version: "0.10.55".to_string(),
+                    ecosystem: "cargo".to_string(),
+                    manifest_path: "Cargo.lock".to_string(),
+                    severity: Severity::High,
+                    cwe: CweId::new(400),
+                    summary: "ASN.1 OBJ_obj2txt DoS".to_string(),
+                    reachable: true,
+                    epss: 0.011,
+                    kev: false,
+                    fingerprint: compute_fingerprint("UIRAPIA-SCA-001", "Cargo.lock", "o"),
+                },
+            ],
+        };
+
+        let bom = build_cyclonedx_bom(
+            "demo-app",
+            &report,
+            true,
+            "0.1.0",
+            Some("2026-12-09T12:00:00Z"),
+        );
+        assert_eq!(bom.bom_format, "CycloneDX");
+        assert_eq!(bom.spec_version, "1.6");
+        assert!(bom.serial_number.starts_with("urn:uuid:"));
+        assert_eq!(bom.serial_number.len(), 45);
+        assert_eq!(bom.components.len(), 2);
+        let cdx_json = to_cyclonedx_json_pretty(&bom).unwrap_or_default();
+        let cdx_parsed = parse_cyclonedx_json(&cdx_json);
+        assert!(cdx_parsed.is_ok());
+        let vulns = bom.vulnerabilities.unwrap_or_default();
+        assert_eq!(vulns.len(), 2);
+        assert!(vulns.iter().any(|v| {
+            v.id == "CVE-2021-23337"
+                && v.analysis.state == "not_affected"
+                && v.analysis.justification.as_deref() == Some("code_not_reachable")
+        }));
+        assert!(
+            vulns
+                .iter()
+                .any(|v| v.id == "CVE-2023-2650" && v.analysis.state == "in_triage")
+        );
+
+        let vex = build_openvex_document(
+            "demo-app",
+            &report,
+            None,
+            "0.1.0",
+            Some("2026-12-09T12:00:00Z"),
+        );
+        assert_eq!(vex.context, OPENVEX_CONTEXT_URL);
+        assert_eq!(vex.statements.len(), 2);
+        let vex_json = to_openvex_json_pretty(&vex).unwrap_or_default();
+        assert!(parse_openvex_json(&vex_json).is_ok());
+
+        // Generated OpenVEX document parses directly as a `Baseline`!
+        let roundtrip_bl = Baseline::from_json_str(&vex_json);
+        assert!(roundtrip_bl.is_ok());
     }
 }

@@ -16,6 +16,7 @@ Run `uirapia init --agents` in any repository to install four `agentskills.io`-c
 
 Exposed MCP tools:
 - `uirapia_scan`: Scans a workspace-relative `path` (defaults to `"."`) with an optional Git `diff` ref and returns structured findings.
+- `uirapia_sbom`: Emits a `CycloneDX 1.6` `SBOM` or `OpenVEX v0.2.0` statement document for a confined `path` (supports `format: "cyclonedx" | "openvex"` and `with_vex: bool`).
 - `uirapia_explain_rule`: Explains a `rule_id` (e.g., `UIRAPIA-PY-001`) with `CWE`, `OWASP` mapping, and remediation guidance.
 - `uirapia_list_rules`: Returns the full catalog of built-in rules, severities, and `CWE` mappings.
 
@@ -89,7 +90,7 @@ opencode run --standalone --auto --print-logs --log-level info \
   "Use the uirapia_scan MCP tool on '.' and report any rule_id, line, and CWE."
 ```
 
-In the `--print-logs` output, confirm `message="mcp connected" server=uirapia tools=3` and the `tools.uirapia.uirapia_scan` invocation.
+In the `--print-logs` output, confirm `message="mcp connected" server=uirapia tools=4` and the `tools.uirapia.uirapia_scan` invocation.
 
 ## 3. Configure Real-Time Editor Diagnostics (`LSP`)
 

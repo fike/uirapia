@@ -3,6 +3,8 @@
 //! Core domain model, single-pass workspace walker, UTF-8/UTF-16 `LineIndex`, `uirapia.toml`
 //! configuration loader, secret redaction, snippet sanitization, and `OpenVEX` baseline filtering.
 
+mod sbom;
+
 use std::collections::HashSet;
 use std::fmt;
 use std::fs;
@@ -15,6 +17,11 @@ use ignore::WalkBuilder;
 use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+
+pub use sbom::{
+    OpenVexRule, SbomComponent, SbomReport, SbomVulnerability, build_purl, current_utc_rfc3339,
+    format_unix_utc_rfc3339,
+};
 
 /// Default maximum file size read into memory during a scan (`4 MiB`).
 pub const DEFAULT_MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
@@ -805,10 +812,13 @@ pub fn collect_workspace_files(
     Ok(loaded)
 }
 
-/// Audit/triage baseline (`.uirapia-baseline.json`) aligned with `OpenVEX` justifications.
+/// Audit/triage baseline (`.uirapia-baseline.json` or standard `OpenVEX` v0.2.0 `JSON-LD`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Baseline {
+    #[serde(default)]
     pub entries: Vec<BaselineEntry>,
+    #[serde(skip)]
+    pub vex_rules: Vec<OpenVexRule>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -822,15 +832,27 @@ pub struct BaselineEntry {
 fn is_suppressing_vex_status(status: &str) -> bool {
     matches!(
         status.trim().to_ascii_lowercase().as_str(),
-        "not_affected" | "under_investigation" | "suppressed" | "risk_accepted"
+        "not_affected" | "fixed" | "under_investigation" | "suppressed" | "risk_accepted"
     )
 }
 
 impl Baseline {
+    /// Parses either Uirapia's native `.uirapia-baseline.json` or a standard `OpenVEX` v0.2.0
+    /// document from JSON text.
+    pub fn from_json_str(raw: &str) -> Result<Self, String> {
+        let root: serde_json::Value =
+            serde_json::from_str(raw).map_err(|err| format!("invalid baseline JSON: {err}"))?;
+        if let Some(statements) = root.get("statements").and_then(serde_json::Value::as_array) {
+            let (entries, vex_rules) = sbom::parse_openvex_statements(statements)?;
+            return Ok(Self { entries, vex_rules });
+        }
+        serde_json::from_value(root).map_err(|err| format!("invalid baseline JSON: {err}"))
+    }
+
     pub fn load(path: &Path) -> Result<Self, String> {
         let raw = fs::read_to_string(path)
             .map_err(|err| format!("failed reading baseline {}: {err}", path.display()))?;
-        serde_json::from_str(&raw)
+        Self::from_json_str(&raw)
             .map_err(|err| format!("invalid baseline JSON {}: {err}", path.display()))
     }
 
@@ -841,10 +863,20 @@ impl Baseline {
             .filter(|e| is_suppressing_vex_status(&e.status))
             .map(|e| e.fingerprint.as_str())
             .collect();
+        let active_vex: Vec<&OpenVexRule> = self
+            .vex_rules
+            .iter()
+            .filter(|r| is_suppressing_vex_status(&r.status))
+            .collect();
         let before = findings.len();
         let active: Vec<Finding> = findings
             .into_iter()
-            .filter(|f| !suppressed.contains(f.fingerprint.as_str()))
+            .filter(|f| {
+                !suppressed.contains(f.fingerprint.as_str())
+                    && !active_vex
+                        .iter()
+                        .any(|r| sbom::sca_finding_matches_vex_rule(f, r))
+            })
             .collect();
         let suppressed_count = before.saturating_sub(active.len());
         (active, suppressed_count)
@@ -897,5 +929,128 @@ mod tests {
         assert_eq!(redact_secret("short12chars"), "********");
         let sample_tok = concat!("sk-live-", "1234567890abcdef");
         assert_eq!(redact_secret(sample_tok), "sk-l****ef");
+    }
+
+    #[test]
+    fn utc_rfc3339_and_purl_builders_handle_all_ecosystems() {
+        assert_eq!(format_unix_utc_rfc3339(0), "1970-01-01T00:00:00Z");
+        // 2024-02-29T12:34:56Z -> 19782 days * 86400 + 12*3600 + 34*60 + 56
+        assert_eq!(
+            format_unix_utc_rfc3339(19_782 * 86_400 + 45_296),
+            "2024-02-29T12:34:56Z"
+        );
+        let (_, _, cargo_purl) = build_purl("cargo", "openssl", None, "0.10.50", "Cargo.lock");
+        assert_eq!(cargo_purl, "pkg:cargo/openssl@0.10.50");
+
+        let (npm_grp, npm_name, npm_purl) =
+            build_purl("npm", "@grpc/grpc-js", None, "1.14.0", "package-lock.json");
+        assert_eq!(npm_grp.as_deref(), Some("@grpc"));
+        assert_eq!(npm_name, "grpc-js");
+        assert_eq!(npm_purl, "pkg:npm/%40grpc/grpc-js@1.14.0");
+
+        let (_, _, pypi_purl) =
+            build_purl("pypi", "Py_YAML.Core", None, "5.3.1", "requirements.txt");
+        assert_eq!(pypi_purl, "pkg:pypi/py-yaml-core@5.3.1");
+
+        let (go_grp, go_name, go_purl) = build_purl(
+            "go",
+            "gin",
+            Some("github.com/gin-gonic/gin"),
+            "v1.9.1",
+            "go.mod",
+        );
+        assert_eq!(go_grp.as_deref(), Some("github.com/gin-gonic"));
+        assert_eq!(go_name, "gin");
+        assert_eq!(go_purl, "pkg:golang/github.com/gin-gonic/gin@v1.9.1");
+
+        let (mvn_grp, mvn_name, mvn_purl) = build_purl(
+            "maven",
+            "log4j-core",
+            Some("org.apache.logging.log4j:log4j-core"),
+            "2.14.1",
+            "pom.xml",
+        );
+        assert_eq!(mvn_grp.as_deref(), Some("org.apache.logging.log4j"));
+        assert_eq!(mvn_name, "log4j-core");
+        assert_eq!(
+            mvn_purl,
+            "pkg:maven/org.apache.logging.log4j/log4j-core@2.14.1"
+        );
+
+        let (_, _, php_purl) = build_purl(
+            "packagist",
+            "guzzlehttp/guzzle",
+            None,
+            "v7.4.1",
+            "composer.lock",
+        );
+        assert_eq!(php_purl, "pkg:composer/guzzlehttp/guzzle@7.4.1");
+    }
+
+    #[test]
+    fn openvex_baseline_suppresses_not_affected_and_fixed_but_keeps_affected() {
+        let openvex = r#"{
+          "@context": "https://openvex.dev/ns/v0.2.0",
+          "statements": [
+            {
+              "vulnerability": { "name": "CVE-2021-23337" },
+              "products": [{ "@id": "pkg:npm/lodash@4.17.20" }],
+              "status": "not_affected",
+              "justification": "vulnerable_code_not_in_execute_path"
+            },
+            {
+              "vulnerability": { "name": "CVE-2023-2650" },
+              "products": [{ "@id": "pkg:cargo/openssl@0.10.50" }],
+              "status": "affected",
+              "action_statement": "Upgrade openssl"
+            }
+          ]
+        }"#;
+        let baseline = Baseline::from_json_str(openvex);
+        assert!(baseline.is_ok());
+        let Ok(bl) = baseline else { return };
+
+        let lodash = Finding {
+            rule_id: "UIRAPIA-SCA-001".to_string(),
+            engine: EngineKind::Sca,
+            severity: Severity::High,
+            confidence: Confidence::Low,
+            cwe: CweId::new(1395),
+            owasp: None,
+            message: "Vulnerable dependency `lodash@4.17.20` (CVE-2021-23337: ...; unreachable)"
+                .to_string(),
+            remediation: None,
+            path: PathBuf::from("package-lock.json"),
+            start: SourcePosition::one(),
+            end_line: None,
+            snippet: None,
+            fingerprint: compute_fingerprint("UIRAPIA-SCA-001", "package-lock.json", "lodash"),
+            reachable: Some(false),
+            epss: Some(0.1),
+            kev: Some(false),
+        };
+        let openssl = Finding {
+            rule_id: "UIRAPIA-SCA-001".to_string(),
+            engine: EngineKind::Sca,
+            severity: Severity::High,
+            confidence: Confidence::High,
+            cwe: CweId::new(1395),
+            owasp: None,
+            message: "Vulnerable dependency `openssl@0.10.50` (CVE-2023-2650: ...; reachable)"
+                .to_string(),
+            remediation: None,
+            path: PathBuf::from("Cargo.lock"),
+            start: SourcePosition::one(),
+            end_line: None,
+            snippet: None,
+            fingerprint: compute_fingerprint("UIRAPIA-SCA-001", "Cargo.lock", "openssl"),
+            reachable: Some(true),
+            epss: Some(0.1),
+            kev: Some(false),
+        };
+        let (kept, suppressed) = bl.filter_findings(vec![lodash, openssl]);
+        assert_eq!(suppressed, 1);
+        assert_eq!(kept.len(), 1);
+        assert!(kept.first().is_some_and(|f| f.message.contains("openssl")));
     }
 }

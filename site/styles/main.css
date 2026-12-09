@@ -1260,7 +1260,7 @@ kbd,
 
 .chart-row {
   display: grid;
-  grid-template-columns: 10.5rem minmax(0, 1fr) 7.75rem;
+  grid-template-columns: 12.5rem minmax(0, 1fr) 7.5rem;
   align-items: center;
   gap: 0.75rem;
 }
@@ -1271,7 +1271,7 @@ kbd,
   font-weight: 600;
 }
 
-@media (width < 36rem) {
+@media (width < 38rem) {
   .chart-row {
     grid-template-columns: minmax(0, 1fr) auto;
     gap: 0.35rem 0.75rem;
@@ -1400,6 +1400,12 @@ dialog::backdrop {
   flex-direction: column;
 }
 
+.chart-zoom-dialog[data-magnified="true"] {
+  inline-size: min(98dvw, 92rem);
+  max-inline-size: 92rem;
+  max-block-size: 95dvh;
+}
+
 .chart-zoom-header {
   display: flex;
   flex-wrap: wrap;
@@ -1486,21 +1492,41 @@ dialog::backdrop {
 }
 
 .chart-zoom-stage[data-magnified="true"] .chart-zoom-canvas {
-  min-inline-size: max(135%, 78rem);
+  min-inline-size: 100%;
+}
+
+.chart-zoom-stage[data-magnified="true"] .chart-list {
+  padding: 1.6rem 2rem;
+  gap: 1.1rem;
 }
 
 .chart-zoom-stage[data-magnified="true"] .chart-row {
-  grid-template-columns: 17rem minmax(0, 1fr) 11.5rem;
-  gap: 1.15rem;
+  grid-template-columns: 16.5rem minmax(0, 1fr) 11rem;
+  gap: 1.25rem;
 }
 
 .chart-zoom-stage[data-magnified="true"] .chart-row-label,
 .chart-zoom-stage[data-magnified="true"] .chart-row-val {
-  font-size: 1.06rem;
+  font-size: 1.05rem;
 }
 
 .chart-zoom-stage[data-magnified="true"] .chart-track {
   block-size: 2rem;
+}
+
+@media (width < 52rem) {
+  .chart-zoom-stage[data-magnified="true"] .chart-list {
+    padding: 1.1rem 1.25rem;
+  }
+
+  .chart-zoom-stage[data-magnified="true"] .chart-row {
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 0.4rem 0.75rem;
+  }
+
+  .chart-zoom-stage[data-magnified="true"] .chart-track {
+    grid-column: 1 / -1;
+  }
 }
 
 @media (width < 42rem) {

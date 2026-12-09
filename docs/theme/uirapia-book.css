@@ -65,6 +65,7 @@ html.rust {
   color-scheme: light;
   --uirapia-rule-strong: #16231d;
   --uirapia-backdrop: rgb(16 25 21 / 0.74);
+  --uirapia-code-bg: #e6e8df;
   --bg: #f2f3ed;
   --fg: #101915;
   --sidebar-bg: #e6e8df;
@@ -101,6 +102,7 @@ html.ayu {
   color-scheme: dark;
   --uirapia-rule-strong: #cfd6c8;
   --uirapia-backdrop: rgb(6 10 9 / 0.82);
+  --uirapia-code-bg: #1a2421;
   --bg: #0b0f0e;
   --fg: #eef1ea;
   --sidebar-bg: #131a18;
@@ -147,6 +149,15 @@ code,
 pre {
   font-family: var(--uirapia-font-mono);
   font-variant-numeric: tabular-nums;
+}
+
+:not(pre) > .hljs,
+p code,
+li code,
+td code,
+th code {
+  background-color: var(--uirapia-code-bg);
+  color: var(--inline-code-color);
 }
 
 .uirapia-home-link {

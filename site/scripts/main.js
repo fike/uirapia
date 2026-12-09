@@ -246,7 +246,116 @@ function initCopyButtons() {
   }
 }
 
+/* 5. Benchmark Chart Zoom Lightbox (Native <dialog> + Cloned SVG Telemetry) */
+function initChartZoom() {
+  const dialog = document.getElementById("chart-zoom-dialog");
+  const titleEl = document.getElementById("chart-zoom-title");
+  const statusEl = document.getElementById("chart-zoom-status");
+  const stageEl = document.getElementById("chart-zoom-stage");
+  const scaleBtn = document.getElementById("chart-zoom-scale");
+  if (!dialog || !titleEl || !statusEl || !stageEl || !scaleBtn) return;
+  if (typeof dialog.showModal !== "function") return;
+
+  function setMagnified(magnified) {
+    if (magnified) {
+      stageEl.setAttribute("data-magnified", "true");
+      scaleBtn.setAttribute("aria-pressed", "true");
+      scaleBtn.textContent = "100% Fit";
+    } else {
+      stageEl.removeAttribute("data-magnified");
+      scaleBtn.setAttribute("aria-pressed", "false");
+      scaleBtn.textContent = "140% Detail";
+      stageEl.scrollLeft = 0;
+      stageEl.scrollTop = 0;
+    }
+  }
+
+  function openChart(plate, invoker) {
+    const title = plate.querySelector(".plate-title");
+    const status = plate.querySelector(".plate-status");
+    const legend = plate.querySelector(".chart-legend");
+    const list = plate.querySelector(".chart-list");
+    const footer = plate.querySelector(".plate-footer");
+    if (!list) return;
+
+    titleEl.textContent = title ? title.textContent : "BENCHMARK CHART";
+    statusEl.textContent = status ? status.textContent : "";
+    statusEl.hidden = !statusEl.textContent;
+
+    const canvas = document.createElement("div");
+    canvas.className = "chart-zoom-canvas";
+    if (legend) canvas.append(legend.cloneNode(true));
+    canvas.append(list.cloneNode(true));
+    if (footer) canvas.append(footer.cloneNode(true));
+
+    stageEl.replaceChildren(canvas);
+    setMagnified(false);
+
+    if (invoker instanceof HTMLElement) {
+      invoker.focus({ preventScroll: true });
+    }
+    dialog.showModal();
+  }
+
+  for (const btn of document.querySelectorAll(".chart-zoom-btn[data-zoom-target]")) {
+    btn.addEventListener("click", () => {
+      const targetId = btn.getAttribute("data-zoom-target");
+      const plate = targetId ? document.getElementById(targetId) : null;
+      if (plate) openChart(plate, btn);
+    });
+  }
+
+  for (const plate of document.querySelectorAll(".chart-plate[data-zoomable-chart]")) {
+    plate.addEventListener("click", (event) => {
+      if (event.target instanceof Element && event.target.closest("a, button")) return;
+      const selection = window.getSelection();
+      if (selection && selection.toString().trim().length > 0) return;
+      const btn = plate.querySelector(".chart-zoom-btn[data-zoom-target]");
+      openChart(plate, btn);
+    });
+  }
+
+  scaleBtn.addEventListener("click", () => {
+    setMagnified(stageEl.getAttribute("data-magnified") !== "true");
+  });
+
+  stageEl.addEventListener("click", (event) => {
+    if (event.target instanceof Element && event.target.closest("a, button")) return;
+    const selection = window.getSelection();
+    if (selection && selection.toString().trim().length > 0) return;
+    setMagnified(stageEl.getAttribute("data-magnified") !== "true");
+  });
+
+  dialog.addEventListener("close", () => {
+    dialog.returnValue = "";
+    setMagnified(false);
+  });
+
+  if (!("closedBy" in HTMLDialogElement.prototype)) {
+    const isOutside = (event) => {
+      const rect = dialog.getBoundingClientRect();
+      return (
+        event.clientX < rect.left ||
+        event.clientX > rect.right ||
+        event.clientY < rect.top ||
+        event.clientY > rect.bottom
+      );
+    };
+    let pressedOutside = false;
+    dialog.addEventListener("pointerdown", (event) => {
+      pressedOutside = isOutside(event);
+    });
+    dialog.addEventListener("pointerup", (event) => {
+      if (pressedOutside && isOutside(event)) {
+        dialog.close();
+      }
+      pressedOutside = false;
+    });
+  }
+}
+
 initSiteNav();
 initThemeToggle();
 initWorkflowTabs();
 initCopyButtons();
+initChartZoom();

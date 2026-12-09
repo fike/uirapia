@@ -388,10 +388,19 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
         </div>
 
         <div class="bench-charts-grid" aria-label="Aggregate throughput and memory charts">
-          <figure class="calibration-plate chart-plate">
+          <figure id="chart-total-time" class="calibration-plate chart-plate" data-zoomable-chart>
             <div class="plate-header">
               <span class="plate-title">TOTAL SCAN TIME · 8 REPOS (37,683 FILES)</span>
-              <span class="plate-status">2.08 s OFFLINE</span>
+              <div class="plate-header-actions">
+                <span class="plate-status">2.08 s OFFLINE</span>
+                <button type="button" class="chart-zoom-btn" data-zoom-target="chart-total-time" aria-label="Zoom chart: Total Scan Time">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" aria-hidden="true">
+                    <circle cx="11" cy="11" r="7"/>
+                    <path d="m20 20-3.5-3.5M11 8v6M8 11h6"/>
+                  </svg>
+                  <span>Zoom</span>
+                </button>
+              </div>
             </div>
             <ol class="chart-list">
               <li class="chart-row">
@@ -464,10 +473,19 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
             </figcaption>
           </figure>
 
-          <figure class="calibration-plate chart-plate">
+          <figure id="chart-peak-memory" class="calibration-plate chart-plate" data-zoomable-chart>
             <div class="plate-header">
               <span class="plate-title">PEAK MEMORY (MAX RSS)</span>
-              <span class="plate-status">180.8 MB PEAK</span>
+              <div class="plate-header-actions">
+                <span class="plate-status">180.8 MB PEAK</span>
+                <button type="button" class="chart-zoom-btn" data-zoom-target="chart-peak-memory" aria-label="Zoom chart: Peak Memory (Max RSS)">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" aria-hidden="true">
+                    <circle cx="11" cy="11" r="7"/>
+                    <path d="m20 20-3.5-3.5M11 8v6M8 11h6"/>
+                  </svg>
+                  <span>Zoom</span>
+                </button>
+              </div>
             </div>
             <ol class="chart-list">
               <li class="chart-row">
@@ -607,10 +625,19 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
         </div>
 
         <div class="bench-charts-grid bench-charts-secondary" aria-label="Per-repository latency and SCA reachability charts">
-          <figure class="calibration-plate chart-plate">
+          <figure id="chart-repo-latency" class="calibration-plate chart-plate" data-zoomable-chart>
             <div class="plate-header">
               <span class="plate-title">PER-REPO OFFLINE LATENCY · &lt; 500 ms BUDGET</span>
-              <span class="plate-status">8 / 8 UNDER 500 ms</span>
+              <div class="plate-header-actions">
+                <span class="plate-status">8 / 8 UNDER 500 ms</span>
+                <button type="button" class="chart-zoom-btn" data-zoom-target="chart-repo-latency" aria-label="Zoom chart: Per-Repo Offline Latency">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" aria-hidden="true">
+                    <circle cx="11" cy="11" r="7"/>
+                    <path d="m20 20-3.5-3.5M11 8v6M8 11h6"/>
+                  </svg>
+                  <span>Zoom</span>
+                </button>
+              </div>
             </div>
             <ol class="chart-list">
               <li class="chart-row">
@@ -692,10 +719,19 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
             </figcaption>
           </figure>
 
-          <figure class="calibration-plate chart-plate">
+          <figure id="chart-sca-reachability" class="calibration-plate chart-plate" data-zoomable-chart>
             <div class="plate-header">
               <span class="plate-title">SCA REACHABILITY · 1,610 OSV MATCHES</span>
-              <span class="plate-status">-72.5% NOISE</span>
+              <div class="plate-header-actions">
+                <span class="plate-status">-72.5% NOISE</span>
+                <button type="button" class="chart-zoom-btn" data-zoom-target="chart-sca-reachability" aria-label="Zoom chart: SCA Reachability">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" aria-hidden="true">
+                    <circle cx="11" cy="11" r="7"/>
+                    <path d="m20 20-3.5-3.5M11 8v6M8 11h6"/>
+                  </svg>
+                  <span>Zoom</span>
+                </button>
+              </div>
             </div>
             <div class="chart-legend">
               <span class="legend-item"><span class="legend-swatch legend-swatch-reach" aria-hidden="true"></span><span>Reachable (443)</span></span>
@@ -1009,6 +1045,21 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
         </div>
       </div>
     </section>
+    <dialog id="chart-zoom-dialog" class="chart-zoom-dialog" closedby="any" aria-labelledby="chart-zoom-title">
+      <div class="chart-zoom-header">
+        <div class="chart-zoom-heading">
+          <h1 id="chart-zoom-title" class="chart-zoom-title">BENCHMARK CHART</h1>
+          <span id="chart-zoom-status" class="plate-status"></span>
+        </div>
+        <div class="chart-zoom-controls">
+          <button type="button" id="chart-zoom-scale" class="chart-zoom-btn" aria-pressed="false">140% Detail</button>
+          <form method="dialog" class="chart-zoom-close-form">
+            <button type="submit" class="chart-zoom-btn chart-zoom-close" autofocus>Close [Esc]</button>
+          </form>
+        </div>
+      </div>
+      <div id="chart-zoom-stage" class="chart-zoom-stage" tabindex="0" role="region" aria-labelledby="chart-zoom-title"></div>
+    </dialog>
   </main>
 
   <footer class="site-footer">

@@ -20,7 +20,7 @@ Modern software engineering has fundamentally changed—AI Code Agents (**Antigr
 3. **Zero Awareness of the Agentic Attack Surface:** Traditional scanners flood teams with hundreds of unreachable transitive CVEs while completely ignoring **MCP server hijacking** (`mcp.json`), **prompt-injection poisoning** in `SKILL.md` / `AGENTS.md`, and **Trojan-Source BiDi** overrides (`CVE-2021-42574`).
 
 **Uirapia** solves all three in a single, memory-safe Rust binary (`#![forbid(unsafe_code)]`):
-- **Sub-500 ms Single-Pass Engine:** Reads and decodes each workspace file **once** in parallel (`ignore` + `rayon`), dispatching in-memory buffers across **Tree-sitter SAST**, **SIMD + Entropy Secrets**, **Reachable SCA**, and **IaC / Agentic Config** auditors simultaneously.
+- **Fast Single-Pass Engine:** Reads and decodes each workspace file **once** in parallel (`ignore` + `rayon`), dispatching in-memory buffers across **Tree-sitter SAST**, **SIMD + Entropy Secrets**, **Reachable SCA**, and **IaC / Agentic Config** auditors simultaneously.
 - **72.5% Less SCA Noise via Source Reachability:** Correlates lockfile advisories (`OSV.dev`, `EPSS`, `CISA KEV`) against actual workspace `use` / `import` / `require` / `#include` statements across 9 language ecosystems.
 - **Offline by Default, Live OSV When Wanted:** `uirapia scan` makes zero network calls; `uirapia advisories sync` queries `OSV.dev` in batches over `rustls` and caches `.uirapia-advisories.json` locally.
 - **Native Protocols (`MCP` + `LSP` + `SARIF` + `OpenVEX`):** Ships built-in `uirapia mcp` and UTF-16 `uirapia lsp` stdio servers alongside OASIS **SARIF 2.1.0** deduplication/merging and **OpenVEX**-style baseline suppression.
@@ -61,7 +61,7 @@ Measured via `/usr/bin/time -v` on Linux `x86_64` (`AMD Ryzen AI Max+ 395`, 32 t
 | **OSV-Scanner `v2.7.1`** | SCA only | 55.5 MiB | 114.1 MB | 66.32 s | **31.9x faster** |
 
 Key highlights from the [full benchmark & comparison study](./docs/explanation/benchmarks-and-comparison.md):
-- **Every single repository scanned in `< 500 ms`** (`spring-boot` `11,054` files in `365 ms`, `mastodon` `9,188` files in `127 ms`, `django` `5,529` files in `273 ms`, `curl` `4,149` files in `119 ms`)—fast enough for synchronous editor save hooks and AI-agent commit guards.
+- **Fast per-repository scans** (`spring-boot` `11,054` files in `365 ms`, `mastodon` `9,188` files in `127 ms`, `django` `5,529` files in `273 ms`, `curl` `4,149` files in `119 ms`)—fast enough for synchronous editor save hooks and AI-agent commit guards.
 - **72.5% SCA noise reduction:** Across `nest`, `prometheus`, `uv`, `mastodon`, and `spring-boot`, Uirapia separated **443 `reachable: true`** vulnerabilities from **1,167 `reachable: false`** transitive alerts (`1,610` total OSV findings).
 - **100% precision on paired ground-truth fixtures (`testdata/corpus`):** `24/24` unsafe code/secret hits, `3/3` MCP poisoning hits, and **`0` false positives** on safe idioms in `6.1 ms` (`11.4 MB` RSS).
 

@@ -1409,9 +1409,9 @@ fn eval_tf_004_iam(
     ) && let Some((pol_val, off)) = block.attr_entry("policy")
     {
         let hit = match pol_val {
-            TfVal::Str(json_str) => serde_json::from_str::<Value>(json_str)
-                .ok()
-                .is_some_and(|v| check_iam_json_doc(&v)),
+            TfVal::Str(json_str) => {
+                serde_json::from_str::<Value>(json_str).is_ok_and(|v| check_iam_json_doc(&v))
+            }
             TfVal::Obj(entries) => check_iam_tf_obj(entries),
             _ => false,
         };

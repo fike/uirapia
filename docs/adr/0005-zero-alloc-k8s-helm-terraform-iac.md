@@ -27,14 +27,14 @@
 
 Implement `Kubernetes / Helm` (`crates/uirapia-iac/src/k8s_helm.rs`) and `Terraform / OpenTofu` (`crates/uirapia-iac/src/terraform.rs`) auditing using **zero-new-dependency, SIMD-prefiltered, bounded-stack streaming state machines**:
 
-1. **SIMD `Aho-Corasick` Prefilters:** Before entering structural scanning, every `.yaml`/`.yml` or `.tf`/`.tf.json` file runs through a compiled `AhoCorasick` automaton (reusing the workspace's existing `aho-corasick` crate). Non-Kubernetes/non-Helm YAML files and variable/output-only `.tf` files exit in nanoseconds.
+1. **SIMD `Aho-Corasick` Prefilters:** Before entering structural scanning, every `.yaml`/`.yml` or `.tf`/`.tf.json`/`.tofu`/`.tofu.json` file runs through a compiled `AhoCorasick` automaton (reusing the workspace's existing `aho-corasick` crate). Non-Kubernetes/non-Helm YAML files and variable/output-only `.tf`/`.tofu` files exit in nanoseconds.
 2. **Bounded-Stack Zero-Copy YAML & Helm Scanner (`MAX_YAML_DEPTH = 32`):**
    - Tracks document boundaries (`---` / `...`), `kind` scoping (workload kinds vs. `Role`/`ClusterRole` RBAC vs. Helm `values*.yaml`), and block scalar states (`|` / `>`) using stack-allocated frames borrowing `&str` slices directly from `ScannedFile::content`.
    - Ignores standalone Helm template directive lines (`{{ ... }}` / `{{- ... }}`) without corrupting the indentation stack, and recognizes dynamic `{{ ... }}` / `${...}` image values so unrendered Helm charts produce zero false positives.
-3. **Bounded-Stack Zero-Copy HCL2 Lexer & `.tf.json` Correlation (`MAX_HCL_DEPTH = 64`):**
-   - Scans `.tf` byte cursors over comments (`#`, `//`, `/* ... */`), escaped strings with `${...}` interpolations, `<<EOF`/`<<-EOF` heredocs, `jsonencode({...})` expressions, and nested blocks.
+3. **Bounded-Stack Zero-Copy HCL2 Lexer & `.tf.json`/`.tofu.json` Correlation (`MAX_HCL_DEPTH = 64`):**
+   - Scans `.tf`/`.tofu` byte cursors over comments (`#`, `//`, `/* ... */`), escaped strings with `${...}` interpolations, `<<EOF`/`<<-EOF` heredocs, `jsonencode({...})` expressions, and nested blocks.
    - Correlates sibling attributes on block close (`}`) — suppressing `egress` / `Outbound` / `Deny` network rules, `Effect = "Deny"` IAM guardrails, and HTTP `aws_lb_listener` redirect-to-HTTPS resources.
-   - Parses `.tf.json` using the existing `serde_json` dependency in `crates/uirapia-iac`.
+   - Parses `.tf.json`/`.tofu.json` using the existing `serde_json` dependency in `crates/uirapia-iac`.
 
 ## Consequences
 

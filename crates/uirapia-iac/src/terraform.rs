@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Zero-copy streaming auditor for `Terraform` / `OpenTofu` configurations (`.tf` and `.tf.json`)
-//! covering `UIRAPIA-TF-001..005`.
+//! Zero-copy streaming auditor for `Terraform` / `OpenTofu` configurations
+//! (`.tf`, `.tf.json`, `.tofu`, `.tofu.json`) covering `UIRAPIA-TF-001..005`.
 
 use std::borrow::Cow;
 use std::sync::LazyLock;
@@ -40,6 +40,7 @@ const TF_PREFILTER_NEEDLES: &[&str] = &[
     "roles/editor",
     "lb_listener",
     "alb_listener",
+    "aws_elb",
     "https_traffic_only",
     "ssl_policy",
     "tls_version",
@@ -64,17 +65,25 @@ const SENSITIVE_PORTS: &[i64] = &[
     22, 23, 3389, 3306, 5432, 6379, 27017, 9200, 5601, 2375, 2379, 6443,
 ];
 
+fn has_ascii_suffix_ignore_case(s: &str, suffix: &str) -> bool {
+    s.len() > suffix.len()
+        && s.get(s.len() - suffix.len()..)
+            .is_some_and(|tail| tail.eq_ignore_ascii_case(suffix))
+}
+
+fn is_terraform_json_name(name: &str) -> bool {
+    has_ascii_suffix_ignore_case(name, ".tf.json")
+        || has_ascii_suffix_ignore_case(name, ".tofu.json")
+}
+
 pub(crate) fn is_terraform_file(file: &ScannedFile) -> bool {
-    if file.extension_lower().is_some_and(|ext| ext == "tf") {
+    if file
+        .extension_lower()
+        .is_some_and(|ext| ext == "tf" || ext == "tofu")
+    {
         return true;
     }
-    let Some(name) = file.file_name_str() else {
-        return false;
-    };
-    name.len() > 8
-        && name
-            .get(name.len() - 8..)
-            .is_some_and(|suf| suf.eq_ignore_ascii_case(".tf.json"))
+    file.file_name_str().is_some_and(is_terraform_json_name)
 }
 
 fn is_audited_tf_resource_type(is_data: bool, res_type: &str) -> bool {
@@ -113,6 +122,7 @@ fn is_audited_tf_resource_type(is_data: bool, res_type: &str) -> bool {
             | "google_organization_iam_member"
             | "aws_lb_listener"
             | "aws_alb_listener"
+            | "aws_elb"
             | "aws_api_gateway_domain_name"
             | "aws_cloudfront_distribution"
             | "google_compute_ssl_policy"
@@ -1268,26 +1278,35 @@ fn eval_tf_003_encryption(
     }
 }
 
+fn is_wildcard_action_token(tok: &str) -> bool {
+    let t = tok.trim();
+    t == "*" || t == "*:*" || t.ends_with(":*")
+}
+
 fn val_has_wildcard_action(val: &TfVal<'_>) -> bool {
-    val.iter_strings()
-        .into_iter()
-        .any(|s| matches!(s.trim(), "*" | "iam:*"))
+    val.iter_strings().into_iter().any(is_wildcard_action_token)
 }
 
 fn val_has_wildcard_resource(val: &TfVal<'_>) -> bool {
     val.iter_strings().into_iter().any(|s| s.trim() == "*")
 }
 
-fn json_has_wildcard(val: &Value, allow_iam_star: bool) -> bool {
+fn json_has_wildcard(val: &Value, is_action: bool) -> bool {
     match val {
         Value::String(s) => {
-            let t = s.trim();
-            t == "*" || (allow_iam_star && t == "iam:*")
+            if is_action {
+                is_wildcard_action_token(s)
+            } else {
+                s.trim() == "*"
+            }
         }
-        Value::Array(arr) => arr
-            .iter()
-            .filter_map(Value::as_str)
-            .any(|s| s.trim() == "*" || (allow_iam_star && s.trim() == "iam:*")),
+        Value::Array(arr) => arr.iter().filter_map(Value::as_str).any(|s| {
+            if is_action {
+                is_wildcard_action_token(s)
+            } else {
+                s.trim() == "*"
+            }
+        }),
         _ => false,
     }
 }
@@ -1470,6 +1489,36 @@ fn is_legacy_aws_ssl_policy(policy: &str) -> bool {
         && !upper.contains("TLS13")
 }
 
+fn eval_tf_005_aws_cloudfront(
+    file: &ScannedFile,
+    res_name: &str,
+    block: &TfBlock<'_>,
+    findings: &mut Vec<Finding>,
+) {
+    for cert in block.children_named("viewer_certificate") {
+        if let Some((ver, off)) = cert.attr_str("minimum_protocol_version")
+            && matches!(
+                ver.trim(),
+                "SSLv3" | "TLSv1" | "TLSv1_2016" | "TLSv1.1_2016"
+            )
+        {
+            push_tf_finding(
+                file,
+                RULE_TF_INSECURE_TLS_OR_HTTP,
+                Severity::Medium,
+                319,
+                off,
+                "cloudfront-legacy-tls",
+                format!(
+                    "CloudFront distribution `{res_name}` allows legacy `minimum_protocol_version = \"{ver}\"`."
+                ),
+                "Set `minimum_protocol_version = \"TLSv1.2_2021\"`.",
+                findings,
+            );
+        }
+    }
+}
+
 fn eval_tf_005_aws_tls(
     file: &ScannedFile,
     res_type: &str,
@@ -1515,6 +1564,27 @@ fn eval_tf_005_aws_tls(
                 );
             }
         }
+        "aws_elb" => {
+            for listener in block.children_named("listener") {
+                if let Some((proto, off)) = listener.attr_str("lb_protocol")
+                    && proto.eq_ignore_ascii_case("http")
+                {
+                    push_tf_finding(
+                        file,
+                        RULE_TF_INSECURE_TLS_OR_HTTP,
+                        Severity::Medium,
+                        319,
+                        off,
+                        "elb-plaintext-http",
+                        format!(
+                            "Classic ELB `{res_name}` exposes plaintext `HTTP` listener (`lb_protocol = \"{proto}\"`)."
+                        ),
+                        "Terminate TLS on the ELB listener (`lb_protocol = \"https\"`) or migrate to ALB with HTTPS redirection.",
+                        findings,
+                    );
+                }
+            }
+        }
         "aws_api_gateway_domain_name" => {
             if let Some((sec_pol, off)) = block.attr_str("security_policy")
                 && sec_pol.eq_ignore_ascii_case("TLS_1_0")
@@ -1533,28 +1603,7 @@ fn eval_tf_005_aws_tls(
             }
         }
         "aws_cloudfront_distribution" => {
-            for cert in block.children_named("viewer_certificate") {
-                if let Some((ver, off)) = cert.attr_str("minimum_protocol_version")
-                    && matches!(
-                        ver.trim(),
-                        "SSLv3" | "TLSv1" | "TLSv1_2016" | "TLSv1.1_2016"
-                    )
-                {
-                    push_tf_finding(
-                        file,
-                        RULE_TF_INSECURE_TLS_OR_HTTP,
-                        Severity::Medium,
-                        319,
-                        off,
-                        "cloudfront-legacy-tls",
-                        format!(
-                            "CloudFront distribution `{res_name}` allows legacy `minimum_protocol_version = \"{ver}\"`."
-                        ),
-                        "Set `minimum_protocol_version = \"TLSv1.2_2021\"`.",
-                        findings,
-                    );
-                }
-            }
+            eval_tf_005_aws_cloudfront(file, res_name, block, findings);
         }
         _ => {}
     }
@@ -1860,9 +1909,7 @@ pub(crate) fn scan_terraform(file: &ScannedFile) -> Vec<Finding> {
         return Vec::new();
     }
     let mut findings = Vec::new();
-    let is_json = file
-        .file_name_str()
-        .is_some_and(|n| n.to_ascii_lowercase().ends_with(".tf.json"));
+    let is_json = file.file_name_str().is_some_and(is_terraform_json_name);
     if is_json {
         scan_tf_json(file, &mut findings);
     } else {

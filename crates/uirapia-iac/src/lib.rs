@@ -682,6 +682,104 @@ resource "google_storage_bucket_iam_member" "public_gcs" {
     }
 
     #[test]
+    fn opentofu_and_classic_elb_service_wildcards_work() {
+        let unsafe_tofu = r#"
+resource "aws_db_instance" "tofu_unenc" {
+  identifier        = "tofu-db"
+  storage_encrypted = false
+}
+"#;
+        let tofu_findings = scan_file(&mem_file("infra/db.tofu", unsafe_tofu));
+        assert_eq!(tofu_findings.len(), 1);
+        assert!(
+            tofu_findings
+                .iter()
+                .all(|f| f.rule_id == RULE_TF_UNENCRYPTED_AT_REST)
+        );
+
+        let safe_tofu = r#"
+resource "aws_db_instance" "tofu_enc" {
+  identifier          = "tofu-db"
+  publicly_accessible = false
+  storage_encrypted   = true
+}
+"#;
+        assert_eq!(
+            scan_file(&mem_file("infra/db_safe.tofu", safe_tofu)).len(),
+            0
+        );
+
+        let unsafe_tofu_json = r#"{
+  "resource": {
+    "aws_s3_bucket": {
+      "tofu_pub": { "bucket": "b", "acl": "public-read" }
+    }
+  }
+}"#;
+        let tofu_json_findings = scan_file(&mem_file("infra/s3.tofu.json", unsafe_tofu_json));
+        assert_eq!(tofu_json_findings.len(), 1);
+        assert!(
+            tofu_json_findings
+                .iter()
+                .all(|f| f.rule_id == RULE_TF_PUBLIC_STORAGE_OR_DB)
+        );
+
+        let elb_and_svc_iam = r#"
+resource "aws_elb" "web" {
+  name = "web-elb"
+  listener {
+    instance_port     = 8000
+    instance_protocol = "http"
+    lb_port           = 80
+    lb_protocol       = "http"
+  }
+}
+
+resource "aws_iam_user_policy" "wide_svc" {
+  name = "wide-svc"
+  policy = <<EOF
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": ["ec2:*", "s3:*"],
+      "Resource": "*"
+    }
+  ]
+}
+EOF
+}
+
+resource "aws_iam_policy" "readonly_describe" {
+  name = "readonly-describe"
+  policy = jsonencode({
+    Version = "2012-10-17"
+    Statement = [
+      {
+        Effect   = "Allow"
+        Action   = ["ec2:Describe*"]
+        Resource = "*"
+      }
+    ]
+  })
+}
+"#;
+        let elb_iam_findings = scan_file(&mem_file("elb_iam.tf", elb_and_svc_iam));
+        assert_eq!(elb_iam_findings.len(), 2);
+        assert!(
+            elb_iam_findings
+                .iter()
+                .any(|f| f.rule_id == RULE_TF_INSECURE_TLS_OR_HTTP)
+        );
+        assert!(
+            elb_iam_findings
+                .iter()
+                .any(|f| f.rule_id == RULE_TF_IAM_WILDCARD)
+        );
+    }
+
+    #[test]
     fn hostile_deep_yaml_and_hcl_never_panic() {
         use std::fmt::Write;
         let mut deep_yaml = String::from("apiVersion: apps/v1\nkind: Deployment\n");

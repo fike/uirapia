@@ -35,7 +35,7 @@ sha256sum --check --ignore-missing SHA256SUMS.txt
 
 ### Unreleased (`main` since `v0.1.0`)
 
-- **Zero-Allocation Kubernetes, Helm & Terraform IaC Auditing (`ADR 0005`):** Added 10 built-in rules (`UIRAPIA-K8S-001..005` for Kubernetes/Helm YAML and `UIRAPIA-TF-001..005` for Terraform `.tf` / `.tf.json`) powered by SIMD prefilters and bounded-stack zero-copy state machines — expanding built-in coverage from `39` to `49` rules.
+- **Zero-Allocation Kubernetes, Helm & Terraform IaC Auditing (`ADR 0005`):** Added 10 built-in rules (`UIRAPIA-K8S-001..005` for Kubernetes/Helm YAML and `UIRAPIA-TF-001..005` for Terraform/OpenTofu `.tf` / `.tf.json` / `.tofu` / `.tofu.json`) powered by SIMD prefilters and bounded-stack zero-copy state machines — expanding built-in coverage from `39` to `49` rules.
 - **Phase 2 Memory & Latency Optimization:** Added lockfile-first SCA watch plans (`ActiveEcosystems`), exhaustive SAST `Aho-Corasick` prefilters, bounded `LargeAstLimiter` concurrency, and bounded secret DFA size (`Linux Kernel` `-84.6%` Max RSS / `-75.0%` wall time).
 - **POSIX Shell Installer (`install.sh`):** Added `install.sh` with `SHA256SUMS.txt` checksum verification, version pinning (`--version`), and custom install directory (`--dir`) (`#1`).
 - **GitHub Pages Website & `mdBook` Portal:** Launched the static landing page and zero-duplication Diátaxis `mdBook` documentation portal (`cargo xtask build-site`, ADR 0004) (`#2`, `#3`).

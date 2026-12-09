@@ -71,8 +71,8 @@ Run `uirapia rules` (or `uirapia rules --format json`) to inspect all `49` built
 | `UIRAPIA-K8S-003` | Kubernetes / Helm YAML | `medium` | `CWE-250` | Workload `securityContext` sets `runAsUser: 0`, `runAsNonRoot: false`, or `allowPrivilegeEscalation: true`. |
 | `UIRAPIA-K8S-004` | RBAC `Role` / `ClusterRole` | `high` | `CWE-269` | RBAC policy grants wildcard `*` verbs/resources, wildcard access to `secrets`, or `escalate`/`bind`/`impersonate` verbs. |
 | `UIRAPIA-K8S-005` | Kubernetes / Helm YAML | `medium` | `CWE-829` | Workload container image uses `:latest` or omits an immutable version tag/`@sha256:` digest (ignoring dynamic Helm templates). |
-| `UIRAPIA-TF-001` | Terraform (`.tf` / `.tf.json`) | `high` | `CWE-284` | AWS/GCP/Azure security group or firewall opens all ports or admin/DB ports to `0.0.0.0/0` / `::/0` ingress. |
-| `UIRAPIA-TF-002` | Terraform (`.tf` / `.tf.json`) | `high` | `CWE-732` | S3 bucket/ACL/public-access-block, GCS IAM (`allUsers`), Azure Storage, or RDS enables public access. |
-| `UIRAPIA-TF-003` | Terraform (`.tf` / `.tf.json`) | `high` | `CWE-311` | RDS, EBS/EFS, Azure Disk/Storage, or Cloud SQL disables or omits encryption at rest (`storage_encrypted` / `encrypted` / `require_ssl`). |
-| `UIRAPIA-TF-004` | Terraform (`.tf` / `.tf.json`) | `high` | `CWE-269` | IAM policy (`aws_iam_policy_document`, `jsonencode`, JSON heredoc) grants `Action: "*"` on `Resource: "*"` or GCP `roles/owner`. |
-| `UIRAPIA-TF-005` | Terraform (`.tf` / `.tf.json`) | `medium` | `CWE-319` | LB listener uses plaintext `HTTP` (without HTTPS redirect) or legacy TLS 1.0/1.1 policy across AWS/GCP/Azure. |
+| `UIRAPIA-TF-001` | Terraform / OpenTofu (`.tf` / `.tofu` / `*.json`) | `high` | `CWE-284` | AWS/GCP/Azure security group or firewall opens all ports or admin/DB ports to `0.0.0.0/0` / `::/0` ingress. |
+| `UIRAPIA-TF-002` | Terraform / OpenTofu (`.tf` / `.tofu` / `*.json`) | `high` | `CWE-732` | S3 bucket/ACL/public-access-block, GCS IAM (`allUsers`), Azure Storage, or RDS enables public access. |
+| `UIRAPIA-TF-003` | Terraform / OpenTofu (`.tf` / `.tofu` / `*.json`) | `high` | `CWE-311` | RDS, EBS/EFS, Azure Disk/Storage, or Cloud SQL disables or omits encryption at rest (`storage_encrypted` / `encrypted` / `require_ssl`). |
+| `UIRAPIA-TF-004` | Terraform / OpenTofu (`.tf` / `.tofu` / `*.json`) | `high` | `CWE-269` | IAM policy (`aws_iam_policy_document`, `jsonencode`, JSON heredoc) grants `Action: "*"` on `Resource: "*"` or GCP `roles/owner`. |
+| `UIRAPIA-TF-005` | Terraform / OpenTofu (`.tf` / `.tofu` / `*.json`) | `medium` | `CWE-319` | LB listener uses plaintext `HTTP` (without HTTPS redirect) or legacy TLS 1.0/1.1 policy across AWS/GCP/Azure. |

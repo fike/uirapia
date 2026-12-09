@@ -3,7 +3,7 @@
 //! Single-pass multi-engine scan orchestration, cross-engine secret scrubbing, `uirapia.toml`
 //! policy resolution, and confined `MCP`/`LSP` backend glue.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -11,8 +11,8 @@ use std::path::{Path, PathBuf};
 use rayon::prelude::*;
 use uirapia_core::{
     Baseline, DEFAULT_MAX_FILE_BYTES, Finding, LineIndex, RuleMetadata, ScannedFile, Severity,
-    UirapiaConfig, WalkConfig, collect_workspace_files, discover_workspace_root,
-    normalize_rel_path,
+    UirapiaConfig, WalkConfig, discover_workspace_candidates, discover_workspace_root,
+    load_scanned_file, normalize_rel_path,
 };
 use uirapia_mcp::McpBackend;
 
@@ -92,6 +92,52 @@ fn dedup_and_sort(findings: Vec<Finding>) -> Vec<Finding> {
     unique
 }
 
+#[derive(Default)]
+struct StreamAcc {
+    files_scanned: usize,
+    findings: Vec<Finding>,
+    lockfiles: Vec<ScannedFile>,
+    imported: BTreeSet<String>,
+}
+
+fn stream_scan_candidates(
+    canonical_root: &Path,
+    candidate_paths: Vec<(PathBuf, PathBuf)>,
+    max_file_bytes: u64,
+) -> StreamAcc {
+    let mut acc = candidate_paths
+        .into_par_iter()
+        .fold(StreamAcc::default, |mut worker, (abs_path, rel_path)| {
+            let Some(file) = load_scanned_file(canonical_root, &abs_path, rel_path, max_file_bytes)
+            else {
+                return worker;
+            };
+            worker.files_scanned += 1;
+
+            let mut local = uirapia_sast::scan_file(&file);
+            local.extend(uirapia_secrets::scan_file(&file));
+            local.extend(uirapia_iac::scan_file(&file));
+            scrub_cross_engine_snippets(&mut local);
+            worker.findings.extend(local);
+
+            if uirapia_sca::is_sca_lockfile(&file) {
+                worker.lockfiles.push(file);
+            } else {
+                uirapia_sca::record_file_imports(&file, &mut worker.imported);
+            }
+            worker
+        })
+        .reduce(StreamAcc::default, |mut left, mut right| {
+            left.files_scanned += right.files_scanned;
+            left.findings.append(&mut right.findings);
+            left.lockfiles.append(&mut right.lockfiles);
+            left.imported.append(&mut right.imported);
+            left
+        });
+    acc.lockfiles.sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+    acc
+}
+
 /// Executes a single-pass parallel scan across SAST, Secrets, Reachable SCA, and `IaC`/`MCP`.
 pub(crate) fn execute_scan(inv: &ScanInvocation) -> Result<ScanReport, ScanError> {
     if !inv.target.exists() {
@@ -125,36 +171,32 @@ pub(crate) fn execute_scan(inv: &ScanInvocation) -> Result<ScanReport, ScanError
         git_diff_ref: inv.diff_ref.clone(),
         exclude_prefixes,
     };
-    let files = collect_workspace_files(&inv.target, &walk_cfg).map_err(|err| {
+    let (canonical_root, candidate_paths) = discover_workspace_candidates(&inv.target, &walk_cfg)
+        .map_err(|err| {
         if err.contains("invalid git ref") || err.contains("`git diff` failed") {
             ScanError::ConfigOrInput(err)
         } else {
             ScanError::Engine(err)
         }
     })?;
-    let files_scanned = files.len();
 
-    let mut per_file_findings: Vec<Finding> = files
-        .par_iter()
-        .flat_map_iter(|file| {
-            let mut local = uirapia_sast::scan_file(file);
-            local.extend(uirapia_secrets::scan_file(file));
-            local.extend(uirapia_iac::scan_file(file));
-            scrub_cross_engine_snippets(&mut local);
-            local
-        })
-        .collect();
+    let mut acc = stream_scan_candidates(&canonical_root, candidate_paths, max_file_bytes);
+    let files_scanned = acc.files_scanned;
 
     let resolved_advisory_db = inv.advisory_db_path.clone().or_else(|| {
         let candidate = ws_root.join(crate::advisories_cmd::DEFAULT_ADVISORY_CACHE_FILENAME);
         candidate.is_file().then_some(candidate)
     });
 
-    let sca_findings = uirapia_sca::scan_workspace(&files, resolved_advisory_db.as_deref())
-        .map_err(ScanError::ConfigOrInput)?;
-    per_file_findings.extend(sca_findings);
+    let sca_findings = uirapia_sca::scan_lockfiles_with_imports(
+        &acc.lockfiles,
+        &acc.imported,
+        resolved_advisory_db.as_deref(),
+    )
+    .map_err(ScanError::ConfigOrInput)?;
+    acc.findings.extend(sca_findings);
 
-    let sorted = dedup_and_sort(per_file_findings);
+    let sorted = dedup_and_sort(acc.findings);
 
     let resolved_baseline = inv.baseline_path.clone().or_else(|| {
         let candidate = ws_root.join(".uirapia-baseline.json");

@@ -8,7 +8,7 @@ mod lockfiles;
 mod osv_sync;
 mod reachability;
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
 
 use uirapia_core::{
@@ -19,11 +19,18 @@ use uirapia_core::{
 pub use advisories::{
     AdvisoryEntry, builtin_advisories, is_version_vulnerable, parse_semver_tuple,
 };
+pub use lockfiles::is_lockfile_path;
 pub use osv_sync::{DEFAULT_OSV_API_URL, OsvSyncReport, sync_osv_advisories};
+pub use reachability::record_file_imports;
 
 use advisories::{load_advisories, matches_package};
 use lockfiles::{is_lockfile, parse_lockfile};
 use reachability::{collect_imported_packages, is_package_reachable};
+
+/// Returns `true` when `file` is a supported lockfile or dependency manifest.
+pub fn is_sca_lockfile(file: &ScannedFile) -> bool {
+    is_lockfile(file)
+}
 
 /// Rule identifier for vulnerable third-party dependencies.
 pub const RULE_SCA_VULNERABLE_DEP: &str = "UIRAPIA-SCA-001";
@@ -119,18 +126,19 @@ fn build_sca_finding(
     }
 }
 
-/// Scans workspace lockfiles against built-in and optional custom JSON advisories,
-/// enriching findings with `EPSS`, `CISA` `KEV`, and source import reachability.
-pub fn scan_workspace(
-    files: &[ScannedFile],
+/// Scans `lockfiles` against built-in and optional custom JSON advisories using pre-collected
+/// `imported` workspace identifiers (enabling streaming single-pass workspace scans without
+/// retaining source file buffers in memory).
+pub fn scan_lockfiles_with_imports(
+    lockfiles: &[ScannedFile],
+    imported: &BTreeSet<String>,
     advisory_db_path: Option<&Path>,
 ) -> Result<Vec<Finding>, String> {
     let advisories = load_advisories(advisory_db_path)?;
-    let imported = collect_imported_packages(files);
     let mut seen = HashSet::new();
     let mut findings = Vec::new();
 
-    for file in files {
+    for file in lockfiles {
         if !is_lockfile(file) {
             continue;
         }
@@ -140,7 +148,7 @@ pub fn scan_workspace(
                 if matches_package(adv, dep.ecosystem, &dep.name)
                     && is_version_vulnerable(&dep.version, &adv.fixed_version)
                 {
-                    let reachable = is_package_reachable(&dep.name, &imported);
+                    let reachable = is_package_reachable(&dep.name, imported);
                     let finding = build_sca_finding(file, dep, adv, reachable);
                     if seen.insert(finding.fingerprint.clone()) {
                         findings.push(finding);
@@ -150,6 +158,16 @@ pub fn scan_workspace(
         }
     }
     Ok(findings)
+}
+
+/// Scans workspace lockfiles against built-in and optional custom JSON advisories,
+/// enriching findings with `EPSS`, `CISA` `KEV`, and source import reachability.
+pub fn scan_workspace(
+    files: &[ScannedFile],
+    advisory_db_path: Option<&Path>,
+) -> Result<Vec<Finding>, String> {
+    let imported = collect_imported_packages(files);
+    scan_lockfiles_with_imports(files, &imported, advisory_db_path)
 }
 
 #[cfg(test)]

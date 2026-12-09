@@ -2,6 +2,8 @@
 
 //! Shared `Tree-sitter` AST helpers, bounded recursion guards, and [`Finding`] constructors.
 
+use std::cell::RefCell;
+
 use tree_sitter::{Language, Node, Parser, Tree};
 use uirapia_core::{
     Confidence, CweId, EngineKind, Finding, RuleMetadata, ScannedFile, Severity,
@@ -45,14 +47,27 @@ pub(crate) fn node_text<'a>(node: Node<'_>, src: &'a str) -> &'a str {
     src.get(node.start_byte()..node.end_byte()).unwrap_or("")
 }
 
-/// Parses `file` once with the provided `Tree-sitter` `language`.
+thread_local! {
+    static THREAD_PARSER: RefCell<Parser> = RefCell::new(Parser::new());
+}
+
+/// Parses `file` once with the provided `Tree-sitter` `language`, reusing the thread-local parser.
 pub(crate) fn parse_once(file: &ScannedFile, language: &Language) -> Option<Tree> {
     if file.content.is_empty() {
         return None;
     }
-    let mut parser = Parser::new();
-    parser.set_language(language).ok()?;
-    parser.parse(file.content.as_bytes(), None)
+    let src = file.content.as_bytes();
+    THREAD_PARSER.with(|cell| {
+        if let Ok(mut parser) = cell.try_borrow_mut() {
+            parser.reset();
+            parser.set_language(language).ok()?;
+            parser.parse(src, None)
+        } else {
+            let mut parser = Parser::new();
+            parser.set_language(language).ok()?;
+            parser.parse(src, None)
+        }
+    })
 }
 
 /// Constructs a canonical [`Finding`] anchored at `node` with a sanitized preview and `SHA-256` fingerprint.

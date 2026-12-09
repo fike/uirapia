@@ -13,39 +13,51 @@ pub(crate) fn normalize_pkg_ident(raw: &str) -> String {
     raw.trim().to_ascii_lowercase().replace('-', "_")
 }
 
+/// Extracts normalized imported package identifiers from a single non-lockfile source file.
+pub fn record_file_imports(file: &ScannedFile, imported: &mut BTreeSet<String>) {
+    if is_lockfile(file) {
+        return;
+    }
+    let Some(ext) = file.extension_str() else {
+        return;
+    };
+    if ext.len() > 8 || !ext.is_ascii() {
+        return;
+    }
+    let mut lower = [0u8; 8];
+    for (dst, &src) in lower.iter_mut().zip(ext.as_bytes()) {
+        *dst = src.to_ascii_lowercase();
+    }
+    match lower.get(..ext.len()).unwrap_or(&[]) {
+        b"rs" => scan_rust_imports(&file.content, imported),
+        b"py" => scan_python_imports(&file.content, imported),
+        b"js" | b"ts" | b"tsx" | b"jsx" | b"mjs" | b"cjs" => {
+            scan_js_ts_imports(&file.content, imported);
+        }
+        b"go" => scan_go_imports(&file.content, imported),
+        b"java" => scan_java_imports(&file.content, imported),
+        b"php" | b"phtml" | b"php5" | b"inc" => scan_php_imports(&file.content, imported),
+        b"c" | b"h" | b"cc" | b"cpp" | b"cxx" | b"hpp" | b"hh" | b"hxx" => {
+            scan_cpp_includes(&file.content, imported);
+        }
+        b"rb" | b"rake" | b"ru" => {
+            if file
+                .file_name_str()
+                .is_some_and(|n| n.eq_ignore_ascii_case("puma.rb"))
+            {
+                imported.insert("puma".to_string());
+            }
+            scan_ruby_imports(&file.content, imported);
+        }
+        _ => {}
+    }
+}
+
 /// Collects normalized package identifiers imported across non-lockfile workspace sources.
 pub(crate) fn collect_imported_packages(files: &[ScannedFile]) -> BTreeSet<String> {
     let mut imported = BTreeSet::new();
     for file in files {
-        if is_lockfile(file) {
-            continue;
-        }
-        let Some(ext) = file.extension_lower() else {
-            continue;
-        };
-        match ext.as_str() {
-            "rs" => scan_rust_imports(&file.content, &mut imported),
-            "py" => scan_python_imports(&file.content, &mut imported),
-            "js" | "ts" | "tsx" | "jsx" | "mjs" | "cjs" => {
-                scan_js_ts_imports(&file.content, &mut imported);
-            }
-            "go" => scan_go_imports(&file.content, &mut imported),
-            "java" => scan_java_imports(&file.content, &mut imported),
-            "php" | "phtml" | "php5" | "inc" => scan_php_imports(&file.content, &mut imported),
-            "c" | "h" | "cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" => {
-                scan_cpp_includes(&file.content, &mut imported);
-            }
-            "rb" | "rake" | "ru" => {
-                if file
-                    .file_name_str()
-                    .is_some_and(|n| n.eq_ignore_ascii_case("puma.rb"))
-                {
-                    imported.insert("puma".to_string());
-                }
-                scan_ruby_imports(&file.content, &mut imported);
-            }
-            _ => {}
-        }
+        record_file_imports(file, &mut imported);
     }
     imported
 }

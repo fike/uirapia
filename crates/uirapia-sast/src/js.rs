@@ -49,9 +49,13 @@ pub(crate) fn rules() -> Vec<RuleMetadata> {
 }
 
 pub(crate) fn scan(file: &ScannedFile) -> Vec<Finding> {
-    let language = match file.extension_lower().as_deref() {
-        Some("ts") => Language::from(tree_sitter_typescript::LANGUAGE_TYPESCRIPT),
-        Some("tsx") => Language::from(tree_sitter_typescript::LANGUAGE_TSX),
+    let language = match file.extension_str() {
+        Some(ext) if ext.eq_ignore_ascii_case("ts") => {
+            Language::from(tree_sitter_typescript::LANGUAGE_TYPESCRIPT)
+        }
+        Some(ext) if ext.eq_ignore_ascii_case("tsx") => {
+            Language::from(tree_sitter_typescript::LANGUAGE_TSX)
+        }
         _ => Language::from(tree_sitter_javascript::LANGUAGE),
     };
     let Some(tree) = parse_once(file, &language) else {

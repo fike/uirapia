@@ -40,26 +40,30 @@ pub fn builtin_rules() -> Vec<RuleMetadata> {
 
 /// Parses `file` at most once with `Tree-sitter` and evaluates structural AST security rules.
 pub fn scan_file(file: &ScannedFile) -> Vec<Finding> {
-    let Some(ext) = file.extension_lower() else {
-        return Vec::new();
-    };
-    let mut findings = match ext.as_str() {
-        "py" => python::scan(file),
-        "js" | "jsx" | "ts" | "tsx" | "mjs" | "cjs" => js::scan(file),
-        "go" => go::scan(file),
-        "rs" => rust_lang::scan(file),
-        "java" => java::scan(file),
-        "php" | "phtml" | "php5" | "inc" => php::scan(file),
-        "c" | "h" => cpp::scan(file, false),
-        "cc" | "cpp" | "cxx" | "hpp" | "hh" | "hxx" => cpp::scan(file, true),
-        "rb" | "rake" => ruby::scan(file),
-        _ => {
-            if file.file_name_str() == Some("Rakefile") {
-                ruby::scan(file)
-            } else {
-                Vec::new()
-            }
+    let mut findings = if let Some(ext) = file.extension_str()
+        && ext.len() <= 8
+        && ext.is_ascii()
+    {
+        let mut lower = [0u8; 8];
+        for (dst, &src) in lower.iter_mut().zip(ext.as_bytes()) {
+            *dst = src.to_ascii_lowercase();
         }
+        match lower.get(..ext.len()).unwrap_or(&[]) {
+            b"py" => python::scan(file),
+            b"js" | b"jsx" | b"ts" | b"tsx" | b"mjs" | b"cjs" => js::scan(file),
+            b"go" => go::scan(file),
+            b"rs" => rust_lang::scan(file),
+            b"java" => java::scan(file),
+            b"php" | b"phtml" | b"php5" | b"inc" => php::scan(file),
+            b"c" | b"h" => cpp::scan(file, false),
+            b"cc" | b"cpp" | b"cxx" | b"hpp" | b"hh" | b"hxx" => cpp::scan(file, true),
+            b"rb" | b"rake" => ruby::scan(file),
+            _ => Vec::new(),
+        }
+    } else if file.file_name_str() == Some("Rakefile") {
+        ruby::scan(file)
+    } else {
+        Vec::new()
     };
     findings.sort_by(|a, b| {
         (a.start.line, a.start.column, &a.rule_id).cmp(&(b.start.line, b.start.column, &b.rule_id))

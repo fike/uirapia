@@ -5,6 +5,7 @@
 //! `vcpkg.json`, and `Gemfile.lock`.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 
 use serde_json::{Map, Value};
 use uirapia_core::{ScannedFile, SourcePosition};
@@ -18,33 +19,43 @@ pub(crate) struct ParsedDependency {
     pub(crate) pos: SourcePosition,
 }
 
-pub(crate) fn is_lockfile(file: &ScannedFile) -> bool {
-    let Some(name) = file.file_name_str() else {
+/// Returns `true` when `rel_path` matches a supported lockfile or dependency manifest filename.
+pub fn is_lockfile_path(rel_path: &Path) -> bool {
+    let Some(name) = rel_path.file_name().and_then(|s| s.to_str()) else {
         return false;
     };
-    let lower = name.to_ascii_lowercase();
-    if matches!(
-        lower.as_str(),
-        "cargo.lock"
-            | "poetry.lock"
-            | "uv.lock"
-            | "package-lock.json"
-            | "requirements.txt"
-            | "go.mod"
-            | "pom.xml"
-            | "build.gradle"
-            | "build.gradle.kts"
-            | "composer.lock"
-            | "conanfile.txt"
-            | "vcpkg.json"
-            | "gemfile.lock"
-    ) {
+    if [
+        "cargo.lock",
+        "poetry.lock",
+        "uv.lock",
+        "package-lock.json",
+        "requirements.txt",
+        "go.mod",
+        "pom.xml",
+        "build.gradle",
+        "build.gradle.kts",
+        "composer.lock",
+        "conanfile.txt",
+        "vcpkg.json",
+        "gemfile.lock",
+    ]
+    .iter()
+    .any(|cand| name.eq_ignore_ascii_case(cand))
+    {
         return true;
     }
-    lower.starts_with("requirements")
-        && file
-            .extension_lower()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("txt"))
+    let is_requirements_prefix = name
+        .get(.."requirements".len())
+        .is_some_and(|head| head.eq_ignore_ascii_case("requirements"));
+    let is_txt_ext = rel_path
+        .extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("txt"));
+    is_requirements_prefix && is_txt_ext
+}
+
+pub(crate) fn is_lockfile(file: &ScannedFile) -> bool {
+    is_lockfile_path(&file.rel_path)
 }
 
 pub(crate) fn parse_lockfile(file: &ScannedFile) -> Vec<ParsedDependency> {

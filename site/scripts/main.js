@@ -258,13 +258,15 @@ function initChartZoom() {
 
   function setMagnified(magnified) {
     if (magnified) {
+      dialog.setAttribute("data-magnified", "true");
       stageEl.setAttribute("data-magnified", "true");
       scaleBtn.setAttribute("aria-pressed", "true");
-      scaleBtn.textContent = "100% Fit";
+      scaleBtn.textContent = "Standard Width";
     } else {
+      dialog.removeAttribute("data-magnified");
       stageEl.removeAttribute("data-magnified");
       scaleBtn.setAttribute("aria-pressed", "false");
-      scaleBtn.textContent = "140% Detail";
+      scaleBtn.textContent = "Full Width";
       stageEl.scrollLeft = 0;
       stageEl.scrollTop = 0;
     }

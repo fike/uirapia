@@ -546,6 +546,53 @@ fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn fnv1a_hex(bytes: &[u8]) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    let digest = format!("{hash:016x}");
+    digest.get(..12).unwrap_or(&digest).to_string()
+}
+
+fn hash_asset_file(path: &Path) -> Result<String, String> {
+    let bytes =
+        fs::read(path).map_err(|err| format!("failed reading {}: {err}", path.display()))?;
+    Ok(fnv1a_hex(&bytes))
+}
+
+fn stamp_html_file(path: &Path, replacements: &[(&str, &str)]) -> Result<(), String> {
+    let original = fs::read_to_string(path)
+        .map_err(|err| format!("failed reading {}: {err}", path.display()))?;
+    let mut updated = original.clone();
+    for &(from, to) in replacements {
+        if updated.contains(from) {
+            updated = updated.replace(from, to);
+        }
+    }
+    if updated != original {
+        fs::write(path, updated)
+            .map_err(|err| format!("failed writing {}: {err}", path.display()))?;
+    }
+    Ok(())
+}
+
+fn stamp_html_asset_hashes(dir: &Path, replacements: &[(&str, &str)]) -> Result<(), String> {
+    let entries = fs::read_dir(dir)
+        .map_err(|err| format!("failed reading directory {}: {err}", dir.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|err| err.to_string())?;
+        let path = entry.path();
+        if path.is_dir() {
+            stamp_html_asset_hashes(&path, replacements)?;
+        } else if path.extension().is_some_and(|ext| ext == "html") {
+            stamp_html_file(&path, replacements)?;
+        }
+    }
+    Ok(())
+}
+
 fn build_site(root: &Path, out_dir: &Path) -> Result<(), String> {
     let site_dir = root.join("site");
     let mdbook_dir = site_dir.join("mdbook");
@@ -582,6 +629,20 @@ fn build_site(root: &Path, out_dir: &Path) -> Result<(), String> {
         }
     }
 
+    let main_css_hash = hash_asset_file(&site_dir.join("styles/main.css"))?;
+    let main_js_hash = hash_asset_file(&site_dir.join("scripts/main.js"))?;
+    let main_css_stamped = format!("./styles/main.css?v={main_css_hash}\"");
+    let main_js_stamped = format!("./scripts/main.js?v={main_js_hash}\"");
+    for file_name in ["index.html", "404.html"] {
+        stamp_html_file(
+            &out_dir.join(file_name),
+            &[
+                ("./styles/main.css\"", &main_css_stamped),
+                ("./scripts/main.js\"", &main_js_stamped),
+            ],
+        )?;
+    }
+
     let docs_out = out_dir.join("docs");
     let mdbook_arg = mdbook_dir
         .to_str()
@@ -602,6 +663,18 @@ fn build_site(root: &Path, out_dir: &Path) -> Result<(), String> {
     }
 
     run_cmd(root, "mdbook", &["build", mdbook_arg, "-d", docs_out_arg])?;
+
+    let book_css_hash = hash_asset_file(&mdbook_dir.join("theme/uirapia-book.css"))?;
+    let book_js_hash = hash_asset_file(&mdbook_dir.join("theme/uirapia-book.js"))?;
+    let book_css_stamped = format!("theme/uirapia-book.css?v={book_css_hash}\"");
+    let book_js_stamped = format!("theme/uirapia-book.js?v={book_js_hash}\"");
+    stamp_html_asset_hashes(
+        &docs_out,
+        &[
+            ("theme/uirapia-book.css\"", &book_css_stamped),
+            ("theme/uirapia-book.js\"", &book_js_stamped),
+        ],
+    )?;
 
     for required in [out_dir.join("index.html"), docs_out.join("index.html")] {
         if !required.is_file() {

@@ -84,7 +84,7 @@
           </p>
 
           <ul class="tolerance-strip" aria-label="Verified engine tolerances">
-            <li class="tolerance-pill"><strong>2.08 s</strong> across 37,683 files</li>
+            <li class="tolerance-pill"><strong>1.29 s</strong> across 37,683 files</li>
             <li class="tolerance-pill"><strong>0</strong> Docker containers</li>
             <li class="tolerance-pill"><strong>-72.5%</strong> SCA alert noise</li>
             <li class="tolerance-pill"><strong>39</strong> built-in rules</li>
@@ -197,7 +197,7 @@
 
           <div class="plate-footer">
             <span>CORPUS PRECISION: <strong>100.0% (27/27 hits, 0 FP)</strong></span>
-            <span>TIME: <strong>6.1 ms / 11 MB RSS</strong></span>
+            <span>TIME: <strong>3.5 ms / 11.7 MB RSS</strong></span>
           </div>
         </aside>
       </div>
@@ -392,7 +392,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
             <div class="plate-header">
               <span class="plate-title">TOTAL SCAN TIME · 8 REPOS (37,683 FILES)</span>
               <div class="plate-header-actions">
-                <span class="plate-status">2.08 s OFFLINE</span>
+                <span class="plate-status">1.29 s OFFLINE</span>
                 <button type="button" class="chart-zoom-btn" data-zoom-target="chart-total-time" aria-label="Zoom chart: Total Scan Time">
                   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" aria-hidden="true">
                     <circle cx="11" cy="11" r="7"/>
@@ -407,19 +407,19 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
                 <span class="chart-row-label">Uirapia v0.1 (Offline)</span>
                 <span class="chart-track">
                   <svg class="chart-bar-svg" width="100%" height="18" viewBox="0 0 100 18" preserveAspectRatio="none" aria-hidden="true">
-                    <rect class="bar-fill-emerald" fill="#086646" x="0" y="0" width="3.14" height="18"/>
+                    <rect class="bar-fill-emerald" fill="#086646" x="0" y="0" width="1.95" height="18"/>
                   </svg>
                 </span>
-                <span class="chart-row-val delta-good">2.08 s (1.0x)</span>
+                <span class="chart-row-val delta-good">1.29 s (1.0x)</span>
               </li>
               <li class="chart-row">
                 <span class="chart-row-label">Uirapia v0.1 (+OSV)</span>
                 <span class="chart-track">
                   <svg class="chart-bar-svg" width="100%" height="18" viewBox="0 0 100 18" preserveAspectRatio="none" aria-hidden="true">
-                    <rect class="bar-fill-emerald" fill="#086646" x="0" y="0" width="3.86" height="18"/>
+                    <rect class="bar-fill-emerald" fill="#086646" x="0" y="0" width="2.24" height="18"/>
                   </svg>
                 </span>
-                <span class="chart-row-val delta-good">2.56 s (+0.48 s)</span>
+                <span class="chart-row-val delta-good">1.49 s (+0.20 s)</span>
               </li>
               <li class="chart-row">
                 <span class="chart-row-label">Gitleaks v8.30.1</span>
@@ -428,7 +428,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
                     <rect class="bar-fill-muted" fill="#394841" x="0" y="0" width="13.89" height="18"/>
                   </svg>
                 </span>
-                <span class="chart-row-val">9.21 s (4.4x)</span>
+                <span class="chart-row-val">9.21 s (7.1x)</span>
               </li>
               <li class="chart-row">
                 <span class="chart-row-label">Trivy v0.77.0</span>
@@ -437,7 +437,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
                     <rect class="bar-fill-muted" fill="#394841" x="0" y="0" width="15.41" height="18"/>
                   </svg>
                 </span>
-                <span class="chart-row-val">10.22 s (4.9x)</span>
+                <span class="chart-row-val">10.22 s (7.9x)</span>
               </li>
               <li class="chart-row">
                 <span class="chart-row-label">Horusec v2.8.0</span>
@@ -446,7 +446,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
                     <rect class="bar-fill-muted" fill="#394841" x="0" y="0" width="51.30" height="18"/>
                   </svg>
                 </span>
-                <span class="chart-row-val">34.02 s (16.4x)</span>
+                <span class="chart-row-val">34.02 s (26.4x)</span>
               </li>
               <li class="chart-row">
                 <span class="chart-row-label">OpenGrep v2.1.0</span>
@@ -455,7 +455,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
                     <rect class="bar-fill-muted" fill="#394841" x="0" y="0" width="56.06" height="18"/>
                   </svg>
                 </span>
-                <span class="chart-row-val">37.18 s (17.9x)</span>
+                <span class="chart-row-val">37.18 s (28.8x)</span>
               </li>
               <li class="chart-row">
                 <span class="chart-row-label">OSV-Scanner v2.7.1</span>
@@ -464,12 +464,12 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
                     <rect class="bar-fill-muted" fill="#394841" x="0" y="0" width="100" height="18"/>
                   </svg>
                 </span>
-                <span class="chart-row-val">66.32 s (31.9x)</span>
+                <span class="chart-row-val">66.32 s (51.4x)</span>
               </li>
             </ol>
             <figcaption class="plate-footer">
               <span>SCALE: 0 – 66.32 s (LOWER IS BETTER)</span>
-              <span><strong>4.4x–31.9x FASTER</strong></span>
+              <span><strong>7.1x–51.4x FASTER</strong></span>
             </figcaption>
           </figure>
 
@@ -477,7 +477,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
             <div class="plate-header">
               <span class="plate-title">PEAK MEMORY (MAX RSS)</span>
               <div class="plate-header-actions">
-                <span class="plate-status">180.8 MB PEAK</span>
+                <span class="plate-status">164.0 MB PEAK</span>
                 <button type="button" class="chart-zoom-btn" data-zoom-target="chart-peak-memory" aria-label="Zoom chart: Peak Memory (Max RSS)">
                   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" aria-hidden="true">
                     <circle cx="11" cy="11" r="7"/>
@@ -510,10 +510,10 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
                 <span class="chart-row-label">Uirapia v0.1 (Offline)</span>
                 <span class="chart-track">
                   <svg class="chart-bar-svg" width="100%" height="18" viewBox="0 0 100 18" preserveAspectRatio="none" aria-hidden="true">
-                    <rect class="bar-fill-emerald" fill="#086646" x="0" y="0" width="14.99" height="18"/>
+                    <rect class="bar-fill-emerald" fill="#086646" x="0" y="0" width="13.60" height="18"/>
                   </svg>
                 </span>
-                <span class="chart-row-val delta-good">180.8 MB</span>
+                <span class="chart-row-val delta-good">164.0 MB</span>
               </li>
               <li class="chart-row">
                 <span class="chart-row-label">Trivy v0.77.0</span>
@@ -545,7 +545,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
             </ol>
             <figcaption class="plate-footer">
               <span>SCALE: 0 – 1,206.5 MB RSS</span>
-              <span><strong>6.7x LESS RAM VS. OPENGREP</strong></span>
+              <span><strong>7.4x LESS RAM VS. OPENGREP</strong></span>
             </figcaption>
           </figure>
         </div>
@@ -568,17 +568,17 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
                 <th scope="row">Uirapia <code>v0.1.0</code> (Offline)</th>
                 <td data-label="Active Engines">SAST + Secrets + Reachable SCA + IaC/MCP</td>
                 <td data-label="Binary Size" class="num"><strong>17.5 MiB</strong></td>
-                <td data-label="Peak RAM (RSS)" class="num"><strong>180.8 MB</strong></td>
-                <td data-label="Total Time" class="num delta-good">2.08 s</td>
+                <td data-label="Peak RAM (RSS)" class="num"><strong>164.0 MB</strong></td>
+                <td data-label="Total Time" class="num delta-good">1.29 s</td>
                 <td data-label="Uirapia Speedup" class="num delta-good">1.0x (baseline)</td>
               </tr>
               <tr>
                 <th scope="row">Uirapia <code>v0.1.0</code> (+ Live OSV DB)</th>
                 <td data-label="Active Engines">SAST + Secrets + Full OSV Reachable + IaC/MCP</td>
                 <td data-label="Binary Size" class="num">17.5 MiB</td>
-                <td data-label="Peak RAM (RSS)" class="num">183.3 MB</td>
-                <td data-label="Total Time" class="num delta-good">2.56 s</td>
-                <td data-label="Uirapia Speedup" class="num">0.81x (+0.48 s)</td>
+                <td data-label="Peak RAM (RSS)" class="num">162.4 MB</td>
+                <td data-label="Total Time" class="num delta-good">1.49 s</td>
+                <td data-label="Uirapia Speedup" class="num">0.87x (+0.20 s)</td>
               </tr>
               <tr>
                 <th scope="row">Gitleaks <code>v8.30.1</code></th>
@@ -586,7 +586,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
                 <td data-label="Binary Size" class="num">20.9 MiB</td>
                 <td data-label="Peak RAM (RSS)" class="num">123.1 MB</td>
                 <td data-label="Total Time" class="num">9.21 s</td>
-                <td data-label="Uirapia Speedup" class="num delta-good">4.4x faster</td>
+                <td data-label="Uirapia Speedup" class="num delta-good">7.1x faster</td>
               </tr>
               <tr>
                 <th scope="row">Trivy <code>v0.77.0</code> <span class="sub-note">(warmed DB)</span></th>
@@ -594,7 +594,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
                 <td data-label="Binary Size" class="num">169.1 MiB <span class="sub-note">(+700 MB DB)</span></td>
                 <td data-label="Peak RAM (RSS)" class="num">261.2 MB</td>
                 <td data-label="Total Time" class="num">10.22 s</td>
-                <td data-label="Uirapia Speedup" class="num delta-good">4.9x faster</td>
+                <td data-label="Uirapia Speedup" class="num delta-good">7.9x faster</td>
               </tr>
               <tr>
                 <th scope="row">Horusec <code>v2.8.0</code> <span class="sub-note">(standalone)</span></th>
@@ -602,7 +602,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
                 <td data-label="Binary Size" class="num">21.0 MiB</td>
                 <td data-label="Peak RAM (RSS)" class="num">290.8 MB</td>
                 <td data-label="Total Time" class="num">34.02 s</td>
-                <td data-label="Uirapia Speedup" class="num delta-good">16.4x faster</td>
+                <td data-label="Uirapia Speedup" class="num delta-good">26.4x faster</td>
               </tr>
               <tr>
                 <th scope="row">OpenGrep <code>v2.1.0</code> <span class="sub-note">(Semgrep OSS)</span></th>
@@ -610,7 +610,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
                 <td data-label="Binary Size" class="num">154.2 MiB <span class="sub-note">(+YAML repo)</span></td>
                 <td data-label="Peak RAM (RSS)" class="num delta-warn">1,206.5 MB</td>
                 <td data-label="Total Time" class="num">37.18 s</td>
-                <td data-label="Uirapia Speedup" class="num delta-good">17.9x faster</td>
+                <td data-label="Uirapia Speedup" class="num delta-good">28.8x faster</td>
               </tr>
               <tr>
                 <th scope="row">OSV-Scanner <code>v2.7.1</code></th>
@@ -618,7 +618,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
                 <td data-label="Binary Size" class="num">55.5 MiB</td>
                 <td data-label="Peak RAM (RSS)" class="num">114.1 MB</td>
                 <td data-label="Total Time" class="num">66.32 s</td>
-                <td data-label="Uirapia Speedup" class="num delta-good">31.9x faster</td>
+                <td data-label="Uirapia Speedup" class="num delta-good">51.4x faster</td>
               </tr>
             </tbody>
           </table>
@@ -629,7 +629,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
             <div class="plate-header">
               <span class="plate-title">PER-REPO OFFLINE LATENCY · 8 FLAGSHIP REPOS</span>
               <div class="plate-header-actions">
-                <span class="plate-status">119 – 490 ms</span>
+                <span class="plate-status">51 – 429 ms</span>
                 <button type="button" class="chart-zoom-btn" data-zoom-target="chart-repo-latency" aria-label="Zoom chart: Per-Repo Offline Latency">
                   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" aria-hidden="true">
                     <circle cx="11" cy="11" r="7"/>
@@ -641,67 +641,67 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
             </div>
             <ol class="chart-list">
               <li class="chart-row">
-                <span class="chart-row-label">curl 8.17.0 (4,149 f)</span>
+                <span class="chart-row-label">uv 0.9.21 (1,154 f)</span>
                 <span class="chart-track">
                   <svg class="chart-bar-svg" width="100%" height="18" viewBox="0 0 100 18" preserveAspectRatio="none" aria-hidden="true">
-                    <rect class="bar-fill-emerald" fill="#086646" x="0" y="0" width="24.29" height="18"/>
+                    <rect class="bar-fill-emerald" fill="#086646" x="0" y="0" width="11.98" height="18"/>
                   </svg>
                 </span>
-                <span class="chart-row-val delta-good">119 ms (79 MB)</span>
+                <span class="chart-row-val delta-good">51 ms (42 MB)</span>
               </li>
               <li class="chart-row">
                 <span class="chart-row-label">mastodon v4.5.3 (9,188 f)</span>
                 <span class="chart-track">
                   <svg class="chart-bar-svg" width="100%" height="18" viewBox="0 0 100 18" preserveAspectRatio="none" aria-hidden="true">
-                    <rect class="bar-fill-emerald" fill="#086646" x="0" y="0" width="25.92" height="18"/>
+                    <rect class="bar-fill-emerald" fill="#086646" x="0" y="0" width="15.95" height="18"/>
                   </svg>
                 </span>
-                <span class="chart-row-val delta-good">127 ms (97 MB)</span>
+                <span class="chart-row-val delta-good">68 ms (47 MB)</span>
               </li>
               <li class="chart-row">
-                <span class="chart-row-label">uv 0.9.21 (1,154 f)</span>
+                <span class="chart-row-label">curl 8.17.0 (4,149 f)</span>
                 <span class="chart-track">
                   <svg class="chart-bar-svg" width="100%" height="18" viewBox="0 0 100 18" preserveAspectRatio="none" aria-hidden="true">
-                    <rect class="bar-fill-emerald" fill="#086646" x="0" y="0" width="31.02" height="18"/>
+                    <rect class="bar-fill-emerald" fill="#086646" x="0" y="0" width="17.11" height="18"/>
                   </svg>
                 </span>
-                <span class="chart-row-val delta-good">152 ms (156 MB)</span>
-              </li>
-              <li class="chart-row">
-                <span class="chart-row-label">laravel v12.44 (2,993 f)</span>
-                <span class="chart-track">
-                  <svg class="chart-bar-svg" width="100%" height="18" viewBox="0 0 100 18" preserveAspectRatio="none" aria-hidden="true">
-                    <rect class="bar-fill-emerald" fill="#086646" x="0" y="0" width="45.51" height="18"/>
-                  </svg>
-                </span>
-                <span class="chart-row-val delta-good">223 ms (181 MB)</span>
+                <span class="chart-row-val delta-good">73 ms (62 MB)</span>
               </li>
               <li class="chart-row">
                 <span class="chart-row-label">django 6.0 (5,529 f)</span>
                 <span class="chart-track">
                   <svg class="chart-bar-svg" width="100%" height="18" viewBox="0 0 100 18" preserveAspectRatio="none" aria-hidden="true">
-                    <rect class="bar-fill-emerald" fill="#086646" x="0" y="0" width="55.71" height="18"/>
+                    <rect class="bar-fill-emerald" fill="#086646" x="0" y="0" width="31.86" height="18"/>
                   </svg>
                 </span>
-                <span class="chart-row-val delta-good">273 ms (156 MB)</span>
+                <span class="chart-row-val delta-good">137 ms (111 MB)</span>
               </li>
               <li class="chart-row">
-                <span class="chart-row-label">prometheus v3.8 (1,506 f)</span>
+                <span class="chart-row-label">laravel v12.44 (2,993 f)</span>
                 <span class="chart-track">
                   <svg class="chart-bar-svg" width="100%" height="18" viewBox="0 0 100 18" preserveAspectRatio="none" aria-hidden="true">
-                    <rect class="bar-fill-emerald" fill="#086646" x="0" y="0" width="66.73" height="18"/>
+                    <rect class="bar-fill-emerald" fill="#086646" x="0" y="0" width="36.21" height="18"/>
                   </svg>
                 </span>
-                <span class="chart-row-val delta-good">327 ms (134 MB)</span>
+                <span class="chart-row-val delta-good">155 ms (164 MB)</span>
               </li>
               <li class="chart-row">
                 <span class="chart-row-label">spring-boot v4.0 (11,054 f)</span>
                 <span class="chart-track">
                   <svg class="chart-bar-svg" width="100%" height="18" viewBox="0 0 100 18" preserveAspectRatio="none" aria-hidden="true">
-                    <rect class="bar-fill-emerald" fill="#086646" x="0" y="0" width="74.49" height="18"/>
+                    <rect class="bar-fill-emerald" fill="#086646" x="0" y="0" width="41.46" height="18"/>
                   </svg>
                 </span>
-                <span class="chart-row-val delta-good">365 ms (99 MB)</span>
+                <span class="chart-row-val delta-good">178 ms (43 MB)</span>
+              </li>
+              <li class="chart-row">
+                <span class="chart-row-label">prometheus v3.8 (1,506 f)</span>
+                <span class="chart-track">
+                  <svg class="chart-bar-svg" width="100%" height="18" viewBox="0 0 100 18" preserveAspectRatio="none" aria-hidden="true">
+                    <rect class="bar-fill-emerald" fill="#086646" x="0" y="0" width="46.45" height="18"/>
+                  </svg>
+                </span>
+                <span class="chart-row-val delta-good">199 ms (34 MB)</span>
               </li>
               <li class="chart-row">
                 <span class="chart-row-label">nest v11.1.11 (2,110 f)</span>
@@ -710,11 +710,11 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
                     <rect class="bar-fill-emerald" fill="#086646" x="0" y="0" width="100" height="18"/>
                   </svg>
                 </span>
-                <span class="chart-row-val delta-good">490 ms (40 MB)</span>
+                <span class="chart-row-val delta-good">429 ms (31 MB)</span>
               </li>
             </ol>
             <figcaption class="plate-footer">
-              <span>SCALE: 0 – 490 ms (LOWER IS BETTER)</span>
+              <span>SCALE: 0 – 429 ms (LOWER IS BETTER)</span>
               <span><a href="./docs/explanation/benchmarks-and-comparison.html">Full Study</a></span>
             </figcaption>
           </figure>
@@ -798,6 +798,44 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
               <span><strong>443 HIGH · 1,167 FILTERED</strong></span>
             </figcaption>
           </figure>
+        </div>
+
+        <div tabindex="0" role="region" aria-labelledby="mega-bench-caption" class="table-wrapper">
+          <div id="mega-bench-caption" class="table-caption">Mega-repository scale stress test (streaming single-pass engine, 32 threads)</div>
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th scope="col">Workload</th>
+                <th scope="col">Release / Commit</th>
+                <th scope="col" class="num">Files Scanned</th>
+                <th scope="col" class="num">Peak RAM (RSS)</th>
+                <th scope="col" class="num">Wall-Clock Time</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">PostgreSQL</th>
+                <td data-label="Release / Commit"><code>REL_19_0</code> / <code>4e088f2</code></td>
+                <td data-label="Files Scanned" class="num">7,711</td>
+                <td data-label="Peak RAM (RSS)" class="num"><strong>140.4 MB</strong></td>
+                <td data-label="Wall-Clock Time" class="num delta-good">259 ms</td>
+              </tr>
+              <tr>
+                <th scope="row">Kubernetes</th>
+                <td data-label="Release / Commit"><code>v1.37.4</code> / <code>471bc453</code></td>
+                <td data-label="Files Scanned" class="num">25,621</td>
+                <td data-label="Peak RAM (RSS)" class="num"><strong>324.5 MB</strong></td>
+                <td data-label="Wall-Clock Time" class="num delta-good">484 ms</td>
+              </tr>
+              <tr>
+                <th scope="row">Linux Kernel</th>
+                <td data-label="Release / Commit"><code>v7.3</code> / <code>b83b037f9</code></td>
+                <td data-label="Files Scanned" class="num">97,111</td>
+                <td data-label="Peak RAM (RSS)" class="num"><strong>337.4 MB</strong></td>
+                <td data-label="Wall-Clock Time" class="num delta-good">2.28 s</td>
+              </tr>
+            </tbody>
+          </table>
         </div>
       </div>
     </section>

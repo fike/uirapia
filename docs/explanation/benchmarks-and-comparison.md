@@ -23,8 +23,9 @@ To evaluate Uirapia against established open-source AppSec scanners under realis
 6. **PHP:** `laravel/framework` (`v12.44.0`, `2,993` files)
 7. **C:** `curl/curl` (`curl-8_17_0`, `4,149` files)
 8. **Ruby on Rails / TSX:** `mastodon/mastodon` (`v4.5.3`, `9,188` files)
-9. **C++ (Additional Uirapia Scale Test):** `bitcoin/bitcoin` (`v30.0`, `2,726` files — scanned in `2,480 ms`)
+9. **C++ (Additional Uirapia Scale Test):** `bitcoin/bitcoin` (`v30.0`, `2,726` files — scanned in `771 ms`, `388.3 MB` RSS)
 10. **Controlled Corpora:** `horusec-examples-vulnerabilities` and Uirapia's paired `unsafe`/`safe`/`MCP` ground-truth suite (`testdata/corpus`).
+11. **Mega-Repository Stress Test:** `postgres/postgres` (`7,711` files), `kubernetes/kubernetes` (`25,621` files), and `torvalds/linux` (`97,111` files).
 
 ---
 
@@ -34,13 +35,13 @@ To evaluate Uirapia against established open-source AppSec scanners under realis
 
 | Scanner | Engines Executed | Binary (`MiB`) | Peak RAM (`RSS`) | Total Scan Time (`s`) | Uirapia Speedup |
 | :--- | :--- | ---: | ---: | ---: | :--- |
-| **Uirapia `v0.1.0` (Offline)** | **SAST + Secrets + SCA + IaC/MCP** | **17.5** | **180.8 MB** | **2.08 s** | **1.0x (reference)** |
-| **Uirapia `v0.1.0` (+ OSV Cache)** | **SAST + Secrets + Full OSV Reachable + IaC/MCP** | **17.5** | **183.3 MB** | **2.56 s** | **0.81x (`+0.48 s`)** |
-| **Gitleaks `v8.30.1`** | Secrets only | 20.9 | 123.1 MB | 9.21 s | **4.4x faster** |
-| **Trivy `v0.77.0`** | SCA + Secrets + IaC *(no SAST)* | 169.1 *(+700 MB DB)* | 261.2 MB | 10.22 s | **4.9x faster** |
-| **Horusec `v2.8.0` (`stand_alone`)** | Partial Regex + Leaks *(no Docker)* | 21.0 | 290.8 MB | 34.02 s | **16.4x faster** |
-| **OpenGrep `v2.1.0` (Semgrep OSS)** | SAST AST only | 154.2 *(+YAML repo)* | **1,206.5 MB** | 37.18 s | **17.9x faster** |
-| **OSV-Scanner `v2.7.1`** | SCA only (`OSV.dev`) | 55.5 | 114.1 MB | 66.32 s | **31.9x faster** |
+| **Uirapia `v0.1.0` (Offline)** | **SAST + Secrets + SCA + IaC/MCP** | **17.5** | **164.0 MB** | **1.29 s** | **1.0x (reference)** |
+| **Uirapia `v0.1.0` (+ OSV Cache)** | **SAST + Secrets + Full OSV Reachable + IaC/MCP** | **17.5** | **162.4 MB** | **1.49 s** | **0.87x (`+0.20 s`)** |
+| **Gitleaks `v8.30.1`** | Secrets only | 20.9 | 123.1 MB | 9.21 s | **7.1x faster** |
+| **Trivy `v0.77.0`** | SCA + Secrets + IaC *(no SAST)* | 169.1 *(+700 MB DB)* | 261.2 MB | 10.22 s | **7.9x faster** |
+| **Horusec `v2.8.0` (`stand_alone`)** | Partial Regex + Leaks *(no Docker)* | 21.0 | 290.8 MB | 34.02 s | **26.4x faster** |
+| **OpenGrep `v2.1.0` (Semgrep OSS)** | SAST AST only | 154.2 *(+YAML repo)* | **1,206.5 MB** | 37.18 s | **28.8x faster** |
+| **OSV-Scanner `v2.7.1`** | SCA only (`OSV.dev`) | 55.5 | 114.1 MB | 66.32 s | **51.4x faster** |
 
 ---
 
@@ -48,16 +49,29 @@ To evaluate Uirapia against established open-source AppSec scanners under realis
 
 | Workload (Files) | Uirapia Offline | Uirapia (+OSV) | Trivy `v0.77` | Gitleaks `v8.30` | OpenGrep `v2.1` | Horusec `v2.8` |
 | :--- | ---: | ---: | ---: | ---: | ---: | ---: |
-| **`django`** (`5,529` py) | **273 ms** (`156 MB`) | **227 ms** (`161 MB`) | 994 ms (`232 MB`) | 1,328 ms (`107 MB`) | 10,638 ms (`908 MB`) | 3,294 ms (`286 MB`) |
-| **`nest`** (`2,110` ts/js) | 490 ms (**`40 MB`**) | 689 ms (`41 MB`) | 693 ms (`231 MB`) | **355 ms** (`93 MB`) | 1,122 ms (`651 MB`) | 1,774 ms (`150 MB`) |
-| **`prometheus`** (`1,506` go/tsx) | **327 ms** (`134 MB`) | **442 ms** (`132 MB`) | 1,044 ms (`261 MB`) | 1,195 ms (`103 MB`) | 2,860 ms (`915 MB`) | 7,552 ms (`206 MB`) |
-| **`uv`** (`1,154` rs) | **152 ms** (`156 MB`) | **198 ms** (`158 MB`) | 824 ms (`239 MB`) | 947 ms (`107 MB`) | 1,794 ms (`1,030 MB`) | 2,915 ms (`214 MB`) |
-| **`spring-boot`** (`11,054` java) | **365 ms** (`99 MB`) | **428 ms** (`100 MB`) | 2,693 ms (`239 MB`) | 2,229 ms (`111 MB`) | 10,357 ms (`821 MB`) | 3,787 ms (`291 MB`) |
-| **`laravel`** (`2,993` php) | **223 ms** (`181 MB`) | **275 ms** (`183 MB`) | 698 ms (`219 MB`) | 562 ms (`103 MB`) | 2,409 ms (`682 MB`) | 2,057 ms (`220 MB`) |
-| **`curl`** (`4,149` c) | **119 ms** (`79 MB`) | **130 ms** (`83 MB`) | 760 ms (`217 MB`) | 891 ms (`103 MB`) | 2,230 ms (`1,207 MB`) | 1,527 ms (`153 MB`) |
-| **`mastodon`** (`9,188` rb/tsx) | **127 ms** (`97 MB`) | **169 ms** (`100 MB`) | 2,516 ms (`259 MB`) | 1,708 ms (`123 MB`) | 5,767 ms (`830 MB`) | 11,113 ms (`259 MB`) |
-| **`horusec-examples`** (multi) | **11.5 ms** (`15 MB`) | **15.4 ms** (`15 MB`) | 658 ms (`190 MB`) | 386 ms (`90 MB`) | 844 ms (`670 MB`) | 515 ms (`151 MB`) |
-| **`testdata/corpus`** (ground-truth) | **6.1 ms** (**`11 MB`**) | — | 448 ms (`183 MB`) | 233 ms (`62 MB`) | 592 ms (`399 MB`) | 26 ms (`43 MB`) |
+| **`django`** (`5,529` py) | **137 ms** (`111 MB`) | **163 ms** (`112 MB`) | 994 ms (`232 MB`) | 1,328 ms (`107 MB`) | 10,638 ms (`908 MB`) | 3,294 ms (`286 MB`) |
+| **`nest`** (`2,110` ts/js) | 429 ms (**`31 MB`**) | 431 ms (**`31 MB`**) | 693 ms (`231 MB`) | **355 ms** (`93 MB`) | 1,122 ms (`651 MB`) | 1,774 ms (`150 MB`) |
+| **`prometheus`** (`1,506` go/tsx) | **199 ms** (**`34 MB`**) | **286 ms** (**`32 MB`**) | 1,044 ms (`261 MB`) | 1,195 ms (`103 MB`) | 2,860 ms (`915 MB`) | 7,552 ms (`206 MB`) |
+| **`uv`** (`1,154` rs) | **51 ms** (**`42 MB`**) | **59 ms** (**`43 MB`**) | 824 ms (`239 MB`) | 947 ms (`107 MB`) | 1,794 ms (`1,030 MB`) | 2,915 ms (`214 MB`) |
+| **`spring-boot`** (`11,054` java) | **178 ms** (**`43 MB`**) | **191 ms** (**`42 MB`**) | 2,693 ms (`239 MB`) | 2,229 ms (`111 MB`) | 10,357 ms (`821 MB`) | 3,787 ms (`291 MB`) |
+| **`laravel`** (`2,993` php) | **155 ms** (`164 MB`) | **159 ms** (`162 MB`) | 698 ms (`219 MB`) | 562 ms (`103 MB`) | 2,409 ms (`682 MB`) | 2,057 ms (`220 MB`) |
+| **`curl`** (`4,149` c) | **73 ms** (**`62 MB`**) | **99 ms** (**`64 MB`**) | 760 ms (`217 MB`) | 891 ms (`103 MB`) | 2,230 ms (`1,207 MB`) | 1,527 ms (`153 MB`) |
+| **`mastodon`** (`9,188` rb/tsx) | **68 ms** (**`47 MB`**) | **99 ms** (**`55 MB`**) | 2,516 ms (`259 MB`) | 1,708 ms (`123 MB`) | 5,767 ms (`830 MB`) | 11,113 ms (`259 MB`) |
+| **`horusec-examples`** (multi) | **60 ms** (**`13 MB`**) | **80 ms** (**`14 MB`**) | 658 ms (`190 MB`) | 386 ms (`90 MB`) | 844 ms (`670 MB`) | 515 ms (`151 MB`) |
+| **`testdata/corpus`** (ground-truth) | **3.5 ms** (**`12 MB`**) | — | 448 ms (`183 MB`) | 233 ms (`62 MB`) | 592 ms (`399 MB`) | 26 ms (`43 MB`) |
+
+### 3.1. Mega-Repository Scale & Historical Release Stress Test
+
+Streaming single-pass scans keep resident memory bounded well below `350 MB` even on tens of thousands of files across both historical and current releases:
+
+| Repository | Release / Commit | Files Scanned | Peak RAM (`RSS`) | Wall-Clock Time | Findings |
+| :--- | :--- | ---: | ---: | ---: | ---: |
+| **`PostgreSQL`** *(historical)* | `REL_12_0` | 5,496 | **119.3 MB** | **184 ms** | 2,297 |
+| **`PostgreSQL`** *(recent / HEAD)* | `REL_19_0` / `4e088f2` | 7,711 | **140.4 MB** | **259 ms** | 2,089 |
+| **`Kubernetes`** *(historical)* | `v1.22.0` | 15,564 | **210.8 MB** | **452 ms** | 175 |
+| **`Kubernetes`** *(recent / HEAD)* | `v1.37.4` / `471bc453` | 25,621 | **324.5 MB** | **484 ms** | 196 |
+| **`Linux Kernel`** *(historical)* | `v5.10` | 70,461 | **277.2 MB** | **1.96 s** | 4,044 |
+| **`Linux Kernel`** *(recent / HEAD)* | `v7.3` / `b83b037f9` | 97,111 | **337.4 MB** | **2.28 s** | 3,262 |
 
 ---
 

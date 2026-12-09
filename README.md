@@ -52,18 +52,19 @@ Measured via `/usr/bin/time -v` on Linux `x86_64` (`AMD Ryzen AI Max+ 395`, 32 t
 
 | Scanner | Active Engines | Binary Size | Peak RAM (`RSS`) | Total Time (8 Repos) | Uirapia Speedup |
 | :--- | :--- | ---: | ---: | ---: | :--- |
-| **Uirapia `v0.1.0` (Offline)** | **SAST + Secrets + Reachable SCA + IaC/MCP** | **17.5 MiB** | **180.8 MB** | **2.08 s** | **1.0x (baseline)** |
-| **Uirapia `v0.1.0` (+ Live OSV DB)** | **SAST + Secrets + Full OSV Reachable + IaC/MCP** | **17.5 MiB** | **183.3 MB** | **2.56 s** | **0.81x (`+0.48 s`)** |
-| **Gitleaks `v8.30.1`** | Secrets only | 20.9 MiB | 123.1 MB | 9.21 s | **4.4x faster** |
-| **Trivy `v0.77.0`** *(warmed DB)* | SCA + Secrets + IaC *(no SAST)* | 169.1 MiB *(+700 MB DB)* | 261.2 MB | 10.22 s | **4.9x faster** |
-| **Horusec `v2.8.0`** *(standalone)* | Partial Regex + Leaks *(no Docker)* | 21.0 MiB | 290.8 MB | 34.02 s | **16.4x faster** |
-| **OpenGrep `v2.1.0`** *(Semgrep OSS)* | SAST AST only | 154.2 MiB *(+YAML repo)* | **1,206.5 MB** | 37.18 s | **17.9x faster** |
-| **OSV-Scanner `v2.7.1`** | SCA only | 55.5 MiB | 114.1 MB | 66.32 s | **31.9x faster** |
+| **Uirapia `v0.1.0` (Offline)** | **SAST + Secrets + Reachable SCA + IaC/MCP** | **17.5 MiB** | **164.0 MB** | **1.29 s** | **1.0x (baseline)** |
+| **Uirapia `v0.1.0` (+ Live OSV DB)** | **SAST + Secrets + Full OSV Reachable + IaC/MCP** | **17.5 MiB** | **162.4 MB** | **1.49 s** | **0.87x (`+0.20 s`)** |
+| **Gitleaks `v8.30.1`** | Secrets only | 20.9 MiB | 123.1 MB | 9.21 s | **7.1x faster** |
+| **Trivy `v0.77.0`** *(warmed DB)* | SCA + Secrets + IaC *(no SAST)* | 169.1 MiB *(+700 MB DB)* | 261.2 MB | 10.22 s | **7.9x faster** |
+| **Horusec `v2.8.0`** *(standalone)* | Partial Regex + Leaks *(no Docker)* | 21.0 MiB | 290.8 MB | 34.02 s | **26.4x faster** |
+| **OpenGrep `v2.1.0`** *(Semgrep OSS)* | SAST AST only | 154.2 MiB *(+YAML repo)* | **1,206.5 MB** | 37.18 s | **28.8x faster** |
+| **OSV-Scanner `v2.7.1`** | SCA only | 55.5 MiB | 114.1 MB | 66.32 s | **51.4x faster** |
 
 Key highlights from the [full benchmark & comparison study](./docs/explanation/benchmarks-and-comparison.md):
-- **Fast per-repository scans** (`spring-boot` `11,054` files in `365 ms`, `mastodon` `9,188` files in `127 ms`, `django` `5,529` files in `273 ms`, `curl` `4,149` files in `119 ms`)—fast enough for synchronous editor save hooks and AI-agent commit guards.
+- **Fast per-repository scans** (`uv` `1,154` files in `51 ms` / `42 MB`, `mastodon` `9,188` files in `68 ms` / `47 MB`, `curl` `4,149` files in `73 ms` / `62 MB`, `django` `5,529` files in `137 ms` / `111 MB`, `spring-boot` `11,054` files in `178 ms` / `43 MB`)—fast enough for synchronous editor save hooks and AI-agent commit guards.
+- **Mega-repository linear scaling:** `PostgreSQL` (`7,711` files) in `259 ms` (`140.4 MB` RSS), `Kubernetes` (`25,621` files) in `484 ms` (`324.5 MB` RSS), and the **`Linux Kernel`** (`97,111` files) in `2.28 s` (`337.4 MB` RSS).
 - **72.5% SCA noise reduction:** Across `nest`, `prometheus`, `uv`, `mastodon`, and `spring-boot`, Uirapia separated **443 `reachable: true`** vulnerabilities from **1,167 `reachable: false`** transitive alerts (`1,610` total OSV findings).
-- **100% precision on paired ground-truth fixtures (`testdata/corpus`):** `24/24` unsafe code/secret hits, `3/3` MCP poisoning hits, and **`0` false positives** on safe idioms in `6.1 ms` (`11.4 MB` RSS).
+- **100% precision on paired ground-truth fixtures (`testdata/corpus`):** `24/24` unsafe code/secret hits, `3/3` MCP poisoning hits, and **`0` false positives** on safe idioms in `3.5 ms` (`11.7 MB` RSS).
 
 ---
 

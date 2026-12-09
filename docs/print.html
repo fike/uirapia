@@ -757,7 +757,7 @@ sha256sum --check --ignore-missing SHA256SUMS.txt
 </ol>
 <h2 id="consequences-1"><a class="header" href="#consequences-1">Consequences</a></h2>
 <ul>
-<li><strong>Positive:</strong> Sub-500 ms scans across 10k+ file repositories, <code>0</code> <code>unsafe</code> blocks in Uirapia crates, <code>0</code> advisories in Uirapia's own <code>Cargo.lock</code>, and seamless offline/air-gapped operation with optional live OSV synchronization.</li>
+<li><strong>Positive:</strong> Fast, low-latency scans across 10k+ file repositories, <code>0</code> <code>unsafe</code> blocks in Uirapia crates, <code>0</code> advisories in Uirapia's own <code>Cargo.lock</code>, and seamless offline/air-gapped operation with optional live OSV synchronization.</li>
 </ul>
 <div style="break-before: page; page-break-before: always;"></div><h1 id="adr-0003-compact-core-binary-and-modular-plugin-architecture-v02"><a class="header" href="#adr-0003-compact-core-binary-and-modular-plugin-architecture-v02">ADR 0003: Compact Core Binary and Modular Plugin Architecture (<code>v0.2+</code>)</a></h1>
 <!-- SPDX-License-Identifier: Apache-2.0 -->
@@ -799,7 +799,7 @@ sha256sum --check --ignore-missing SHA256SUMS.txt
 </ol>
 <h2 id="consequences-2"><a class="header" href="#consequences-2">Consequences</a></h2>
 <ul>
-<li><strong>Positive:</strong> Preserves <code>#![forbid(unsafe_code)]</code>, static <code>musl</code> builds, sub-500 ms local/agent latency, and a <code>&lt; 20 MiB</code> core binary while providing a clear, extensible path to full DevSecOps and cloud coverage.</li>
+<li><strong>Positive:</strong> Preserves <code>#![forbid(unsafe_code)]</code>, static <code>musl</code> builds, fast local/agent scan latency, and a <code>&lt; 20 MiB</code> core binary while providing a clear, extensible path to full DevSecOps and cloud coverage.</li>
 </ul>
 <div style="break-before: page; page-break-before: always;"></div><h1 id="adr-0004-static-website-zero-duplication-mdbook-portal-and-tech-writer-agent-harness"><a class="header" href="#adr-0004-static-website-zero-duplication-mdbook-portal-and-tech-writer-agent-harness">ADR 0004: Static Website, Zero-Duplication mdBook Portal, and Tech Writer Agent Harness</a></h1>
 <!-- SPDX-License-Identifier: Apache-2.0 -->
@@ -811,7 +811,7 @@ sha256sum --check --ignore-missing SHA256SUMS.txt
 <h2 id="context-3"><a class="header" href="#context-3">Context</a></h2>
 <p>Uirapia needs a public website and searchable documentation portal hosted on GitHub Pages (<code>https://fike.github.io/uirapia/</code>, publishing to the <code>gh-pages</code> branch, following the same zero-ops deployment pattern used in <code>molock</code>), while keeping two invariants intact:</p>
 <ol>
-<li><strong>Dual-Mode Experience (<code>Persuade</code> + <code>Read</code>):</strong> First-time visitors (OSS developers, AppSec engineers, and AI Code Agent builders) need an immediate landing page demonstrating Uirapia's sub-500 ms single-pass engine, empirical 8-repository benchmarks, and one-line installer, while returning practitioners need a structured <strong>Diátaxis</strong> documentation portal (<code>tutorials/</code>, <code>how-to/</code>, <code>reference/</code>, <code>explanation/</code>).</li>
+<li><strong>Dual-Mode Experience (<code>Persuade</code> + <code>Read</code>):</strong> First-time visitors (OSS developers, AppSec engineers, and AI Code Agent builders) need an immediate landing page demonstrating Uirapia's fast single-pass engine, empirical 8-repository benchmarks, and one-line installer, while returning practitioners need a structured <strong>Diátaxis</strong> documentation portal (<code>tutorials/</code>, <code>how-to/</code>, <code>reference/</code>, <code>explanation/</code>).</li>
 <li><strong>Zero-Docker &amp; Supply-Chain Hygiene:</strong> Uirapia ships a single <code>17.5 MiB</code> Rust 2024 binary (<code>#![forbid(unsafe_code)]</code>) with strict Apache-2.0 licensing (<code>deny.toml</code>) and self-dogfooding AppSec scans (<code>uirapia scan .</code>). Adding heavy Node.js documentation frameworks or duplicating Markdown documentation across directories would violate both supply-chain minimalism and single-source-of-truth maintenance.</li>
 </ol>
 <h2 id="considered-alternatives-2"><a class="header" href="#considered-alternatives-2">Considered Alternatives</a></h2>

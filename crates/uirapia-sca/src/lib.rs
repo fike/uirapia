@@ -8,13 +8,13 @@ mod lockfiles;
 mod osv_sync;
 mod reachability;
 
-use std::collections::{BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 use uirapia_core::{
-    Confidence, CweId, EngineKind, Finding, RuleMetadata, ScannedFile, Severity,
-    compute_fingerprint,
+    Confidence, CweId, EngineKind, Finding, RuleMetadata, SbomComponent, SbomReport,
+    SbomVulnerability, ScannedFile, Severity, build_purl, compute_fingerprint,
 };
 
 pub use advisories::{
@@ -160,17 +160,28 @@ pub struct ScaWatchBuilder {
     watch_ident_to_slots: HashMap<String, Vec<usize>>,
     active_ecosystems_mask: u8,
     pending_hits: Vec<PendingScaHit>,
+    sbom_components: Option<BTreeMap<String, SbomComponent>>,
 }
 
 impl ScaWatchBuilder {
-    /// Initializes an incremental `SCA` watch builder from built-in and optional custom advisories.
+    /// Initializes an incremental `SCA` watch builder without retaining non-vulnerable inventory.
     pub fn new(advisory_db_path: Option<&Path>) -> Result<Self, String> {
+        Self::new_with_inventory(advisory_db_path, false)
+    }
+
+    /// Initializes an incremental `SCA` watch builder, optionally collecting full `SBOM` component
+    /// inventory alongside vulnerability reachability watches.
+    pub fn new_with_inventory(
+        advisory_db_path: Option<&Path>,
+        collect_inventory: bool,
+    ) -> Result<Self, String> {
         Ok(Self {
             advisories: load_advisories(advisory_db_path)?,
             slot_by_pkg: HashMap::new(),
             watch_ident_to_slots: HashMap::new(),
             active_ecosystems_mask: 0,
             pending_hits: Vec::new(),
+            sbom_components: collect_inventory.then(BTreeMap::new),
         })
     }
 
@@ -206,6 +217,11 @@ impl ScaWatchBuilder {
             return;
         }
         let rel_str = file.rel_path_str();
+        if let Some(inventory) = &mut self.sbom_components {
+            for dep in &deps {
+                record_component_entry(inventory, dep, &rel_str);
+            }
+        }
         let advisories = &self.advisories;
         let mut matched: Vec<(ParsedDependency, AdvisoryEntry)> = Vec::new();
         for dep in deps {
@@ -237,14 +253,61 @@ impl ScaWatchBuilder {
         let slot_count = self.slot_by_pkg.len();
         let reachable_flags: Vec<AtomicBool> =
             (0..slot_count).map(|_| AtomicBool::new(false)).collect();
+        let sbom_components = self
+            .sbom_components
+            .map(|map| map.into_values().collect::<Vec<_>>());
         ScaWatchPlan {
             watch_ident_to_slots: self.watch_ident_to_slots,
             active_ecosystems_mask: self.active_ecosystems_mask,
             reachable_flags: reachable_flags.into_boxed_slice(),
             remaining_slots: AtomicUsize::new(slot_count),
             pending_hits: self.pending_hits,
+            sbom_components,
         }
     }
+}
+
+fn record_component_entry(
+    inventory: &mut BTreeMap<String, SbomComponent>,
+    dep: &ParsedDependency,
+    rel_path: &str,
+) {
+    let (group, comp_name, purl) = build_purl(
+        dep.ecosystem,
+        &dep.name,
+        dep.osv_package.as_deref(),
+        &dep.version,
+        rel_path,
+    );
+    let entry = inventory
+        .entry(purl.clone())
+        .or_insert_with(|| SbomComponent {
+            name: comp_name,
+            group,
+            version: dep.version.clone(),
+            ecosystem: dep.ecosystem.to_string(),
+            purl,
+            manifest_paths: Vec::new(),
+        });
+    if !entry.manifest_paths.iter().any(|p| p == rel_path) {
+        entry.manifest_paths.push(rel_path.to_string());
+    }
+}
+
+/// Parses `lockfiles` in one `O(L)` pass without loading advisories or scanning source files,
+/// returning deterministic `purl`-ordered [`SbomComponent`] entries.
+pub fn collect_lockfile_components(lockfiles: &[ScannedFile]) -> Vec<SbomComponent> {
+    let mut inventory = BTreeMap::new();
+    for file in lockfiles {
+        if !is_lockfile(file) {
+            continue;
+        }
+        let rel_str = file.rel_path_str();
+        for dep in parse_lockfile(file) {
+            record_component_entry(&mut inventory, &dep, &rel_str);
+        }
+    }
+    inventory.into_values().collect()
 }
 
 /// Thread-safe, zero-allocation reachability watch plan shared across streaming source workers.
@@ -255,6 +318,7 @@ pub struct ScaWatchPlan {
     reachable_flags: Box<[AtomicBool]>,
     remaining_slots: AtomicUsize,
     pending_hits: Vec<PendingScaHit>,
+    sbom_components: Option<Vec<SbomComponent>>,
 }
 
 impl ScaWatchPlan {
@@ -284,8 +348,21 @@ impl ScaWatchPlan {
 
     /// Materializes final deduplicated `SCA` [`Finding`] values using observed reachability flags.
     pub fn finish(self) -> Vec<Finding> {
+        self.finish_with_sbom().0
+    }
+
+    /// Materializes final deduplicated `SCA` [`Finding`] values alongside the [`SbomReport`]
+    /// collected when `ScaWatchBuilder::new_with_inventory(..., true)` was used.
+    pub fn finish_with_sbom(self) -> (Vec<Finding>, SbomReport) {
+        let collect_vulns = self.sbom_components.is_some();
         let mut seen = HashSet::new();
         let mut findings = Vec::with_capacity(self.pending_hits.len());
+        let mut vulns = if collect_vulns {
+            Vec::with_capacity(self.pending_hits.len())
+        } else {
+            Vec::new()
+        };
+
         for hit in &self.pending_hits {
             let reachable = self
                 .reachable_flags
@@ -300,10 +377,39 @@ impl ScaWatchPlan {
                 reachable,
             );
             if seen.insert(finding.fingerprint.clone()) {
+                if collect_vulns {
+                    let (_, _, purl) = build_purl(
+                        hit.dep.ecosystem,
+                        &hit.dep.name,
+                        hit.dep.osv_package.as_deref(),
+                        &hit.dep.version,
+                        &hit.rel_path_str,
+                    );
+                    vulns.push(SbomVulnerability {
+                        id: hit.adv.cve.clone(),
+                        purl,
+                        package_name: hit.dep.name.clone(),
+                        installed_version: hit.dep.version.clone(),
+                        fixed_version: hit.adv.fixed_version.clone(),
+                        ecosystem: hit.dep.ecosystem.to_string(),
+                        manifest_path: hit.rel_path_str.clone(),
+                        severity: hit.adv.severity,
+                        cwe: hit.adv.cwe.or_else(|| CweId::new(1395)),
+                        summary: hit.adv.summary.clone(),
+                        reachable,
+                        epss: hit.adv.epss,
+                        kev: hit.adv.kev,
+                        fingerprint: finding.fingerprint.clone(),
+                    });
+                }
                 findings.push(finding);
             }
         }
-        findings
+        let report = SbomReport {
+            components: self.sbom_components.unwrap_or_default(),
+            vulnerabilities: vulns,
+        };
+        (findings, report)
     }
 }
 
@@ -695,6 +801,60 @@ end
             }
             let actual = plan.finish();
             assert_eq!(actual, expected);
+        }
+    }
+
+    #[test]
+    fn watch_plan_with_inventory_and_fast_collect_components_match_purls() {
+        let pkg_lock = "{\n\
+  \"name\": \"demo\",\n\
+  \"packages\": {\n\
+    \"\": { \"name\": \"demo\", \"version\": \"1.0.0\" },\n\
+    \"node_modules/@grpc/grpc-js\": { \"version\": \"1.14.0\" },\n\
+    \"node_modules/lodash\": { \"version\": \"4.17.20\" }\n\
+  }\n\
+}\n";
+        let cargo_lock = "[[package]]\nname = \"serde\"\nversion = \"1.0.210\"\n\n[[package]]\nname = \"openssl\"\nversion = \"0.10.50\"\n";
+        let rs_src = "use openssl::ssl::SslConnector;\n";
+        let files = vec![
+            mem_file("Cargo.lock", cargo_lock),
+            mem_file("package-lock.json", pkg_lock),
+            mem_file("src/tls.rs", rs_src),
+        ];
+
+        let fast = collect_lockfile_components(&files);
+        assert_eq!(fast.len(), 4);
+        assert!(fast.iter().any(|c| c.purl == "pkg:cargo/openssl@0.10.50"));
+        assert!(fast.iter().any(|c| c.purl == "pkg:cargo/serde@1.0.210"));
+        assert!(
+            fast.iter()
+                .any(|c| c.purl == "pkg:npm/%40grpc/grpc-js@1.14.0")
+        );
+        assert!(fast.iter().any(|c| c.purl == "pkg:npm/lodash@4.17.20"));
+
+        let builder_res = ScaWatchBuilder::new_with_inventory(None, true);
+        assert!(builder_res.is_ok());
+        if let Ok(mut builder) = builder_res {
+            for f in &files {
+                builder.ingest_lockfile(f);
+            }
+            let plan = builder.build();
+            for f in &files {
+                plan.observe_source_file(f);
+            }
+            let (findings, sbom) = plan.finish_with_sbom();
+            assert_eq!(sbom.components, fast);
+            assert_eq!(sbom.vulnerabilities.len(), findings.len());
+            assert!(
+                sbom.vulnerabilities
+                    .iter()
+                    .any(|v| v.purl == "pkg:cargo/openssl@0.10.50" && v.reachable)
+            );
+            assert!(
+                sbom.vulnerabilities
+                    .iter()
+                    .any(|v| v.purl == "pkg:npm/lodash@4.17.20" && !v.reachable)
+            );
         }
     }
 }

@@ -31,3 +31,4 @@
 - [ADR 0003: Compact Core & Modular Plugin Architecture](adr/0003-modular-plugins-and-roadmap.md)
 - [ADR 0004: Static Website, mdBook & Tech Writer Harness](adr/0004-static-website-mdbook-and-tech-writer.md)
 - [ADR 0005: Zero-Allocation Kubernetes, Helm & Terraform IaC](adr/0005-zero-alloc-k8s-helm-terraform-iac.md)
+- [ADR 0006: Native CycloneDX 1.6 SBOM & OpenVEX v0.2.0](adr/0006-native-cyclonedx-sbom-and-openvex.md)

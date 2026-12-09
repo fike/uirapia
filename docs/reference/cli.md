@@ -6,8 +6,9 @@
 
 | Command | Purpose |
 | :--- | :--- |
-| `uirapia scan [PATH]` | Run single-pass offline SAST (`Tree-sitter`), Secrets (SIMD + entropy), Reachable SCA, and `IaC`/`MCP` checks. |
-| `uirapia advisories sync [PATH] [--output <FILE>]` | Query `OSV.dev` for workspace lockfiles and export `.uirapia-advisories.json` (auto-loaded offline by `scan`). |
+| `uirapia scan [PATH]` | Run single-pass offline SAST (`Tree-sitter`), Secrets (SIMD + entropy), Reachable SCA, and `IaC`/`MCP` checks (`--format text\|json\|sarif\|cyclonedx\|openvex`). |
+| `uirapia sbom [PATH]` | Emit native `CycloneDX 1.6` SBOM (`O(L)` lockfiles-only fast path) or `OpenVEX v0.2.0` JSON-LD (`--format cyclonedx\|openvex`, `--with-vex`, `--output <FILE>`). |
+| `uirapia advisories sync [PATH] [--output <FILE>]` | Query `OSV.dev` for workspace lockfiles and export `.uirapia-advisories.json` (auto-loaded offline by `scan` and `sbom`). |
 | `uirapia rules [--format text\|json]` | List all 49 built-in rules with engine, severity, and CWE metadata. |
 | `uirapia merge <SARIF...>` | Deduplicate and consolidate multiple OASIS SARIF 2.1.0 reports into one run. |
 | `uirapia mcp` | Start the JSON-RPC 2.0 Model Context Protocol (`2024-11-05`) server over `stdio`. |

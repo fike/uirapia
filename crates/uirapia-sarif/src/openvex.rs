@@ -1,0 +1,326 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Native `OpenVEX` v0.2.0 `JSON-LD` serializer and triage statement mapper.
+
+use std::collections::HashSet;
+
+use serde::{Deserialize, Serialize};
+use uirapia_core::{
+    Baseline, BaselineEntry, SbomReport, SbomVulnerability, compute_fingerprint,
+    current_utc_rfc3339, sanitize_snippet,
+};
+
+use crate::cyclonedx::clean_workspace_slug;
+
+pub const OPENVEX_CONTEXT_URL: &str = "https://openvex.dev/ns/v0.2.0";
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OpenVexDocument {
+    #[serde(rename = "@context")]
+    pub context: String,
+    #[serde(rename = "@id")]
+    pub id: String,
+    pub author: String,
+    pub role: String,
+    pub timestamp: String,
+    pub version: u32,
+    pub tooling: String,
+    pub statements: Vec<OpenVexStatement>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OpenVexStatement {
+    pub vulnerability: OpenVexVulnerability,
+    pub timestamp: String,
+    pub products: Vec<OpenVexProduct>,
+    pub status: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub status_notes: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub justification: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub impact_statement: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub action_statement: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OpenVexVulnerability {
+    #[serde(rename = "@id", skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OpenVexProduct {
+    #[serde(rename = "@id")]
+    pub id: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub identifiers: Option<OpenVexIdentifiers>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct OpenVexIdentifiers {
+    pub purl: String,
+}
+
+fn normalize_openvex_status(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "not_affected" | "suppressed" | "risk_accepted" => "not_affected",
+        "fixed" | "resolved" => "fixed",
+        "under_investigation" | "in_triage" => "under_investigation",
+        _ => "affected",
+    }
+}
+
+fn normalize_openvex_justification(raw: &str) -> Option<&'static str> {
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower.contains("component_not_present") {
+        Some("component_not_present")
+    } else if lower.contains("vulnerable_code_not_present") {
+        Some("vulnerable_code_not_present")
+    } else if lower.contains("vulnerable_code_not_in_execute_path")
+        || lower.contains("code_not_reachable")
+    {
+        Some("vulnerable_code_not_in_execute_path")
+    } else if lower.contains("vulnerable_code_cannot_be_controlled_by_adversary") {
+        Some("vulnerable_code_cannot_be_controlled_by_adversary")
+    } else if lower.contains("inline_mitigations_already_exist") {
+        Some("inline_mitigations_already_exist")
+    } else {
+        None
+    }
+}
+
+fn osv_vuln_iri(vuln_name: &str) -> Option<String> {
+    let upper = vuln_name.to_ascii_uppercase();
+    if upper.starts_with("CVE-")
+        || upper.starts_with("GHSA-")
+        || upper.starts_with("RUSTSEC-")
+        || upper.starts_with("PYSEC-")
+        || upper.starts_with("GO-")
+    {
+        Some(format!("https://osv.dev/vulnerability/{vuln_name}"))
+    } else {
+        None
+    }
+}
+
+fn find_baseline_override(
+    vuln: &SbomVulnerability,
+    baseline: Option<&Baseline>,
+) -> Option<(&'static str, String)> {
+    let bl = baseline?;
+    if let Some(entry) = bl
+        .entries
+        .iter()
+        .find(|e| e.fingerprint == vuln.fingerprint)
+    {
+        return Some((
+            normalize_openvex_status(&entry.status),
+            entry.justification.clone(),
+        ));
+    }
+    let pkg_lower = vuln.package_name.to_ascii_lowercase();
+    for rule in &bl.vex_rules {
+        if rule.vuln_id == vuln.id {
+            let pkg_ok = rule.pkg_name.as_ref().is_none_or(|p| {
+                let p_low = p.to_ascii_lowercase();
+                p_low == pkg_lower || pkg_lower.ends_with(&format!("/{p_low}"))
+            });
+            if pkg_ok {
+                return Some((
+                    normalize_openvex_status(&rule.status),
+                    rule.justification.clone(),
+                ));
+            }
+        }
+    }
+    None
+}
+
+fn build_statement_for_vuln(
+    vuln: &SbomVulnerability,
+    baseline: Option<&Baseline>,
+    timestamp: &str,
+) -> OpenVexStatement {
+    let clean_id = sanitize_snippet(&vuln.id);
+    let clean_summary = (!vuln.summary.is_empty()).then(|| sanitize_snippet(&vuln.summary));
+    let product = OpenVexProduct {
+        id: vuln.purl.clone(),
+        identifiers: Some(OpenVexIdentifiers {
+            purl: vuln.purl.clone(),
+        }),
+    };
+
+    let (status, status_notes, justification, impact_statement, action_statement) = if let Some((
+        ov_status,
+        ov_note,
+    )) =
+        find_baseline_override(vuln, baseline)
+    {
+        let clean_note = sanitize_snippet(&ov_note);
+        let with_fp = if clean_note.contains("uirapia fingerprint:") {
+            clean_note
+        } else {
+            format!("{clean_note} (uirapia fingerprint: {})", vuln.fingerprint)
+        };
+        match ov_status {
+            "not_affected" => (
+                "not_affected".to_string(),
+                None,
+                normalize_openvex_justification(&ov_note).map(str::to_owned),
+                Some(with_fp),
+                None,
+            ),
+            "affected" => ("affected".to_string(), None, None, None, Some(with_fp)),
+            other => (other.to_string(), Some(with_fp), None, None, None),
+        }
+    } else if !vuln.reachable {
+        (
+            "not_affected".to_string(),
+            None,
+            Some("vulnerable_code_not_in_execute_path".to_string()),
+            Some(format!(
+                "Dependency `{}` is locked in `{}` but no workspace source imports reference this package (uirapia fingerprint: {}).",
+                sanitize_snippet(&vuln.package_name),
+                sanitize_snippet(&vuln.manifest_path),
+                vuln.fingerprint
+            )),
+            None,
+        )
+    } else {
+        (
+            "affected".to_string(),
+            None,
+            None,
+            None,
+            Some(format!(
+                "Upgrade `{}` from `{}` to >= `{}` (uirapia fingerprint: {}).",
+                sanitize_snippet(&vuln.package_name),
+                sanitize_snippet(&vuln.installed_version),
+                sanitize_snippet(&vuln.fixed_version),
+                vuln.fingerprint
+            )),
+        )
+    };
+
+    OpenVexStatement {
+        vulnerability: OpenVexVulnerability {
+            id: osv_vuln_iri(&clean_id),
+            name: clean_id,
+            description: clean_summary,
+        },
+        timestamp: timestamp.to_string(),
+        products: vec![product],
+        status,
+        status_notes,
+        justification,
+        impact_statement,
+        action_statement,
+    }
+}
+
+fn build_statement_for_extra_baseline(
+    entry: &BaselineEntry,
+    root_product_id: &str,
+    timestamp: &str,
+) -> OpenVexStatement {
+    let status = normalize_openvex_status(&entry.status);
+    let clean_rule = sanitize_snippet(&entry.rule_id);
+    let clean_just = sanitize_snippet(&entry.justification);
+    let note_with_fp = if clean_just.contains("uirapia fingerprint:") {
+        clean_just
+    } else {
+        format!("{clean_just} (uirapia fingerprint: {})", entry.fingerprint)
+    };
+    let (status_notes, justification, impact_statement, action_statement) = match status {
+        "not_affected" => (
+            None,
+            normalize_openvex_justification(&entry.justification).map(str::to_owned),
+            Some(note_with_fp),
+            None,
+        ),
+        "affected" => (None, None, None, Some(note_with_fp)),
+        _ => (Some(note_with_fp), None, None, None),
+    };
+
+    OpenVexStatement {
+        vulnerability: OpenVexVulnerability {
+            id: osv_vuln_iri(&clean_rule),
+            name: clean_rule,
+            description: None,
+        },
+        timestamp: timestamp.to_string(),
+        products: vec![OpenVexProduct {
+            id: root_product_id.to_string(),
+            identifiers: None,
+        }],
+        status: status.to_string(),
+        status_notes,
+        justification,
+        impact_statement,
+        action_statement,
+    }
+}
+
+/// Builds a standard `OpenVEX` v0.2.0 `JSON-LD` document from an [`SbomReport`] and optional [`Baseline`].
+pub fn build_openvex_document(
+    workspace_name: &str,
+    report: &SbomReport,
+    baseline: Option<&Baseline>,
+    tool_version: &str,
+    timestamp_override: Option<&str>,
+) -> OpenVexDocument {
+    let slug = clean_workspace_slug(workspace_name);
+    let root_product_id = format!("pkg:generic/{slug}");
+    let timestamp = timestamp_override.map_or_else(current_utc_rfc3339, str::to_owned);
+
+    let mut covered_fps = HashSet::new();
+    let mut statements = Vec::with_capacity(report.vulnerabilities.len());
+    for vuln in &report.vulnerabilities {
+        covered_fps.insert(vuln.fingerprint.as_str());
+        statements.push(build_statement_for_vuln(vuln, baseline, &timestamp));
+    }
+
+    if let Some(bl) = baseline {
+        for entry in &bl.entries {
+            if !covered_fps.contains(entry.fingerprint.as_str()) {
+                statements.push(build_statement_for_extra_baseline(
+                    entry,
+                    &root_product_id,
+                    &timestamp,
+                ));
+            }
+        }
+    }
+
+    let seed: String = statements
+        .iter()
+        .map(|s| format!("{}:{}:{}", s.vulnerability.name, s.status, s.products.len()))
+        .collect::<Vec<_>>()
+        .join("|");
+    let digest = compute_fingerprint("openvex-0.2.0", &slug, &seed);
+    let short_digest = digest.get(..32).unwrap_or(&digest);
+
+    OpenVexDocument {
+        context: OPENVEX_CONTEXT_URL.to_string(),
+        id: format!("https://github.com/fike/uirapia/openvex/{short_digest}"),
+        author: "Uirapia AppSec Engine".to_string(),
+        role: "Automated Reachable SCA & Triage Scanner".to_string(),
+        timestamp,
+        version: 1,
+        tooling: format!("uirapia/{tool_version}"),
+        statements,
+    }
+}
+
+pub fn to_openvex_json_pretty(doc: &OpenVexDocument) -> Result<String, String> {
+    serde_json::to_string_pretty(doc).map_err(|err| format!("OpenVEX serialization error: {err}"))
+}
+
+pub fn parse_openvex_json(raw: &str) -> Result<OpenVexDocument, String> {
+    serde_json::from_str(raw).map_err(|err| format!("invalid OpenVEX JSON: {err}"))
+}

@@ -79,6 +79,28 @@ pub(crate) fn tools_manifest() -> Value {
                 "type": "object",
                 "properties": {}
             }
+        },
+        {
+            "name": "uirapia_sbom",
+            "description": "Generate a native CycloneDX 1.6 SBOM or OpenVEX v0.2.0 vulnerability document from workspace lockfiles.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Target path within workspace (defaults to `.`)."
+                    },
+                    "format": {
+                        "type": "string",
+                        "enum": ["cyclonedx", "openvex"],
+                        "description": "BOM/VEX output format (defaults to `cyclonedx`)."
+                    },
+                    "with_vex": {
+                        "type": "boolean",
+                        "description": "Include reachable SCA vulnerability triage statements (default `false` for CycloneDX inventory, always enabled for OpenVEX)."
+                    }
+                }
+            }
         }
     ])
 }
@@ -165,6 +187,26 @@ fn handle_list_rules<B: McpBackend>(backend: &B) -> Value {
     call_result(&text, false)
 }
 
+fn handle_sbom<B: McpBackend>(backend: &B, args: Option<&Map<String, Value>>) -> Value {
+    let path = args
+        .and_then(|a| a.get("path"))
+        .and_then(Value::as_str)
+        .unwrap_or(".");
+    let format = args
+        .and_then(|a| a.get("format"))
+        .and_then(Value::as_str)
+        .unwrap_or("cyclonedx");
+    let with_vex = args
+        .and_then(|a| a.get("with_vex"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+
+    match backend.sbom(path, format, with_vex) {
+        Ok(bom_json) => call_result(&bom_json, false),
+        Err(err) => call_result(&format!("sbom error: {err}"), true),
+    }
+}
+
 pub(crate) fn dispatch_tool_call<B: McpBackend>(
     backend: &B,
     params: Option<&Value>,
@@ -181,6 +223,7 @@ pub(crate) fn dispatch_tool_call<B: McpBackend>(
         "uirapia_scan" => Ok(handle_scan(backend, args)),
         "uirapia_explain_rule" => handle_explain_rule(backend, args),
         "uirapia_list_rules" => Ok(handle_list_rules(backend)),
+        "uirapia_sbom" => Ok(handle_sbom(backend, args)),
         _ => Err(format!("Invalid params: unknown tool `{tool_name}`")),
     }
 }

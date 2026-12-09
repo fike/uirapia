@@ -278,3 +278,108 @@ fn cli_advisories_sync_and_offline_auto_discovery_work() {
         assert!(stdout.contains("\"reachable\": true"));
     }
 }
+
+#[test]
+fn cli_sbom_cyclonedx_and_openvex_bidirectional_baseline_work_end_to_end() {
+    let Ok(dir) = TempDir::new() else {
+        return;
+    };
+    assert!(fs::write(dir.path().join(".git"), "").is_ok());
+    assert!(
+        fs::write(
+            dir.path().join("Cargo.lock"),
+            "[[package]]\nname = \"serde\"\nversion = \"1.0.210\"\n\n[[package]]\nname = \"openssl\"\nversion = \"0.10.50\"\n",
+        )
+        .is_ok()
+    );
+    assert!(
+        fs::write(
+            dir.path().join("package-lock.json"),
+            "{\n  \"name\": \"demo\",\n  \"packages\": {\n    \"\": {\"name\": \"demo\", \"version\": \"1.0.0\"},\n    \"node_modules/lodash\": {\"version\": \"4.17.20\"}\n  }\n}\n",
+        )
+        .is_ok()
+    );
+    assert!(
+        fs::write(
+            dir.path().join("lib.rs"),
+            "use openssl::ssl::SslConnector;\npub fn ok() {}\n",
+        )
+        .is_ok()
+    );
+
+    // 1. Lockfile-only O(L) fast path: `uirapia sbom` exits 0 with CycloneDX 1.6 JSON.
+    let sbom_out = Command::new(uirapia_bin())
+        .arg("sbom")
+        .arg(dir.path())
+        .output();
+    assert!(sbom_out.is_ok());
+    if let Ok(out) = sbom_out {
+        assert!(out.status.success());
+        let val: serde_json::Value =
+            serde_json::from_slice(&out.stdout).unwrap_or(serde_json::Value::Null);
+        assert_eq!(
+            val.get("bomFormat").and_then(serde_json::Value::as_str),
+            Some("CycloneDX")
+        );
+        assert_eq!(
+            val.get("specVersion").and_then(serde_json::Value::as_str),
+            Some("1.6")
+        );
+        assert!(val.get("vulnerabilities").is_none());
+        let comps = val
+            .get("components")
+            .and_then(serde_json::Value::as_array)
+            .map_or(0, Vec::len);
+        assert_eq!(comps, 3);
+    }
+
+    // 2. `uirapia scan --format cyclonedx` embeds VEX analysis from reachability.
+    let cdx_scan = Command::new(uirapia_bin())
+        .args(["scan", "--format", "cyclonedx"])
+        .arg(dir.path())
+        .output();
+    assert!(cdx_scan.is_ok());
+    if let Ok(out) = cdx_scan {
+        assert_eq!(out.status.code(), Some(1));
+        let txt = String::from_utf8_lossy(&out.stdout);
+        assert!(txt.contains("\"code_not_reachable\""));
+        assert!(txt.contains("\"in_triage\""));
+    }
+
+    // 3. Emit OpenVEX and feed it back into `--baseline` to prove bidirectional round-trip.
+    let vex_path = dir.path().join("triage.openvex.json");
+    let vex_emit = Command::new(uirapia_bin())
+        .args(["sbom", "--format", "openvex", "--output"])
+        .arg(&vex_path)
+        .arg(dir.path())
+        .output();
+    assert!(vex_emit.is_ok_and(|o| o.status.success()));
+    let vex_txt = fs::read_to_string(&vex_path).unwrap_or_default();
+    assert!(vex_txt.contains("https://openvex.dev/ns/v0.2.0"));
+    assert!(vex_txt.contains("vulnerable_code_not_in_execute_path"));
+
+    let recheck = Command::new(uirapia_bin())
+        .args(["scan", "--format", "json", "--baseline"])
+        .arg(&vex_path)
+        .arg(dir.path())
+        .output();
+    assert!(recheck.is_ok());
+    if let Ok(out) = recheck {
+        assert_eq!(out.status.code(), Some(1));
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.contains("openssl"));
+        assert!(!stdout.contains("lodash"));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("1 suppressed"));
+    }
+
+    // Mark remaining statement `not_affected` -> scan passes cleanly with exit 0!
+    let updated_vex = vex_txt.replace("\"status\": \"affected\"", "\"status\": \"not_affected\"");
+    assert!(fs::write(&vex_path, updated_vex).is_ok());
+    let clean = Command::new(uirapia_bin())
+        .args(["scan", "--baseline"])
+        .arg(&vex_path)
+        .arg(dir.path())
+        .output();
+    assert!(clean.is_ok_and(|o| o.status.code() == Some(0)));
+}

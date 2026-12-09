@@ -1,14 +1,16 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Uirapia single-binary CLI (`scan`, `advisories`, `rules`, `merge`, `lsp`, `mcp`, `init`).
+//! Uirapia single-binary CLI (`scan`, `sbom`, `advisories`, `rules`, `merge`, `lsp`, `mcp`, `init`).
 //!
-//! Stream hygiene: structured outputs (`json`, `sarif`, `text` report) go to `stdout`; progress
-//! summaries and errors go to `stderr`; honors `NO_COLOR` and `TERM=dumb`.
+//! Stream hygiene: structured outputs (`json`, `sarif`, `cyclonedx`, `openvex`, `text` report)
+//! go to `stdout`; progress summaries and errors go to `stderr`; honors `NO_COLOR` and `TERM=dumb`.
 
 mod advisories_cmd;
 mod init_cmd;
 mod pipeline;
+mod sbom_cmd;
 
+use std::collections::HashSet;
 use std::env;
 use std::fs;
 use std::io::{self, IsTerminal, Write};
@@ -19,10 +21,13 @@ use pipeline::{
     ScanError, ScanInvocation, UirapiaMcpEngine, all_builtin_rules, execute_scan,
     scan_in_memory_document,
 };
-use uirapia_core::{Finding, Severity};
-use uirapia_sarif::{findings_to_sarif, merge_sarif_logs, parse_sarif_json, to_sarif_json_pretty};
+use uirapia_core::{Finding, SbomReport, Severity};
+use uirapia_sarif::{
+    build_cyclonedx_bom, build_openvex_document, findings_to_sarif, merge_sarif_logs,
+    parse_sarif_json, to_cyclonedx_json_pretty, to_openvex_json_pretty, to_sarif_json_pretty,
+};
 
-const VERSION: &str = env!("CARGO_PKG_VERSION");
+pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
 
 const USAGE: &str = "\
 Uirapia — Agentic-First Rust AppSec Engine (Apache-2.0)
@@ -32,6 +37,7 @@ USAGE:
 
 COMMANDS:
     scan [PATH]               Scan repository or file (SAST, Secrets, Reachable SCA, IaC/MCP)
+    sbom [PATH]               Emit CycloneDX 1.6 SBOM or OpenVEX v0.2.0 statement (--with-vex)
     advisories sync [PATH]    Sync live OSV.dev advisories to .uirapia-advisories.json (--output)
     rules [--format json]     List all built-in detection rules and CWE mappings
     merge <SARIF...>          Deduplicate and merge multiple SARIF 2.1.0 reports
@@ -42,11 +48,11 @@ COMMANDS:
     help                      Print this help message
 
 SCAN OPTIONS:
-    --format <text|json|sarif>  Output format (default: text)
-    --fail-on <SEVERITY>        Exit 1 if findings >= info|low|medium|high|critical (default: high)
-    --diff <GIT_REF>            Scan only files changed relative to <GIT_REF>
-    --baseline <FILE>           Suppress findings matching fingerprints in <FILE>
-    --advisory-db <FILE>        Load additional SCA advisories from JSON <FILE>
+    --format <text|json|sarif|cyclonedx|openvex>  Output format (default: text)
+    --fail-on <SEVERITY>                          Exit 1 if findings >= info|low|medium|high|critical (default: high)
+    --diff <GIT_REF>                              Scan only files changed relative to <GIT_REF>
+    --baseline <FILE>                             Suppress findings via .uirapia-baseline.json or OpenVEX JSON
+    --advisory-db <FILE>                          Load additional SCA advisories from JSON <FILE>
 ";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -54,6 +60,8 @@ enum OutputFormat {
     Text,
     Json,
     Sarif,
+    CycloneDx,
+    OpenVex,
 }
 
 #[derive(Debug)]
@@ -129,6 +137,8 @@ fn parse_scan_args(args: &[String]) -> Result<(ScanInvocation, OutputFormat), Cl
                     "text" => OutputFormat::Text,
                     "json" => OutputFormat::Json,
                     "sarif" => OutputFormat::Sarif,
+                    "cyclonedx" | "cdx" => OutputFormat::CycloneDx,
+                    "openvex" | "vex" => OutputFormat::OpenVex,
                     other => {
                         return Err(CliError::Usage(format!("unsupported --format `{other}`")));
                     }
@@ -180,6 +190,7 @@ fn parse_scan_args(args: &[String]) -> Result<(ScanInvocation, OutputFormat), Cl
         idx += 1;
     }
 
+    let collect_sbom = matches!(fmt, OutputFormat::CycloneDx | OutputFormat::OpenVex);
     Ok((
         ScanInvocation {
             target,
@@ -187,6 +198,7 @@ fn parse_scan_args(args: &[String]) -> Result<(ScanInvocation, OutputFormat), Cl
             diff_ref,
             baseline_path,
             advisory_db_path,
+            collect_sbom,
         },
         fmt,
     ))
@@ -216,6 +228,45 @@ fn cmd_scan(args: &[String]) -> Result<ExitCode, CliError> {
             let rules = all_builtin_rules();
             let sarif = findings_to_sarif(&report.findings, &rules, VERSION);
             let json = to_sarif_json_pretty(&sarif).map_err(CliError::Engine)?;
+            writeln!(stdout, "{json}")
+                .map_err(|e| CliError::Engine(format!("stdout error: {e}")))?;
+        }
+        OutputFormat::CycloneDx => {
+            let active_fps: HashSet<&str> = report
+                .findings
+                .iter()
+                .map(|f| f.fingerprint.as_str())
+                .collect();
+            let filtered_report = SbomReport {
+                components: report.sbom_report.components.clone(),
+                vulnerabilities: report
+                    .sbom_report
+                    .vulnerabilities
+                    .iter()
+                    .filter(|v| active_fps.contains(v.fingerprint.as_str()))
+                    .cloned()
+                    .collect(),
+            };
+            let bom = build_cyclonedx_bom(
+                &report.workspace_name,
+                &filtered_report,
+                true,
+                VERSION,
+                None,
+            );
+            let json = to_cyclonedx_json_pretty(&bom).map_err(CliError::Engine)?;
+            writeln!(stdout, "{json}")
+                .map_err(|e| CliError::Engine(format!("stdout error: {e}")))?;
+        }
+        OutputFormat::OpenVex => {
+            let doc = build_openvex_document(
+                &report.workspace_name,
+                &report.sbom_report,
+                report.loaded_baseline.as_ref(),
+                VERSION,
+                None,
+            );
+            let json = to_openvex_json_pretty(&doc).map_err(CliError::Engine)?;
             writeln!(stdout, "{json}")
                 .map_err(|e| CliError::Engine(format!("stdout error: {e}")))?;
         }
@@ -349,6 +400,7 @@ fn dispatch() -> Result<ExitCode, CliError> {
             Ok(ExitCode::SUCCESS)
         }
         "scan" => cmd_scan(rest),
+        "sbom" => sbom_cmd::cmd_sbom(rest, VERSION),
         "advisories" => advisories_cmd::cmd_advisories(rest),
         "rules" => cmd_rules(rest),
         "merge" => cmd_merge(rest),

@@ -62,6 +62,9 @@
 
 html.light,
 html.rust {
+  color-scheme: light;
+  --uirapia-rule-strong: #16231d;
+  --uirapia-backdrop: rgb(16 25 21 / 0.74);
   --bg: #f2f3ed;
   --fg: #101915;
   --sidebar-bg: #e6e8df;
@@ -95,6 +98,9 @@ html.rust {
 html.coal,
 html.navy,
 html.ayu {
+  color-scheme: dark;
+  --uirapia-rule-strong: #cfd6c8;
+  --uirapia-backdrop: rgb(6 10 9 / 0.82);
   --bg: #0b0f0e;
   --fg: #eef1ea;
   --sidebar-bg: #131a18;
@@ -160,4 +166,178 @@ pre {
 .uirapia-home-link:hover {
   background: var(--theme-hover);
   border-color: var(--links);
+}
+
+/* Click-to-zoom SVG Chart Lightbox (Native <dialog>) */
+.uirapia-chart-figure {
+  margin: 1.5rem 0;
+  border: 1px solid var(--uirapia-rule-strong);
+  background: var(--theme-popup-bg);
+}
+
+.uirapia-chart-figure:hover {
+  border-color: var(--links);
+}
+
+.uirapia-chart-trigger {
+  display: block;
+  inline-size: 100%;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  cursor: zoom-in;
+  text-align: start;
+}
+
+.uirapia-chart-trigger img {
+  display: block;
+  inline-size: 100%;
+  block-size: auto;
+  margin: 0;
+}
+
+.uirapia-chart-trigger:focus-visible {
+  outline: 2px solid var(--links);
+  outline-offset: 2px;
+}
+
+.uirapia-chart-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem 1rem;
+  padding: 0.55rem 0.85rem;
+  border-block-start: 1px solid var(--sidebar-spacer);
+  background: var(--sidebar-bg);
+  font-family: var(--uirapia-font-mono);
+  font-size: 0.78rem;
+  color: var(--icons);
+}
+
+.uirapia-chart-hint {
+  color: var(--links);
+  font-weight: 600;
+}
+
+.uirapia-zoom-dialog:modal {
+  overscroll-behavior: contain;
+}
+
+.uirapia-zoom-dialog::backdrop {
+  background: var(--uirapia-backdrop);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+
+.uirapia-zoom-dialog {
+  inline-size: min(95dvw, 76rem);
+  max-inline-size: 76rem;
+  max-block-size: 92dvh;
+  margin: auto;
+  padding: 0;
+  border: 1px solid var(--uirapia-rule-strong);
+  background: var(--theme-popup-bg);
+  color: var(--fg);
+}
+
+.uirapia-zoom-dialog[open] {
+  display: flex;
+  flex-direction: column;
+}
+
+.uirapia-zoom-header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.65rem 1rem;
+  padding: 0.75rem 1rem;
+  border-block-end: 1px solid var(--sidebar-spacer);
+  background: var(--sidebar-bg);
+}
+
+.uirapia-zoom-title {
+  margin: 0;
+  font-family: var(--uirapia-font-mono);
+  font-size: 0.85rem;
+  font-weight: 600;
+  color: var(--fg);
+}
+
+.uirapia-zoom-actions {
+  display: inline-flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  margin-inline-start: auto;
+}
+
+.uirapia-zoom-close-form {
+  margin: 0;
+}
+
+.uirapia-zoom-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 2rem;
+  min-block-size: 2rem;
+  padding: 0.3rem 0.65rem;
+  border: 1px solid var(--sidebar-spacer);
+  background: var(--bg);
+  color: var(--fg);
+  font-family: var(--uirapia-font-mono);
+  font-size: 0.78rem;
+  font-weight: 600;
+  text-decoration: none;
+  cursor: pointer;
+}
+
+.uirapia-zoom-btn:hover {
+  border-color: var(--uirapia-rule-strong);
+  background: var(--theme-hover);
+}
+
+.uirapia-zoom-btn[aria-pressed="true"] {
+  border-color: var(--links);
+  background: var(--theme-hover);
+  color: var(--links);
+}
+
+.uirapia-zoom-btn:focus-visible {
+  outline: 2px solid var(--links);
+  outline-offset: 2px;
+}
+
+.uirapia-zoom-stage {
+  overflow: auto;
+  flex: 1 1 auto;
+  padding: 1rem;
+  background: var(--bg);
+  cursor: zoom-in;
+}
+
+.uirapia-zoom-stage[data-magnified="true"] {
+  cursor: zoom-out;
+}
+
+.uirapia-zoom-img {
+  display: block;
+  inline-size: 100%;
+  block-size: auto;
+  margin: 0 auto;
+}
+
+.uirapia-zoom-stage[data-magnified="true"] .uirapia-zoom-img {
+  inline-size: 150%;
+  max-inline-size: none;
+}
+
+@media (forced-colors: active) {
+  .uirapia-chart-figure,
+  .uirapia-zoom-dialog,
+  .uirapia-zoom-btn {
+    border-color: ButtonText;
+  }
 }

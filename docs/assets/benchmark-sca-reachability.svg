@@ -1,0 +1,118 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 360" role="img" aria-labelledby="bench-sca-title bench-sca-desc">
+  <!-- SPDX-License-Identifier: Apache-2.0 -->
+  <title id="bench-sca-title">Uirapia SCA Source Reachability Noise Reduction</title>
+  <desc id="bench-sca-desc">Across 1,610 synced OSV.dev vulnerability matches on five 2025 repositories (nest, prometheus, uv, mastodon, spring-boot), Uirapia identifies 443 reachable findings and filters 1,167 unreachable transitive dependencies, reducing alert noise by 72.5%.</desc>
+  <style>
+    :root {
+      --bg: #f2f3ed;
+      --surface: #fafbf7;
+      --surface-alt: #e6e8df;
+      --ink: #101915;
+      --ink-muted: #394841;
+      --rule: #c5cbbd;
+      --rule-strong: #16231d;
+      --emerald: #086646;
+      --emerald-tint: #ddeee7;
+      --hatch: #8d9a92;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --bg: #0b0f0e;
+        --surface: #131a18;
+        --surface-alt: #1a2421;
+        --ink: #eef1ea;
+        --ink-muted: #a2b3aa;
+        --rule: #25332e;
+        --rule-strong: #cfd6c8;
+        --emerald: #3cd89f;
+        --emerald-tint: #112b21;
+        --hatch: #5b6d64;
+      }
+    }
+    .canvas { fill: var(--surface); stroke: var(--rule-strong); stroke-width: 1; }
+    .band { fill: var(--surface-alt); }
+    .rule { stroke: var(--rule); stroke-width: 1; }
+    .bar-reach { fill: var(--emerald); }
+    .bar-noise { fill: url(#noise-hatch); stroke: var(--rule-strong); stroke-width: 0.75; }
+    .badge-bg { fill: var(--emerald-tint); stroke: var(--emerald); stroke-width: 1; }
+    .mono { font: 600 11px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--ink); font-variant-numeric: tabular-nums; }
+    .mono-muted { font: 500 10.5px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--ink-muted); font-variant-numeric: tabular-nums; }
+    .mono-emerald { font: 700 11px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--emerald); font-variant-numeric: tabular-nums; }
+    .label { font: 600 12px "Work Sans", ui-sans-serif, system-ui, sans-serif; fill: var(--ink); }
+    .sublabel { font: 400 10.5px "Work Sans", ui-sans-serif, system-ui, sans-serif; fill: var(--ink-muted); }
+  </style>
+
+  <defs>
+    <pattern id="noise-hatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
+      <rect width="8" height="8" fill="var(--surface-alt)"/>
+      <line x1="0" y1="0" x2="0" y2="8" stroke="var(--hatch)" stroke-width="2"/>
+    </pattern>
+  </defs>
+
+  <rect class="canvas" x="0.5" y="0.5" width="959" height="359"/>
+  <rect class="band" x="1" y="1" width="958" height="39"/>
+  <line class="rule" x1="1" y1="40" x2="959" y2="40"/>
+  <text class="mono" x="20" y="25">SCA IMPORT REACHABILITY · SIGNAL VS. TRANSITIVE NOISE (1,610 OSV MATCHES)</text>
+
+  <rect class="bar-reach" x="620" y="13" width="14" height="14"/>
+  <text class="mono-muted" x="640" y="24">reachable: true</text>
+  <rect class="bar-noise" x="760" y="13" width="14" height="14"/>
+  <text class="mono-muted" x="780" y="24">reachable: false (filtered)</text>
+
+  <!-- Plot width = 500px (x=210..710) representing 100% of synced SCA alerts per repo -->
+  <!-- Row 1: spring-boot v4.0.1: 10 / 130 (7.69% -> 38.5px), 120 filtered (-92.3%) -->
+  <text class="label" x="20" y="75">spring-boot v4.0.1</text>
+  <text class="sublabel" x="20" y="89">Gradle + npm · 130 findings</text>
+  <rect class="bar-reach" x="210" y="64" width="38.5" height="24"/>
+  <rect class="bar-noise" x="248.5" y="64" width="461.5" height="24"/>
+  <text class="mono" x="724" y="80">10 / 130</text>
+  <text class="mono-emerald" x="940" y="80" text-anchor="end">-92.3% noise</text>
+
+  <!-- Row 2: nest v11.1.11: 74 / 449 (16.48% -> 82.4px), 375 filtered (-83.5%) -->
+  <text class="label" x="20" y="119">nest v11.1.11</text>
+  <text class="sublabel" x="20" y="133">npm · 449 findings</text>
+  <rect class="bar-reach" x="210" y="108" width="82.4" height="24"/>
+  <rect class="bar-noise" x="292.4" y="108" width="417.6" height="24"/>
+  <text class="mono" x="724" y="124">74 / 449</text>
+  <text class="mono-emerald" x="940" y="124" text-anchor="end">-83.5% noise</text>
+
+  <!-- Row 3: uv 0.9.21: 71 / 325 (21.85% -> 109.2px), 254 filtered (-78.2%) -->
+  <text class="label" x="20" y="163">uv 0.9.21</text>
+  <text class="sublabel" x="20" y="177">Cargo + PyPI · 325 findings</text>
+  <rect class="bar-reach" x="210" y="152" width="109.2" height="24"/>
+  <rect class="bar-noise" x="319.2" y="152" width="390.8" height="24"/>
+  <text class="mono" x="724" y="168">71 / 325</text>
+  <text class="mono-emerald" x="940" y="168" text-anchor="end">-78.2% noise</text>
+
+  <!-- Row 4: mastodon v4.5.3: 58 / 154 (37.66% -> 188.3px), 96 filtered (-62.3%) -->
+  <text class="label" x="20" y="207">mastodon v4.5.3</text>
+  <text class="sublabel" x="20" y="221">RubyGems · 154 findings</text>
+  <rect class="bar-reach" x="210" y="196" width="188.3" height="24"/>
+  <rect class="bar-noise" x="398.3" y="196" width="311.7" height="24"/>
+  <text class="mono" x="724" y="212">58 / 154</text>
+  <text class="mono-emerald" x="940" y="212" text-anchor="end">-62.3% noise</text>
+
+  <!-- Row 5: prometheus v3.8.1: 230 / 552 (41.67% -> 208.3px), 322 filtered (-58.3%) -->
+  <text class="label" x="20" y="251">prometheus v3.8.1</text>
+  <text class="sublabel" x="20" y="265">Go + npm · 552 findings</text>
+  <rect class="bar-reach" x="210" y="240" width="208.3" height="24"/>
+  <rect class="bar-noise" x="418.3" y="240" width="291.7" height="24"/>
+  <text class="mono" x="724" y="256">230 / 552</text>
+  <text class="mono-emerald" x="940" y="256" text-anchor="end">-58.3% noise</text>
+
+  <line class="rule" x1="20" y1="278" x2="940" y2="278"/>
+
+  <!-- Row 6: Combined Total: 443 / 1,610 (27.52% -> 137.6px), 1,167 filtered (-72.5%) -->
+  <text class="label" x="20" y="298">Combined (5 Repos)</text>
+  <text class="sublabel" x="20" y="312">1,610 synced OSV hits</text>
+  <rect class="bar-reach" x="210" y="287" width="137.6" height="26"/>
+  <rect class="bar-noise" x="347.6" y="287" width="362.4" height="26"/>
+  <text class="mono" x="724" y="304">443 / 1,610</text>
+  <rect class="badge-bg" x="826" y="288" width="114" height="24"/>
+  <text class="mono-emerald" x="883" y="304" text-anchor="middle">-72.5% NOISE</text>
+
+  <rect class="band" x="1" y="324" width="958" height="35"/>
+  <line class="rule" x1="1" y1="324" x2="959" y2="324"/>
+  <text class="mono-muted" x="20" y="346">SOURCE IMPORT REACHABILITY ACROSS LOCKFILES · ENRICHED WITH EPSS &amp; CISA KEV</text>
+  <text class="mono-muted" x="940" y="346" text-anchor="end">UIRAPIA-SCA-001</text>
+</svg>

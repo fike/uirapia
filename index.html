@@ -387,6 +387,169 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
           <p>Measured head-to-head via <code>/usr/bin/time -v</code> on Linux <code>x86_64</code> (<code>AMD Ryzen AI Max+ 395</code>, 32 threads) over eight 2025 flagship releases: <code>django 6.0</code>, <code>nestjs v11.1.11</code>, <code>prometheus v3.8.1</code>, <code>uv 0.9.21</code>, <code>spring-boot v4.0.1</code>, <code>laravel v12.44.0</code>, <code>curl 8.17.0</code>, and <code>mastodon v4.5.3</code>.</p>
         </div>
 
+        <div class="bench-charts-grid" aria-label="Aggregate throughput and memory charts">
+          <figure id="chart-total-time" class="calibration-plate chart-plate" data-zoomable-chart>
+            <div class="plate-header">
+              <span class="plate-title">TOTAL SCAN TIME · 8 REPOS (37,683 FILES)</span>
+              <div class="plate-header-actions">
+                <span class="plate-status">2.08 s OFFLINE</span>
+                <button type="button" class="chart-zoom-btn" data-zoom-target="chart-total-time" aria-label="Zoom chart: Total Scan Time">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" aria-hidden="true">
+                    <circle cx="11" cy="11" r="7"/>
+                    <path d="m20 20-3.5-3.5M11 8v6M8 11h6"/>
+                  </svg>
+                  <span>Zoom</span>
+                </button>
+              </div>
+            </div>
+            <ol class="chart-list">
+              <li class="chart-row">
+                <span class="chart-row-label">Uirapia v0.1 (Offline)</span>
+                <span class="chart-track">
+                  <svg class="chart-bar-svg" viewBox="0 0 100 18" preserveAspectRatio="none" aria-hidden="true">
+                    <rect class="bar-fill-emerald" x="0" y="0" width="3.14" height="18"/>
+                  </svg>
+                </span>
+                <span class="chart-row-val delta-good">2.08 s (1.0x)</span>
+              </li>
+              <li class="chart-row">
+                <span class="chart-row-label">Uirapia v0.1 (+OSV)</span>
+                <span class="chart-track">
+                  <svg class="chart-bar-svg" viewBox="0 0 100 18" preserveAspectRatio="none" aria-hidden="true">
+                    <rect class="bar-fill-emerald" x="0" y="0" width="3.86" height="18"/>
+                  </svg>
+                </span>
+                <span class="chart-row-val delta-good">2.56 s (+0.48 s)</span>
+              </li>
+              <li class="chart-row">
+                <span class="chart-row-label">Gitleaks v8.30.1</span>
+                <span class="chart-track">
+                  <svg class="chart-bar-svg" viewBox="0 0 100 18" preserveAspectRatio="none" aria-hidden="true">
+                    <rect class="bar-fill-muted" x="0" y="0" width="13.89" height="18"/>
+                  </svg>
+                </span>
+                <span class="chart-row-val">9.21 s (4.4x)</span>
+              </li>
+              <li class="chart-row">
+                <span class="chart-row-label">Trivy v0.77.0</span>
+                <span class="chart-track">
+                  <svg class="chart-bar-svg" viewBox="0 0 100 18" preserveAspectRatio="none" aria-hidden="true">
+                    <rect class="bar-fill-muted" x="0" y="0" width="15.41" height="18"/>
+                  </svg>
+                </span>
+                <span class="chart-row-val">10.22 s (4.9x)</span>
+              </li>
+              <li class="chart-row">
+                <span class="chart-row-label">Horusec v2.8.0</span>
+                <span class="chart-track">
+                  <svg class="chart-bar-svg" viewBox="0 0 100 18" preserveAspectRatio="none" aria-hidden="true">
+                    <rect class="bar-fill-muted" x="0" y="0" width="51.30" height="18"/>
+                  </svg>
+                </span>
+                <span class="chart-row-val">34.02 s (16.4x)</span>
+              </li>
+              <li class="chart-row">
+                <span class="chart-row-label">OpenGrep v2.1.0</span>
+                <span class="chart-track">
+                  <svg class="chart-bar-svg" viewBox="0 0 100 18" preserveAspectRatio="none" aria-hidden="true">
+                    <rect class="bar-fill-muted" x="0" y="0" width="56.06" height="18"/>
+                  </svg>
+                </span>
+                <span class="chart-row-val">37.18 s (17.9x)</span>
+              </li>
+              <li class="chart-row">
+                <span class="chart-row-label">OSV-Scanner v2.7.1</span>
+                <span class="chart-track">
+                  <svg class="chart-bar-svg" viewBox="0 0 100 18" preserveAspectRatio="none" aria-hidden="true">
+                    <rect class="bar-fill-muted" x="0" y="0" width="100" height="18"/>
+                  </svg>
+                </span>
+                <span class="chart-row-val">66.32 s (31.9x)</span>
+              </li>
+            </ol>
+            <figcaption class="plate-footer">
+              <span>SCALE: 0 – 66.32 s (LOWER IS BETTER)</span>
+              <span><strong>4.4x–31.9x FASTER</strong></span>
+            </figcaption>
+          </figure>
+
+          <figure id="chart-peak-memory" class="calibration-plate chart-plate" data-zoomable-chart>
+            <div class="plate-header">
+              <span class="plate-title">PEAK MEMORY (MAX RSS)</span>
+              <div class="plate-header-actions">
+                <span class="plate-status">180.8 MB PEAK</span>
+                <button type="button" class="chart-zoom-btn" data-zoom-target="chart-peak-memory" aria-label="Zoom chart: Peak Memory (Max RSS)">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" aria-hidden="true">
+                    <circle cx="11" cy="11" r="7"/>
+                    <path d="m20 20-3.5-3.5M11 8v6M8 11h6"/>
+                  </svg>
+                  <span>Zoom</span>
+                </button>
+              </div>
+            </div>
+            <ol class="chart-list">
+              <li class="chart-row">
+                <span class="chart-row-label">OSV-Scanner v2.7.1</span>
+                <span class="chart-track">
+                  <svg class="chart-bar-svg" viewBox="0 0 100 18" preserveAspectRatio="none" aria-hidden="true">
+                    <rect class="bar-fill-muted" x="0" y="0" width="9.46" height="18"/>
+                  </svg>
+                </span>
+                <span class="chart-row-val">114.1 MB</span>
+              </li>
+              <li class="chart-row">
+                <span class="chart-row-label">Gitleaks v8.30.1</span>
+                <span class="chart-track">
+                  <svg class="chart-bar-svg" viewBox="0 0 100 18" preserveAspectRatio="none" aria-hidden="true">
+                    <rect class="bar-fill-muted" x="0" y="0" width="10.20" height="18"/>
+                  </svg>
+                </span>
+                <span class="chart-row-val">123.1 MB</span>
+              </li>
+              <li class="chart-row">
+                <span class="chart-row-label">Uirapia v0.1 (Offline)</span>
+                <span class="chart-track">
+                  <svg class="chart-bar-svg" viewBox="0 0 100 18" preserveAspectRatio="none" aria-hidden="true">
+                    <rect class="bar-fill-emerald" x="0" y="0" width="14.99" height="18"/>
+                  </svg>
+                </span>
+                <span class="chart-row-val delta-good">180.8 MB</span>
+              </li>
+              <li class="chart-row">
+                <span class="chart-row-label">Trivy v0.77.0</span>
+                <span class="chart-track">
+                  <svg class="chart-bar-svg" viewBox="0 0 100 18" preserveAspectRatio="none" aria-hidden="true">
+                    <rect class="bar-fill-muted" x="0" y="0" width="21.65" height="18"/>
+                  </svg>
+                </span>
+                <span class="chart-row-val">261.2 MB</span>
+              </li>
+              <li class="chart-row">
+                <span class="chart-row-label">Horusec v2.8.0</span>
+                <span class="chart-track">
+                  <svg class="chart-bar-svg" viewBox="0 0 100 18" preserveAspectRatio="none" aria-hidden="true">
+                    <rect class="bar-fill-muted" x="0" y="0" width="24.10" height="18"/>
+                  </svg>
+                </span>
+                <span class="chart-row-val">290.8 MB</span>
+              </li>
+              <li class="chart-row">
+                <span class="chart-row-label">OpenGrep v2.1.0</span>
+                <span class="chart-track">
+                  <svg class="chart-bar-svg" viewBox="0 0 100 18" preserveAspectRatio="none" aria-hidden="true">
+                    <rect class="bar-fill-signal" x="0" y="0" width="100" height="18"/>
+                  </svg>
+                </span>
+                <span class="chart-row-val delta-warn">1,206.5 MB</span>
+              </li>
+            </ol>
+            <figcaption class="plate-footer">
+              <span>SCALE: 0 – 1,206.5 MB RSS</span>
+              <span><strong>6.7x LESS RAM VS. OPENGREP</strong></span>
+            </figcaption>
+          </figure>
+        </div>
+
         <div tabindex="0" role="region" aria-labelledby="bench-caption" class="table-wrapper">
           <div id="bench-caption" class="table-caption">Aggregate scanner comparison across 8 open-source 2025 repositories (37,683 files total)</div>
           <table class="data-table">
@@ -461,23 +624,180 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
           </table>
         </div>
 
-        <div class="bench-strip" aria-label="Selected single-repository offline latencies">
-          <div class="bench-cell">
-            <div class="bench-repo"><code>spring-boot v4.0.1</code><span>365 ms</span></div>
-            <p class="bench-detail">11,054 files · 99 MB RSS (vs. 10,357 ms OpenGrep)</p>
-          </div>
-          <div class="bench-cell">
-            <div class="bench-repo"><code>django 6.0</code><span>273 ms</span></div>
-            <p class="bench-detail">5,529 files · 156 MB RSS (vs. 10,638 ms OpenGrep)</p>
-          </div>
-          <div class="bench-cell">
-            <div class="bench-repo"><code>mastodon v4.5.3</code><span>127 ms</span></div>
-            <p class="bench-detail">9,188 files · 97 MB RSS (vs. 5,767 ms OpenGrep)</p>
-          </div>
-          <div class="bench-cell">
-            <div class="bench-repo"><code>curl 8.17.0</code><span>119 ms</span></div>
-            <p class="bench-detail">4,149 files · 79 MB RSS (vs. 2,230 ms OpenGrep)</p>
-          </div>
+        <div class="bench-charts-grid bench-charts-secondary" aria-label="Per-repository latency and SCA reachability charts">
+          <figure id="chart-repo-latency" class="calibration-plate chart-plate" data-zoomable-chart>
+            <div class="plate-header">
+              <span class="plate-title">PER-REPO OFFLINE LATENCY · &lt; 500 ms BUDGET</span>
+              <div class="plate-header-actions">
+                <span class="plate-status">8 / 8 UNDER 500 ms</span>
+                <button type="button" class="chart-zoom-btn" data-zoom-target="chart-repo-latency" aria-label="Zoom chart: Per-Repo Offline Latency">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" aria-hidden="true">
+                    <circle cx="11" cy="11" r="7"/>
+                    <path d="m20 20-3.5-3.5M11 8v6M8 11h6"/>
+                  </svg>
+                  <span>Zoom</span>
+                </button>
+              </div>
+            </div>
+            <ol class="chart-list">
+              <li class="chart-row">
+                <span class="chart-row-label">curl 8.17.0 (4,149 f)</span>
+                <span class="chart-track">
+                  <svg class="chart-bar-svg" viewBox="0 0 100 18" preserveAspectRatio="none" aria-hidden="true">
+                    <rect class="bar-fill-emerald" x="0" y="0" width="23.8" height="18"/>
+                  </svg>
+                </span>
+                <span class="chart-row-val delta-good">119 ms (79 MB)</span>
+              </li>
+              <li class="chart-row">
+                <span class="chart-row-label">mastodon v4.5.3 (9,188 f)</span>
+                <span class="chart-track">
+                  <svg class="chart-bar-svg" viewBox="0 0 100 18" preserveAspectRatio="none" aria-hidden="true">
+                    <rect class="bar-fill-emerald" x="0" y="0" width="25.4" height="18"/>
+                  </svg>
+                </span>
+                <span class="chart-row-val delta-good">127 ms (97 MB)</span>
+              </li>
+              <li class="chart-row">
+                <span class="chart-row-label">uv 0.9.21 (1,154 f)</span>
+                <span class="chart-track">
+                  <svg class="chart-bar-svg" viewBox="0 0 100 18" preserveAspectRatio="none" aria-hidden="true">
+                    <rect class="bar-fill-emerald" x="0" y="0" width="30.4" height="18"/>
+                  </svg>
+                </span>
+                <span class="chart-row-val delta-good">152 ms (156 MB)</span>
+              </li>
+              <li class="chart-row">
+                <span class="chart-row-label">laravel v12.44 (2,993 f)</span>
+                <span class="chart-track">
+                  <svg class="chart-bar-svg" viewBox="0 0 100 18" preserveAspectRatio="none" aria-hidden="true">
+                    <rect class="bar-fill-emerald" x="0" y="0" width="44.6" height="18"/>
+                  </svg>
+                </span>
+                <span class="chart-row-val delta-good">223 ms (181 MB)</span>
+              </li>
+              <li class="chart-row">
+                <span class="chart-row-label">django 6.0 (5,529 f)</span>
+                <span class="chart-track">
+                  <svg class="chart-bar-svg" viewBox="0 0 100 18" preserveAspectRatio="none" aria-hidden="true">
+                    <rect class="bar-fill-emerald" x="0" y="0" width="54.6" height="18"/>
+                  </svg>
+                </span>
+                <span class="chart-row-val delta-good">273 ms (156 MB)</span>
+              </li>
+              <li class="chart-row">
+                <span class="chart-row-label">prometheus v3.8 (1,506 f)</span>
+                <span class="chart-track">
+                  <svg class="chart-bar-svg" viewBox="0 0 100 18" preserveAspectRatio="none" aria-hidden="true">
+                    <rect class="bar-fill-emerald" x="0" y="0" width="65.4" height="18"/>
+                  </svg>
+                </span>
+                <span class="chart-row-val delta-good">327 ms (134 MB)</span>
+              </li>
+              <li class="chart-row">
+                <span class="chart-row-label">spring-boot v4.0 (11,054 f)</span>
+                <span class="chart-track">
+                  <svg class="chart-bar-svg" viewBox="0 0 100 18" preserveAspectRatio="none" aria-hidden="true">
+                    <rect class="bar-fill-emerald" x="0" y="0" width="73.0" height="18"/>
+                  </svg>
+                </span>
+                <span class="chart-row-val delta-good">365 ms (99 MB)</span>
+              </li>
+              <li class="chart-row">
+                <span class="chart-row-label">nest v11.1.11 (2,110 f)</span>
+                <span class="chart-track">
+                  <svg class="chart-bar-svg" viewBox="0 0 100 18" preserveAspectRatio="none" aria-hidden="true">
+                    <rect class="bar-fill-emerald" x="0" y="0" width="98.0" height="18"/>
+                  </svg>
+                </span>
+                <span class="chart-row-val delta-good">490 ms (40 MB)</span>
+              </li>
+            </ol>
+            <figcaption class="plate-footer">
+              <span>SCALE: 0 – 500 ms HOOK BUDGET</span>
+              <span><a href="./docs/explanation/benchmarks-and-comparison.html">Full Study</a></span>
+            </figcaption>
+          </figure>
+
+          <figure id="chart-sca-reachability" class="calibration-plate chart-plate" data-zoomable-chart>
+            <div class="plate-header">
+              <span class="plate-title">SCA REACHABILITY · 1,610 OSV MATCHES</span>
+              <div class="plate-header-actions">
+                <span class="plate-status">-72.5% NOISE</span>
+                <button type="button" class="chart-zoom-btn" data-zoom-target="chart-sca-reachability" aria-label="Zoom chart: SCA Reachability">
+                  <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" aria-hidden="true">
+                    <circle cx="11" cy="11" r="7"/>
+                    <path d="m20 20-3.5-3.5M11 8v6M8 11h6"/>
+                  </svg>
+                  <span>Zoom</span>
+                </button>
+              </div>
+            </div>
+            <div class="chart-legend">
+              <span class="legend-item"><span class="legend-swatch legend-swatch-reach" aria-hidden="true"></span><span>Reachable (443)</span></span>
+              <span class="legend-item"><span class="legend-swatch legend-swatch-noise" aria-hidden="true"></span><span>Filtered transitive (1,167)</span></span>
+            </div>
+            <ol class="chart-list">
+              <li class="chart-row">
+                <span class="chart-row-label">spring-boot v4.0.1</span>
+                <span class="chart-track chart-track-hatch">
+                  <svg class="chart-bar-svg" viewBox="0 0 100 18" preserveAspectRatio="none" aria-hidden="true">
+                    <rect class="bar-fill-emerald" x="0" y="0" width="7.69" height="18"/>
+                  </svg>
+                </span>
+                <span class="chart-row-val delta-good">10/130 (-92.3%)</span>
+              </li>
+              <li class="chart-row">
+                <span class="chart-row-label">nest v11.1.11</span>
+                <span class="chart-track chart-track-hatch">
+                  <svg class="chart-bar-svg" viewBox="0 0 100 18" preserveAspectRatio="none" aria-hidden="true">
+                    <rect class="bar-fill-emerald" x="0" y="0" width="16.48" height="18"/>
+                  </svg>
+                </span>
+                <span class="chart-row-val delta-good">74/449 (-83.5%)</span>
+              </li>
+              <li class="chart-row">
+                <span class="chart-row-label">uv 0.9.21</span>
+                <span class="chart-track chart-track-hatch">
+                  <svg class="chart-bar-svg" viewBox="0 0 100 18" preserveAspectRatio="none" aria-hidden="true">
+                    <rect class="bar-fill-emerald" x="0" y="0" width="21.85" height="18"/>
+                  </svg>
+                </span>
+                <span class="chart-row-val delta-good">71/325 (-78.2%)</span>
+              </li>
+              <li class="chart-row">
+                <span class="chart-row-label">mastodon v4.5.3</span>
+                <span class="chart-track chart-track-hatch">
+                  <svg class="chart-bar-svg" viewBox="0 0 100 18" preserveAspectRatio="none" aria-hidden="true">
+                    <rect class="bar-fill-emerald" x="0" y="0" width="37.66" height="18"/>
+                  </svg>
+                </span>
+                <span class="chart-row-val delta-good">58/154 (-62.3%)</span>
+              </li>
+              <li class="chart-row">
+                <span class="chart-row-label">prometheus v3.8.1</span>
+                <span class="chart-track chart-track-hatch">
+                  <svg class="chart-bar-svg" viewBox="0 0 100 18" preserveAspectRatio="none" aria-hidden="true">
+                    <rect class="bar-fill-emerald" x="0" y="0" width="41.67" height="18"/>
+                  </svg>
+                </span>
+                <span class="chart-row-val delta-good">230/552 (-58.3%)</span>
+              </li>
+              <li class="chart-row chart-row-total">
+                <span class="chart-row-label">Combined (5 Repos)</span>
+                <span class="chart-track chart-track-hatch">
+                  <svg class="chart-bar-svg" viewBox="0 0 100 18" preserveAspectRatio="none" aria-hidden="true">
+                    <rect class="bar-fill-emerald" x="0" y="0" width="27.52" height="18"/>
+                  </svg>
+                </span>
+                <span class="chart-row-val delta-good">443/1,610 (-72.5%)</span>
+              </li>
+            </ol>
+            <figcaption class="plate-footer">
+              <span>IMPORT-GRAPH VERIFIED</span>
+              <span><strong>443 HIGH · 1,167 FILTERED</strong></span>
+            </figcaption>
+          </figure>
         </div>
       </div>
     </section>
@@ -725,6 +1045,21 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
         </div>
       </div>
     </section>
+    <dialog id="chart-zoom-dialog" class="chart-zoom-dialog" closedby="any" aria-labelledby="chart-zoom-title">
+      <div class="chart-zoom-header">
+        <div class="chart-zoom-heading">
+          <h1 id="chart-zoom-title" class="chart-zoom-title">BENCHMARK CHART</h1>
+          <span id="chart-zoom-status" class="plate-status"></span>
+        </div>
+        <div class="chart-zoom-controls">
+          <button type="button" id="chart-zoom-scale" class="chart-zoom-btn" aria-pressed="false">140% Detail</button>
+          <form method="dialog" class="chart-zoom-close-form">
+            <button type="submit" class="chart-zoom-btn chart-zoom-close" autofocus>Close [Esc]</button>
+          </form>
+        </div>
+      </div>
+      <div id="chart-zoom-stage" class="chart-zoom-stage" tabindex="0" role="region" aria-labelledby="chart-zoom-title"></div>
+    </dialog>
   </main>
 
   <footer class="site-footer">

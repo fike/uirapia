@@ -31,4 +31,4 @@ We want Uirapia to expand into container image scanning, static cloud IaC (`Terr
 
 ## Consequences
 
-- **Positive:** Preserves `#![forbid(unsafe_code)]`, static `musl` builds, sub-500 ms local/agent latency, and a `< 20 MiB` core binary while providing a clear, extensible path to full DevSecOps and cloud coverage.
+- **Positive:** Preserves `#![forbid(unsafe_code)]`, static `musl` builds, fast local/agent scan latency, and a `< 20 MiB` core binary while providing a clear, extensible path to full DevSecOps and cloud coverage.

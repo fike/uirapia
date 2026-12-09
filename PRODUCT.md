@@ -14,7 +14,7 @@ Static HTML/CSS/JS landing page at root (`site/`) + zero-duplication custom-them
 
 1. **Open-source & application developers** running pre-commit or PR checks locally without Docker daemons or multi-hundred-megabyte vulnerability DB downloads.
 2. **AppSec & DevSecOps engineers** triaging SAST, Secrets, Reachable SCA, and CI/CD findings in SARIF 2.1.0 and OpenVEX baselines.
-3. **AI Code Agent builders & users** operating Antigravity / Gemini CLI, Claude Code, Cursor, GitHub Copilot, OpenAI Codex, or OpenCode who need sub-500 ms synchronous security hooks, confined `uirapia mcp` stdio tools, and `MCP` / `SKILL.md` / `AGENTS.md` poisoning protection.
+3. **AI Code Agent builders & users** operating Antigravity / Gemini CLI, Claude Code, Cursor, GitHub Copilot, OpenAI Codex, or OpenCode who need fast synchronous security hooks, confined `uirapia mcp` stdio tools, and `MCP` / `SKILL.md` / `AGENTS.md` poisoning protection.
 
 ## Product Purpose
 
@@ -22,7 +22,7 @@ Deliver a single-binary, zero-Docker Application Security (AppSec) engine in Rus
 
 ## Positioning
 
-- **Single-Pass `O(F + R)` Engine (`< 500 ms` per repo):** Reads and decodes each file once per scan, dispatching in-memory buffers across four engines simultaneously—achieving `2.08 s` offline across `37,683` files (`8` flagship 2025 repos), `4.4x–31.9x` faster than Gitleaks, Trivy, Horusec, OpenGrep, and OSV-Scanner.
+- **Fast Single-Pass `O(F + R)` Engine:** Reads and decodes each file once per scan, dispatching in-memory buffers across four engines simultaneously—achieving `2.08 s` offline across `37,683` files (`8` flagship 2025 repos), `4.4x–31.9x` faster than Gitleaks, Trivy, Horusec, OpenGrep, and OSV-Scanner.
 - **Compiler-Enforced Memory Safety:** `#![forbid(unsafe_code)]`, `deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)`, `17.5 MiB` static binary, and zero Docker containers.
 - **72.5% SCA Noise Reduction:** Separates `reachable: true` vs. `reachable: false` dependency advisories via workspace import analysis across `9` ecosystems.
 - **Native Agentic Attack-Surface Defense:** Detects unpinned/shell `mcp.json` servers (`UIRAPIA-MCP-001`), hardcoded MCP `env` credentials (`UIRAPIA-MCP-002`), and indirect prompt injection / covert exfiltration / Trojan-Source BiDi overrides in `SKILL.md` / `AGENTS.md` (`UIRAPIA-MCP-003`).

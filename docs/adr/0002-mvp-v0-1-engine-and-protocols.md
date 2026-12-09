@@ -37,4 +37,4 @@ With Uirapia's Apache-2.0 workspace governance and multi-agent engineering harne
 
 ## Consequences
 
-- **Positive:** Sub-500 ms scans across 10k+ file repositories, `0` `unsafe` blocks in Uirapia crates, `0` advisories in Uirapia's own `Cargo.lock`, and seamless offline/air-gapped operation with optional live OSV synchronization.
+- **Positive:** Fast, low-latency scans across 10k+ file repositories, `0` `unsafe` blocks in Uirapia crates, `0` advisories in Uirapia's own `Cargo.lock`, and seamless offline/air-gapped operation with optional live OSV synchronization.

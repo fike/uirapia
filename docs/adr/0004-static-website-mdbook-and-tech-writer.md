@@ -10,7 +10,7 @@
 
 Uirapia needs a public website and searchable documentation portal hosted on GitHub Pages (`https://fike.github.io/uirapia/`, publishing to the `gh-pages` branch, following the same zero-ops deployment pattern used in `molock`), while keeping two invariants intact:
 
-1. **Dual-Mode Experience (`Persuade` + `Read`):** First-time visitors (OSS developers, AppSec engineers, and AI Code Agent builders) need an immediate landing page demonstrating Uirapia's sub-500 ms single-pass engine, empirical 8-repository benchmarks, and one-line installer, while returning practitioners need a structured **Diátaxis** documentation portal (`tutorials/`, `how-to/`, `reference/`, `explanation/`).
+1. **Dual-Mode Experience (`Persuade` + `Read`):** First-time visitors (OSS developers, AppSec engineers, and AI Code Agent builders) need an immediate landing page demonstrating Uirapia's fast single-pass engine, empirical 8-repository benchmarks, and one-line installer, while returning practitioners need a structured **Diátaxis** documentation portal (`tutorials/`, `how-to/`, `reference/`, `explanation/`).
 2. **Zero-Docker & Supply-Chain Hygiene:** Uirapia ships a single `17.5 MiB` Rust 2024 binary (`#![forbid(unsafe_code)]`) with strict Apache-2.0 licensing (`deny.toml`) and self-dogfooding AppSec scans (`uirapia scan .`). Adding heavy Node.js documentation frameworks or duplicating Markdown documentation across directories would violate both supply-chain minimalism and single-source-of-truth maintenance.
 
 ## Considered Alternatives

@@ -114,8 +114,9 @@ uirapia scan .
 # Incremental PR/commit scan (only files changed relative to main)
 uirapia scan . --diff origin/main --fail-on high
 
-# Optional: batch-sync live OSV.dev advisories into .uirapia-advisories.json, then scan offline
+# Optional: batch-sync live OSV.dev advisories into .uirapia-advisories.json, inspect cache freshness, and scan offline
 uirapia advisories sync .
+uirapia advisories status .
 uirapia scan . --format sarif > results.sarif
 
 # Merge multiple SARIF 2.1.0 reports with fingerprint deduplication

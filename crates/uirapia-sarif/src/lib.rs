@@ -24,7 +24,9 @@ pub use cyclonedx::{
 };
 pub use openvex::{
     OPENVEX_CONTEXT_URL, OpenVexDocument, OpenVexIdentifiers, OpenVexProduct, OpenVexStatement,
-    OpenVexVulnerability, build_openvex_document, parse_openvex_json, to_openvex_json_pretty,
+    OpenVexVulnerability, VexTriageInput, build_openvex_document, parse_openvex_json,
+    to_openvex_json_pretty, upsert_openvex_triage, validate_openvex_justification,
+    validate_openvex_status,
 };
 
 pub const SARIF_SCHEMA_URL: &str =

@@ -14,7 +14,9 @@ use uirapia_core::{
     DEFAULT_MAX_FILE_BYTES, ScannedFile, UirapiaConfig, WalkConfig, discover_workspace_candidates,
     discover_workspace_root, load_scanned_file,
 };
-use uirapia_sca::{sync_image_osv_advisories, sync_osv_advisories};
+use uirapia_sca::{
+    AdvisoryDbStatus, inspect_advisory_cache, sync_image_osv_advisories, sync_osv_advisories,
+};
 
 use crate::CliError;
 
@@ -85,20 +87,189 @@ fn parse_sync_args(args: &[String]) -> Result<SyncArgs, CliError> {
     })
 }
 
+#[derive(Debug)]
+struct StatusArgs {
+    target: PathBuf,
+    advisory_db: Option<PathBuf>,
+    json_mode: bool,
+}
+
+fn parse_status_args(args: &[String]) -> Result<StatusArgs, CliError> {
+    let mut target = PathBuf::from(".");
+    let mut target_set = false;
+    let mut advisory_db = None;
+    let mut json_mode = false;
+
+    let mut idx = 0usize;
+    while let Some(arg) = args.get(idx) {
+        match arg.as_str() {
+            "--advisory-db" => {
+                idx += 1;
+                let val = args.get(idx).ok_or_else(|| {
+                    CliError::Usage("--advisory-db requires a file path".to_string())
+                })?;
+                advisory_db = Some(PathBuf::from(val));
+            }
+            "--format" | "-f" => {
+                idx += 1;
+                let val = args
+                    .get(idx)
+                    .ok_or_else(|| CliError::Usage("--format requires a value".to_string()))?;
+                match val.as_str() {
+                    "json" => json_mode = true,
+                    "text" => json_mode = false,
+                    other => {
+                        return Err(CliError::Usage(format!("unsupported --format `{other}`")));
+                    }
+                }
+            }
+            flag if flag.starts_with('-') => {
+                return Err(CliError::Usage(format!(
+                    "unknown `advisories status` option `{flag}`"
+                )));
+            }
+            positional => {
+                if target_set {
+                    return Err(CliError::Usage(format!(
+                        "unexpected extra path `{positional}`"
+                    )));
+                }
+                target = PathBuf::from(positional);
+                target_set = true;
+            }
+        }
+        idx += 1;
+    }
+
+    Ok(StatusArgs {
+        target,
+        advisory_db,
+        json_mode,
+    })
+}
+
+/// Computes offline SCA advisory catalog and lockfile freshness telemetry for `target` without
+/// performing any network I/O.
+pub(crate) fn compute_workspace_advisory_status(
+    target: &std::path::Path,
+    advisory_db_override: Option<&std::path::Path>,
+) -> Result<AdvisoryDbStatus, String> {
+    if !target.exists() {
+        return Err(format!(
+            "advisories status path does not exist: {}",
+            target.display()
+        ));
+    }
+    let ws_root = discover_workspace_root(target);
+    let repo_cfg = UirapiaConfig::load_from_root(&ws_root)?;
+    let max_file_bytes = repo_cfg
+        .scan
+        .max_file_bytes
+        .unwrap_or(DEFAULT_MAX_FILE_BYTES);
+    let walk_cfg = WalkConfig {
+        max_file_bytes,
+        git_diff_ref: None,
+        exclude_prefixes: repo_cfg.scan.exclude,
+    };
+    let (_canonical_root, candidates) = discover_workspace_candidates(target, &walk_cfg)?;
+    let mut lockfiles: Vec<String> = candidates
+        .into_iter()
+        .filter(|(_, rel)| uirapia_sca::is_lockfile_path(rel))
+        .map(|(_, rel)| rel.to_string_lossy().replace('\\', "/"))
+        .collect();
+    lockfiles.sort();
+    lockfiles.dedup();
+
+    let default_cache = ws_root.join(DEFAULT_ADVISORY_CACHE_FILENAME);
+    let (cache_path, display_path) = match advisory_db_override {
+        Some(custom) => {
+            let rel = custom
+                .strip_prefix(&ws_root)
+                .map_or_else(|_| custom.to_path_buf(), std::path::Path::to_path_buf);
+            (
+                custom.to_path_buf(),
+                rel.to_string_lossy().replace('\\', "/"),
+            )
+        }
+        None => (default_cache, DEFAULT_ADVISORY_CACHE_FILENAME.to_string()),
+    };
+
+    Ok(inspect_advisory_cache(&cache_path, display_path, lockfiles))
+}
+
+fn cmd_advisories_status(args: &[String]) -> Result<ExitCode, CliError> {
+    let parsed = parse_status_args(args)?;
+    if !parsed.target.exists() {
+        return Err(CliError::Usage(format!(
+            "advisories status path does not exist: {}",
+            parsed.target.display()
+        )));
+    }
+    let status = compute_workspace_advisory_status(&parsed.target, parsed.advisory_db.as_deref())
+        .map_err(CliError::Usage)?;
+
+    let mut stdout = io::stdout().lock();
+    if parsed.json_mode {
+        let json = serde_json::to_string_pretty(&status)
+            .map_err(|e| CliError::Engine(format!("failed serializing advisory status: {e}")))?;
+        writeln!(stdout, "{json}").map_err(|e| CliError::Engine(format!("stdout error: {e}")))?;
+    } else {
+        let cache_state = if !status.cache_present {
+            "missing (offline built-in catalog only)".to_string()
+        } else if status.cache_valid {
+            format!(
+                "valid ({} cached record(s))",
+                status.cached_advisories_count
+            )
+        } else {
+            format!(
+                "invalid ({})",
+                status.cache_error.as_deref().unwrap_or("parse error")
+            )
+        };
+        writeln!(
+            stdout,
+            "Built-in advisories: {}\nCache file ({}): {}\nEffective total: {} ({} KEV, {} high-EPSS >= 0.10)\nWorkspace lockfiles: {}\nSync recommended: {}",
+            status.builtin_advisories_count,
+            status.cache_path,
+            cache_state,
+            status.effective_advisories_count,
+            status.kev_advisories_count,
+            status.high_epss_advisories_count,
+            status.workspace_lockfiles_count,
+            status.sync_recommended
+        )
+        .map_err(|e| CliError::Engine(format!("stdout error: {e}")))?;
+    }
+
+    if status.cache_present && !status.cache_valid {
+        return Err(CliError::Usage(
+            status
+                .cache_error
+                .unwrap_or_else(|| "advisory cache JSON is invalid".to_string()),
+        ));
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
 pub(crate) fn cmd_advisories(args: &[String]) -> Result<ExitCode, CliError> {
     let Some(subcmd) = args.first().map(String::as_str) else {
         return Err(CliError::Usage(
-            "expected `uirapia advisories sync [PATH] [--image <ARCHIVE>] [--output <FILE>]`"
-                .to_string(),
+            "expected `uirapia advisories <sync|status> [PATH]`".to_string(),
         ));
     };
-    if subcmd != "sync" {
-        return Err(CliError::Usage(format!(
-            "unknown advisories subcommand `{subcmd}` (expected `sync`)"
-        )));
-    }
     let rest = args.get(1..).unwrap_or(&[]);
-    let parsed = parse_sync_args(rest)?;
+    match subcmd {
+        "sync" => cmd_advisories_sync(rest),
+        "status" => cmd_advisories_status(rest),
+        _ => Err(CliError::Usage(format!(
+            "unknown advisories subcommand `{subcmd}` (expected `sync` or `status`)"
+        ))),
+    }
+}
+
+fn cmd_advisories_sync(args: &[String]) -> Result<ExitCode, CliError> {
+    let parsed = parse_sync_args(args)?;
 
     let (ws_root, report, source_label) = if let Some(archive_path) = &parsed.image {
         if !archive_path.is_file() {

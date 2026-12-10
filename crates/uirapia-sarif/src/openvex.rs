@@ -324,3 +324,230 @@ pub fn to_openvex_json_pretty(doc: &OpenVexDocument) -> Result<String, String> {
 pub fn parse_openvex_json(raw: &str) -> Result<OpenVexDocument, String> {
     serde_json::from_str(raw).map_err(|err| format!("invalid OpenVEX JSON: {err}"))
 }
+
+/// Canonical `OpenVEX` v0.2.0 statement statuses accepted for persisted triage.
+pub fn validate_openvex_status(raw: &str) -> Result<&'static str, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "not_affected" => Ok("not_affected"),
+        "under_investigation" => Ok("under_investigation"),
+        "fixed" => Ok("fixed"),
+        "affected" => Ok("affected"),
+        _ => Err(format!(
+            "invalid OpenVEX status `{raw}` (expected `not_affected`, `under_investigation`, `fixed`, or `affected`)"
+        )),
+    }
+}
+
+/// Canonical `OpenVEX` v0.2.0 `not_affected` justification values.
+pub fn validate_openvex_justification(raw: &str) -> Result<&'static str, String> {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "component_not_present" => Ok("component_not_present"),
+        "vulnerable_code_not_present" => Ok("vulnerable_code_not_present"),
+        "vulnerable_code_not_in_execute_path" => Ok("vulnerable_code_not_in_execute_path"),
+        "vulnerable_code_cannot_be_controlled_by_adversary" => {
+            Ok("vulnerable_code_cannot_be_controlled_by_adversary")
+        }
+        "inline_mitigations_already_exist" => Ok("inline_mitigations_already_exist"),
+        _ => Err(format!(
+            "invalid OpenVEX justification `{raw}` (expected one of `component_not_present`, `vulnerable_code_not_present`, `vulnerable_code_not_in_execute_path`, `vulnerable_code_cannot_be_controlled_by_adversary`, `inline_mitigations_already_exist`)"
+        )),
+    }
+}
+
+/// Parameters for creating or updating an `OpenVEX` v0.2.0 triage statement.
+#[derive(Debug, Clone, Copy)]
+pub struct VexTriageInput<'a> {
+    pub fingerprint: &'a str,
+    pub rule_id: &'a str,
+    pub status: &'a str,
+    pub vex_justification: Option<&'a str>,
+    pub justification: &'a str,
+    pub purl: Option<&'a str>,
+    pub workspace_name: &'a str,
+    pub tool_version: &'a str,
+}
+
+fn statement_matches_fingerprint(stmt: &OpenVexStatement, marker: &str) -> bool {
+    [
+        stmt.impact_statement.as_deref(),
+        stmt.status_notes.as_deref(),
+        stmt.action_statement.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    .any(|field| field.contains(marker))
+}
+
+fn build_triage_statement(input: &VexTriageInput<'_>, timestamp: &str) -> OpenVexStatement {
+    let clean_rule = sanitize_snippet(input.rule_id);
+    let clean_note = sanitize_snippet(input.justification);
+    let marker = format!("uirapia fingerprint: {}", input.fingerprint);
+    let note_with_fp = if clean_note.contains(&marker) {
+        clean_note
+    } else {
+        format!("{clean_note} ({marker})")
+    };
+
+    let product = if let Some(purl) = input.purl {
+        OpenVexProduct {
+            id: purl.to_string(),
+            identifiers: Some(OpenVexIdentifiers {
+                purl: purl.to_string(),
+            }),
+        }
+    } else {
+        let slug = clean_workspace_slug(input.workspace_name);
+        OpenVexProduct {
+            id: format!("pkg:generic/{slug}"),
+            identifiers: None,
+        }
+    };
+
+    let (status_notes, justification, impact_statement, action_statement) = match input.status {
+        "not_affected" => (
+            None,
+            input
+                .vex_justification
+                .map(str::to_owned)
+                .or_else(|| normalize_openvex_justification(&note_with_fp).map(str::to_owned)),
+            Some(note_with_fp),
+            None,
+        ),
+        "affected" => (None, None, None, Some(note_with_fp)),
+        _ => (Some(note_with_fp), None, None, None),
+    };
+
+    OpenVexStatement {
+        vulnerability: OpenVexVulnerability {
+            id: osv_vuln_iri(&clean_rule),
+            name: clean_rule,
+            description: None,
+        },
+        timestamp: timestamp.to_string(),
+        products: vec![product],
+        status: input.status.to_string(),
+        status_notes,
+        justification,
+        impact_statement,
+        action_statement,
+    }
+}
+
+/// Inserts or updates a finding-bound triage statement in an [`OpenVexDocument`], returning the
+/// updated document and `"inserted"` or `"updated"`.
+pub fn upsert_openvex_triage(
+    existing_doc: Option<OpenVexDocument>,
+    input: &VexTriageInput<'_>,
+) -> (OpenVexDocument, &'static str) {
+    let timestamp = current_utc_rfc3339();
+    let slug = clean_workspace_slug(input.workspace_name);
+    let stmt = build_triage_statement(input, &timestamp);
+    let marker = format!("uirapia fingerprint: {}", input.fingerprint);
+
+    let (mut doc, action) = match existing_doc {
+        Some(mut doc) => {
+            let mut action = "inserted";
+            if let Some(pos) = doc
+                .statements
+                .iter()
+                .position(|s| statement_matches_fingerprint(s, &marker))
+            {
+                if let Some(slot) = doc.statements.get_mut(pos) {
+                    *slot = stmt;
+                }
+                action = "updated";
+            } else {
+                doc.statements.push(stmt);
+            }
+            doc.timestamp = timestamp;
+            doc.version = doc.version.saturating_add(1);
+            doc.tooling = format!("uirapia/{}", input.tool_version);
+            (doc, action)
+        }
+        None => (
+            OpenVexDocument {
+                context: OPENVEX_CONTEXT_URL.to_string(),
+                id: String::new(),
+                author: "Uirapia AppSec Engine".to_string(),
+                role: "Automated Reachable SCA & Triage Scanner".to_string(),
+                timestamp,
+                version: 1,
+                tooling: format!("uirapia/{}", input.tool_version),
+                statements: vec![stmt],
+            },
+            "inserted",
+        ),
+    };
+
+    let seed: String = doc
+        .statements
+        .iter()
+        .map(|s| format!("{}:{}:{}", s.vulnerability.name, s.status, s.products.len()))
+        .collect::<Vec<_>>()
+        .join("|");
+    let digest = compute_fingerprint("openvex-0.2.0", &slug, &seed);
+    let short_digest = digest.get(..32).unwrap_or(&digest);
+    doc.id = format!("https://github.com/fike/uirapia/openvex/{short_digest}");
+    (doc, action)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn upsert_openvex_triage_inserts_updates_and_preserves_fingerprint() {
+        let fp = "b".repeat(64);
+        let first_in = VexTriageInput {
+            fingerprint: &fp,
+            rule_id: "CVE-2023-2650",
+            status: "under_investigation",
+            vex_justification: None,
+            justification: "Checking whether ASN.1 object parser receives untrusted certs",
+            purl: Some("pkg:cargo/openssl@0.10.50"),
+            workspace_name: "demo-repo",
+            tool_version: "0.1.0",
+        };
+        let (doc1, act1) = upsert_openvex_triage(None, &first_in);
+        assert_eq!(act1, "inserted");
+        assert_eq!(doc1.version, 1);
+        assert_eq!(doc1.statements.len(), 1);
+
+        let second_in = VexTriageInput {
+            fingerprint: &fp,
+            rule_id: "CVE-2023-2650",
+            status: "not_affected",
+            vex_justification: Some("vulnerable_code_not_in_execute_path"),
+            justification: "Reachability confirms TLS ASN.1 parser is never invoked",
+            purl: Some("pkg:cargo/openssl@0.10.50"),
+            workspace_name: "demo-repo",
+            tool_version: "0.1.0",
+        };
+        let (doc2, act2) = upsert_openvex_triage(Some(doc1), &second_in);
+        assert_eq!(act2, "updated");
+        assert_eq!(doc2.version, 2);
+        assert_eq!(doc2.statements.len(), 1);
+        assert_eq!(
+            doc2.statements.first().map(|s| s.status.as_str()),
+            Some("not_affected")
+        );
+        assert_eq!(
+            doc2.statements
+                .first()
+                .and_then(|s| s.justification.as_deref()),
+            Some("vulnerable_code_not_in_execute_path")
+        );
+
+        let json_str = to_openvex_json_pretty(&doc2);
+        assert!(json_str.is_ok());
+        let parsed = Baseline::from_json_str(&json_str.unwrap_or_default());
+        assert!(parsed.is_ok());
+        if let Ok(bl) = parsed {
+            assert_eq!(bl.entries.len(), 1);
+            assert_eq!(
+                bl.entries.first().map(|e| e.fingerprint.as_str()),
+                Some(fp.as_str())
+            );
+        }
+    }
+}

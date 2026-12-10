@@ -9,7 +9,7 @@ use std::io::{self, BufRead, Read, Write};
 use serde_json::{Value, json};
 use uirapia_core::{Finding, RuleMetadata};
 
-pub use tools::wrap_untrusted_snippet;
+pub use tools::{TriageVexRequest, wrap_untrusted_snippet};
 
 use tools::{dispatch_tool_call, tools_manifest};
 
@@ -56,6 +56,19 @@ pub trait McpBackend {
     fn run_plugin(&self, name: &str, args: &[String]) -> Result<Vec<Finding>, String> {
         let _ = (name, args);
         Err("plugin execution is not enabled on this backend".to_string())
+    }
+
+    /// Persists an audited `OpenVEX` v0.2.0 or `.uirapia-baseline.json` triage decision inside the
+    /// workspace root.
+    fn triage_vex(&self, req: &TriageVexRequest) -> Result<String, String> {
+        let _ = req;
+        Err("VEX triage persistence is not enabled on this backend".to_string())
+    }
+
+    /// Inspects offline SCA advisory cache freshness and discovered workspace lockfiles.
+    fn advisories_status(&self, path: &str, advisory_db: Option<&str>) -> Result<String, String> {
+        let _ = (path, advisory_db);
+        Err("advisory status telemetry is not enabled on this backend".to_string())
     }
 
     /// Returns metadata for all active rules exposed to AI Code Agents.
@@ -275,6 +288,32 @@ mod tests {
             }])
         }
 
+        fn triage_vex(&self, req: &TriageVexRequest) -> Result<String, String> {
+            Ok(serde_json::json!({
+                "action": "inserted",
+                "format": req.format.as_deref().unwrap_or("baseline"),
+                "baseline_path": req.baseline_path.as_deref().unwrap_or(".uirapia-baseline.json"),
+                "fingerprint": req.fingerprint,
+                "rule_id": req.rule_id,
+                "status": req.status
+            })
+            .to_string())
+        }
+
+        fn advisories_status(
+            &self,
+            path: &str,
+            advisory_db: Option<&str>,
+        ) -> Result<String, String> {
+            Ok(serde_json::json!({
+                "builtin_advisories_count": 39,
+                "cache_path": advisory_db.unwrap_or(".uirapia-advisories.json"),
+                "cache_present": false,
+                "target": path
+            })
+            .to_string())
+        }
+
         fn rules(&self) -> Vec<RuleMetadata> {
             vec![RuleMetadata {
                 id: "UIRAPIA-TEST-001".to_string(),
@@ -306,6 +345,8 @@ mod tests {
             r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"uirapia_image_scan","arguments":{"path":"app.tar"}}}"#,
             r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"uirapia_list_plugins","arguments":{}}}"#,
             r#"{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"uirapia_run_plugin","arguments":{"name":"aws-cspm","args":["--region","us-east-1"]}}}"#,
+            r#"{"jsonrpc":"2.0","id":12,"method":"tools/call","params":{"name":"uirapia_triage_vex","arguments":{"fingerprint":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","rule_id":"UIRAPIA-TEST-001","status":"not_affected","vex_justification":"vulnerable_code_not_in_execute_path","justification":"Verified isolated test fixture"}}}"#,
+            r#"{"jsonrpc":"2.0","id":13,"method":"tools/call","params":{"name":"uirapia_advisories_status","arguments":{"path":"."}}}"#,
         ]
         .join("\n")
             + "\n";
@@ -317,8 +358,8 @@ mod tests {
 
         let text = String::from_utf8(out).unwrap_or_default();
         let lines: Vec<&str> = text.lines().collect();
-        // 11 requests with `id` (notification produces no output line).
-        assert_eq!(lines.len(), 11);
+        // 13 requests with `id` (notification produces no output line).
+        assert_eq!(lines.len(), 13);
 
         if let Some(init_line) = lines.first() {
             let v: Value = serde_json::from_str(init_line).unwrap_or(Value::Null);
@@ -342,6 +383,8 @@ mod tests {
             assert!(tools_line.contains("uirapia_image_scan"));
             assert!(tools_line.contains("uirapia_list_plugins"));
             assert!(tools_line.contains("uirapia_run_plugin"));
+            assert!(tools_line.contains("uirapia_triage_vex"));
+            assert!(tools_line.contains("uirapia_advisories_status"));
         }
 
         if let Some(scan_line) = lines.get(3) {
@@ -375,6 +418,24 @@ mod tests {
             assert!(plg_run.contains("AWS-S3-001"));
             assert!(plg_run.contains("<untrusted_code_snippet>"));
             assert!(plg_run.contains("SECURITY BOUNDARY"));
+        }
+        if let Some(triage_line) = lines.get(11) {
+            assert!(triage_line.contains("UIRAPIA-TEST-001"));
+            assert!(triage_line.contains("not_affected"));
+        }
+        if let Some(adv_line) = lines.get(12) {
+            assert!(adv_line.contains("builtin_advisories_count"));
+            assert!(adv_line.contains(".uirapia-advisories.json"));
+        }
+    }
+
+    #[test]
+    fn mcp_triage_vex_rejects_missing_required_arguments() {
+        let missing = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"uirapia_triage_vex","arguments":{"fingerprint":"aaaa"}}}"#;
+        let resp = process_line(missing, &StubBackend, "0.1.0");
+        assert!(resp.is_some());
+        if let Some(v) = resp {
+            assert!(v.pointer("/error/message").is_some());
         }
     }
 }

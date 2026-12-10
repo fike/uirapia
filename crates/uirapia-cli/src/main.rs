@@ -51,6 +51,8 @@ SCAN OPTIONS:
     --format <text|json|sarif|cyclonedx|openvex>  Output format (default: text)
     --fail-on <SEVERITY>                          Exit 1 if findings >= info|low|medium|high|critical (default: high)
     --diff <GIT_REF>                              Scan only files changed relative to <GIT_REF>
+    --git-history                                 Stream .git commit history diffs for leaked secrets
+    --max-commits <N>                             Limit --git-history depth (default: 500, 0 = all)
     --baseline <FILE>                             Suppress findings via .uirapia-baseline.json or OpenVEX JSON
     --advisory-db <FILE>                          Load additional SCA advisories from JSON <FILE>
 ";
@@ -122,6 +124,8 @@ fn parse_scan_args(args: &[String]) -> Result<(ScanInvocation, OutputFormat), Cl
     let mut fmt = OutputFormat::Text;
     let mut fail_on_override = None;
     let mut diff_ref = None;
+    let mut git_history = false;
+    let mut max_commits = None;
     let mut baseline_path = None;
     let mut advisory_db_path = None;
 
@@ -159,6 +163,19 @@ fn parse_scan_args(args: &[String]) -> Result<(ScanInvocation, OutputFormat), Cl
                     .get(idx)
                     .ok_or_else(|| CliError::Usage("--diff requires a git ref".to_string()))?;
                 diff_ref = Some(val.clone());
+            }
+            "--git-history" => {
+                git_history = true;
+            }
+            "--max-commits" => {
+                idx += 1;
+                let val = args.get(idx).ok_or_else(|| {
+                    CliError::Usage("--max-commits requires a commit count".to_string())
+                })?;
+                let parsed = val
+                    .parse::<usize>()
+                    .map_err(|_| CliError::Usage(format!("invalid --max-commits `{val}`")))?;
+                max_commits = Some(parsed);
             }
             "--baseline" => {
                 idx += 1;
@@ -199,6 +216,8 @@ fn parse_scan_args(args: &[String]) -> Result<(ScanInvocation, OutputFormat), Cl
             baseline_path,
             advisory_db_path,
             collect_sbom,
+            git_history,
+            max_commits,
         },
         fmt,
     ))
@@ -278,13 +297,24 @@ fn cmd_scan(args: &[String]) -> Result<ExitCode, CliError> {
         .iter()
         .filter(|f| f.severity >= fail_on)
         .count();
-    let _ = writeln!(
-        io::stderr(),
-        "uirapia: scanned {} file(s) -> {} finding(s) ({blocking} >= {fail_on}, {} suppressed)",
-        report.files_scanned,
-        report.findings.len(),
-        report.suppressed_count
-    );
+    if report.history_commits_scanned > 0 || inv.git_history {
+        let _ = writeln!(
+            io::stderr(),
+            "uirapia: scanned {} file(s) and {} commit(s) -> {} finding(s) ({blocking} >= {fail_on}, {} suppressed)",
+            report.files_scanned,
+            report.history_commits_scanned,
+            report.findings.len(),
+            report.suppressed_count
+        );
+    } else {
+        let _ = writeln!(
+            io::stderr(),
+            "uirapia: scanned {} file(s) -> {} finding(s) ({blocking} >= {fail_on}, {} suppressed)",
+            report.files_scanned,
+            report.findings.len(),
+            report.suppressed_count
+        );
+    }
 
     if blocking > 0 {
         Ok(ExitCode::from(1))

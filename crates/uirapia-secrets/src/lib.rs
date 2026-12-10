@@ -14,6 +14,12 @@ use uirapia_core::{
     compute_fingerprint, redact_secret, sanitize_snippet,
 };
 
+mod git_history;
+
+pub use git_history::{
+    DEFAULT_MAX_HISTORY_COMMITS, GitHistoryReport, GitHistoryScanConfig, scan_git_history,
+};
+
 /// Minimum `Shannon` entropy (bits per character) required for generic secret assignments.
 pub const MIN_GENERIC_ENTROPY: f64 = 3.5;
 
@@ -156,7 +162,7 @@ impl CompiledScanner {
         })
     }
 
-    fn candidate_mask(&self, content: &str) -> u8 {
+    pub(crate) fn candidate_mask(&self, content: &str) -> u8 {
         let mut mask = 0u8;
         for mat in self.prefilter.find_iter(content) {
             if let Some(bit) = self.needle_masks.get(mat.pattern().as_usize()) {
@@ -170,13 +176,14 @@ impl CompiledScanner {
     }
 }
 
-static SCANNER: LazyLock<Option<CompiledScanner>> = LazyLock::new(CompiledScanner::build);
+pub(crate) static SCANNER: LazyLock<Option<CompiledScanner>> =
+    LazyLock::new(CompiledScanner::build);
 
 #[derive(Debug, Clone, Copy)]
-struct RawSecretHit<'a> {
-    spec: &'static SecretRuleSpec,
-    anchor_byte: usize,
-    secret_value: &'a str,
+pub(crate) struct RawSecretHit<'a> {
+    pub(crate) spec: &'static SecretRuleSpec,
+    pub(crate) anchor_byte: usize,
+    pub(crate) secret_value: &'a str,
 }
 
 /// Returns the canonical identifier of the `secrets` subsystem.
@@ -342,7 +349,7 @@ fn overlaps_any(span: &Range<usize>, claimed: &[Range<usize>]) -> bool {
         .any(|existing| span.start < existing.end && existing.start < span.end)
 }
 
-fn redacted_line_snippet(
+pub(crate) fn redacted_line_snippet(
     content: &str,
     byte_offset: usize,
     secrets_sorted: &[&str],
@@ -436,22 +443,17 @@ pub fn scrub_secrets(raw: &str) -> String {
     out
 }
 
-/// Scans `file` in linear time using `Aho-Corasick` prefiltering and emits redacted [`Finding`]s.
-pub fn scan_file(file: &ScannedFile) -> Vec<Finding> {
-    if file.content.is_empty() {
-        return Vec::new();
-    }
-    let Some(scanner) = SCANNER.as_ref() else {
-        return Vec::new();
-    };
-    let content = &file.content;
+pub(crate) fn collect_secret_hits<'a>(
+    scanner: &CompiledScanner,
+    content: &'a str,
+) -> Vec<RawSecretHit<'a>> {
     let mask = scanner.candidate_mask(content);
     if mask == 0 {
         return Vec::new();
     }
 
     let mut claimed_spans: Vec<Range<usize>> = Vec::new();
-    let mut hits: Vec<RawSecretHit<'_>> = Vec::new();
+    let mut hits: Vec<RawSecretHit<'a>> = Vec::new();
 
     if mask & MASK_SEC_001 != 0 {
         collect_regex_hits(
@@ -505,6 +507,18 @@ pub fn scan_file(file: &ScannedFile) -> Vec<Finding> {
         }
     }
 
+    hits
+}
+
+/// Scans `file` in linear time using `Aho-Corasick` prefiltering and emits redacted [`Finding`]s.
+pub fn scan_file(file: &ScannedFile) -> Vec<Finding> {
+    if file.content.is_empty() {
+        return Vec::new();
+    }
+    let Some(scanner) = SCANNER.as_ref() else {
+        return Vec::new();
+    };
+    let hits = collect_secret_hits(scanner, &file.content);
     build_redacted_findings(file, &hits)
 }
 
@@ -653,5 +667,199 @@ swagger_example = \"-----BEGIN RSA PRIVATE KEY-----\"
             assert!(!format!("{f:?}").contains(expected_raw));
         }
         assert_eq!(scan_file(&mem_file("safe.mcp.json", &safe_raw)).len(), 0);
+    }
+
+    #[cfg(test)]
+    struct TestGitRepo {
+        dir: PathBuf,
+    }
+
+    #[cfg(test)]
+    impl TestGitRepo {
+        fn new(tag: &str) -> Self {
+            static SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+            let id = SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let dir = std::env::temp_dir().join(format!(
+                "uirapia-secrets-test-{}-{}-{tag}",
+                std::process::id(),
+                id
+            ));
+            let _ = fs::remove_dir_all(&dir);
+            let _ = fs::create_dir_all(&dir);
+            let repo = Self { dir };
+            repo.git(&["init", "-q"]);
+            repo.git(&["config", "user.email", "test@uirapia.dev"]);
+            repo.git(&["config", "user.name", "Uirapia Test"]);
+            repo
+        }
+
+        fn git(&self, args: &[&str]) -> String {
+            let out = std::process::Command::new("git")
+                .args(args)
+                .current_dir(&self.dir)
+                .output();
+            match out {
+                Ok(res) if res.status.success() => {
+                    String::from_utf8_lossy(&res.stdout).into_owned()
+                }
+                Ok(res) => {
+                    let stderr = String::from_utf8_lossy(&res.stderr);
+                    let stdout = String::from_utf8_lossy(&res.stdout);
+                    assert!(
+                        res.status.success(),
+                        "git {args:?} failed: stdout={stdout} stderr={stderr}"
+                    );
+                    String::new()
+                }
+                Err(err) => {
+                    assert!(
+                        err.to_string().is_empty(),
+                        "git {args:?} spawn failed: {err}"
+                    );
+                    String::new()
+                }
+            }
+        }
+
+        fn commit_file(&self, rel: &str, content: &str, msg: &str) {
+            let full = self.dir.join(rel);
+            if let Some(parent) = full.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            let _ = fs::write(&full, content);
+            self.git(&["add", rel]);
+            self.git(&["commit", "-q", "-m", msg]);
+        }
+    }
+
+    #[cfg(test)]
+    impl Drop for TestGitRepo {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.dir);
+        }
+    }
+
+    #[test]
+    fn git_history_handles_empty_zero_commit_repo_gracefully() {
+        let repo = TestGitRepo::new("empty");
+        let report = scan_git_history(&repo.dir, &GitHistoryScanConfig::default());
+        assert!(report.is_ok(), "unexpected error: {report:?}");
+        if let Ok(ok) = report {
+            assert_eq!(ok.commits_scanned, 0);
+            assert!(ok.findings.is_empty());
+        }
+    }
+
+    #[test]
+    fn git_history_detects_deleted_secret_and_2line_pem_without_leaking() {
+        let repo = TestGitRepo::new("deleted-secret");
+        let leaked_token = concat!("ghp_", "9876543210zyxwvutsrqponmlkjihgfedcba");
+        let pem = concat!(
+            "-----BEGIN EC ",
+            "PRIVATE KEY-----\nMHcCAQEEIPv5X8k9L2m4Q7p1R6n3T0y8U4i6O8p0A2s4D6f8G0h2\n-----END EC PRIVATE KEY-----\n"
+        );
+
+        repo.commit_file("README.md", "# clean start\n", "chore: initial");
+        repo.commit_file(
+            "config/creds.env",
+            &format!("GITHUB_TOKEN=\"{leaked_token}\"\n"),
+            "feat: add token",
+        );
+        repo.commit_file("certs/dev.pem", pem, "feat: add pem key");
+        // Now delete both secrets in later commits.
+        repo.commit_file(
+            "config/creds.env",
+            "GITHUB_TOKEN=\"${GITHUB_TOKEN}\"\n",
+            "fix: scrub token",
+        );
+        repo.commit_file("certs/dev.pem", "# removed\n", "fix: remove pem key");
+
+        let report = scan_git_history(
+            &repo.dir,
+            &GitHistoryScanConfig {
+                max_commits: Some(0),
+                diff_base_ref: None,
+                exclude_prefixes: Vec::new(),
+                ..GitHistoryScanConfig::default()
+            },
+        );
+        assert!(report.is_ok(), "scan failed: {report:?}");
+        let Ok(ok) = report else {
+            return;
+        };
+        assert_eq!(ok.commits_scanned, 5);
+        assert_eq!(ok.findings.len(), 2);
+
+        let rules: HashSet<&str> = ok.findings.iter().map(|f| f.rule_id.as_str()).collect();
+        assert!(rules.contains("UIRAPIA-SEC-001"));
+        assert!(rules.contains("UIRAPIA-SEC-003"));
+        for f in &ok.findings {
+            let debug_dump = format!("{f:?}");
+            assert!(!debug_dump.contains(leaked_token));
+            assert!(!f.message.contains(leaked_token));
+            assert!(f.message.contains("[commit "));
+        }
+    }
+
+    #[test]
+    fn git_history_respects_max_commits_diff_base_ref_and_excludes() {
+        let repo = TestGitRepo::new("scoped");
+        let old_tok = concat!("AKIA", "7Q2W4E6R8T0Y2U4I6O8P");
+        let pr_tok = concat!("sk-ant-api03-", "PrBranchLeakedSecretToken123456789");
+        let ignored_tok = concat!("sk-live-", "IgnoredVendorSecretToken000000");
+
+        repo.commit_file(
+            "old.env",
+            &format!("AWS_ACCESS_KEY_ID=\"{old_tok}\"\n"),
+            "old secret",
+        );
+        repo.git(&["tag", "v0.1.0"]);
+        repo.commit_file(
+            "src/api.env",
+            &format!("ANTHROPIC=\"{pr_tok}\"\n"),
+            "pr secret",
+        );
+        repo.commit_file(
+            "vendor/skip.env",
+            &format!("STRIPE=\"{ignored_tok}\"\n"),
+            "vendor secret",
+        );
+        repo.commit_file("src/api.env", "ANTHROPIC=\"${ANTHROPIC}\"\n", "cleanup");
+
+        // Limited to 1 commit -> only touches cleanup commit.
+        let recent_only = scan_git_history(
+            &repo.dir,
+            &GitHistoryScanConfig {
+                max_commits: Some(1),
+                diff_base_ref: None,
+                exclude_prefixes: Vec::new(),
+                ..GitHistoryScanConfig::default()
+            },
+        );
+        assert!(recent_only.is_ok());
+        if let Ok(ok) = recent_only {
+            assert_eq!(ok.commits_scanned, 1);
+            assert!(ok.findings.is_empty());
+        }
+
+        // Scoped to v0.1.0..HEAD and excluding vendor -> only catches pr_tok.
+        let pr_report = scan_git_history(
+            &repo.dir,
+            &GitHistoryScanConfig {
+                max_commits: Some(0),
+                diff_base_ref: Some("v0.1.0".to_string()),
+                exclude_prefixes: vec!["vendor".to_string()],
+                ..GitHistoryScanConfig::default()
+            },
+        );
+        assert!(pr_report.is_ok(), "scoped scan failed: {pr_report:?}");
+        if let Ok(ok) = pr_report {
+            assert_eq!(ok.commits_scanned, 3);
+            assert_eq!(ok.findings.len(), 1);
+            if let Some(first) = ok.findings.first() {
+                assert_eq!(first.path, PathBuf::from("src/api.env"));
+                assert_eq!(first.rule_id, "UIRAPIA-SEC-002");
+            }
+        }
     }
 }

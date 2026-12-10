@@ -54,6 +54,14 @@ pub(crate) fn tools_manifest() -> Value {
                     "diff": {
                         "type": "string",
                         "description": "Optional Git revision for `--diff` incremental scanning."
+                    },
+                    "git_history": {
+                        "type": "boolean",
+                        "description": "Stream `.git` commit history diffs to detect secrets committed in past revisions."
+                    },
+                    "max_commits": {
+                        "type": "integer",
+                        "description": "Maximum commits to inspect when `git_history` is true (default 500; 0 scans full history)."
                     }
                 }
             }
@@ -127,8 +135,24 @@ fn handle_scan<B: McpBackend>(backend: &B, args: Option<&Map<String, Value>>) ->
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty());
+    let git_history = args
+        .and_then(|a| a.get("git_history"))
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
+    let max_commits = match args.and_then(|a| a.get("max_commits")) {
+        None | Some(Value::Null) => None,
+        Some(v) => {
+            let Some(n) = v.as_u64().and_then(|raw| usize::try_from(raw).ok()) else {
+                return call_result(
+                    "Invalid params: `max_commits` must be a non-negative integer",
+                    true,
+                );
+            };
+            Some(n)
+        }
+    };
 
-    match backend.scan(path, diff) {
+    match backend.scan_with_options(path, diff, git_history, max_commits) {
         Ok(findings) => {
             let fenced: Vec<Finding> = findings.into_iter().map(fence_finding).collect();
             let payload = json!({

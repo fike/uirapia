@@ -26,6 +26,18 @@ pub trait McpBackend {
     /// Scans `path` (optionally scoped to `diff_ref`) and returns discovered findings.
     fn scan(&self, path: &str, diff_ref: Option<&str>) -> Result<Vec<Finding>, String>;
 
+    /// Scans `path` with optional `diff_ref` and streaming `.git` commit history options.
+    fn scan_with_options(
+        &self,
+        path: &str,
+        diff_ref: Option<&str>,
+        git_history: bool,
+        max_commits: Option<usize>,
+    ) -> Result<Vec<Finding>, String> {
+        let _ = (git_history, max_commits);
+        self.scan(path, diff_ref)
+    }
+
     /// Generates a `CycloneDX` 1.6 `SBOM` or `OpenVEX` v0.2.0 `JSON` document for `path`.
     fn sbom(&self, path: &str, format: &str, with_vex: bool) -> Result<String, String>;
 
@@ -227,6 +239,7 @@ mod tests {
             r#"{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"uirapia_explain_rule","arguments":{"rule_id":"UIRAPIA-TEST-001"}}}"#,
             r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"uirapia_list_rules","arguments":{}}}"#,
             r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"uirapia_sbom","arguments":{"path":"Cargo.lock","format":"cyclonedx","with_vex":true}}}"#,
+            r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"uirapia_scan","arguments":{"path":".","git_history":true,"max_commits":25}}}"#,
         ]
         .join("\n")
             + "\n";
@@ -238,8 +251,8 @@ mod tests {
 
         let text = String::from_utf8(out).unwrap_or_default();
         let lines: Vec<&str> = text.lines().collect();
-        // 7 requests with `id` (notification produces no output line).
-        assert_eq!(lines.len(), 7);
+        // 8 requests with `id` (notification produces no output line).
+        assert_eq!(lines.len(), 8);
 
         if let Some(init_line) = lines.first() {
             let v: Value = serde_json::from_str(init_line).unwrap_or(Value::Null);
@@ -255,6 +268,8 @@ mod tests {
 
         if let Some(tools_line) = lines.get(2) {
             assert!(tools_line.contains("uirapia_scan"));
+            assert!(tools_line.contains("git_history"));
+            assert!(tools_line.contains("max_commits"));
             assert!(tools_line.contains("uirapia_explain_rule"));
             assert!(tools_line.contains("uirapia_list_rules"));
             assert!(tools_line.contains("uirapia_sbom"));

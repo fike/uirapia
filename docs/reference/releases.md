@@ -35,6 +35,7 @@ sha256sum --check --ignore-missing SHA256SUMS.txt
 
 ### Unreleased (`main` since `v0.1.0`)
 
+- **Streaming Git History Secret Scanning (`ADR 0007`):** Added zero-new-dependency bounded streaming `.git` history secret scanning (`--git-history`, `--max-commits <N>`, `max_history_commits`, and `uirapia_scan` MCP parameters) using hardened `git log -p -U0` streams (`64 KiB` line / `256 KiB` hunk bounds with 1-line overlap), safe path normalization, and `0`-commit repo support.
 - **Native CycloneDX 1.6 SBOM & OpenVEX v0.2.0 (`ADR 0006`):** Added zero-dependency `CycloneDX 1.6` (`uirapia sbom`, `scan --format cyclonedx`) and bidirectional `OpenVEX v0.2.0` (`scan --format openvex`, `sbom --format openvex`, and `--baseline <openvex.json>`) plus `uirapia_sbom` MCP tool and `O(L)` lockfiles-only inventory fast path.
 - **Zero-Allocation Kubernetes, Helm & Terraform IaC Auditing (`ADR 0005`):** Added 10 built-in rules (`UIRAPIA-K8S-001..005` for Kubernetes/Helm YAML and `UIRAPIA-TF-001..005` for Terraform/OpenTofu `.tf` / `.tf.json` / `.tofu` / `.tofu.json`) powered by SIMD prefilters and bounded-stack zero-copy state machines — expanding built-in coverage from `39` to `49` rules.
 - **Phase 2 Memory & Latency Optimization:** Added lockfile-first SCA watch plans (`ActiveEcosystems`), exhaustive SAST `Aho-Corasick` prefilters, bounded `LargeAstLimiter` concurrency, and bounded secret DFA size (`Linux Kernel` `-84.6%` Max RSS / `-75.0%` wall time).

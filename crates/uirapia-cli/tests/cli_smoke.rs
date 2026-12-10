@@ -788,3 +788,135 @@ fn cli_plugin_rejects_tampered_and_symlinked_binaries() {
     assert!(remove_out.is_ok_and(|o| o.status.success()));
     assert!(!installed_bin.exists());
 }
+
+#[test]
+fn cli_advisories_status_reports_offline_cached_and_corrupt_states() {
+    let Ok(dir) = tempfile::tempdir() else {
+        return;
+    };
+    let root = dir.path();
+    assert!(
+        fs::write(
+            root.join("Cargo.lock"),
+            "[[package]]\nname = \"demo\"\nversion = \"0.1.0\"\n"
+        )
+        .is_ok()
+    );
+
+    // Missing cache -> offline catalog active, sync_recommended == true, exit 0.
+    let missing_out = Command::new(uirapia_bin())
+        .args(["advisories", "status", "--format", "json"])
+        .arg(root)
+        .output();
+    assert!(missing_out.is_ok_and(|o| {
+        let txt = String::from_utf8_lossy(&o.stdout);
+        o.status.success()
+            && txt.contains("\"cache_present\": false")
+            && txt.contains("\"sync_recommended\": true")
+            && txt.contains("\"workspace_lockfiles_count\": 1")
+    }));
+
+    // Valid empty JSON cache -> cache_valid == true, sync_recommended == false.
+    assert!(fs::write(root.join(".uirapia-advisories.json"), "[]\n").is_ok());
+    let valid_out = Command::new(uirapia_bin())
+        .args(["advisories", "status", "--format", "json"])
+        .arg(root)
+        .output();
+    assert!(valid_out.is_ok_and(|o| {
+        let txt = String::from_utf8_lossy(&o.stdout);
+        o.status.success()
+            && txt.contains("\"cache_valid\": true")
+            && txt.contains("\"sync_recommended\": false")
+    }));
+
+    // Corrupt cache -> non-zero exit code 2 (explicit failure, never silent pass).
+    assert!(fs::write(root.join(".uirapia-advisories.json"), "{broken").is_ok());
+    let corrupt_out = Command::new(uirapia_bin())
+        .args(["advisories", "status", "--format", "json"])
+        .arg(root)
+        .output();
+    assert!(corrupt_out.is_ok_and(|o| o.status.code() == Some(2)));
+}
+
+#[test]
+fn cli_mcp_advisories_status_and_triage_vex_roundtrip_suppresses_finding() {
+    use std::io::Write as _;
+    use std::process::Stdio;
+
+    let Ok(dir) = tempfile::tempdir() else {
+        return;
+    };
+    let root = dir.path();
+    assert!(fs::write(root.join("uirapia.toml"), "[scan]\nfail_on = \"high\"\n").is_ok());
+    assert!(
+        fs::write(
+            root.join("app.py"),
+            "import subprocess\nsubprocess.run(user_cmd, shell=True)\n"
+        )
+        .is_ok()
+    );
+
+    // Scan JSON first to obtain the deterministic finding fingerprint.
+    let initial_scan = Command::new(uirapia_bin())
+        .args(["scan", "--format", "json"])
+        .arg(root)
+        .output();
+    let Ok(scan_res) = initial_scan else {
+        return;
+    };
+    assert_eq!(scan_res.status.code(), Some(1));
+    let findings: Vec<serde_json::Value> =
+        serde_json::from_slice(&scan_res.stdout).unwrap_or_default();
+    assert_eq!(findings.len(), 1);
+    let fp = findings
+        .first()
+        .and_then(|f| f.get("fingerprint"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
+    assert_eq!(fp.len(), 64);
+
+    // Spawn `uirapia mcp` inside `root` and invoke `uirapia_advisories_status` + `uirapia_triage_vex`.
+    let Ok(mut child) = Command::new(uirapia_bin())
+        .arg("mcp")
+        .current_dir(root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+    else {
+        return;
+    };
+
+    let reqs = format!(
+        concat!(
+            "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{{}}}}\n",
+            "{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"uirapia_advisories_status\",\"arguments\":{{}}}}}}\n",
+            "{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{{\"name\":\"uirapia_triage_vex\",\"arguments\":{{\"fingerprint\":\"{fp}\",\"rule_id\":\"UIRAPIA-PY-001\",\"status\":\"not_affected\",\"vex_justification\":\"vulnerable_code_cannot_be_controlled_by_adversary\",\"justification\":\"Verified internal constant command wrapper in CLI harness\"}}}}}}\n"
+        ),
+        fp = fp
+    );
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(reqs.as_bytes());
+    }
+    let mcp_out = child.wait_with_output();
+    let Ok(mcp_res) = mcp_out else {
+        return;
+    };
+    assert!(mcp_res.status.success());
+    let stdout_str = String::from_utf8_lossy(&mcp_res.stdout);
+    let resp_lines: Vec<&str> = stdout_str.lines().collect();
+    assert_eq!(resp_lines.len(), 3);
+    assert!(
+        resp_lines
+            .get(1)
+            .is_some_and(|l| l.contains("builtin_advisories_count"))
+    );
+    assert!(resp_lines.get(2).is_some_and(|l| l.contains("inserted")));
+    assert!(root.join(".uirapia-baseline.json").is_file());
+
+    // Re-running `uirapia scan` now auto-loads `.uirapia-baseline.json` and suppresses the triaged finding!
+    let suppressed = Command::new(uirapia_bin()).arg("scan").arg(root).output();
+    assert!(suppressed.is_ok_and(|o| {
+        o.status.success() && String::from_utf8_lossy(&o.stderr).contains("1 suppressed")
+    }));
+}

@@ -10,10 +10,11 @@
 | `uirapia image <ARCHIVE>` | Stream an OCI / `docker save` container archive (`.tar`, `.tar.gz`, `.tar.zst`) without Docker (`apk`, `dpkg`, lockfiles, multi-layer secrets, `UIRAPIA-IMG-001..003`). |
 | `uirapia sbom [PATH\|--image TAR]` | Emit native `CycloneDX 1.6` SBOM (`O(L)` fast path) or `OpenVEX v0.2.0` JSON-LD (`--format cyclonedx\|openvex`, `--with-vex`, `--output <FILE>`). |
 | `uirapia advisories sync [PATH\|--image TAR]` | Query `OSV.dev` for workspace lockfiles or OCI container image packages and export `.uirapia-advisories.json` (auto-loaded offline by `scan`, `image`, and `sbom`). |
+| `uirapia advisories status [PATH] [--advisory-db <FILE>] [--format text\|json]` | Inspect offline built-in + cached advisory telemetry (`KEV`/`EPSS`, lockfiles, cache age, `sync_recommended`) without network calls; exits `2` on corrupt cache JSON. |
 | `uirapia plugin <list\|trust\|verify\|remove\|run>` | Manage and execute `SHA-256`-verified external subprocess plugins (`uirapia-<name>`) isolated from scanned repositories (`ADR 0009`). |
 | `uirapia rules [--format text\|json]` | List all 52 built-in rules with engine, severity, and CWE metadata. |
 | `uirapia merge <SARIF...>` | Deduplicate and consolidate multiple OASIS SARIF 2.1.0 reports into one run. |
-| `uirapia mcp` | Start the JSON-RPC 2.0 Model Context Protocol (`2024-11-05`) server over `stdio`. |
+| `uirapia mcp` | Start the JSON-RPC 2.0 Model Context Protocol (`2024-11-05`) server over `stdio` (9 tools including `uirapia_triage_vex` and `uirapia_advisories_status`). |
 | `uirapia lsp` | Start the JSON-RPC 2.0 Language Server Protocol (`Content-Length` stdio) server. |
 | `uirapia init [PATH] [--agents]` | Generate `uirapia.toml` and (with `--agents`) install the 4 Apache-2.0 AppSec skills. |
 

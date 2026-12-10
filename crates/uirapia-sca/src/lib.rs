@@ -20,8 +20,8 @@ use uirapia_core::{
 };
 
 pub use advisories::{
-    AdvisoryEntry, builtin_advisories, is_ecosystem_version_vulnerable, is_version_vulnerable,
-    parse_semver_tuple,
+    AdvisoryDbStatus, AdvisoryEntry, builtin_advisories, inspect_advisory_cache,
+    is_ecosystem_version_vulnerable, is_version_vulnerable, parse_semver_tuple,
 };
 pub use lockfiles::is_lockfile_path;
 pub use oci_image::{ImageScanReport, scan_oci_image_archive_with_visitor};

@@ -968,6 +968,35 @@ impl Baseline {
         let suppressed_count = before.saturating_sub(active.len());
         (active, suppressed_count)
     }
+
+    /// Inserts or updates a [`BaselineEntry`] matched by `fingerprint`, returning `"inserted"` or
+    /// `"updated"`.
+    pub fn upsert_entry(&mut self, entry: BaselineEntry) -> &'static str {
+        if let Some(existing) = self
+            .entries
+            .iter_mut()
+            .find(|e| e.fingerprint == entry.fingerprint)
+        {
+            existing.rule_id = entry.rule_id;
+            existing.status = entry.status;
+            existing.justification = entry.justification;
+            "updated"
+        } else {
+            self.entries.push(entry);
+            "inserted"
+        }
+    }
+}
+
+/// Validates and normalizes a canonical 64-character lowercase `SHA-256` hex finding fingerprint.
+pub fn validate_finding_fingerprint(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.len() != 64 || !trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return Err(format!(
+            "invalid finding fingerprint `{raw}` (expected 64 hexadecimal SHA-256 characters)"
+        ));
+    }
+    Ok(trimmed.to_ascii_lowercase())
 }
 
 #[cfg(test)]
@@ -1181,6 +1210,38 @@ mod tests {
         assert_eq!(
             digest.as_deref(),
             Ok("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        );
+    }
+
+    #[test]
+    fn validate_fingerprint_and_baseline_upsert_deduplicate_entries() {
+        let fp = "A".repeat(64);
+        assert_eq!(
+            validate_finding_fingerprint(&fp).as_deref(),
+            Ok("a".repeat(64).as_str())
+        );
+        assert!(validate_finding_fingerprint("short").is_err());
+        assert!(validate_finding_fingerprint(&"g".repeat(64)).is_err());
+
+        let mut bl = Baseline::default();
+        let first = bl.upsert_entry(BaselineEntry {
+            fingerprint: "a".repeat(64),
+            rule_id: "UIRAPIA-PY-001".to_string(),
+            status: "under_investigation".to_string(),
+            justification: "Initial triage queued".to_string(),
+        });
+        assert_eq!(first, "inserted");
+        let second = bl.upsert_entry(BaselineEntry {
+            fingerprint: "a".repeat(64),
+            rule_id: "UIRAPIA-PY-001".to_string(),
+            status: "not_affected".to_string(),
+            justification: "Confirmed unreachable via unit test".to_string(),
+        });
+        assert_eq!(second, "updated");
+        assert_eq!(bl.entries.len(), 1);
+        assert_eq!(
+            bl.entries.first().map(|e| e.status.as_str()),
+            Some("not_affected")
         );
     }
 }

@@ -1,8 +1,8 @@
-# Built-in Detection Rules Catalog (49 Rules)
+# Built-in Detection Rules Catalog (52 Rules)
 
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 
-Run `uirapia rules` (or `uirapia rules --format json`) to inspect all `49` built-in rules (`39` in `v0.1.0` + `10` Kubernetes/Helm/Terraform IaC rules on `main`).
+Run `uirapia rules` (or `uirapia rules --format json`) to inspect all `52` built-in rules (`39` in `v0.1.0`, `10` Kubernetes/Helm/Terraform IaC rules in `ADR 0005`, and `3` OCI Container Image posture rules in `ADR 0008`).
 
 ## 1. Structural SAST (`uirapia-sast` — 27 Rules)
 
@@ -55,7 +55,7 @@ Run `uirapia rules` (or `uirapia rules --format json`) to inspect all `49` built
 | :--- | :--- | :--- | :--- |
 | `UIRAPIA-SCA-001` | Advisory-driven (`low`–`critical`) | `CWE-1395` (+ advisory `CWE`) | Locked dependency version is older than `fixed_version` in built-in or synced `OSV.dev` catalog, enriched with `reachable`, `epss`, and `kev`. |
 
-## 4. IaC, CI/CD, Cloud & Agentic Security (`uirapia-iac` — 17 Rules)
+## 4. IaC, CI/CD, Cloud & Agentic Security (`uirapia-iac` — 20 Rules)
 
 | Rule ID | Target | Default Severity | Primary CWE | Summary |
 | :--- | :--- | :--- | :--- | :--- |
@@ -76,3 +76,6 @@ Run `uirapia rules` (or `uirapia rules --format json`) to inspect all `49` built
 | `UIRAPIA-TF-003` | Terraform / OpenTofu (`.tf` / `.tofu` / `*.json`) | `high` | `CWE-311` | RDS, EBS/EFS, Azure Disk/Storage, or Cloud SQL disables or omits encryption at rest (`storage_encrypted` / `encrypted` / `require_ssl`). |
 | `UIRAPIA-TF-004` | Terraform / OpenTofu (`.tf` / `.tofu` / `*.json`) | `high` | `CWE-269` | IAM policy (`aws_iam_policy_document`, `jsonencode`, JSON heredoc) grants `Action: "*"` on `Resource: "*"` or GCP `roles/owner`. |
 | `UIRAPIA-TF-005` | Terraform / OpenTofu (`.tf` / `.tofu` / `*.json`) | `medium` | `CWE-319` | LB listener uses plaintext `HTTP` (without HTTPS redirect) or legacy TLS 1.0/1.1 policy across AWS/GCP/Azure. |
+| `UIRAPIA-IMG-001` | OCI Image Config (`config.json`) | `medium` | `CWE-250` | OCI container runtime executes as `root` (`User` omitted, `root`, or `0`). |
+| `UIRAPIA-IMG-002` | OCI Image Config & Build History | `critical` | `CWE-798` | Hardcoded secret or credential baked into `config.Env` or `history[].created_by` build steps. |
+| `UIRAPIA-IMG-003` | OCI Image Config & Build History | `high` | `CWE-829` | Image exposes admin ports (`22`/`23`/`2375`), injects `LD_PRELOAD`, or executes `curl\|sh`/TLS-bypass build steps. |

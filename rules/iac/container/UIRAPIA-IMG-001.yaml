@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-IMG-001
+license: Apache-2.0
+engine: iac
+languages:
+  - json
+  - container
+severity: medium
+confidence: high
+cwe: CWE-250
+owasp: "A05:2021-Security Misconfiguration"
+message: "OCI container image runtime executes as `root` (omits or sets `User` to `root` / `0`)."
+remediation: "Set a dedicated non-zero UID/GID (`USER nonroot` or `USER 65532:65532`) in your Dockerfile before the final `CMD`/`ENTRYPOINT`."
+references:
+  - "https://cwe.mitre.org/data/definitions/250.html"

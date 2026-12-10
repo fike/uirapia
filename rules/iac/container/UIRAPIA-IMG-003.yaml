@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-IMG-003
+license: Apache-2.0
+engine: iac
+languages:
+  - json
+  - container
+severity: high
+confidence: high
+cwe: CWE-829
+owasp: "A08:2021-Software and Data Integrity Failures"
+message: "OCI image exposes dangerous administrative ports (`22`/`23`/`2375`), injects `LD_PRELOAD`, or executes unverified remote scripts / TLS-bypassed builds."
+remediation: "Remove unencrypted daemon/admin ports and `LD_PRELOAD` overrides, verify TLS certificates, and validate checksums before executing downloaded artifacts."
+references:
+  - "https://cwe.mitre.org/data/definitions/829.html"

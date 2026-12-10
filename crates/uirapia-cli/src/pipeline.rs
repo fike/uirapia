@@ -94,7 +94,7 @@ fn scrub_cross_engine_snippets(findings: &mut [Finding]) {
     }
 }
 
-fn dedup_and_sort(findings: Vec<Finding>) -> Vec<Finding> {
+pub(crate) fn dedup_and_sort(findings: Vec<Finding>) -> Vec<Finding> {
     let mut seen = HashSet::new();
     let mut unique: Vec<Finding> = findings
         .into_iter()
@@ -530,6 +530,21 @@ impl McpBackend for UirapiaMcpEngine {
                 to_openvex_json_pretty(&doc)
             }
         }
+    }
+
+    fn scan_image(&self, path: &str) -> Result<Vec<Finding>, String> {
+        let canonical = self.resolve_confined_path(path)?;
+        let inv = crate::image_cmd::ImageScanInvocation {
+            archive: canonical,
+            fail_on_override: None,
+            baseline_path: None,
+            advisory_db_path: None,
+        };
+        crate::image_cmd::execute_image_scan(&inv)
+            .map(|out| out.scan.findings)
+            .map_err(|err| match err {
+                ScanError::ConfigOrInput(m) | ScanError::Engine(m) => m,
+            })
     }
 
     fn rules(&self) -> Vec<RuleMetadata> {

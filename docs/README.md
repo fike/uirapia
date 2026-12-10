@@ -12,7 +12,7 @@ Documentation in Uirapia follows the four **Diátaxis** quadrants so contributor
 
 ## 3. Reference (`docs/reference/`)
 - **[CLI Subcommands, Flags, Exit Codes & `uirapia.toml`](./reference/cli.md)** — Exact command specification and stream discipline.
-- **[Built-in Detection Rules Catalog (49 Rules)](./reference/rules.md)** — Complete table of SAST, Secrets, Reachable SCA, and Cloud/IaC/Agentic rules with `CWE` and severity mappings.
+- **[Built-in Detection Rules Catalog (52 Rules)](./reference/rules.md)** — Complete table of SAST, Secrets, Reachable SCA, and Cloud/IaC/Container/Agentic rules with `CWE` and severity mappings.
 - **[Releases, Pre-Built Binaries & Changelog](./reference/releases.md)** — Published versions, 6-target binary checksums, and release notes history.
 
 ## 4. Explanation, Security & ADRs (`docs/explanation/`, `docs/security/`, `docs/adr/`)
@@ -27,3 +27,4 @@ Documentation in Uirapia follows the four **Diátaxis** quadrants so contributor
   - **[ADR 0005: Zero-Allocation Kubernetes, Helm, and Terraform IaC Auditing](./adr/0005-zero-alloc-k8s-helm-terraform-iac.md)**
   - **[ADR 0006: Native CycloneDX 1.6 SBOM and OpenVEX v0.2.0 Emission](./adr/0006-native-cyclonedx-sbom-and-openvex.md)**
   - **[ADR 0007: Streaming Git History Secret Scanning (`--git-history`)](./adr/0007-streaming-git-history-secret-scanning.md)**
+  - **[ADR 0008: Streaming OCI Container Image Inspection (`uirapia image`)](./adr/0008-streaming-oci-container-image-inspection.md)**

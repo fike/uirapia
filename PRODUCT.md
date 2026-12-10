@@ -29,13 +29,13 @@ Deliver a single-binary, zero-Docker Application Security (AppSec) engine in Rus
 
 ## Operating Context
 
-- **CLI & CI/CD:** `uirapia scan .`, `uirapia scan . --git-history`, `uirapia sbom . --with-vex`, `--diff origin/main`, `--fail-on`, `--format sarif|json|cyclonedx|openvex`, `uirapia advisories sync .`, `uirapia merge`, `uirapia init --agents`.
-- **Protocols:** Built-in `uirapia mcp` (`uirapia_scan`, `uirapia_sbom`, `uirapia_explain_rule`, `uirapia_list_rules`), `uirapia lsp` (UTF-16 IDE diagnostics), OASIS SARIF 2.1.0, native `CycloneDX 1.6` SBOM, and bidirectional `OpenVEX v0.2.0` (`--baseline`).
+- **CLI & CI/CD:** `uirapia scan .`, `uirapia scan . --git-history`, `uirapia image <ARCHIVE>`, `uirapia sbom . --with-vex`, `--diff origin/main`, `--fail-on`, `--format sarif|json|cyclonedx|openvex`, `uirapia advisories sync .`, `uirapia merge`, `uirapia init --agents`.
+- **Protocols:** Built-in `uirapia mcp` (`uirapia_scan`, `uirapia_image_scan`, `uirapia_sbom`, `uirapia_explain_rule`, `uirapia_list_rules`), `uirapia lsp` (UTF-16 IDE diagnostics), OASIS SARIF 2.1.0, native `CycloneDX 1.6` SBOM, and bidirectional `OpenVEX v0.2.0` (`--baseline`).
 - **Documentation & Repository Truth:** `README.md`, Diátaxis `docs/` (`tutorials/`, `how-to/`, `reference/`, `explanation/`, `security/`, `adr/`), `install.sh`, and `Cargo.toml`.
 
 ## Capabilities and Constraints
 
-- **49 built-in rules (`main` — `39` in `v0.1.0`):** 27 SAST rules across Python, JS/TS/TSX, Go, Rust, Java, PHP, C/C++, and Ruby/Rails; 4 Secrets rules (`SEC-001..004`, working tree + streaming `--git-history`); 1 Reachable SCA rule (`SCA-001` across 12 lockfile/manifest formats); 17 IaC/Cloud/CI/MCP rules (`K8S-001..005`, `TF-001..005`, `MCP-001..003`, `GHA-001..002`, `DOCKER-001..002`).
+- **52 built-in rules (`main` — `39` in `v0.1.0`):** 27 SAST rules across Python, JS/TS/TSX, Go, Rust, Java, PHP, C/C++, and Ruby/Rails; 4 Secrets rules (`SEC-001..004`, working tree + streaming `--git-history` + OCI layers); 1 Reachable SCA rule (`SCA-001` across 12 lockfile formats + `apk`/`dpkg`/container metadata); 20 IaC/Cloud/Container/CI/MCP rules (`K8S-001..005`, `TF-001..005`, `IMG-001..003`, `MCP-001..003`, `GHA-001..002`, `DOCKER-001..002`).
 - **Offline by default:** `uirapia scan` makes zero network calls; `uirapia advisories sync` explicitly queries `OSV.dev` over `rustls`.
 - **Language:** English (`en`) across the site and documentation, matching the OSS repository.
 - **Security & License Constraints:** Strict `Apache-2.0` SPDX headers; zero `.innerHTML`/`.outerHTML`/`eval`/`new Function` in client JS; zero unpinned GitHub Actions or shell interpolation in workflows.
@@ -49,7 +49,7 @@ Deliver a single-binary, zero-Docker Application Security (AppSec) engine in Rus
 
 - `README.md` — Product overview, 9-ecosystem coverage table, quickstart (`install.sh`, `cargo install uirapia`), architecture tree.
 - `docs/explanation/benchmarks-and-comparison.md` — Empirical `/usr/bin/time -v` benchmarks (`AMD Ryzen AI Max+ 395`, 8 flagship 2025 repos, `37,683` files; `testdata/corpus` `24/24` + `3/3` MCP hits, `0` false positives in `3.5 ms` / `11.7 MB` RSS; `72.5%` SCA noise reduction).
-- `docs/reference/rules.md` — Full 49-rule catalog (`39` in `v0.1.0` + `10` IaC rules on `main`).
+- `docs/reference/rules.md` — Full 52-rule catalog (`39` in `v0.1.0`, `10` IaC rules in `ADR 0005`, `3` OCI image rules in `ADR 0008`).
 - `docs/reference/cli.md`, `docs/tutorials/quickstart.md`, `docs/how-to/ai-agents-and-ci.md`, `docs/security/threat-model.md`.
 - **Explicit Absences (Do Not Fabricate):** No commercial pricing tiers, no enterprise customer logos, no user testimonials, and no hosted SaaS endpoints exist.
 

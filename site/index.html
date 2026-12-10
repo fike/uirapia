@@ -87,7 +87,7 @@
             <li class="tolerance-pill"><strong>1.29 s</strong> across 37,683 files</li>
             <li class="tolerance-pill"><strong>0</strong> Docker containers</li>
             <li class="tolerance-pill"><strong>-72.5%</strong> SCA alert noise</li>
-            <li class="tolerance-pill"><strong>49</strong> built-in rules</li>
+            <li class="tolerance-pill"><strong>52</strong> built-in rules</li>
           </ul>
 
           <div class="install-console" aria-label="Quick installation commands">
@@ -843,12 +843,12 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
     <section id="coverage" class="dossier-section" aria-labelledby="coverage-heading">
       <div class="container">
         <div class="section-header">
-          <h2 id="coverage-heading">Language, lockfile, cloud IaC, and agentic coverage (49 rules)</h2>
+          <h2 id="coverage-heading">Language, lockfile, cloud IaC, and agentic coverage (52 rules)</h2>
           <p>Every built-in rule maps to CWE and OWASP categories and ships under Apache-2.0. Inspect the full rule catalog via <code>uirapia rules</code> or browse <a href="./docs/reference/rules.html">Rules Reference</a>.</p>
         </div>
 
         <div tabindex="0" role="region" aria-labelledby="coverage-caption" class="table-wrapper">
-          <div id="coverage-caption" class="table-caption">Uirapia ecosystem coverage across Tree-sitter SAST, SCA lockfiles, import reachability, Secrets, and Cloud IaC / MCP (49 rules on <code>main</code>)</div>
+          <div id="coverage-caption" class="table-caption">Uirapia ecosystem coverage across Tree-sitter SAST, SCA lockfiles, import reachability, Secrets, and Cloud IaC / Container / MCP (52 rules on <code>main</code>)</div>
           <table class="data-table">
             <thead>
               <tr>
@@ -915,8 +915,8 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
               </tr>
               <tr>
                 <th scope="row">IaC, Cloud &amp; AI Agents</th>
-                <td data-label="AST / Rule Coverage">Kubernetes &amp; Helm YAML (<code>K8S-001..005</code>), Terraform / OpenTofu <code>.tf</code>/<code>.tofu</code>/<code>.json</code> (<code>TF-001..005</code>), <code>mcp.json</code> (<code>MCP-001..002</code>), <code>SKILL.md</code>/<code>AGENTS.md</code> prompt injection &amp; BiDi (<code>MCP-003</code>), GitHub Actions (<code>GHA-001..002</code>), <code>Dockerfile</code> (<code>DOCKER-001..002</code>)</td>
-                <td data-label="SCA Lockfiles &amp; Manifests">&mdash;</td>
+                <td data-label="AST / Rule Coverage">Kubernetes &amp; Helm YAML (<code>K8S-001..005</code>), Terraform / OpenTofu <code>.tf</code>/<code>.tofu</code>/<code>.json</code> (<code>TF-001..005</code>), OCI image config (<code>IMG-001..003</code> via <code>uirapia image</code>), <code>mcp.json</code> (<code>MCP-001..002</code>), <code>SKILL.md</code>/<code>AGENTS.md</code> prompt injection &amp; BiDi (<code>MCP-003</code>), GitHub Actions (<code>GHA-001..002</code>), <code>Dockerfile</code> (<code>DOCKER-001..002</code>)</td>
+                <td data-label="SCA Lockfiles &amp; Manifests"><code>lib/apk/db/installed</code>, <code>var/lib/dpkg/status*</code>, <code>.dist-info/METADATA</code></td>
                 <td data-label="Import Reachability">&mdash;</td>
               </tr>
             </tbody>
@@ -1005,7 +1005,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
               </li>
               <li class="channel-item">
                 <span class="channel-name">Post-v0.1.0 Updates on main</span>
-                <span class="channel-meta">CycloneDX 1.6 SBOM + OpenVEX v0.2.0, K8s/Helm &amp; Terraform IaC (49 rules), Phase 2 memory optimization, and <code>mdBook</code> portal</span>
+                <span class="channel-meta">OCI image streaming (<code>uirapia image</code>), git history secrets, CycloneDX 1.6 + OpenVEX v0.2.0, K8s/Terraform IaC (52 rules), and <code>mdBook</code> portal</span>
                 <span class="channel-badge">UNRELEASED</span>
               </li>
             </ul>

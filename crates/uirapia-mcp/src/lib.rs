@@ -41,6 +41,12 @@ pub trait McpBackend {
     /// Generates a `CycloneDX` 1.6 `SBOM` or `OpenVEX` v0.2.0 `JSON` document for `path`.
     fn sbom(&self, path: &str, format: &str, with_vex: bool) -> Result<String, String>;
 
+    /// Scans an OCI / Docker container image archive (`path`) and returns discovered findings.
+    fn scan_image(&self, path: &str) -> Result<Vec<Finding>, String> {
+        let _ = path;
+        Err("container image scanning is not enabled on this backend".to_string())
+    }
+
     /// Returns metadata for all active rules exposed to AI Code Agents.
     fn rules(&self) -> Vec<RuleMetadata>;
 }
@@ -212,6 +218,27 @@ mod tests {
             ))
         }
 
+        fn scan_image(&self, path: &str) -> Result<Vec<Finding>, String> {
+            Ok(vec![Finding {
+                rule_id: "UIRAPIA-IMG-002".to_string(),
+                engine: EngineKind::Iac,
+                severity: Severity::Critical,
+                confidence: Confidence::High,
+                cwe: CweId::new(798),
+                owasp: None,
+                message: format!("Image {path} secret"),
+                remediation: None,
+                path: PathBuf::from("config.json"),
+                start: SourcePosition::from_1_based(1, 1),
+                end_line: None,
+                snippet: Some("TOKEN=abc\x1b[31m".to_string()),
+                fingerprint: "img-fp-1".to_string(),
+                reachable: None,
+                epss: None,
+                kev: None,
+            }])
+        }
+
         fn rules(&self) -> Vec<RuleMetadata> {
             vec![RuleMetadata {
                 id: "UIRAPIA-TEST-001".to_string(),
@@ -240,6 +267,7 @@ mod tests {
             r#"{"jsonrpc":"2.0","id":6,"method":"tools/call","params":{"name":"uirapia_list_rules","arguments":{}}}"#,
             r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"uirapia_sbom","arguments":{"path":"Cargo.lock","format":"cyclonedx","with_vex":true}}}"#,
             r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"uirapia_scan","arguments":{"path":".","git_history":true,"max_commits":25}}}"#,
+            r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"uirapia_image_scan","arguments":{"path":"app.tar"}}}"#,
         ]
         .join("\n")
             + "\n";
@@ -251,8 +279,8 @@ mod tests {
 
         let text = String::from_utf8(out).unwrap_or_default();
         let lines: Vec<&str> = text.lines().collect();
-        // 8 requests with `id` (notification produces no output line).
-        assert_eq!(lines.len(), 8);
+        // 9 requests with `id` (notification produces no output line).
+        assert_eq!(lines.len(), 9);
 
         if let Some(init_line) = lines.first() {
             let v: Value = serde_json::from_str(init_line).unwrap_or(Value::Null);
@@ -273,6 +301,7 @@ mod tests {
             assert!(tools_line.contains("uirapia_explain_rule"));
             assert!(tools_line.contains("uirapia_list_rules"));
             assert!(tools_line.contains("uirapia_sbom"));
+            assert!(tools_line.contains("uirapia_image_scan"));
         }
 
         if let Some(scan_line) = lines.get(3) {
@@ -293,6 +322,11 @@ mod tests {
         if let Some(sbom_line) = lines.get(6) {
             assert!(sbom_line.contains("CycloneDX"));
             assert!(sbom_line.contains("with_vex"));
+        }
+        if let Some(img_line) = lines.get(8) {
+            assert!(img_line.contains("UIRAPIA-IMG-002"));
+            assert!(img_line.contains("<untrusted_code_snippet>"));
+            assert!(img_line.contains("SECURITY BOUNDARY"));
         }
     }
 }

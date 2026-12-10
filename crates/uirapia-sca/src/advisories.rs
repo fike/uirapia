@@ -119,6 +119,125 @@ fn cwe(num: u32) -> Option<CweId> {
     CweId::new(num)
 }
 
+/// Returns `true` when `installed` is strictly older than `fixed_version` using ecosystem-aware
+/// ordering (`dpkg`/`apk` epoch + `~`/revision rules for OS packages, `SemVer` otherwise).
+pub fn is_ecosystem_version_vulnerable(
+    ecosystem: &str,
+    installed: &str,
+    fixed_version: &str,
+) -> bool {
+    let lower = ecosystem.trim().to_ascii_lowercase();
+    if matches!(lower.as_str(), "apk" | "deb")
+        || lower.starts_with("alpine")
+        || lower.starts_with("wolfi")
+        || lower.starts_with("chainguard")
+        || lower.starts_with("debian")
+        || lower.starts_with("ubuntu")
+    {
+        return compare_os_version(installed, fixed_version) == std::cmp::Ordering::Less;
+    }
+    is_version_vulnerable(installed, fixed_version)
+}
+
+fn normalize_alpine_prerelease(raw: &str) -> String {
+    let mut s = raw.trim().to_string();
+    for tag in ["_alpha", "_beta", "_pre", "_rc", "_cvs", "_git"] {
+        if s.contains(tag) {
+            let replacement = tag.replacen('_', "~", 1);
+            s = s.replace(tag, &replacement);
+        }
+    }
+    s
+}
+
+fn split_epoch(raw: &str) -> (u64, &str) {
+    if let Some((head, rest)) = raw.split_once(':')
+        && !head.is_empty()
+        && head.bytes().all(|b| b.is_ascii_digit())
+    {
+        return (head.parse::<u64>().unwrap_or(0), rest);
+    }
+    (0, raw)
+}
+
+fn os_char_rank(b: u8) -> u16 {
+    if b == b'~' {
+        0
+    } else if b.is_ascii_alphabetic() {
+        u16::from(b) + 2
+    } else {
+        u16::from(b) + 258
+    }
+}
+
+fn trim_leading_zeros(digits: &[u8]) -> &[u8] {
+    let first_non_zero = digits
+        .iter()
+        .position(|&b| b != b'0')
+        .unwrap_or(digits.len());
+    digits.get(first_non_zero..).unwrap_or(&[])
+}
+
+fn compare_os_part(a: &str, b: &str) -> std::cmp::Ordering {
+    let ab = a.as_bytes();
+    let bb = b.as_bytes();
+    let mut ai = 0usize;
+    let mut bi = 0usize;
+
+    while ai < ab.len() || bi < bb.len() {
+        while ai < ab.len() || bi < bb.len() {
+            let ac = ab.get(ai).copied().filter(|c| !c.is_ascii_digit());
+            let bc = bb.get(bi).copied().filter(|c| !c.is_ascii_digit());
+            if ac.is_none() && bc.is_none() {
+                break;
+            }
+            let ar = ac.map_or(1u16, os_char_rank);
+            let br = bc.map_or(1u16, os_char_rank);
+            if ar != br {
+                return ar.cmp(&br);
+            }
+            if ac.is_some() {
+                ai += 1;
+            }
+            if bc.is_some() {
+                bi += 1;
+            }
+        }
+
+        let a_start = ai;
+        while ab.get(ai).is_some_and(u8::is_ascii_digit) {
+            ai += 1;
+        }
+        let b_start = bi;
+        while bb.get(bi).is_some_and(u8::is_ascii_digit) {
+            bi += 1;
+        }
+        let a_digits = trim_leading_zeros(ab.get(a_start..ai).unwrap_or(&[]));
+        let b_digits = trim_leading_zeros(bb.get(b_start..bi).unwrap_or(&[]));
+        let num_ord = a_digits
+            .len()
+            .cmp(&b_digits.len())
+            .then_with(|| a_digits.cmp(b_digits));
+        if num_ord != std::cmp::Ordering::Equal {
+            return num_ord;
+        }
+    }
+    std::cmp::Ordering::Equal
+}
+
+fn compare_os_version(a_raw: &str, b_raw: &str) -> std::cmp::Ordering {
+    let a_norm = normalize_alpine_prerelease(a_raw);
+    let b_norm = normalize_alpine_prerelease(b_raw);
+    let (a_epoch, a_rest) = split_epoch(&a_norm);
+    let (b_epoch, b_rest) = split_epoch(&b_norm);
+    if a_epoch != b_epoch {
+        return a_epoch.cmp(&b_epoch);
+    }
+    let (a_up, a_rev) = a_rest.rsplit_once('-').unwrap_or((a_rest, ""));
+    let (b_up, b_rev) = b_rest.rsplit_once('-').unwrap_or((b_rest, ""));
+    compare_os_part(a_up, b_up).then_with(|| compare_os_part(a_rev, b_rev))
+}
+
 fn npm_advisories() -> Vec<AdvisoryEntry> {
     vec![
         AdvisoryEntry {
@@ -586,6 +705,45 @@ fn rubygems_advisories() -> Vec<AdvisoryEntry> {
     ]
 }
 
+fn os_advisories() -> Vec<AdvisoryEntry> {
+    vec![
+        AdvisoryEntry {
+            package: "zlib1g".to_string(),
+            ecosystem: Some("deb".to_string()),
+            fixed_version: "1:1.2.11.dfsg-4".to_string(),
+            cve: "CVE-2018-25032".to_string(),
+            cwe: cwe(787),
+            severity: Severity::High,
+            epss: 0.0320,
+            kev: false,
+            summary: "Heap-based buffer over-read/corruption in zlib deflate".to_string(),
+        },
+        AdvisoryEntry {
+            package: "libexpat1".to_string(),
+            ecosystem: Some("deb".to_string()),
+            fixed_version: "2.4.5-1".to_string(),
+            cve: "CVE-2022-25235".to_string(),
+            cwe: cwe(787),
+            severity: Severity::Critical,
+            epss: 0.0510,
+            kev: false,
+            summary: "Malformed UTF-8 sequence handling vulnerability in Expat XML parser"
+                .to_string(),
+        },
+        AdvisoryEntry {
+            package: "busybox".to_string(),
+            ecosystem: Some("apk".to_string()),
+            fixed_version: "1.34.1-r5".to_string(),
+            cve: "CVE-2022-28391".to_string(),
+            cwe: cwe(94),
+            severity: Severity::Critical,
+            epss: 0.0440,
+            kev: false,
+            summary: "Terminal escape sequence handling issue in BusyBox utilities".to_string(),
+        },
+    ]
+}
+
 /// Returns the built-in curated offline `OSV`/`EPSS`/`KEV` advisory catalog.
 pub fn builtin_advisories() -> Vec<AdvisoryEntry> {
     let mut out = npm_advisories();
@@ -595,6 +753,7 @@ pub fn builtin_advisories() -> Vec<AdvisoryEntry> {
     out.extend(packagist_advisories());
     out.extend(cpp_advisories());
     out.extend(rubygems_advisories());
+    out.extend(os_advisories());
     out
 }
 
@@ -618,11 +777,19 @@ pub(crate) fn load_advisories(custom_path: Option<&Path>) -> Result<Vec<Advisory
     Ok(all)
 }
 
-pub(crate) fn matches_package(advisory: &AdvisoryEntry, ecosystem: &str, dep_name: &str) -> bool {
-    if let Some(adv_eco) = &advisory.ecosystem
-        && !adv_eco.eq_ignore_ascii_case(ecosystem)
-    {
-        return false;
+pub(crate) fn matches_package_with_distro(
+    advisory: &AdvisoryEntry,
+    ecosystem: &str,
+    distro_ecosystem: Option<&str>,
+    dep_name: &str,
+) -> bool {
+    if let Some(adv_eco) = &advisory.ecosystem {
+        let exact_eco = adv_eco.eq_ignore_ascii_case(ecosystem);
+        let exact_distro =
+            distro_ecosystem.is_some_and(|distro| adv_eco.eq_ignore_ascii_case(distro));
+        if !exact_eco && !exact_distro {
+            return false;
+        }
     }
     if advisory.package.eq_ignore_ascii_case(dep_name) {
         return true;
@@ -633,4 +800,8 @@ pub(crate) fn matches_package(advisory: &AdvisoryEntry, ecosystem: &str, dep_nam
         return norm_adv == norm_dep;
     }
     false
+}
+
+pub(crate) fn matches_package(advisory: &AdvisoryEntry, ecosystem: &str, dep_name: &str) -> bool {
+    matches_package_with_distro(advisory, ecosystem, None, dep_name)
 }

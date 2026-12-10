@@ -6,6 +6,7 @@
 //! go to `stdout`; progress summaries and errors go to `stderr`; honors `NO_COLOR` and `TERM=dumb`.
 
 mod advisories_cmd;
+mod image_cmd;
 mod init_cmd;
 mod pipeline;
 mod sbom_cmd;
@@ -37,8 +38,9 @@ USAGE:
 
 COMMANDS:
     scan [PATH]               Scan repository or file (SAST, Secrets, Reachable SCA, IaC/MCP)
-    sbom [PATH]               Emit CycloneDX 1.6 SBOM or OpenVEX v0.2.0 statement (--with-vex)
-    advisories sync [PATH]    Sync live OSV.dev advisories to .uirapia-advisories.json (--output)
+    image <ARCHIVE>           Stream OCI / Docker archive (.tar, .tar.gz, .tar.zst) without Docker
+    sbom [PATH|--image TAR]   Emit CycloneDX 1.6 SBOM or OpenVEX v0.2.0 statement (--with-vex)
+    advisories sync [PATH]    Sync live OSV.dev advisories to .uirapia-advisories.json (--image, --output)
     rules [--format json]     List all built-in detection rules and CWE mappings
     merge <SARIF...>          Deduplicate and merge multiple SARIF 2.1.0 reports
     mcp                       Start Model Context Protocol (MCP) JSON-RPC server over stdio
@@ -58,12 +60,25 @@ SCAN OPTIONS:
 ";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum OutputFormat {
+pub(crate) enum OutputFormat {
     Text,
     Json,
     Sarif,
     CycloneDx,
     OpenVex,
+}
+
+impl OutputFormat {
+    pub(crate) fn parse(raw: &str) -> Result<Self, CliError> {
+        match raw {
+            "text" => Ok(Self::Text),
+            "json" => Ok(Self::Json),
+            "sarif" => Ok(Self::Sarif),
+            "cyclonedx" | "cdx" => Ok(Self::CycloneDx),
+            "openvex" | "vex" => Ok(Self::OpenVex),
+            other => Err(CliError::Usage(format!("unsupported --format `{other}`"))),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -72,7 +87,7 @@ pub(crate) enum CliError {
     Engine(String),
 }
 
-fn use_ansi_color() -> bool {
+pub(crate) fn use_ansi_color() -> bool {
     if env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()) {
         return false;
     }
@@ -137,16 +152,7 @@ fn parse_scan_args(args: &[String]) -> Result<(ScanInvocation, OutputFormat), Cl
                 let val = args
                     .get(idx)
                     .ok_or_else(|| CliError::Usage("--format requires a value".to_string()))?;
-                fmt = match val.as_str() {
-                    "text" => OutputFormat::Text,
-                    "json" => OutputFormat::Json,
-                    "sarif" => OutputFormat::Sarif,
-                    "cyclonedx" | "cdx" => OutputFormat::CycloneDx,
-                    "openvex" | "vex" => OutputFormat::OpenVex,
-                    other => {
-                        return Err(CliError::Usage(format!("unsupported --format `{other}`")));
-                    }
-                };
+                fmt = OutputFormat::parse(val)?;
             }
             "--fail-on" => {
                 idx += 1;
@@ -223,32 +229,24 @@ fn parse_scan_args(args: &[String]) -> Result<(ScanInvocation, OutputFormat), Cl
     ))
 }
 
-fn cmd_scan(args: &[String]) -> Result<ExitCode, CliError> {
-    let (inv, fmt) = parse_scan_args(args)?;
-    let report = execute_scan(&inv).map_err(|err| match err {
-        ScanError::ConfigOrInput(m) => CliError::Usage(m),
-        ScanError::Engine(m) => CliError::Engine(m),
-    })?;
-    let color = use_ansi_color();
-    let mut stdout = io::stdout().lock();
-
+pub(crate) fn render_scan_report(
+    fmt: OutputFormat,
+    report: &pipeline::ScanReport,
+    color: bool,
+) -> Result<String, CliError> {
     match fmt {
         OutputFormat::Text => {
-            write_text_report(&report.findings, &mut stdout, color)
-                .map_err(|e| CliError::Engine(format!("stdout error: {e}")))?;
+            let mut buf = Vec::new();
+            write_text_report(&report.findings, &mut buf, color)
+                .map_err(|e| CliError::Engine(format!("format error: {e}")))?;
+            Ok(String::from_utf8_lossy(&buf).into_owned())
         }
-        OutputFormat::Json => {
-            let json = serde_json::to_string_pretty(&report.findings)
-                .map_err(|e| CliError::Engine(format!("JSON error: {e}")))?;
-            writeln!(stdout, "{json}")
-                .map_err(|e| CliError::Engine(format!("stdout error: {e}")))?;
-        }
+        OutputFormat::Json => serde_json::to_string_pretty(&report.findings)
+            .map_err(|e| CliError::Engine(format!("JSON error: {e}"))),
         OutputFormat::Sarif => {
             let rules = all_builtin_rules();
             let sarif = findings_to_sarif(&report.findings, &rules, VERSION);
-            let json = to_sarif_json_pretty(&sarif).map_err(CliError::Engine)?;
-            writeln!(stdout, "{json}")
-                .map_err(|e| CliError::Engine(format!("stdout error: {e}")))?;
+            to_sarif_json_pretty(&sarif).map_err(CliError::Engine)
         }
         OutputFormat::CycloneDx => {
             let active_fps: HashSet<&str> = report
@@ -273,9 +271,7 @@ fn cmd_scan(args: &[String]) -> Result<ExitCode, CliError> {
                 VERSION,
                 None,
             );
-            let json = to_cyclonedx_json_pretty(&bom).map_err(CliError::Engine)?;
-            writeln!(stdout, "{json}")
-                .map_err(|e| CliError::Engine(format!("stdout error: {e}")))?;
+            to_cyclonedx_json_pretty(&bom).map_err(CliError::Engine)
         }
         OutputFormat::OpenVex => {
             let doc = build_openvex_document(
@@ -285,10 +281,30 @@ fn cmd_scan(args: &[String]) -> Result<ExitCode, CliError> {
                 VERSION,
                 None,
             );
-            let json = to_openvex_json_pretty(&doc).map_err(CliError::Engine)?;
-            writeln!(stdout, "{json}")
-                .map_err(|e| CliError::Engine(format!("stdout error: {e}")))?;
+            to_openvex_json_pretty(&doc).map_err(CliError::Engine)
         }
+    }
+}
+
+fn cmd_scan(args: &[String]) -> Result<ExitCode, CliError> {
+    let (inv, fmt) = parse_scan_args(args)?;
+    let report = execute_scan(&inv).map_err(|err| match err {
+        ScanError::ConfigOrInput(m) => CliError::Usage(m),
+        ScanError::Engine(m) => CliError::Engine(m),
+    })?;
+    let color = use_ansi_color();
+    let rendered = render_scan_report(fmt, &report, color)?;
+    if !rendered.is_empty() {
+        let mut stdout = io::stdout().lock();
+        write!(stdout, "{rendered}")
+            .and_then(|()| {
+                if rendered.ends_with('\n') {
+                    Ok(())
+                } else {
+                    writeln!(stdout)
+                }
+            })
+            .map_err(|e| CliError::Engine(format!("stdout error: {e}")))?;
     }
 
     let fail_on = report.effective_fail_on;
@@ -430,6 +446,7 @@ fn dispatch() -> Result<ExitCode, CliError> {
             Ok(ExitCode::SUCCESS)
         }
         "scan" => cmd_scan(rest),
+        "image" => image_cmd::cmd_image(rest),
         "sbom" => sbom_cmd::cmd_sbom(rest, VERSION),
         "advisories" => advisories_cmd::cmd_advisories(rest),
         "rules" => cmd_rules(rest),

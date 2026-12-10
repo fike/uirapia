@@ -16,6 +16,7 @@ Run `uirapia init --agents` in any repository to install four `agentskills.io`-c
 
 Exposed MCP tools:
 - `uirapia_scan`: Scans a workspace-relative `path` (defaults to `"."`) with optional `diff` ref, `git_history` (`bool`), and `max_commits` (`integer`) parameters, returning structured redacted findings.
+- `uirapia_image_scan`: Streams a workspace-confined OCI / `docker save` archive (`.tar`, `.tar.gz`, `.tar.zst`) without Docker and returns OS/app SCA, multi-layer secret, and image config findings fenced inside `<untrusted_code_snippet>` boundaries.
 - `uirapia_sbom`: Emits a `CycloneDX 1.6` `SBOM` or `OpenVEX v0.2.0` statement document for a confined `path` (supports `format: "cyclonedx" | "openvex"` and `with_vex: bool`).
 - `uirapia_explain_rule`: Explains a `rule_id` (e.g., `UIRAPIA-PY-001`) with `CWE`, `OWASP` mapping, and remediation guidance.
 - `uirapia_list_rules`: Returns the full catalog of built-in rules, severities, and `CWE` mappings.

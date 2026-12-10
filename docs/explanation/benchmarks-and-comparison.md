@@ -73,6 +73,18 @@ Streaming single-pass scans keep resident memory bounded well below `350 MB` eve
 | **`Linux Kernel`** *(historical)* | `v5.10` | 70,461 | **277.2 MB** | **1.96 s** | 4,044 |
 | **`Linux Kernel`** *(recent / HEAD)* | `v7.3` / `b83b037f9` | 97,111 | **337.4 MB** | **2.28 s** | 3,262 |
 
+### 3.2. Streaming OCI Container Image Benchmarks (`uirapia image`)
+Streaming real `docker save` archives directly without extracting blobs to disk holds peak memory under `13 MB` even on a `1.64 GB` multi-layer Debian Bookworm image:
+
+| Container Image | Archive Format & Size | Layers | Packages Inventoried | Peak RAM (`RSS`) | Wall-Clock Time |
+| :--- | :--- | ---: | ---: | ---: | ---: |
+| **`alpine:3.20`** | `.tar` (`3.6 MB`) | 1 | 14 | **7.2 MB** | **20 ms** |
+| **`alpine:3.20`** | `.tar.gz` (`3.5 MB`) | 1 | 14 | **7.3 MB** | **20 ms** |
+| **`alpine:3.20`** | `.tar.zst` (`3.5 MB`) | 1 | 14 | **7.8 MB** | **20 ms** |
+| **`python:3.13-slim`** | `.tar` (`44 MB`) | 4 | 88 | **9.6 MB** | **350 ms** |
+| **`node:24-slim`** | `.tar` (`80 MB`) | 5 | 233 | **8.8 MB** | **450 ms** |
+| **`node:24-bookworm`** *(1.64 GB image)* | `.tar` (`408 MB`) | 8 | 558 | **12.6 MB** | **2.05 s** |
+
 ---
 
 ## 4. Detection Precision, False Positives & Reachability
@@ -116,7 +128,8 @@ For example, in `mastodon v4.5.3`, critical 2026 advisories on `activestorage@8.
 | **AI Agent (`mcp.json` / `SKILL.md`) Audit** | **Built-in (`MCP-001..003`)** | Not built-in | None | None | None |
 | **Embedded `MCP` + UTF-16 `LSP` Servers** | **Built-in** | Partial LSP | Separate plugin | None | None |
 | **Cross-File / Inter-procedural Taint** | Intraprocedural (`v0.1`) | Commercial Semgrep Pro | N/A | N/A | None |
-| **OCI Container Image & Cloud CSPM** | Planned (`ADR 0003`) | None | **Market leader** | Partial | None |
+| **OCI Container Image Inspection** | **Built-in static streaming (`.tar`/`.tar.gz`/`.tar.zst`, `main`)** | None | **Market leader** | Experimental | None |
+| **Live Cloud CSPM / Cluster Audit** | Planned via subprocess plugins (`ADR 0003`) | None | **Market leader** | None | None |
 | **Terraform / Kubernetes / Helm IaC** | Built-in (`K8S-001..005`, `TF-001..005`, `main`) | Yes | **Market leader** | None | Partial (Docker) |
 | **Git History Secret Scanning** | **Built-in streaming (`--git-history`, `main`)** | Partial | Built-in | None | Built-in *(gitleaks wrapper)* |
 | **CycloneDX 1.6 SBOM & OpenVEX** | **Built-in (`CycloneDX 1.6` + `OpenVEX v0.2.0`, `main`)** | None | Built-in (`CycloneDX`/`SPDX` + `OpenVEX`) | SPDX / CycloneDX | None |

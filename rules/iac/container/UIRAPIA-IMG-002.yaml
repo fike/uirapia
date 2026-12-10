@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-IMG-002
+license: Apache-2.0
+engine: iac
+languages:
+  - json
+  - container
+severity: critical
+confidence: high
+cwe: CWE-798
+owasp: "A07:2021-Identification and Authentication Failures"
+message: "Hardcoded credential or secret baked into OCI image `config.Env` or `history[].created_by` metadata."
+remediation: "Remove secrets from Dockerfile `ENV`/`ARG`/`RUN` layers and mount ephemeral secrets at runtime (BuildKit `--mount=type=secret` or orchestrator secret stores)."
+references:
+  - "https://cwe.mitre.org/data/definitions/798.html"

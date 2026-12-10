@@ -5,8 +5,10 @@
 
 mod advisories;
 mod lockfiles;
+mod oci_image;
 mod osv_sync;
 mod reachability;
+mod tar_stream;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -18,10 +20,14 @@ use uirapia_core::{
 };
 
 pub use advisories::{
-    AdvisoryEntry, builtin_advisories, is_version_vulnerable, parse_semver_tuple,
+    AdvisoryEntry, builtin_advisories, is_ecosystem_version_vulnerable, is_version_vulnerable,
+    parse_semver_tuple,
 };
 pub use lockfiles::is_lockfile_path;
-pub use osv_sync::{DEFAULT_OSV_API_URL, OsvSyncReport, sync_osv_advisories};
+pub use oci_image::{ImageScanReport, scan_oci_image_archive_with_visitor};
+pub use osv_sync::{
+    DEFAULT_OSV_API_URL, OsvSyncReport, sync_image_osv_advisories, sync_osv_advisories,
+};
 pub use reachability::record_file_imports;
 
 use advisories::{load_advisories, matches_package};
@@ -76,7 +82,7 @@ pub fn builtin_rules() -> Vec<RuleMetadata> {
     }]
 }
 
-fn build_sca_finding_from_parts(
+pub(crate) fn build_sca_finding_from_parts(
     rel_path: &Path,
     rel_path_str: &str,
     snippet: Option<String>,
@@ -856,5 +862,284 @@ end
                     .any(|v| v.purl == "pkg:npm/lodash@4.17.20" && !v.reachable)
             );
         }
+    }
+
+    fn write_ustar_entry(
+        archive: &mut Vec<u8>,
+        path: &str,
+        typeflag: u8,
+        data: &[u8],
+        linkname: &str,
+    ) {
+        let mut hdr = [0u8; 512];
+        let name_bytes = path.as_bytes();
+        let copy_len = name_bytes.len().min(100);
+        if let (Some(dst), Some(src)) = (hdr.get_mut(..copy_len), name_bytes.get(..copy_len)) {
+            dst.copy_from_slice(src);
+        }
+        if let Some(mode) = hdr.get_mut(100..108) {
+            mode.copy_from_slice(b"0000644\0");
+        }
+        if let Some(uid) = hdr.get_mut(108..116) {
+            uid.copy_from_slice(b"0000000\0");
+        }
+        if let Some(gid) = hdr.get_mut(116..124) {
+            gid.copy_from_slice(b"0000000\0");
+        }
+        let size_oct = format!("{:011o}\0", data.len());
+        if let Some(sz) = hdr.get_mut(124..136) {
+            sz.copy_from_slice(size_oct.as_bytes());
+        }
+        if let Some(mtime) = hdr.get_mut(136..148) {
+            mtime.copy_from_slice(b"00000000000\0");
+        }
+        if let Some(ck) = hdr.get_mut(148..156) {
+            ck.fill(b' ');
+        }
+        if let Some(tf) = hdr.get_mut(156) {
+            *tf = typeflag;
+        }
+        let link_bytes = linkname.as_bytes();
+        let l_len = link_bytes.len().min(100);
+        if let (Some(dst), Some(src)) = (hdr.get_mut(157..157 + l_len), link_bytes.get(..l_len)) {
+            dst.copy_from_slice(src);
+        }
+        if let Some(magic) = hdr.get_mut(257..263) {
+            magic.copy_from_slice(b"ustar\0");
+        }
+        if let Some(ver) = hdr.get_mut(263..265) {
+            ver.copy_from_slice(b"00");
+        }
+
+        let sum: u32 = hdr.iter().map(|&b| u32::from(b)).sum();
+        let sum_str = format!("{sum:06o}\0 ");
+        if let Some(ck) = hdr.get_mut(148..156) {
+            ck.copy_from_slice(sum_str.as_bytes());
+        }
+        archive.extend_from_slice(&hdr);
+        if !data.is_empty() {
+            archive.extend_from_slice(data);
+            let pad = (512 - (data.len() % 512)) % 512;
+            archive.resize(archive.len() + pad, 0);
+        }
+    }
+
+    pub(crate) fn build_tar_bytes(entries: &[(&str, u8, &[u8], &str)]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for (path, tf, data, link) in entries {
+            write_ustar_entry(&mut out, path, *tf, data, link);
+        }
+        out.resize(out.len() + 1024, 0);
+        out
+    }
+
+    #[test]
+    fn os_version_comparator_handles_epochs_tildes_and_alpine_revisions() {
+        assert!(is_ecosystem_version_vulnerable(
+            "apk",
+            "1.36.1-r2",
+            "1.36.1-r10"
+        ));
+        assert!(!is_ecosystem_version_vulnerable(
+            "apk",
+            "1.36.1-r10",
+            "1.36.1-r2"
+        ));
+        assert!(is_ecosystem_version_vulnerable(
+            "apk",
+            "1.0_rc1-r0",
+            "1.0-r0"
+        ));
+        assert!(!is_ecosystem_version_vulnerable(
+            "apk",
+            "1.0_p1-r0",
+            "1.0-r0"
+        ));
+
+        assert!(is_ecosystem_version_vulnerable(
+            "deb",
+            "3.0.13-1~deb12u1",
+            "3.0.13-1"
+        ));
+        assert!(is_ecosystem_version_vulnerable(
+            "deb",
+            "1.2.13-1",
+            "1:1.2.11-1"
+        ));
+        assert!(!is_ecosystem_version_vulnerable(
+            "deb",
+            "5.4.1-0.2",
+            "5.4.1-0.2"
+        ));
+    }
+
+    #[test]
+    fn oci_image_scanner_streams_zstd_and_gzip_with_whiteouts_and_os_packages() {
+        use std::io::Write as _;
+
+        let layer1_tar = build_tar_bytes(&[
+            (
+                "etc/os-release",
+                b'0',
+                b"ID=alpine\nVERSION_ID=3.17.9\n",
+                "",
+            ),
+            (
+                "lib/apk/db/installed",
+                b'0',
+                b"P:busybox\nV:1.34.1-r0\n\nP:musl\nV:1.2.3-r5\n\n",
+                "",
+            ),
+            (
+                "usr/lib/python3/site-packages/urllib3-1.26.4.dist-info/METADATA",
+                b'0',
+                b"Metadata-Version: 2.1\nName: urllib3\nVersion: 1.26.4\n\nBody\n",
+                "",
+            ),
+            (
+                "app/package-lock.json",
+                b'0',
+                br#"{"packages":{"node_modules/lodash":{"version":"4.17.20"}}}"#,
+                "",
+            ),
+            ("tmp/creds.env", b'0', b"SECRET=placeholder\n", ""),
+        ]);
+        let mut layer1_gz = Vec::new();
+        {
+            let mut enc =
+                flate2::write::GzEncoder::new(&mut layer1_gz, flate2::Compression::fast());
+            assert!(enc.write_all(&layer1_tar).is_ok());
+            assert!(enc.finish().is_ok());
+        }
+
+        let layer2_tar = build_tar_bytes(&[
+            ("app/.wh.package-lock.json", b'0', b"", ""),
+            ("tmp/.wh.creds.env", b'0', b"", ""),
+        ]);
+        let layer2_zst = ruzstd::encoding::compress_to_vec(
+            &layer2_tar[..],
+            ruzstd::encoding::CompressionLevel::Fastest,
+        );
+
+        let config_json =
+            br#"{"architecture":"amd64","os":"linux","config":{"User":"app","Cmd":["/bin/sh"]}}"#;
+        let oci_manifest = br#"{
+          "schemaVersion": 2,
+          "config": {"digest": "sha256:cfg001"},
+          "layers": [
+            {"digest": "sha256:lay001"},
+            {"digest": "sha256:lay002"}
+          ]
+        }"#;
+        let oci_index = br#"{
+          "schemaVersion": 2,
+          "manifests": [
+            {"digest": "sha256:man001", "platform": {"os": "linux", "architecture": "amd64"}, "annotations": {"org.opencontainers.image.ref.name": "demo:v1"}}
+          ]
+        }"#;
+
+        let outer_tar = build_tar_bytes(&[
+            ("blobs/sha256/lay001", b'0', &layer1_gz, ""),
+            ("blobs/sha256/lay002", b'0', &layer2_zst, ""),
+            ("blobs/sha256/cfg001", b'0', config_json, ""),
+            ("blobs/sha256/man001", b'0', oci_manifest, ""),
+            ("index.json", b'0', oci_index, ""),
+        ]);
+        let outer_zst = ruzstd::encoding::compress_to_vec(
+            &outer_tar[..],
+            ruzstd::encoding::CompressionLevel::Fastest,
+        );
+
+        let Ok(tmp) = tempfile::NamedTempFile::new() else {
+            return;
+        };
+        assert!(std::fs::write(tmp.path(), outer_zst).is_ok());
+
+        let mut visited_files = Vec::new();
+        let res = scan_oci_image_archive_with_visitor(tmp.path(), None, |layer_id, rel, _txt| {
+            visited_files.push(format!("{layer_id}:{}", rel.display()));
+            Vec::new()
+        });
+        assert!(res.is_ok(), "scan failed: {res:?}");
+        let Ok(report) = res else { return };
+        assert_eq!(report.image_name, "demo:v1");
+        assert_eq!(report.os_distro.as_deref(), Some("Alpine:v3.17"));
+        assert_eq!(report.layers_scanned, 2);
+        assert!(visited_files.iter().any(|p| p.ends_with("tmp/creds.env")));
+
+        let purls: Vec<&str> = report
+            .sbom_report
+            .components
+            .iter()
+            .map(|c| c.purl.as_str())
+            .collect();
+        assert!(purls.contains(&"pkg:apk/alpine/busybox@1.34.1-r0"));
+        assert!(purls.contains(&"pkg:pypi/urllib3@1.26.4"));
+        // Whiteout-deleted package-lock.json must be excluded from final SBOM!
+        assert!(!purls.contains(&"pkg:npm/lodash@4.17.20"));
+        // Vulnerable busybox 1.34.1-r0 matches built-in OS advisory CVE-2022-28391!
+        assert!(
+            report
+                .sca_findings
+                .iter()
+                .any(|f| f.message.contains("CVE-2022-28391"))
+        );
+    }
+
+    #[test]
+    fn oci_image_scanner_handles_docker_symlinks_distroless_dpkg_and_traversal() {
+        let layer_tar = build_tar_bytes(&[
+            (
+                "../../etc/passwd",
+                b'0',
+                b"root:x:0:0:root:/root:/bin/sh\n",
+                "",
+            ),
+            (
+                "etc/os-release",
+                b'0',
+                b"ID=debian\nVERSION_ID=\"12\"\n",
+                "",
+            ),
+            (
+                "var/lib/dpkg/status.d/expat",
+                b'0',
+                b"Package: libexpat1\nVersion: 2.4.1-2\nStatus: install ok installed\n\n",
+                "",
+            ),
+        ]);
+        let docker_manifest = br#"[{"Config":"blobs/sha256/cfg","RepoTags":["distroless:test"],"Layers":["l1/layer.tar"]}]"#;
+        let cfg = br#"{"config":{"User":"65532","Cmd":["/app"]}}"#;
+
+        let outer_tar = build_tar_bytes(&[
+            ("blobs/sha256/real_layer", b'0', &layer_tar, ""),
+            ("l1/layer.tar", b'2', b"", "../blobs/sha256/real_layer"),
+            ("blobs/sha256/cfg", b'0', cfg, ""),
+            ("manifest.json", b'0', docker_manifest, ""),
+        ]);
+
+        let Ok(tmp) = tempfile::NamedTempFile::new() else {
+            return;
+        };
+        assert!(std::fs::write(tmp.path(), outer_tar).is_ok());
+
+        let res = scan_oci_image_archive_with_visitor(tmp.path(), None, |_, _, _| Vec::new());
+        assert!(res.is_ok(), "docker save symlink scan failed: {res:?}");
+        let Ok(report) = res else { return };
+        assert_eq!(report.image_name, "distroless:test");
+        assert_eq!(report.os_distro.as_deref(), Some("Debian:12"));
+        assert!(
+            report
+                .sbom_report
+                .components
+                .iter()
+                .any(|c| c.purl == "pkg:deb/debian/libexpat1@2.4.1-2")
+        );
+        assert!(
+            report
+                .sca_findings
+                .iter()
+                .any(|f| f.message.contains("CVE-2022-25235"))
+        );
     }
 }

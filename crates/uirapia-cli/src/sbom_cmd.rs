@@ -7,11 +7,13 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
+use uirapia_core::Baseline;
 use uirapia_sarif::{
     build_cyclonedx_bom, build_openvex_document, to_cyclonedx_json_pretty, to_openvex_json_pretty,
 };
 
 use crate::CliError;
+use crate::image_cmd::{resolve_default_advisory_db, resolve_default_baseline};
 use crate::pipeline::{ScanError, generate_workspace_sbom};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -34,6 +36,7 @@ impl SbomFormat {
 
 struct SbomArgs {
     target: PathBuf,
+    image: Option<PathBuf>,
     fmt: SbomFormat,
     with_vex: bool,
     advisory_db: Option<PathBuf>,
@@ -44,6 +47,7 @@ struct SbomArgs {
 fn parse_sbom_args(args: &[String]) -> Result<SbomArgs, CliError> {
     let mut target = PathBuf::from(".");
     let mut target_set = false;
+    let mut image = None;
     let mut fmt = SbomFormat::CycloneDx;
     let mut with_vex = false;
     let mut advisory_db = None;
@@ -53,6 +57,13 @@ fn parse_sbom_args(args: &[String]) -> Result<SbomArgs, CliError> {
     let mut idx = 0usize;
     while let Some(arg) = args.get(idx) {
         match arg.as_str() {
+            "--image" => {
+                idx += 1;
+                let val = args.get(idx).ok_or_else(|| {
+                    CliError::Usage("--image requires an archive path".to_string())
+                })?;
+                image = Some(PathBuf::from(val));
+            }
             "--format" | "-f" => {
                 idx += 1;
                 let val = args
@@ -104,6 +115,7 @@ fn parse_sbom_args(args: &[String]) -> Result<SbomArgs, CliError> {
 
     Ok(SbomArgs {
         target,
+        image,
         fmt,
         with_vex,
         advisory_db,
@@ -114,33 +126,65 @@ fn parse_sbom_args(args: &[String]) -> Result<SbomArgs, CliError> {
 
 pub(crate) fn cmd_sbom(args: &[String], version: &str) -> Result<ExitCode, CliError> {
     let parsed = parse_sbom_args(args)?;
-    let out = generate_workspace_sbom(
-        &parsed.target,
-        parsed.with_vex,
-        parsed.advisory_db.as_deref(),
-        parsed.baseline.as_deref(),
-    )
-    .map_err(|err| match err {
-        ScanError::ConfigOrInput(m) => CliError::Usage(m),
-        ScanError::Engine(m) => CliError::Engine(m),
-    })?;
+    let (workspace_name, report, loaded_baseline, units_scanned, unit_label) =
+        if let Some(archive_path) = &parsed.image {
+            if !archive_path.is_file() {
+                return Err(CliError::Usage(format!(
+                    "container image archive does not exist: {}",
+                    archive_path.display()
+                )));
+            }
+            let resolved_adv =
+                resolve_default_advisory_db(archive_path, parsed.advisory_db.as_deref());
+            let resolved_bl = resolve_default_baseline(archive_path, parsed.baseline.as_deref());
+            let img = uirapia_sca::scan_oci_image_archive_with_visitor(
+                archive_path,
+                resolved_adv.as_deref(),
+                |_, _, _| Vec::new(),
+            )
+            .map_err(CliError::Usage)?;
+            let bl = if let Some(bp) = resolved_bl {
+                Some(Baseline::load(&bp).map_err(CliError::Usage)?)
+            } else {
+                None
+            };
+            (
+                img.image_name,
+                img.sbom_report,
+                bl,
+                img.layers_scanned,
+                "layer(s)",
+            )
+        } else {
+            let out = generate_workspace_sbom(
+                &parsed.target,
+                parsed.with_vex,
+                parsed.advisory_db.as_deref(),
+                parsed.baseline.as_deref(),
+            )
+            .map_err(|err| match err {
+                ScanError::ConfigOrInput(m) => CliError::Usage(m),
+                ScanError::Engine(m) => CliError::Engine(m),
+            })?;
+            (
+                out.workspace_name,
+                out.report,
+                out.loaded_baseline,
+                out.files_scanned,
+                "file(s)",
+            )
+        };
 
     let rendered = match parsed.fmt {
         SbomFormat::CycloneDx => {
-            let bom = build_cyclonedx_bom(
-                &out.workspace_name,
-                &out.report,
-                parsed.with_vex,
-                version,
-                None,
-            );
+            let bom = build_cyclonedx_bom(&workspace_name, &report, parsed.with_vex, version, None);
             to_cyclonedx_json_pretty(&bom).map_err(CliError::Engine)?
         }
         SbomFormat::OpenVex => {
             let doc = build_openvex_document(
-                &out.workspace_name,
-                &out.report,
-                out.loaded_baseline.as_ref(),
+                &workspace_name,
+                &report,
+                loaded_baseline.as_ref(),
                 version,
                 None,
             );
@@ -158,10 +202,9 @@ pub(crate) fn cmd_sbom(args: &[String], version: &str) -> Result<ExitCode, CliEr
 
     let _ = writeln!(
         io::stderr(),
-        "uirapia sbom: scanned {} file(s) -> {} component(s), {} VEX entry(ies)",
-        out.files_scanned,
-        out.report.components.len(),
-        out.report.vulnerabilities.len()
+        "uirapia sbom: scanned {units_scanned} {unit_label} -> {} component(s), {} VEX entry(ies)",
+        report.components.len(),
+        report.vulnerabilities.len()
     );
     Ok(ExitCode::SUCCESS)
 }

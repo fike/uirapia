@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: Apache-2.0
+
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability (Private Advisory)
+    url: https://github.com/fike/uirapia/security/advisories/new
+    about: Please DO NOT report security vulnerabilities in public issues. Report them privately via GitHub Security Advisories per SECURITY.md.
+  - name: Documentation Portal (Diátaxis)
+    url: https://fike.github.io/uirapia/docs/
+    about: Read quickstarts, CLI/MCP references, built-in rule catalogs, and Architecture Decision Records before opening an issue.

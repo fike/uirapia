@@ -11,9 +11,11 @@ All contributions—whether authored by humans, AI Code Agents, or both—are li
 - Sign off commits (`git commit -s`) certifying compliance with the DCO.
 - Dependencies must pass `cargo deny check` ([deny.toml](./deny.toml)); copyleft (`GPL`, `AGPL`, `LGPL`) or source-available (`SSPL`, `Elastic-2.0`, `BSL`) crates are strictly forbidden.
 
-## 2. Design First: ADRs / RFDs
+## 2. Issue-First Workflow & ADRs / RFDs
 
-Non-trivial architectural changes, new workspace crates, public CLI/SARIF/MCP contract changes, or heavy dependencies require an **Architecture Decision Record** in [`docs/adr/`](./docs/adr/) before implementation. Agents can use the `write-adr-rfd` skill in [`.agents/skills/write-adr-rfd/SKILL.md`](./.agents/skills/write-adr-rfd/SKILL.md).
+Follow [`GOVERNANCE.md`](./GOVERNANCE.md) for project-wide governance and issue tracking:
+- **Start with an English GitHub Issue:** Open or claim an issue via [`.github/ISSUE_TEMPLATE/`](./.github/ISSUE_TEMPLATE/) before starting non-trivial work, and reference it in your PR (`Closes #<id>` or `Refs #<id>`). *(Never report suspected security vulnerabilities in public issues—follow [`SECURITY.md`](./SECURITY.md).)*
+- **ADRs for Design Decisions:** Non-trivial architectural changes, new workspace crates, public CLI/SARIF/MCP contract changes, or heavy dependencies require an **Architecture Decision Record** in [`docs/adr/`](./docs/adr/) before or alongside implementation. Agents can use the `write-adr-rfd` skill in [`.agents/skills/write-adr-rfd/SKILL.md`](./.agents/skills/write-adr-rfd/SKILL.md).
 
 ## 3. Verification Gate (Mandatory Before Every PR)
 

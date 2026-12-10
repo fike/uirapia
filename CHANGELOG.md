@@ -10,12 +10,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **OSS Governance & Issue-First Templates:** Added [`GOVERNANCE.md`](./GOVERNANCE.md), structured GitHub Issue Forms (`.github/ISSUE_TEMPLATE/`), `.github/PULL_REQUEST_TEMPLATE.md`, `CONTRIBUTING.md` & `AGENTS.md` issue-first workflow guardrails, and milestone `v0.2.0` tracking (`#17`).
+- **Zero-Trust Subprocess Plugin Dispatcher (`ADR 0009`):** Added `uirapia plugin list|trust|verify|remove|run` plus confined `uirapia_list_plugins` and `uirapia_run_plugin` MCP tools with mandatory pre-spawn `SHA-256` pinning (`plugins.toml`), symlink rejection, bounded `stdio`, timeout reaping, and `SARIF 2.1.0` / `Finding` ingestion (`#14`).
+- **Streaming OCI / Docker Container Image Inspection (`ADR 0008`):** Added zero-Docker, zero-disk-extraction `uirapia image <ARCHIVE>`, `uirapia sbom --image`, `uirapia advisories sync --image`, and `uirapia_image_scan` MCP tool covering `apk`/`dpkg` OS packages, container app lockfiles with `.wh.` whiteout folding, multi-layer secrets, and `UIRAPIA-IMG-001..003` (`49` -> `52` rules) (`#13`).
+- **Streaming Git History Secret Scanning (`ADR 0007`):** Added bounded streaming `.git` commit history secret scanning (`--git-history`, `--max-commits <N>`, `max_history_commits`, and `uirapia_scan` MCP parameters) using hardened `git log -p -U0` streams (`#12`).
+- **Native CycloneDX 1.6 SBOM & OpenVEX v0.2.0 (`ADR 0006`):** Added `uirapia sbom`, `uirapia scan --format cyclonedx|openvex`, bidirectional OpenVEX `--baseline`, `O(L)` lockfile-only BOM fast path, and `uirapia_sbom` MCP tool (`#11`).
+- **Zero-Allocation Kubernetes, Helm & Terraform IaC Auditing (`ADR 0005`):** Added 10 built-in rules (`UIRAPIA-K8S-001..005` and `UIRAPIA-TF-001..005`) powered by SIMD prefilters and bounded-stack state machines (`39` -> `49` rules) (`#10`).
 - **POSIX Shell Installer (`install.sh`):** Added `install.sh` with `SHA256SUMS.txt` verification for Linux and macOS (`x86_64` and `ARM64`), including pinned version and custom install directory options (`#1`).
 - **GitHub Pages Website & `mdBook` Portal:** Added the zero-dependency static landing page (`site/`), custom-themed zero-duplication `mdBook` documentation portal (`docs/` -> `/docs/`), `cargo xtask build-site`, and automated `gh-pages` deployment workflow (ADR 0004) (`#2`, `#3`).
 - **Tech Writer Agent Harness:** Added `.agents/subagents/tech-writer.md` and `.agents/skills/tech-writer-docs/SKILL.md` synchronized via `cargo xtask sync-agents` (`#2`).
 - **OpenCode v2.0 Integration Guide:** Documented OpenCode v2.0 MCP configuration, Code Mode permissions, and verification workflow in `docs/how-to/ai-agents-and-ci.md`.
 
 ### Changed
+- **Phase 2 Streaming Memory & Latency Architecture:** Added lockfile-first SCA watch plans (`ActiveEcosystems`), exhaustive SAST `Aho-Corasick` prefilters, bounded `LargeAstLimiter` concurrency, and bounded secret DFA size (`Linux Kernel` `-84.6%` Max RSS / `-75.0%` wall time) (`#9`).
 - **Release & Publish Workflows:** Prepared workspace crate manifests for `crates.io` publication with idempotent HTTP 429 retry-after backoff.
 - **Website Metadata:** Updated repository homepage and `Cargo.toml` package URLs to `https://fike.github.io/uirapia/` and `https://fike.github.io/uirapia/docs/`, and refined hero copy to highlight speed, low memory footprint, agentic security, and MCP (`#3`).
 

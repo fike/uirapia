@@ -1,0 +1,58 @@
+# SPDX-License-Identifier: Apache-2.0
+
+name: Detection Rule or FP/FN Report
+description: Propose a new SAST/Secrets/IaC rule or report a False Positive (FP) / False Negative (FN).
+title: "[Rule]: "
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: request_type
+    attributes:
+      label: Request Type
+      options:
+        - New Detection Rule
+        - False Positive (Safe idiom flagged incorrectly)
+        - False Negative (Vulnerable code missed)
+    validations:
+      required: true
+  - type: dropdown
+    id: engine
+    attributes:
+      label: Target Engine & Ecosystem
+      options:
+        - SAST (Python)
+        - SAST (JavaScript / TypeScript / TSX)
+        - SAST (Go)
+        - SAST (Rust)
+        - SAST (Java)
+        - SAST (PHP)
+        - SAST (C / C++)
+        - SAST (Ruby / Rails)
+        - Secrets (Regex / Entropy / Git History)
+        - IaC (Kubernetes / Helm / Terraform / Dockerfile / GHA / MCP)
+        - SCA (Lockfile / Import Reachability)
+    validations:
+      required: true
+  - type: input
+    id: mapping
+    attributes:
+      label: Existing Rule ID, CWE, or OWASP Reference
+      placeholder: "UIRAPIA-PY-001 / CWE-78 / A03:2021-Injection"
+    validations:
+      required: true
+  - type: textarea
+    id: unsafe_sample
+    attributes:
+      label: Vulnerable Example (Must Flag)
+      description: Provide minimal code that should trigger the finding.
+      render: text
+    validations:
+      required: true
+  - type: textarea
+    id: safe_sample
+    attributes:
+      label: Safe Idiom Example (Must Stay Clean)
+      description: Provide sanitized/parameterized code that must produce zero false positives.
+      render: text
+    validations:
+      required: true

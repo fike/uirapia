@@ -1,0 +1,63 @@
+# SPDX-License-Identifier: Apache-2.0
+
+name: Bug Report
+description: Report a reproducible crash, incorrect CLI exit code, MCP/LSP protocol defect, or scan error in Uirapia.
+title: "[Bug]: "
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for helping improve **Uirapia**! Please write bug reports in **English**.
+        If this issue involves a security vulnerability in Uirapia itself, stop and use **Private Vulnerability Reporting** per `SECURITY.md`.
+  - type: input
+    id: version
+    attributes:
+      label: Uirapia Version & Environment
+      description: Output of `uirapia --version`, OS, and CPU architecture (e.g. Linux x86_64).
+      placeholder: "uirapia 0.1.0 (Linux x86_64)"
+    validations:
+      required: true
+  - type: dropdown
+    id: subsystem
+    attributes:
+      label: Affected Subsystem / Crate
+      options:
+        - crates/uirapia-cli (CLI commands, scan, image, sbom, advisories, plugin)
+        - crates/uirapia-core (walker, LineIndex, baselines, PURLs)
+        - crates/uirapia-sast (Tree-sitter SAST / taint)
+        - crates/uirapia-secrets (SIMD secrets / --git-history)
+        - crates/uirapia-sca (lockfiles, OSV sync, OCI images, reachability)
+        - crates/uirapia-iac (K8s, Helm, Terraform, Dockerfile, GHA, MCP configs)
+        - crates/uirapia-sarif (SARIF, CycloneDX, OpenVEX, merge)
+        - crates/uirapia-mcp (MCP JSON-RPC server)
+        - crates/uirapia-lsp (LSP editor diagnostics)
+        - docs/ or site/ (Documentation / Website)
+    validations:
+      required: true
+  - type: textarea
+    id: reproduction
+    attributes:
+      label: Minimal Reproduction Steps
+      description: Commands run, minimal fixture snippet, or configuration (`uirapia.toml`).
+      placeholder: |
+        1. Run `uirapia scan ...`
+        2. Observe exit code / stderr output
+    validations:
+      required: true
+  - type: textarea
+    id: expected_actual
+    attributes:
+      label: Expected vs. Actual Behavior
+      description: Include stdout/stderr output and exit code (`0`, `1`, `2`, `3`).
+    validations:
+      required: true
+  - type: checkboxes
+    id: triage_checks
+    attributes:
+      label: Preflight Checks
+      options:
+        - label: I confirmed this is NOT an undisclosed security vulnerability in Uirapia (otherwise report via SECURITY.md).
+          required: true
+        - label: I searched existing open/closed issues to avoid duplicates.
+          required: true

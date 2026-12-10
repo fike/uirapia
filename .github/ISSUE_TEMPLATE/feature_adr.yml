@@ -1,0 +1,45 @@
+# SPDX-License-Identifier: Apache-2.0
+
+name: Feature or ADR Proposal
+description: Propose a new engine capability, lockfile ecosystem, protocol command, or Architecture Decision Record (ADR).
+title: "[Feature]: "
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Uirapia designs new crates, public CLI/MCP contracts, and dependencies via **Architecture Decision Records (`docs/adr/`)**.
+        Please keep proposals concise and written in **English**.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem Statement & Motivation
+      description: What AppSec workflow, developer experience bottleneck, or agentic gap does this solve?
+    validations:
+      required: true
+  - type: textarea
+    id: design
+    attributes:
+      label: Proposed Design & Surface (CLI / MCP / Config)
+      description: Describe the proposed subcommands, flags, MCP tools, or crate boundaries.
+    validations:
+      required: true
+  - type: textarea
+    id: constraints
+    attributes:
+      label: Performance, Memory & Binary Budget Impact
+      description: How does this preserve single-pass `O(F + R)` I/O, bounded RSS, zero `unsafe`, zero unapproved crates (`deny.toml`), and the `< 20 MiB` release binary budget?
+    validations:
+      required: true
+  - type: textarea
+    id: stride
+    attributes:
+      label: STRIDE Threat Considerations
+      description: Which untrusted inputs are parsed (files, lockfiles, git objects, tar archives, YAML/JSON), and how are traversal, DoS, and prompt/ANSI injection mitigated?
+  - type: checkboxes
+    id: adr_check
+    attributes:
+      label: Governance Checklist
+      options:
+        - label: I understand non-trivial architectural or CLI/MCP contract changes require an ADR in `docs/adr/` (`write-adr-rfd`).
+          required: true

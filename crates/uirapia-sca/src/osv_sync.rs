@@ -6,6 +6,7 @@
 //! (e.g. `.uirapia-advisories.json`) for subsequent `--advisory-db` consumption.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 use std::time::Duration;
 
 use rayon::prelude::*;
@@ -33,8 +34,8 @@ pub struct OsvSyncReport {
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct QueryTarget {
-    local_ecosystem: &'static str,
-    osv_ecosystem: &'static str,
+    local_ecosystem: String,
+    osv_ecosystem: String,
     local_name: String,
     osv_name: String,
     local_version: String,
@@ -199,8 +200,8 @@ fn collect_query_targets(files: &[ScannedFile]) -> (usize, Vec<QueryTarget>) {
                 continue;
             }
             set.insert(QueryTarget {
-                local_ecosystem: dep.ecosystem,
-                osv_ecosystem: osv_eco,
+                local_ecosystem: dep.ecosystem.to_string(),
+                osv_ecosystem: osv_eco.to_string(),
                 local_name: dep.name,
                 osv_name,
                 local_version: dep.version,
@@ -227,7 +228,7 @@ fn query_osv_batches(
                 .map(|t| OsvQueryItem {
                     package: OsvPackageRef {
                         name: &t.osv_name,
-                        ecosystem: t.osv_ecosystem,
+                        ecosystem: &t.osv_ecosystem,
                     },
                     version: &t.osv_version,
                 })
@@ -387,7 +388,7 @@ fn build_advisory_entry(target: &QueryTarget, vuln: &OsvVulnerability) -> Adviso
 
     AdvisoryEntry {
         package: target.local_name.clone(),
-        ecosystem: Some(target.local_ecosystem.to_string()),
+        ecosystem: Some(target.local_ecosystem.clone()),
         fixed_version,
         cve,
         cwe: parse_osv_cwe(vuln),
@@ -404,8 +405,62 @@ pub fn sync_osv_advisories(
     files: &[ScannedFile],
     api_url: Option<&str>,
 ) -> Result<OsvSyncReport, String> {
-    let base_url = validate_api_url(api_url.unwrap_or(DEFAULT_OSV_API_URL))?;
     let (lockfiles_scanned, targets) = collect_query_targets(files);
+    execute_osv_sync(lockfiles_scanned, &targets, api_url)
+}
+
+/// Inventories packages from an OCI / `docker save` container archive and queries `OSV.dev`
+/// for OS (`apk`/`deb`) and application dependencies cleanly.
+pub fn sync_image_osv_advisories(
+    archive_path: &Path,
+    api_url: Option<&str>,
+) -> Result<OsvSyncReport, String> {
+    let report =
+        crate::scan_oci_image_archive_with_visitor(archive_path, None, |_, _, _| Vec::new())?;
+    let mut targets = BTreeSet::new();
+    for comp in &report.sbom_report.components {
+        let local_name = match (comp.ecosystem.as_str(), &comp.group) {
+            ("npm" | "go" | "packagist", Some(grp)) => format!("{grp}/{}", comp.name),
+            ("maven", Some(grp)) => format!("{grp}:{}", comp.name),
+            _ => comp.name.clone(),
+        };
+        let (local_ecosystem, osv_ecosystem) = if matches!(comp.ecosystem.as_str(), "apk" | "deb") {
+            let distro = report.os_distro.clone().unwrap_or_else(|| {
+                if comp.ecosystem == "apk" {
+                    "Alpine".to_string()
+                } else {
+                    "Debian".to_string()
+                }
+            });
+            (distro.clone(), distro)
+        } else if let Some(osv_eco) = map_osv_ecosystem(&comp.ecosystem) {
+            (comp.ecosystem.clone(), osv_eco.to_string())
+        } else {
+            continue;
+        };
+        let osv_version = normalize_osv_query_version(&comp.ecosystem, &comp.version);
+        if local_name.is_empty() || osv_version.is_empty() {
+            continue;
+        }
+        targets.insert(QueryTarget {
+            local_ecosystem,
+            osv_ecosystem,
+            local_name: local_name.clone(),
+            osv_name: local_name,
+            local_version: comp.version.clone(),
+            osv_version,
+        });
+    }
+    let collected: Vec<QueryTarget> = targets.into_iter().collect();
+    execute_osv_sync(report.layers_scanned, &collected, api_url)
+}
+
+fn execute_osv_sync(
+    lockfiles_scanned: usize,
+    targets: &[QueryTarget],
+    api_url: Option<&str>,
+) -> Result<OsvSyncReport, String> {
+    let base_url = validate_api_url(api_url.unwrap_or(DEFAULT_OSV_API_URL))?;
     if targets.is_empty() {
         return Ok(OsvSyncReport {
             lockfiles_scanned,
@@ -415,7 +470,7 @@ pub fn sync_osv_advisories(
     }
 
     let agent = build_http_agent();
-    let batch_hits = query_osv_batches(&agent, &base_url, &targets)?;
+    let batch_hits = query_osv_batches(&agent, &base_url, targets)?;
     let mut unique_ids = BTreeSet::new();
     for (_, ids) in &batch_hits {
         for id in ids {
@@ -551,6 +606,124 @@ mod tests {
             assert_eq!(g.fixed_version, "1.79.3");
             assert_eq!(g.cve, "CVE-2026-33186");
             assert_eq!(g.severity, Severity::Critical);
+        }
+    }
+
+    fn spawn_mock_image_osv_server(listener: TcpListener) -> thread::JoinHandle<()> {
+        thread::spawn(move || {
+            for _ in 0..2 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let Ok(cloned) = stream.try_clone() else {
+                    break;
+                };
+                let mut reader = std::io::BufReader::new(cloned);
+                let mut header_block = String::new();
+                let mut content_len = 0usize;
+                loop {
+                    let mut line = String::new();
+                    if std::io::BufRead::read_line(&mut reader, &mut line).unwrap_or(0) == 0 {
+                        break;
+                    }
+                    if let Some((k, v)) = line.split_once(':')
+                        && k.trim().eq_ignore_ascii_case("content-length")
+                    {
+                        content_len = v.trim().parse::<usize>().unwrap_or(0);
+                    }
+                    header_block.push_str(&line);
+                    if line == "\r\n" || line == "\n" {
+                        break;
+                    }
+                }
+                let mut body_buf = vec![0u8; content_len];
+                if content_len > 0 {
+                    let _ = reader.read_exact(&mut body_buf);
+                }
+                let req_body = String::from_utf8_lossy(&body_buf);
+                let body = if header_block.contains("POST /v1/querybatch") {
+                    assert!(req_body.contains("Alpine:v3.20"), "got body: {req_body}");
+                    r#"{"results":[{"vulns":[{"id":"OSV-2025-9999"}]}]}"#
+                } else if header_block.contains("GET /v1/vulns/OSV-2025-9999") {
+                    r#"{"id":"OSV-2025-9999","aliases":["CVE-2025-9999"],"summary":"Test zlib alpine issue","database_specific":{"severity":"HIGH","cwe_ids":["CWE-120"]},"affected":[{"ranges":[{"events":[{"fixed":"1.3.1-r5"}]}]}]}"#
+                } else {
+                    "{}"
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        })
+    }
+
+    #[test]
+    fn sync_image_osv_advisories_queries_alpine_and_roundtrips_scan() {
+        let Ok(listener) = TcpListener::bind("127.0.0.1:0") else {
+            return;
+        };
+        let Ok(addr) = listener.local_addr() else {
+            return;
+        };
+        let handle = spawn_mock_image_osv_server(listener);
+
+        let layer = crate::tests::build_tar_bytes(&[
+            (
+                "etc/os-release",
+                b'0',
+                b"ID=alpine\nVERSION_ID=3.20.3\n",
+                "",
+            ),
+            ("lib/apk/db/installed", b'0', b"P:zlib\nV:1.3.1-r1\n\n", ""),
+        ]);
+        let manifest = br#"[{"Config":"cfg.json","RepoTags":["alpine:3.20"],"Layers":["l1.tar"]}]"#;
+        let cfg = br#"{"config":{"Cmd":["/bin/sh"]}}"#;
+        let outer = crate::tests::build_tar_bytes(&[
+            ("l1.tar", b'0', &layer, ""),
+            ("cfg.json", b'0', cfg, ""),
+            ("manifest.json", b'0', manifest, ""),
+        ]);
+
+        let Ok(archive_tmp) = tempfile::NamedTempFile::new() else {
+            return;
+        };
+        assert!(std::fs::write(archive_tmp.path(), outer).is_ok());
+
+        let url = format!("http://{addr}/v1");
+        let sync_res = sync_image_osv_advisories(archive_tmp.path(), Some(&url));
+        let _ = handle.join();
+        assert!(sync_res.is_ok(), "image osv sync failed: {sync_res:?}");
+        let Ok(sync_report) = sync_res else { return };
+        assert_eq!(sync_report.lockfiles_scanned, 1);
+        assert_eq!(sync_report.unique_packages_queried, 1);
+        assert_eq!(sync_report.advisories.len(), 1);
+        assert_eq!(
+            sync_report
+                .advisories
+                .first()
+                .and_then(|a| a.ecosystem.as_deref()),
+            Some("Alpine:v3.20")
+        );
+
+        let Ok(db_tmp) = tempfile::NamedTempFile::new() else {
+            return;
+        };
+        let db_json = serde_json::to_string_pretty(&sync_report.advisories).unwrap_or_default();
+        assert!(std::fs::write(db_tmp.path(), db_json).is_ok());
+
+        let rescan = crate::scan_oci_image_archive_with_visitor(
+            archive_tmp.path(),
+            Some(db_tmp.path()),
+            |_, _, _| Vec::new(),
+        );
+        assert!(rescan.is_ok());
+        if let Ok(ok) = rescan {
+            assert!(
+                ok.sca_findings
+                    .iter()
+                    .any(|f| f.message.contains("CVE-2025-9999"))
+            );
         }
     }
 }

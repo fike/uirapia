@@ -106,3 +106,16 @@ uirapia sbom . --with-vex --output bom-vex.cdx.json
 uirapia scan . --format openvex > triage.openvex.json
 uirapia scan . --baseline triage.openvex.json
 ```
+
+## 7. Inspect OCI / Docker Container Archives Without Docker (`uirapia image`)
+
+Stream `.tar`, `.tar.gz`, or `.tar.zst` archives exported by `docker save` or `podman save` without a Docker daemon or disk extraction:
+
+```bash
+docker save alpine:3.20 | zstd -1 -o alpine.tar.zst
+uirapia image alpine.tar.zst --fail-on high
+
+# Generate a combined OS + app CycloneDX 1.6 SBOM or sync live OSV.dev image advisories
+uirapia sbom --image alpine.tar.zst --format cyclonedx --with-vex --output alpine.cdx.json
+uirapia advisories sync --image alpine.tar.zst
+```

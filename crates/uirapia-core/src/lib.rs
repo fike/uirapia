@@ -442,7 +442,8 @@ pub fn is_probably_binary(bytes: &[u8]) -> bool {
         .is_some_and(|window| window.contains(&0))
 }
 
-fn decode_text_bytes(bytes: &[u8]) -> Option<String> {
+/// Safely decodes `UTF-8` or `UTF-16` text bytes into a [`String`], rejecting binary payloads.
+pub fn decode_text_bytes(bytes: &[u8]) -> Option<String> {
     if let Some(rest) = bytes.strip_prefix(&[0xFF, 0xFE]) {
         if rest.len() % 2 != 0 {
             return None;
@@ -996,6 +997,28 @@ mod tests {
             "composer.lock",
         );
         assert_eq!(php_purl, "pkg:composer/guzzlehttp/guzzle@7.4.1");
+
+        let (apk_grp, apk_name, apk_purl) = build_purl(
+            "apk",
+            "busybox",
+            Some("alpine"),
+            "1.36.1-r29",
+            "lib/apk/db/installed",
+        );
+        assert_eq!(apk_grp.as_deref(), Some("alpine"));
+        assert_eq!(apk_name, "busybox");
+        assert_eq!(apk_purl, "pkg:apk/alpine/busybox@1.36.1-r29");
+
+        let (deb_grp, deb_name, deb_purl) = build_purl(
+            "deb",
+            "openssl",
+            Some("debian"),
+            "3.0.13-1~deb12u1",
+            "var/lib/dpkg/status",
+        );
+        assert_eq!(deb_grp.as_deref(), Some("debian"));
+        assert_eq!(deb_name, "openssl");
+        assert_eq!(deb_purl, "pkg:deb/debian/openssl@3.0.13-1~deb12u1");
     }
 
     #[test]

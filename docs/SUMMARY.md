@@ -15,7 +15,7 @@
 # Reference
 
 - [CLI Subcommands, Flags & uirapia.toml](reference/cli.md)
-- [Built-in Detection Rules Catalog (49 Rules)](reference/rules.md)
+- [Built-in Detection Rules Catalog (52 Rules)](reference/rules.md)
 - [Releases, Binaries & Changelog](reference/releases.md)
 
 # Explanation & Security
@@ -33,3 +33,4 @@
 - [ADR 0005: Zero-Allocation Kubernetes, Helm & Terraform IaC](adr/0005-zero-alloc-k8s-helm-terraform-iac.md)
 - [ADR 0006: Native CycloneDX 1.6 SBOM & OpenVEX v0.2.0](adr/0006-native-cyclonedx-sbom-and-openvex.md)
 - [ADR 0007: Streaming Git History Secret Scanning](adr/0007-streaming-git-history-secret-scanning.md)
+- [ADR 0008: Streaming OCI Container Image Inspection](adr/0008-streaming-oci-container-image-inspection.md)

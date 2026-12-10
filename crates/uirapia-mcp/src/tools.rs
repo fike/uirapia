@@ -109,6 +109,20 @@ pub(crate) fn tools_manifest() -> Value {
                     }
                 }
             }
+        },
+        {
+            "name": "uirapia_image_scan",
+            "description": "Scan a local OCI or Docker container image archive (.tar, .tar.gz, .tar.zst) in streaming mode without Docker.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "path": {
+                        "type": "string",
+                        "description": "Workspace-confined path to the container archive tarball."
+                    }
+                },
+                "required": ["path"]
+            }
         }
     ])
 }
@@ -231,6 +245,32 @@ fn handle_sbom<B: McpBackend>(backend: &B, args: Option<&Map<String, Value>>) ->
     }
 }
 
+fn handle_image_scan<B: McpBackend>(
+    backend: &B,
+    args: Option<&Map<String, Value>>,
+) -> Result<Value, String> {
+    let path = args
+        .and_then(|a| a.get("path"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Invalid params: `path` string is required".to_string())?;
+
+    match backend.scan_image(path) {
+        Ok(findings) => {
+            let fenced: Vec<Finding> = findings.into_iter().map(fence_finding).collect();
+            let payload = json!({
+                "system_note": SNIPPET_BOUNDARY_NOTE,
+                "total_findings": fenced.len(),
+                "findings": fenced
+            });
+            let serialized = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
+            Ok(call_result(&serialized, false))
+        }
+        Err(err) => Ok(call_result(&format!("image scan error: {err}"), true)),
+    }
+}
+
 pub(crate) fn dispatch_tool_call<B: McpBackend>(
     backend: &B,
     params: Option<&Value>,
@@ -248,6 +288,7 @@ pub(crate) fn dispatch_tool_call<B: McpBackend>(
         "uirapia_explain_rule" => handle_explain_rule(backend, args),
         "uirapia_list_rules" => Ok(handle_list_rules(backend)),
         "uirapia_sbom" => Ok(handle_sbom(backend, args)),
+        "uirapia_image_scan" => handle_image_scan(backend, args),
         _ => Err(format!("Invalid params: unknown tool `{tool_name}`")),
     }
 }

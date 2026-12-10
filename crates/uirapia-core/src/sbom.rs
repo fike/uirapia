@@ -164,6 +164,38 @@ pub fn build_purl(
             let enc = purl_percent_encode(&clean_name, false);
             (None, clean_name, format!("pkg:gem/{enc}@{enc_ver}"))
         }
+        "apk" => {
+            let distro =
+                clean_untrusted_token(osv_package.unwrap_or("alpine")).to_ascii_lowercase();
+            let distro = if distro.is_empty() {
+                "alpine".to_string()
+            } else {
+                distro
+            };
+            let enc_distro = purl_percent_encode(&distro, false);
+            let enc_name = purl_percent_encode(&clean_name, false);
+            (
+                Some(distro),
+                clean_name,
+                format!("pkg:apk/{enc_distro}/{enc_name}@{enc_ver}"),
+            )
+        }
+        "deb" => {
+            let distro =
+                clean_untrusted_token(osv_package.unwrap_or("debian")).to_ascii_lowercase();
+            let distro = if distro.is_empty() {
+                "debian".to_string()
+            } else {
+                distro
+            };
+            let enc_distro = purl_percent_encode(&distro, false);
+            let enc_name = purl_percent_encode(&clean_name, false);
+            (
+                Some(distro),
+                clean_name,
+                format!("pkg:deb/{enc_distro}/{enc_name}@{enc_ver}"),
+            )
+        }
         "cpp" => {
             let enc = purl_percent_encode(&clean_name, false);
             if manifest_path

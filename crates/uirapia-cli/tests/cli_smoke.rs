@@ -489,3 +489,143 @@ fn cli_git_history_detects_deleted_secrets_and_pr_ranges_safely() {
         assert!(!stdout.contains(pr_tok));
     }
 }
+
+fn push_ustar_entry(dst: &mut Vec<u8>, path: &str, data: &[u8]) {
+    let mut hdr = [0u8; 512];
+    let nb = path.as_bytes();
+    let clen = nb.len().min(100);
+    if let (Some(d), Some(s)) = (hdr.get_mut(..clen), nb.get(..clen)) {
+        d.copy_from_slice(s);
+    }
+    if let Some(m) = hdr.get_mut(100..108) {
+        m.copy_from_slice(b"0000644\0");
+    }
+    if let Some(u) = hdr.get_mut(108..116) {
+        u.copy_from_slice(b"0000000\0");
+    }
+    if let Some(g) = hdr.get_mut(116..124) {
+        g.copy_from_slice(b"0000000\0");
+    }
+    let sz_str = format!("{:011o}\0", data.len());
+    if let Some(sz) = hdr.get_mut(124..136) {
+        sz.copy_from_slice(sz_str.as_bytes());
+    }
+    if let Some(mt) = hdr.get_mut(136..148) {
+        mt.copy_from_slice(b"00000000000\0");
+    }
+    if let Some(ck) = hdr.get_mut(148..156) {
+        ck.fill(b' ');
+    }
+    if let Some(tf) = hdr.get_mut(156) {
+        *tf = b'0';
+    }
+    if let Some(mg) = hdr.get_mut(257..263) {
+        mg.copy_from_slice(b"ustar\0");
+    }
+    if let Some(v) = hdr.get_mut(263..265) {
+        v.copy_from_slice(b"00");
+    }
+    let sum: u32 = hdr.iter().map(|&b| u32::from(b)).sum();
+    let ck_str = format!("{sum:06o}\0 ");
+    if let Some(ck) = hdr.get_mut(148..156) {
+        ck.copy_from_slice(ck_str.as_bytes());
+    }
+    dst.extend_from_slice(&hdr);
+    if !data.is_empty() {
+        dst.extend_from_slice(data);
+        let pad = (512 - (data.len() % 512)) % 512;
+        dst.resize(dst.len() + pad, 0);
+    }
+}
+
+fn build_ustar_tar(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for (p, data) in entries {
+        push_ustar_entry(&mut out, p, data);
+    }
+    out.resize(out.len() + 1024, 0);
+    out
+}
+
+#[test]
+fn cli_image_scans_oci_archive_sbom_openvex_and_layer_secrets() {
+    let Ok(dir) = tempfile::tempdir() else {
+        return;
+    };
+    let leaked_tok = concat!("ghp_", "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789");
+
+    let layer1 = build_ustar_tar(&[
+        ("etc/os-release", b"ID=alpine\nVERSION_ID=3.17.8\n"),
+        ("lib/apk/db/installed", b"P:busybox\nV:1.34.1-r0\n\n"),
+        (
+            "app/.env",
+            format!("GITHUB_TOKEN=\"{leaked_tok}\"\n").as_bytes(),
+        ),
+    ]);
+    // Layer 2 deletes `app/.env` via whiteout, yet the secret remains recoverable in Layer 1.
+    let layer2 = build_ustar_tar(&[("app/.wh..env", b"")]);
+    let cfg = br#"{"config":{"Cmd":["/app"]}}"#;
+    let manifest =
+        br#"[{"Config":"cfg.json","RepoTags":["demo-app:1.0"],"Layers":["l1.tar","l2.tar"]}]"#;
+
+    let archive_bytes = build_ustar_tar(&[
+        ("l1.tar", &layer1),
+        ("l2.tar", &layer2),
+        ("cfg.json", cfg),
+        ("manifest.json", manifest),
+    ]);
+    let archive_path = dir.path().join("demo-app.tar");
+    assert!(fs::write(&archive_path, archive_bytes).is_ok());
+
+    // 1. `uirapia image --format json` detects UIRAPIA-SEC-001 (redacted), UIRAPIA-SCA-001 (busybox), and UIRAPIA-IMG-001 (root).
+    let scan_out = Command::new(uirapia_bin())
+        .args(["image", "--format", "json"])
+        .arg(&archive_path)
+        .output();
+    assert!(scan_out.is_ok());
+    if let Ok(out) = scan_out {
+        assert_eq!(out.status.code(), Some(1));
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.contains("UIRAPIA-SEC-001"));
+        assert!(stdout.contains("UIRAPIA-SCA-001"));
+        assert!(stdout.contains("UIRAPIA-IMG-001"));
+        assert!(!stdout.contains(leaked_tok));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("demo-app:1.0"));
+        assert!(stderr.contains("2 layer(s)"));
+    }
+
+    // 2. `uirapia sbom --image --format cyclonedx --with-vex` emits OS SBOM + VEX cleanly with exit 0.
+    let sbom_out = Command::new(uirapia_bin())
+        .args(["sbom", "--image"])
+        .arg(&archive_path)
+        .args(["--format", "cyclonedx", "--with-vex"])
+        .output();
+    assert!(sbom_out.is_ok());
+    if let Ok(out) = sbom_out {
+        assert_eq!(out.status.code(), Some(0));
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.contains("pkg:apk/alpine/busybox@1.34.1-r0"));
+        assert!(stdout.contains("CVE-2022-28391"));
+    }
+
+    // 3. `uirapia image --format sarif` succeeds with exit 1 (`fail-on high`).
+    let sarif_out = Command::new(uirapia_bin())
+        .args(["image", "--format", "sarif"])
+        .arg(&archive_path)
+        .output();
+    assert!(sarif_out.is_ok_and(|o| o.status.code() == Some(1)));
+
+    // 4. `uirapia image --format openvex` includes OS vulnerability statement.
+    let vex_out = Command::new(uirapia_bin())
+        .args(["image", "--format", "openvex"])
+        .arg(&archive_path)
+        .output();
+    assert!(vex_out.is_ok());
+    if let Ok(out) = vex_out {
+        assert_eq!(out.status.code(), Some(1));
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.contains("https://openvex.dev/ns/v0.2.0"));
+        assert!(stdout.contains("CVE-2022-28391"));
+    }
+}

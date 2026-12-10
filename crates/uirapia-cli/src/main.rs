@@ -9,6 +9,7 @@ mod advisories_cmd;
 mod image_cmd;
 mod init_cmd;
 mod pipeline;
+mod plugin_cmd;
 mod sbom_cmd;
 
 use std::collections::HashSet;
@@ -41,6 +42,7 @@ COMMANDS:
     image <ARCHIVE>           Stream OCI / Docker archive (.tar, .tar.gz, .tar.zst) without Docker
     sbom [PATH|--image TAR]   Emit CycloneDX 1.6 SBOM or OpenVEX v0.2.0 statement (--with-vex)
     advisories sync [PATH]    Sync live OSV.dev advisories to .uirapia-advisories.json (--image, --output)
+    plugin <SUBCMD>           Manage & run SHA-256 verified plugins (list, trust, verify, remove, run)
     rules [--format json]     List all built-in detection rules and CWE mappings
     merge <SARIF...>          Deduplicate and merge multiple SARIF 2.1.0 reports
     mcp                       Start Model Context Protocol (MCP) JSON-RPC server over stdio
@@ -449,6 +451,7 @@ fn dispatch() -> Result<ExitCode, CliError> {
         "image" => image_cmd::cmd_image(rest),
         "sbom" => sbom_cmd::cmd_sbom(rest, VERSION),
         "advisories" => advisories_cmd::cmd_advisories(rest),
+        "plugin" => plugin_cmd::cmd_plugin(rest),
         "rules" => cmd_rules(rest),
         "merge" => cmd_merge(rest),
         "init" => cmd_init(rest),

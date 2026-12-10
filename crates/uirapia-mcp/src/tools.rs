@@ -39,91 +39,80 @@ fn fence_finding(mut finding: Finding) -> Finding {
     finding
 }
 
+fn tool_def(name: &str, description: &str, properties: &Value, required: &[&str]) -> Value {
+    let mut schema = json!({ "type": "object", "properties": properties });
+    if !required.is_empty()
+        && let Some(obj) = schema.as_object_mut()
+    {
+        obj.insert("required".to_string(), json!(required));
+    }
+    json!({
+        "name": name,
+        "description": description,
+        "inputSchema": schema
+    })
+}
+
 pub(crate) fn tools_manifest() -> Value {
     json!([
-        {
-            "name": "uirapia_scan",
-            "description": "Scan a file or workspace directory with Uirapia (SAST, Secrets, Reachable SCA, IaC/MCP).",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "path": {
-                        "type": "string",
-                        "description": "Target path to scan (defaults to `.`)."
-                    },
-                    "diff": {
-                        "type": "string",
-                        "description": "Optional Git revision for `--diff` incremental scanning."
-                    },
-                    "git_history": {
-                        "type": "boolean",
-                        "description": "Stream `.git` commit history diffs to detect secrets committed in past revisions."
-                    },
-                    "max_commits": {
-                        "type": "integer",
-                        "description": "Maximum commits to inspect when `git_history` is true (default 500; 0 scans full history)."
-                    }
-                }
-            }
-        },
-        {
-            "name": "uirapia_explain_rule",
-            "description": "Explain a Uirapia security rule including CWE, OWASP mapping, and remediation guidance.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "rule_id": {
-                        "type": "string",
-                        "description": "Uirapia rule identifier (e.g. `UIRAPIA-MCP-001`)."
-                    }
-                },
-                "required": ["rule_id"]
-            }
-        },
-        {
-            "name": "uirapia_list_rules",
-            "description": "List all active Uirapia security rules.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {}
-            }
-        },
-        {
-            "name": "uirapia_sbom",
-            "description": "Generate a native CycloneDX 1.6 SBOM or OpenVEX v0.2.0 vulnerability document from workspace lockfiles.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "path": {
-                        "type": "string",
-                        "description": "Target path within workspace (defaults to `.`)."
-                    },
-                    "format": {
-                        "type": "string",
-                        "enum": ["cyclonedx", "openvex"],
-                        "description": "BOM/VEX output format (defaults to `cyclonedx`)."
-                    },
-                    "with_vex": {
-                        "type": "boolean",
-                        "description": "Include reachable SCA vulnerability triage statements (default `false` for CycloneDX inventory, always enabled for OpenVEX)."
-                    }
-                }
-            }
-        },
-        {
-            "name": "uirapia_image_scan",
-            "description": "Scan a local OCI or Docker container image archive (.tar, .tar.gz, .tar.zst) in streaming mode without Docker.",
-            "inputSchema": {
-                "type": "object",
-                "properties": {
-                    "path": {
-                        "type": "string",
-                        "description": "Workspace-confined path to the container archive tarball."
-                    }
-                },
-                "required": ["path"]
-            }
-        }
+        tool_def(
+            "uirapia_scan",
+            "Scan a file or workspace directory with Uirapia (SAST, Secrets, Reachable SCA, IaC/MCP).",
+            &json!({
+                "path": { "type": "string", "description": "Target path to scan (defaults to `.`)." },
+                "diff": { "type": "string", "description": "Optional Git revision for `--diff` incremental scanning." },
+                "git_history": { "type": "boolean", "description": "Stream `.git` commit history diffs to detect secrets committed in past revisions." },
+                "max_commits": { "type": "integer", "description": "Maximum commits to inspect when `git_history` is true (default 500; 0 scans full history)." }
+            }),
+            &[]
+        ),
+        tool_def(
+            "uirapia_explain_rule",
+            "Explain a Uirapia security rule including CWE, OWASP mapping, and remediation guidance.",
+            &json!({
+                "rule_id": { "type": "string", "description": "Uirapia rule identifier (e.g. `UIRAPIA-MCP-001`)." }
+            }),
+            &["rule_id"]
+        ),
+        tool_def(
+            "uirapia_list_rules",
+            "List all active Uirapia security rules.",
+            &json!({}),
+            &[]
+        ),
+        tool_def(
+            "uirapia_sbom",
+            "Generate a native CycloneDX 1.6 SBOM or OpenVEX v0.2.0 vulnerability document from workspace lockfiles.",
+            &json!({
+                "path": { "type": "string", "description": "Target path within workspace (defaults to `.`)." },
+                "format": { "type": "string", "enum": ["cyclonedx", "openvex"], "description": "BOM/VEX output format (defaults to `cyclonedx`)." },
+                "with_vex": { "type": "boolean", "description": "Include reachable SCA vulnerability triage statements (default `false` for CycloneDX inventory, always enabled for OpenVEX)." }
+            }),
+            &[]
+        ),
+        tool_def(
+            "uirapia_image_scan",
+            "Scan a local OCI or Docker container image archive (.tar, .tar.gz, .tar.zst) in streaming mode without Docker.",
+            &json!({
+                "path": { "type": "string", "description": "Workspace-confined path to the container archive tarball." }
+            }),
+            &["path"]
+        ),
+        tool_def(
+            "uirapia_list_plugins",
+            "List SHA-256 pinned Uirapia subprocess plugins from the user's trusted plugin registry.",
+            &json!({}),
+            &[]
+        ),
+        tool_def(
+            "uirapia_run_plugin",
+            "Execute an already SHA-256-verified Uirapia plugin in isolated mode and return sanitized findings.",
+            &json!({
+                "name": { "type": "string", "description": "Registered plugin name (e.g. `aws-cspm`)." },
+                "args": { "type": "array", "items": { "type": "string" }, "description": "Optional CLI argument list passed to the plugin." }
+            }),
+            &["name"]
+        )
     ])
 }
 
@@ -271,6 +260,53 @@ fn handle_image_scan<B: McpBackend>(
     }
 }
 
+fn handle_list_plugins<B: McpBackend>(backend: &B) -> Value {
+    match backend.list_plugins() {
+        Ok(json_str) => call_result(&json_str, false),
+        Err(err) => call_result(&format!("plugin list error: {err}"), true),
+    }
+}
+
+fn handle_run_plugin<B: McpBackend>(
+    backend: &B,
+    args: Option<&Map<String, Value>>,
+) -> Result<Value, String> {
+    let name = args
+        .and_then(|a| a.get("name"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| "Invalid params: `name` string is required".to_string())?;
+    let plugin_args: Vec<String> = match args.and_then(|a| a.get("args")) {
+        None | Some(Value::Null) => Vec::new(),
+        Some(Value::Array(items)) => {
+            let mut parsed = Vec::with_capacity(items.len());
+            for item in items {
+                let Some(s) = item.as_str() else {
+                    return Err("Invalid params: `args` entries must be strings".to_string());
+                };
+                parsed.push(s.to_string());
+            }
+            parsed
+        }
+        Some(_) => return Err("Invalid params: `args` must be a string array".to_string()),
+    };
+
+    match backend.run_plugin(name, &plugin_args) {
+        Ok(findings) => {
+            let fenced: Vec<Finding> = findings.into_iter().map(fence_finding).collect();
+            let payload = json!({
+                "system_note": SNIPPET_BOUNDARY_NOTE,
+                "total_findings": fenced.len(),
+                "findings": fenced
+            });
+            let serialized = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
+            Ok(call_result(&serialized, false))
+        }
+        Err(err) => Ok(call_result(&format!("plugin run error: {err}"), true)),
+    }
+}
+
 pub(crate) fn dispatch_tool_call<B: McpBackend>(
     backend: &B,
     params: Option<&Value>,
@@ -289,6 +325,8 @@ pub(crate) fn dispatch_tool_call<B: McpBackend>(
         "uirapia_list_rules" => Ok(handle_list_rules(backend)),
         "uirapia_sbom" => Ok(handle_sbom(backend, args)),
         "uirapia_image_scan" => handle_image_scan(backend, args),
+        "uirapia_list_plugins" => Ok(handle_list_plugins(backend)),
+        "uirapia_run_plugin" => handle_run_plugin(backend, args),
         _ => Err(format!("Invalid params: unknown tool `{tool_name}`")),
     }
 }

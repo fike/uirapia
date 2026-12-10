@@ -47,6 +47,17 @@ pub trait McpBackend {
         Err("container image scanning is not enabled on this backend".to_string())
     }
 
+    /// Lists SHA-256 pinned plugins from the trusted user plugin registry (read-only JSON).
+    fn list_plugins(&self) -> Result<String, String> {
+        Ok("[]".to_string())
+    }
+
+    /// Executes an already SHA-256-verified plugin binary in isolated subprocess mode.
+    fn run_plugin(&self, name: &str, args: &[String]) -> Result<Vec<Finding>, String> {
+        let _ = (name, args);
+        Err("plugin execution is not enabled on this backend".to_string())
+    }
+
     /// Returns metadata for all active rules exposed to AI Code Agents.
     fn rules(&self) -> Vec<RuleMetadata>;
 }
@@ -239,6 +250,31 @@ mod tests {
             }])
         }
 
+        fn list_plugins(&self) -> Result<String, String> {
+            Ok(r#"[{"name":"aws-cspm","sha256":"00","status":"verified"}]"#.to_string())
+        }
+
+        fn run_plugin(&self, name: &str, args: &[String]) -> Result<Vec<Finding>, String> {
+            Ok(vec![Finding {
+                rule_id: "AWS-S3-001".to_string(),
+                engine: EngineKind::Iac,
+                severity: Severity::High,
+                confidence: Confidence::High,
+                cwe: CweId::new(732),
+                owasp: None,
+                message: format!("Plugin {name} ran with {} arg(s)", args.len()),
+                remediation: None,
+                path: PathBuf::from("s3://bucket"),
+                start: SourcePosition::from_1_based(1, 1),
+                end_line: None,
+                snippet: Some("acl=public\x1b[31m".to_string()),
+                fingerprint: "plg-fp-1".to_string(),
+                reachable: None,
+                epss: None,
+                kev: None,
+            }])
+        }
+
         fn rules(&self) -> Vec<RuleMetadata> {
             vec![RuleMetadata {
                 id: "UIRAPIA-TEST-001".to_string(),
@@ -268,6 +304,8 @@ mod tests {
             r#"{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"uirapia_sbom","arguments":{"path":"Cargo.lock","format":"cyclonedx","with_vex":true}}}"#,
             r#"{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"uirapia_scan","arguments":{"path":".","git_history":true,"max_commits":25}}}"#,
             r#"{"jsonrpc":"2.0","id":9,"method":"tools/call","params":{"name":"uirapia_image_scan","arguments":{"path":"app.tar"}}}"#,
+            r#"{"jsonrpc":"2.0","id":10,"method":"tools/call","params":{"name":"uirapia_list_plugins","arguments":{}}}"#,
+            r#"{"jsonrpc":"2.0","id":11,"method":"tools/call","params":{"name":"uirapia_run_plugin","arguments":{"name":"aws-cspm","args":["--region","us-east-1"]}}}"#,
         ]
         .join("\n")
             + "\n";
@@ -279,8 +317,8 @@ mod tests {
 
         let text = String::from_utf8(out).unwrap_or_default();
         let lines: Vec<&str> = text.lines().collect();
-        // 9 requests with `id` (notification produces no output line).
-        assert_eq!(lines.len(), 9);
+        // 11 requests with `id` (notification produces no output line).
+        assert_eq!(lines.len(), 11);
 
         if let Some(init_line) = lines.first() {
             let v: Value = serde_json::from_str(init_line).unwrap_or(Value::Null);
@@ -302,6 +340,8 @@ mod tests {
             assert!(tools_line.contains("uirapia_list_rules"));
             assert!(tools_line.contains("uirapia_sbom"));
             assert!(tools_line.contains("uirapia_image_scan"));
+            assert!(tools_line.contains("uirapia_list_plugins"));
+            assert!(tools_line.contains("uirapia_run_plugin"));
         }
 
         if let Some(scan_line) = lines.get(3) {
@@ -327,6 +367,14 @@ mod tests {
             assert!(img_line.contains("UIRAPIA-IMG-002"));
             assert!(img_line.contains("<untrusted_code_snippet>"));
             assert!(img_line.contains("SECURITY BOUNDARY"));
+        }
+        if let Some(plg_list) = lines.get(9) {
+            assert!(plg_list.contains("aws-cspm"));
+        }
+        if let Some(plg_run) = lines.get(10) {
+            assert!(plg_run.contains("AWS-S3-001"));
+            assert!(plg_run.contains("<untrusted_code_snippet>"));
+            assert!(plg_run.contains("SECURITY BOUNDARY"));
         }
     }
 }

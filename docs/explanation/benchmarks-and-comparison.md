@@ -129,7 +129,7 @@ For example, in `mastodon v4.5.3`, critical 2026 advisories on `activestorage@8.
 | **Embedded `MCP` + UTF-16 `LSP` Servers** | **Built-in** | Partial LSP | Separate plugin | None | None |
 | **Cross-File / Inter-procedural Taint** | Intraprocedural (`v0.1`) | Commercial Semgrep Pro | N/A | N/A | None |
 | **OCI Container Image Inspection** | **Built-in static streaming (`.tar`/`.tar.gz`/`.tar.zst`, `main`)** | None | **Market leader** | Experimental | None |
-| **Live Cloud CSPM / Cluster Audit** | Planned via subprocess plugins (`ADR 0003`) | None | **Market leader** | None | None |
+| **Live Cloud CSPM / Cluster Audit** | Isolated `SHA-256` subprocess plugin host (`uirapia plugin`, `ADR 0009`, `main`) | None | **Market leader** | None | None |
 | **Terraform / Kubernetes / Helm IaC** | Built-in (`K8S-001..005`, `TF-001..005`, `main`) | Yes | **Market leader** | None | Partial (Docker) |
 | **Git History Secret Scanning** | **Built-in streaming (`--git-history`, `main`)** | Partial | Built-in | None | Built-in *(gitleaks wrapper)* |
 | **CycloneDX 1.6 SBOM & OpenVEX** | **Built-in (`CycloneDX 1.6` + `OpenVEX v0.2.0`, `main`)** | None | Built-in (`CycloneDX`/`SPDX` + `OpenVEX`) | SPDX / CycloneDX | None |

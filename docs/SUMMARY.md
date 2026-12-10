@@ -34,3 +34,4 @@
 - [ADR 0006: Native CycloneDX 1.6 SBOM & OpenVEX v0.2.0](adr/0006-native-cyclonedx-sbom-and-openvex.md)
 - [ADR 0007: Streaming Git History Secret Scanning](adr/0007-streaming-git-history-secret-scanning.md)
 - [ADR 0008: Streaming OCI Container Image Inspection](adr/0008-streaming-oci-container-image-inspection.md)
+- [ADR 0009: Zero-Trust Subprocess Plugin Dispatcher](adr/0009-zero-trust-subprocess-plugin-dispatcher.md)

@@ -547,6 +547,22 @@ impl McpBackend for UirapiaMcpEngine {
             })
     }
 
+    fn list_plugins(&self) -> Result<String, String> {
+        let dir = crate::plugin_cmd::resolve_trusted_plugin_dir(None)?;
+        let items = crate::plugin_cmd::list_registered_plugins(&dir)?;
+        serde_json::to_string_pretty(&items)
+            .map_err(|err| format!("failed serializing plugin list: {err}"))
+    }
+
+    fn run_plugin(&self, name: &str, args: &[String]) -> Result<Vec<Finding>, String> {
+        let dir = crate::plugin_cmd::resolve_trusted_plugin_dir(None)?;
+        crate::plugin_cmd::execute_verified_plugin(&dir, name, &self.allowed_root, args, 120)
+            .map(dedup_and_sort)
+            .map_err(|err| match err {
+                ScanError::ConfigOrInput(m) | ScanError::Engine(m) => m,
+            })
+    }
+
     fn rules(&self) -> Vec<RuleMetadata> {
         all_builtin_rules()
     }

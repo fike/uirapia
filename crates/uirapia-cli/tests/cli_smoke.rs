@@ -629,3 +629,162 @@ fn cli_image_scans_oci_archive_sbom_openvex_and_layer_secrets() {
         assert!(stdout.contains("CVE-2022-28391"));
     }
 }
+
+#[test]
+fn cli_plugin_trust_verify_run_sarif_and_tamper_rejection_work() {
+    let Ok(plugin_dir) = tempfile::tempdir() else {
+        return;
+    };
+
+    // Empty plugin registry lists cleanly with exit 0.
+    let empty_list = Command::new(uirapia_bin())
+        .args(["plugin", "list", "--format", "json", "--plugin-dir"])
+        .arg(plugin_dir.path())
+        .output();
+    assert!(empty_list.is_ok_and(|o| o.status.success()));
+
+    #[cfg(unix)]
+    {
+        let Ok(staging_dir) = tempfile::tempdir() else {
+            return;
+        };
+        let leaked_tok = concat!("ghp_", "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789");
+        let sarif_payload = format!(
+            concat!(
+                "{{\"version\":\"2.1.0\",\"runs\":[{{\"tool\":{{\"driver\":{{\"name\":\"demo-cloud\",",
+                "\"rules\":[{{\"id\":\"CLOUD-001\",\"shortDescription\":{{\"text\":\"Public bucket\"}},",
+                "\"help\":{{\"text\":\"Block public ACLs\"}},\"properties\":{{\"tags\":[\"security\",\"CWE-732\"]}}}}]}}}},",
+                "\"results\":[{{\"ruleId\":\"CLOUD-001\",\"level\":\"error\",",
+                "\"message\":{{\"text\":\"Bucket ACL \\u001b[31mpublished\"}},",
+                "\"locations\":[{{\"physicalLocation\":{{\"artifactLocation\":{{\"uri\":\"tf/main.tf\"}},",
+                "\"region\":{{\"startLine\":12,\"snippet\":{{\"text\":\"token = \\\"{tok}\\\"\"}}}}}}}}]}}]}}]}}"
+            ),
+            tok = leaked_tok
+        );
+        let plugin_src = staging_dir.path().join("mock-plugin");
+        let script = format!("#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '{sarif_payload}'\n");
+        assert!(fs::write(&plugin_src, script).is_ok());
+
+        // 1. Trust plugin binary -> pins SHA-256 in plugins.toml.
+        let trust_out = Command::new(uirapia_bin())
+            .args(["plugin", "trust"])
+            .arg(&plugin_src)
+            .args(["--name", "demo-cloud", "--version", "0.1.0", "--plugin-dir"])
+            .arg(plugin_dir.path())
+            .output();
+        assert!(trust_out.is_ok_and(|o| o.status.success()));
+
+        // 2. Verify & list report `verified`.
+        let verify_out = Command::new(uirapia_bin())
+            .args(["plugin", "verify", "--plugin-dir"])
+            .arg(plugin_dir.path())
+            .output();
+        assert!(verify_out.is_ok_and(|o| o.status.success()));
+
+        let list_out = Command::new(uirapia_bin())
+            .args(["plugin", "list", "--format", "json", "--plugin-dir"])
+            .arg(plugin_dir.path())
+            .output();
+        assert!(list_out.is_ok());
+        if let Ok(out) = list_out {
+            assert!(out.status.success());
+            let txt = String::from_utf8_lossy(&out.stdout);
+            assert!(txt.contains("\"name\": \"demo-cloud\""));
+            assert!(txt.contains("\"status\": \"verified\""));
+        }
+
+        // 3. Run verified plugin -> ingests SARIF, sanitizes ANSI, and scrubs leaked secret!
+        let run_out = Command::new(uirapia_bin())
+            .args([
+                "plugin",
+                "run",
+                "demo-cloud",
+                "--format",
+                "json",
+                "--plugin-dir",
+            ])
+            .arg(plugin_dir.path())
+            .output();
+        assert!(run_out.is_ok());
+        if let Ok(out) = run_out {
+            assert_eq!(out.status.code(), Some(1));
+            let stdout = String::from_utf8_lossy(&out.stdout);
+            assert!(stdout.contains("CLOUD-001"));
+            assert!(!stdout.contains(leaked_tok));
+            assert!(!stdout.contains('\x1b'));
+            assert!(stdout.contains("ghp_"));
+        }
+
+        let remove_out = Command::new(uirapia_bin())
+            .args(["plugin", "remove", "demo-cloud", "--plugin-dir"])
+            .arg(plugin_dir.path())
+            .output();
+        assert!(remove_out.is_ok_and(|o| o.status.success()));
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_plugin_rejects_tampered_and_symlinked_binaries() {
+    use std::os::unix::fs::symlink;
+
+    let Ok(plugin_dir) = tempfile::tempdir() else {
+        return;
+    };
+    let Ok(staging_dir) = tempfile::tempdir() else {
+        return;
+    };
+    let plugin_src = staging_dir.path().join("mock-plugin");
+    assert!(fs::write(&plugin_src, "#!/bin/sh\nprintf '[]\\n'\n").is_ok());
+
+    let trust_out = Command::new(uirapia_bin())
+        .args(["plugin", "trust"])
+        .arg(&plugin_src)
+        .args(["--name", "demo-sec", "--plugin-dir"])
+        .arg(plugin_dir.path())
+        .output();
+    assert!(trust_out.is_ok_and(|o| o.status.success()));
+
+    // 1. Mutating 1 byte rejects verify (`exit 1`) and refuses run (`exit 2`).
+    let installed_bin = plugin_dir.path().join("uirapia-demo-sec");
+    assert!(
+        fs::OpenOptions::new()
+            .append(true)
+            .open(&installed_bin)
+            .and_then(|mut f| std::io::Write::write_all(&mut f, b"#tamper\n"))
+            .is_ok()
+    );
+    let verify_fail = Command::new(uirapia_bin())
+        .args(["plugin", "verify", "--plugin-dir"])
+        .arg(plugin_dir.path())
+        .output();
+    assert!(verify_fail.is_ok_and(|o| o.status.code() == Some(1)));
+
+    let run_tampered = Command::new(uirapia_bin())
+        .args(["plugin", "run", "demo-sec", "--plugin-dir"])
+        .arg(plugin_dir.path())
+        .output();
+    assert!(run_tampered.is_ok_and(|o| {
+        o.status.code() == Some(2)
+            && String::from_utf8_lossy(&o.stderr).contains("SHA-256 mismatch")
+    }));
+
+    // 2. Symlink escape is refused (`exit 2`).
+    assert!(fs::remove_file(&installed_bin).is_ok());
+    assert!(symlink(&plugin_src, &installed_bin).is_ok());
+    let run_symlink = Command::new(uirapia_bin())
+        .args(["plugin", "run", "demo-sec", "--plugin-dir"])
+        .arg(plugin_dir.path())
+        .output();
+    assert!(run_symlink.is_ok_and(|o| {
+        o.status.code() == Some(2) && String::from_utf8_lossy(&o.stderr).contains("symlinked")
+    }));
+
+    // 3. Remove plugin cleans up cleanly.
+    let remove_out = Command::new(uirapia_bin())
+        .args(["plugin", "remove", "demo-sec", "--plugin-dir"])
+        .arg(plugin_dir.path())
+        .output();
+    assert!(remove_out.is_ok_and(|o| o.status.success()));
+    assert!(!installed_bin.exists());
+}

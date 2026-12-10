@@ -8,6 +8,7 @@ mod sbom;
 use std::collections::HashSet;
 use std::fmt;
 use std::fs;
+use std::io::Read;
 use std::num::NonZeroUsize;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
@@ -347,6 +348,80 @@ pub fn compute_fingerprint(rule_id: &str, rel_path: &str, structural_token: &str
         let _ = write!(out, "{byte:02x}");
     }
     out
+}
+
+/// Streams `path` in `64 KiB` chunks into `SHA-256` and returns its lowercase 64-char hex digest.
+pub fn sha256_file_hex(path: &Path) -> Result<String, String> {
+    let mut file = fs::File::open(path).map_err(|err| {
+        format!(
+            "failed opening {} for SHA-256 verification: {err}",
+            path.display()
+        )
+    })?;
+    let mut hasher = Sha256::new();
+    let mut buf = [0u8; 16 * 1024];
+    loop {
+        let n = file
+            .read(&mut buf)
+            .map_err(|err| format!("failed reading {}: {err}", path.display()))?;
+        if n == 0 {
+            break;
+        }
+        if let Some(chunk) = buf.get(..n) {
+            hasher.update(chunk);
+        }
+    }
+    let digest = hasher.finalize();
+    let mut out = String::with_capacity(64);
+    for byte in digest {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{byte:02x}");
+    }
+    Ok(out)
+}
+
+/// Validates a Uirapia external plugin name (`1..=48` chars of `[a-z0-9_-]`, starting with `[a-z0-9]`).
+pub fn validate_plugin_name(raw: &str) -> Result<&str, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 48 {
+        return Err(format!(
+            "invalid plugin name `{raw}` (expected 1..=48 `[a-z0-9_-]` characters)"
+        ));
+    }
+    let mut bytes = trimmed.bytes();
+    let Some(first) = bytes.next() else {
+        return Err(format!("invalid plugin name `{raw}`"));
+    };
+    if !(first.is_ascii_lowercase() || first.is_ascii_digit()) {
+        return Err(format!(
+            "invalid plugin name `{raw}` (must start with lowercase ASCII letter or digit)"
+        ));
+    }
+    if !bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_') {
+        return Err(format!(
+            "invalid plugin name `{raw}` (allowed characters: `a-z`, `0-9`, `-`, `_`)"
+        ));
+    }
+    if matches!(
+        trimmed,
+        "scan"
+            | "image"
+            | "sbom"
+            | "advisories"
+            | "rules"
+            | "merge"
+            | "mcp"
+            | "lsp"
+            | "init"
+            | "plugin"
+            | "version"
+            | "help"
+    ) {
+        return Err(format!(
+            "plugin name `{trimmed}` collides with a built-in Uirapia subcommand"
+        ));
+    }
+    Ok(trimmed)
 }
 
 /// Redacts a raw secret string so credentials are never leaked in SARIF, logs, or MCP payloads.
@@ -1086,5 +1161,26 @@ mod tests {
         assert_eq!(suppressed, 1);
         assert_eq!(kept.len(), 1);
         assert!(kept.first().is_some_and(|f| f.message.contains("openssl")));
+    }
+
+    #[test]
+    fn sha256_file_hex_and_validate_plugin_name_enforce_zero_trust_bounds() {
+        assert_eq!(validate_plugin_name("aws-cspm_v2"), Ok("aws-cspm_v2"));
+        assert!(validate_plugin_name("").is_err());
+        assert!(validate_plugin_name("-evil").is_err());
+        assert!(validate_plugin_name("../escape").is_err());
+        assert!(validate_plugin_name("BadCase").is_err());
+        assert!(validate_plugin_name("scan").is_err());
+        assert!(validate_plugin_name("plugin").is_err());
+
+        let tmp_dir = std::env::temp_dir();
+        let probe = tmp_dir.join(format!("uirapia-sha-test-{}.bin", std::process::id()));
+        assert!(fs::write(&probe, b"abc").is_ok());
+        let digest = sha256_file_hex(&probe);
+        let _ = fs::remove_file(&probe);
+        assert_eq!(
+            digest.as_deref(),
+            Ok("ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+        );
     }
 }

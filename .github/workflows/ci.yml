@@ -16,13 +16,28 @@ jobs:
   verify:
     name: Verify Workspace & Multi-Agent Parity
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: rustfmt, clippy
-      - uses: EmbarkStudios/cargo-deny-action@v2
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
       - name: Run full verification gate
         run: cargo xtask verify
-      - name: Self-dogfooding AppSec scan
-        run: cargo run --release -p uirapia -- scan .
+      - name: Check fuzz harness targets compile
+        run: cargo check --manifest-path fuzz/Cargo.toml --bins
+      - name: Self-dogfooding AppSec scan (text + SARIF 2.1.0)
+        run: |
+          cargo run --release -p uirapia -- scan .
+          cargo run --release -p uirapia -- scan . --format sarif > uirapia.sarif
+      - name: Upload Uirapia SARIF to GitHub Code Scanning
+        if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+        uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
+        with:
+          sarif_file: uirapia.sarif
+          category: uirapia

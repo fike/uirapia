@@ -1,0 +1,42 @@
+// SPDX-License-Identifier: Apache-2.0
+
+#![no_main]
+#![forbid(unsafe_code)]
+
+use std::path::PathBuf;
+
+use libfuzzer_sys::fuzz_target;
+use uirapia_core::{LineIndex, ScannedFile};
+use uirapia_sca::{collect_lockfile_components, fuzz_tar_stream_bytes, parse_semver_tuple};
+
+fuzz_target!(|data: &[u8]| {
+    let _ = fuzz_tar_stream_bytes(data);
+
+    if data.len() > 65_536 {
+        return;
+    }
+    let Ok(content) = std::str::from_utf8(data) else {
+        return;
+    };
+
+    let _ = parse_semver_tuple(content);
+
+    let files: Vec<ScannedFile> = [
+        "Cargo.lock",
+        "package-lock.json",
+        "requirements.txt",
+        "go.mod",
+        "Gemfile.lock",
+        "composer.lock",
+    ]
+    .into_iter()
+    .map(|name| ScannedFile {
+        abs_path: PathBuf::from(name),
+        rel_path: PathBuf::from(name),
+        content: content.to_string(),
+        line_index: LineIndex::lazy(),
+    })
+    .collect();
+
+    let _ = collect_lockfile_components(&files);
+});

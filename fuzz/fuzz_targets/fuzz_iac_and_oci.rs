@@ -1,0 +1,38 @@
+// SPDX-License-Identifier: Apache-2.0
+
+#![no_main]
+#![forbid(unsafe_code)]
+
+use std::path::{Path, PathBuf};
+
+use libfuzzer_sys::fuzz_target;
+use uirapia_core::{LineIndex, ScannedFile};
+use uirapia_iac::{scan_file, scan_oci_image_config};
+
+fuzz_target!(|data: &[u8]| {
+    if data.len() > 65_536 {
+        return;
+    }
+    let Ok(content) = std::str::from_utf8(data) else {
+        return;
+    };
+
+    let _ = scan_oci_image_config(Path::new("config.json"), content);
+
+    for rel in [
+        "deployment.yaml",
+        "main.tf",
+        "Dockerfile",
+        ".github/workflows/ci.yml",
+        "mcp.json",
+        "SKILL.md",
+    ] {
+        let file = ScannedFile {
+            abs_path: PathBuf::from(rel),
+            rel_path: PathBuf::from(rel),
+            content: content.to_string(),
+            line_index: LineIndex::lazy(),
+        };
+        let _ = scan_file(&file);
+    }
+});

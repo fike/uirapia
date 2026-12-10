@@ -450,3 +450,33 @@ fn parse_pax_records(bytes: &[u8], out: &mut BTreeMap<String, String>) {
         offset += rec_len;
     }
 }
+
+/// Exercises the streaming `tar` + `gzip` + `zstd` header and payload parser on an untrusted
+/// in-memory slice (bounded to 32 entries and 256 KiB total decompressed bytes for fuzzing).
+#[doc(hidden)]
+pub fn fuzz_tar_stream_bytes(bytes: &[u8]) -> Result<usize, String> {
+    let stream = open_decompressed_stream(io::Cursor::new(bytes))?;
+    let capped = stream.take(256 * 1024);
+    let mut tar = TarReader::new(capped);
+    let mut count = 0usize;
+    while count < 32 {
+        let Some(_meta) = tar.next_entry()? else {
+            break;
+        };
+        let _ = tar.read_current_to_vec(16 * 1024)?;
+        count += 1;
+    }
+    Ok(count)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn fuzz_tar_stream_handles_empty_and_corrupt_inputs() {
+        assert_eq!(fuzz_tar_stream_bytes(&[]), Ok(0));
+        let corrupt = vec![0x1F, 0x8B, 0x08, 0xFF, 0x00, 0x01, 0x02];
+        let _ = fuzz_tar_stream_bytes(&corrupt);
+    }
+}

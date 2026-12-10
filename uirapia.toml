@@ -4,4 +4,4 @@
 [scan]
 fail_on = "high"
 max_file_bytes = 4194304
-exclude = ["testdata/corpus"]
+exclude = ["testdata/corpus", "fuzz/corpus", "fuzz/artifacts"]

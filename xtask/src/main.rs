@@ -622,7 +622,7 @@ fn build_site(root: &Path, out_dir: &Path) -> Result<(), String> {
         })?;
     }
 
-    for dir_name in ["styles", "scripts", "assets"] {
+    for dir_name in ["styles", "scripts", "assets", ".well-known"] {
         let src = site_dir.join(dir_name);
         if src.is_dir() {
             copy_dir_recursive(&src, &out_dir.join(dir_name))?;
@@ -676,7 +676,11 @@ fn build_site(root: &Path, out_dir: &Path) -> Result<(), String> {
         ],
     )?;
 
-    for required in [out_dir.join("index.html"), docs_out.join("index.html")] {
+    for required in [
+        out_dir.join("index.html"),
+        docs_out.join("index.html"),
+        out_dir.join(".well-known/security.txt"),
+    ] {
         if !required.is_file() {
             return Err(format!(
                 "site build incomplete: missing {}",

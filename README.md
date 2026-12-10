@@ -154,7 +154,7 @@ uirapia/
 │   ├── uirapia-sarif/     # OASIS SARIF 2.1.0, CycloneDX 1.6 SBOM, OpenVEX v0.2.0, and deduplicator
 │   ├── uirapia-mcp/       # Confined JSON-RPC 2.0 MCP server with untrusted-snippet fencing
 │   ├── uirapia-lsp/       # UTF-16 JSON-RPC 2.0 LSP server for editors and IDEs
-│   └── uirapia-cli/       # Single-binary CLI entry point (scan, image, sbom, advisories, rules, merge, mcp, lsp, init)
+│   └── uirapia-cli/       # Single-binary CLI entry point (scan, image, sbom, advisories, plugin, rules, merge, mcp, lsp, init)
 ├── integrations/agent-pack/ # Distributable Apache-2.0 AppSec skills & reviewer subagent
 ├── rules/                 # Built-in Apache-2.0 rule descriptors (CWE & OWASP mapped)
 ├── testdata/corpus/       # Paired unsafe/safe ground-truth fixtures across all engines

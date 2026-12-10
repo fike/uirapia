@@ -6,10 +6,15 @@
 mod cyclonedx;
 mod openvex;
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::num::NonZeroUsize;
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
-use uirapia_core::{Finding, RuleMetadata};
+use uirapia_core::{
+    Confidence, CweId, EngineKind, Finding, RuleMetadata, Severity, SourcePosition,
+    compute_fingerprint, sanitize_snippet,
+};
 
 pub use cyclonedx::{
     CYCLONEDX_SCHEMA_URL, CYCLONEDX_SPEC_VERSION, CdxAffect, CdxAnalysis, CdxComponent,
@@ -229,6 +234,153 @@ pub fn parse_sarif_json(raw: &str) -> Result<SarifLog, String> {
     serde_json::from_str(raw).map_err(|err| format!("invalid SARIF JSON: {err}"))
 }
 
+fn severity_from_sarif_result(res: &SarifResult) -> Severity {
+    if let Some(prop) = res
+        .properties
+        .get("severity")
+        .and_then(serde_json::Value::as_str)
+        && let Some(parsed) = Severity::parse(prop)
+    {
+        return parsed;
+    }
+    match res.level.trim().to_ascii_lowercase().as_str() {
+        "error" => Severity::High,
+        "note" | "none" => Severity::Low,
+        _ => Severity::Medium,
+    }
+}
+
+fn confidence_from_sarif_result(res: &SarifResult) -> Confidence {
+    let Some(raw) = res
+        .properties
+        .get("confidence")
+        .and_then(serde_json::Value::as_str)
+    else {
+        return Confidence::High;
+    };
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "low" => Confidence::Low,
+        "medium" => Confidence::Medium,
+        _ => Confidence::High,
+    }
+}
+
+fn cwe_from_sarif_result(
+    res: &SarifResult,
+    rule_cwe_map: &HashMap<&str, Option<CweId>>,
+) -> Option<CweId> {
+    if let Some(raw) = res
+        .properties
+        .get("cwe")
+        .and_then(serde_json::Value::as_str)
+        && let Some(parsed) = CweId::parse(raw)
+    {
+        return Some(parsed);
+    }
+    rule_cwe_map.get(res.rule_id.as_str()).copied().flatten()
+}
+
+/// Converts a parsed OASIS [`SarifLog`] into normalized Uirapia [`Finding`] records.
+pub fn sarif_to_findings(log: &SarifLog) -> Vec<Finding> {
+    let mut out = Vec::new();
+    for run in &log.runs {
+        let mut rule_cwe_map: HashMap<&str, Option<CweId>> = HashMap::new();
+        let mut rule_help_map: HashMap<&str, &str> = HashMap::new();
+        for rule in &run.tool.driver.rules {
+            let cwe_from_tags = rule
+                .properties
+                .get("tags")
+                .and_then(serde_json::Value::as_array)
+                .and_then(|arr| {
+                    arr.iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .find_map(CweId::parse)
+                });
+            rule_cwe_map.insert(rule.id.as_str(), cwe_from_tags);
+            if let Some(help) = &rule.help {
+                rule_help_map.insert(rule.id.as_str(), help.text.as_str());
+            }
+        }
+
+        for res in &run.results {
+            let clean_uri = res
+                .locations
+                .first()
+                .map(|loc| {
+                    let raw_uri = loc.physical_location.artifact_location.uri.trim();
+                    raw_uri.strip_prefix("file://").unwrap_or(raw_uri)
+                })
+                .filter(|s| !s.is_empty())
+                .unwrap_or("plugin-target");
+            let region = res
+                .locations
+                .first()
+                .and_then(|loc| loc.physical_location.region.as_ref());
+            let start_line = region.map_or(1, |r| r.start_line.max(1));
+            let start_col = region.and_then(|r| r.start_column).map_or(1, |c| c.max(1));
+            let end_line = region.and_then(|r| r.end_line).and_then(NonZeroUsize::new);
+            let snippet = region
+                .and_then(|r| r.snippet.as_ref())
+                .map(|s| sanitize_snippet(&s.text))
+                .filter(|s| !s.is_empty());
+
+            let clean_msg = sanitize_snippet(&res.message.text);
+            let engine = res
+                .properties
+                .get("engine")
+                .and_then(serde_json::Value::as_str)
+                .and_then(EngineKind::parse)
+                .unwrap_or(EngineKind::Iac);
+            let remediation = rule_help_map
+                .get(res.rule_id.as_str())
+                .map(|h| sanitize_snippet(h))
+                .filter(|s| !s.is_empty());
+            let fingerprint = res
+                .partial_fingerprints
+                .get("uirapia/v1")
+                .or_else(|| res.partial_fingerprints.values().next())
+                .filter(|s| !s.trim().is_empty())
+                .cloned()
+                .unwrap_or_else(|| {
+                    compute_fingerprint(
+                        &res.rule_id,
+                        clean_uri,
+                        &format!("{start_line}:{start_col}:{clean_msg}"),
+                    )
+                });
+
+            out.push(Finding {
+                rule_id: res.rule_id.clone(),
+                engine,
+                severity: severity_from_sarif_result(res),
+                confidence: confidence_from_sarif_result(res),
+                cwe: cwe_from_sarif_result(res, &rule_cwe_map),
+                owasp: None,
+                message: clean_msg,
+                remediation,
+                path: PathBuf::from(clean_uri),
+                start: SourcePosition::from_1_based(start_line, start_col),
+                end_line,
+                snippet,
+                fingerprint,
+                reachable: res
+                    .properties
+                    .get("reachable")
+                    .and_then(serde_json::Value::as_bool),
+                epss: res
+                    .properties
+                    .get("epss")
+                    .and_then(serde_json::Value::as_f64),
+                kev: res
+                    .properties
+                    .get("kev")
+                    .and_then(serde_json::Value::as_bool),
+            });
+        }
+    }
+    out
+}
+
 /// Deduplicates and merges multiple SARIF 2.1.0 logs into a single consolidated run.
 pub fn merge_sarif_logs(logs: &[SarifLog], tool_version: &str) -> SarifLog {
     let mut seen_rules = HashSet::new();
@@ -426,5 +578,56 @@ mod tests {
         // Generated OpenVEX document parses directly as a `Baseline`!
         let roundtrip_bl = Baseline::from_json_str(&vex_json);
         assert!(roundtrip_bl.is_ok());
+    }
+
+    #[test]
+    fn sarif_to_findings_roundtrips_location_severity_cwe_and_sanitization() {
+        let log = parse_sarif_json(
+            r#"{
+              "version": "2.1.0",
+              "runs": [{
+                "tool": {
+                  "driver": {
+                    "name": "uirapia-aws-plugin",
+                    "rules": [{
+                      "id": "AWS-S3-001",
+                      "shortDescription": { "text": "Public S3 bucket" },
+                      "help": { "text": "Enable block public access" },
+                      "properties": { "tags": ["security", "CWE-732"] }
+                    }]
+                  }
+                },
+                "results": [{
+                  "ruleId": "AWS-S3-001",
+                  "level": "error",
+                  "message": { "text": "Public bucket\u001b[31m exposed" },
+                  "locations": [{
+                    "physicalLocation": {
+                      "artifactLocation": { "uri": "file://arn:aws:s3:::prod-logs" },
+                      "region": {
+                        "startLine": 4,
+                        "startColumn": 2,
+                        "snippet": { "text": "acl = public-read\u202E" }
+                      }
+                    }
+                  }]
+                }]
+              }]
+            }"#,
+        );
+        assert!(log.is_ok());
+        let Ok(parsed_log) = log else { return };
+        let converted = sarif_to_findings(&parsed_log);
+        assert_eq!(converted.len(), 1);
+        if let Some(f) = converted.first() {
+            assert_eq!(f.rule_id, "AWS-S3-001");
+            assert_eq!(f.severity, Severity::High);
+            assert_eq!(f.cwe, CweId::new(732));
+            assert_eq!(f.path, PathBuf::from("arn:aws:s3:::prod-logs"));
+            assert_eq!(f.start, SourcePosition::from_1_based(4, 2));
+            assert_eq!(f.message, "Public bucket exposed");
+            assert_eq!(f.snippet.as_deref(), Some("acl = public-read"));
+            assert_eq!(f.remediation.as_deref(), Some("Enable block public access"));
+        }
     }
 }

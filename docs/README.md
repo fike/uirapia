@@ -28,3 +28,4 @@ Documentation in Uirapia follows the four **Diátaxis** quadrants so contributor
   - **[ADR 0006: Native CycloneDX 1.6 SBOM and OpenVEX v0.2.0 Emission](./adr/0006-native-cyclonedx-sbom-and-openvex.md)**
   - **[ADR 0007: Streaming Git History Secret Scanning (`--git-history`)](./adr/0007-streaming-git-history-secret-scanning.md)**
   - **[ADR 0008: Streaming OCI Container Image Inspection (`uirapia image`)](./adr/0008-streaming-oci-container-image-inspection.md)**
+  - **[ADR 0009: Zero-Trust Subprocess Plugin Dispatcher (`uirapia plugin`)](./adr/0009-zero-trust-subprocess-plugin-dispatcher.md)**

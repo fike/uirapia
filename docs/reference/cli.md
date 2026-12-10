@@ -10,6 +10,7 @@
 | `uirapia image <ARCHIVE>` | Stream an OCI / `docker save` container archive (`.tar`, `.tar.gz`, `.tar.zst`) without Docker (`apk`, `dpkg`, lockfiles, multi-layer secrets, `UIRAPIA-IMG-001..003`). |
 | `uirapia sbom [PATH\|--image TAR]` | Emit native `CycloneDX 1.6` SBOM (`O(L)` fast path) or `OpenVEX v0.2.0` JSON-LD (`--format cyclonedx\|openvex`, `--with-vex`, `--output <FILE>`). |
 | `uirapia advisories sync [PATH\|--image TAR]` | Query `OSV.dev` for workspace lockfiles or OCI container image packages and export `.uirapia-advisories.json` (auto-loaded offline by `scan`, `image`, and `sbom`). |
+| `uirapia plugin <list\|trust\|verify\|remove\|run>` | Manage and execute `SHA-256`-verified external subprocess plugins (`uirapia-<name>`) isolated from scanned repositories (`ADR 0009`). |
 | `uirapia rules [--format text\|json]` | List all 52 built-in rules with engine, severity, and CWE metadata. |
 | `uirapia merge <SARIF...>` | Deduplicate and consolidate multiple OASIS SARIF 2.1.0 reports into one run. |
 | `uirapia mcp` | Start the JSON-RPC 2.0 Model Context Protocol (`2024-11-05`) server over `stdio`. |
@@ -37,6 +38,14 @@
 
 - `<ARCHIVE>`: Path to `.tar`, `.tar.gz`, or `.tar.zst` OCI / `docker save` archive (streamed zero-disk in memory).
 - Supports `--format <text|json|sarif|cyclonedx|openvex>`, `--fail-on <SEVERITY>`, `--baseline <FILE>`, `--advisory-db <FILE>`, and `--output <FILE>`.
+
+## Zero-Trust Plugin Commands (`uirapia plugin`)
+
+- `uirapia plugin list [--plugin-dir <DIR>] [--format text|json]`: Lists registered plugins and verifies pinned `SHA-256` digests against `~/.uirapia/plugins/plugins.toml`.
+- `uirapia plugin trust <BINARY> [--name <NAME>] [--version <VER>] [--description <DESC>] [--plugin-dir <DIR>]`: Copies a plugin binary into the trusted user plugin directory and pins its `SHA-256` digest.
+- `uirapia plugin verify [<NAME>] [--plugin-dir <DIR>]`: Exits `0` if every pinned binary matches its `SHA-256` digest without symlink escapes, or `1` otherwise.
+- `uirapia plugin remove <NAME> [--plugin-dir <DIR>]`: Removes a trusted plugin entry and executable.
+- `uirapia plugin run <NAME> [--format text|json|sarif] [--fail-on <SEV>] [--baseline <FILE>] [--timeout-secs <N>] [-- <ARGS...>]`: Verifies `SHA-256`, executes `uirapia-<NAME>` cleanly via `stdio`, ingests `SARIF 2.1.0` / `Finding` JSON, and scrubs ANSI/BiDi/secret strings.
 
 ## Configuration (`uirapia.toml`)
 

@@ -20,6 +20,8 @@ Exposed MCP tools:
 - `uirapia_sbom`: Emits a `CycloneDX 1.6` `SBOM` or `OpenVEX v0.2.0` statement document for a confined `path` (supports `format: "cyclonedx" | "openvex"` and `with_vex: bool`).
 - `uirapia_explain_rule`: Explains a `rule_id` (e.g., `UIRAPIA-PY-001`) with `CWE`, `OWASP` mapping, and remediation guidance.
 - `uirapia_list_rules`: Returns the full catalog of built-in rules, severities, and `CWE` mappings.
+- `uirapia_list_plugins`: Lists `SHA-256`-pinned external plugins from the user's trusted registry (`plugins.toml`).
+- `uirapia_run_plugin`: Executes an already verified external plugin (`uirapia-<name>`) and returns sanitized/fenced findings (`trust`/`remove` are intentionally CLI-only).
 
 ### 2.1. Claude Code, Cursor & Google Antigravity / Gemini CLI
 

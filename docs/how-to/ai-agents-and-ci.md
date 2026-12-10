@@ -18,6 +18,8 @@ Exposed MCP tools:
 - `uirapia_scan`: Scans a workspace-relative `path` (defaults to `"."`) with optional `diff` ref, `git_history` (`bool`), and `max_commits` (`integer`) parameters, returning structured redacted findings.
 - `uirapia_image_scan`: Streams a workspace-confined OCI / `docker save` archive (`.tar`, `.tar.gz`, `.tar.zst`) without Docker and returns OS/app SCA, multi-layer secret, and image config findings fenced inside `<untrusted_code_snippet>` boundaries.
 - `uirapia_sbom`: Emits a `CycloneDX 1.6` `SBOM` or `OpenVEX v0.2.0` statement document for a confined `path` (supports `format: "cyclonedx" | "openvex"` and `with_vex: bool`).
+- `uirapia_advisories_status`: Inspects offline SCA advisory catalog coverage, `CISA KEV` / `EPSS` counts, workspace lockfiles, and `.uirapia-advisories.json` freshness (`sync_recommended`) without making any network calls.
+- `uirapia_triage_vex`: Records or updates an audited `OpenVEX v0.2.0` or `.uirapia-baseline.json` triage statement bound to a 64-hex finding `fingerprint` inside a workspace-confined `.json` file (enforcing symlink, schema-match, and status/justification validation).
 - `uirapia_explain_rule`: Explains a `rule_id` (e.g., `UIRAPIA-PY-001`) with `CWE`, `OWASP` mapping, and remediation guidance.
 - `uirapia_list_rules`: Returns the full catalog of built-in rules, severities, and `CWE` mappings.
 - `uirapia_list_plugins`: Lists `SHA-256`-pinned external plugins from the user's trusted registry (`plugins.toml`).
@@ -93,7 +95,7 @@ opencode run --standalone --auto --print-logs --log-level info \
   "Use the uirapia_scan MCP tool on '.' and report any rule_id, line, and CWE."
 ```
 
-In the `--print-logs` output, confirm `message="mcp connected" server=uirapia tools=4` and the `tools.uirapia.uirapia_scan` invocation.
+In the `--print-logs` output, confirm `message="mcp connected" server=uirapia tools=9` and the `tools.uirapia.uirapia_scan` invocation.
 
 ## 3. Configure Real-Time Editor Diagnostics (`LSP`)
 

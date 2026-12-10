@@ -3,11 +3,13 @@
 //! Curated offline `OSV`/`EPSS`/`CISA` `KEV` advisory database, custom JSON loader,
 //! and `SemVer` version comparison for `uirapia-sca`.
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::Path;
+use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
-use uirapia_core::{CweId, Severity};
+use uirapia_core::{CweId, Severity, format_unix_utc_rfc3339};
 
 /// Security advisory entry matching vulnerable versions strictly below `fixed_version`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -804,4 +806,235 @@ pub(crate) fn matches_package_with_distro(
 
 pub(crate) fn matches_package(advisory: &AdvisoryEntry, ecosystem: &str, dep_name: &str) -> bool {
     matches_package_with_distro(advisory, ecosystem, None, dep_name)
+}
+
+/// Maximum size accepted when inspecting `.uirapia-advisories.json` (`32 MiB`).
+const MAX_ADVISORY_CACHE_BYTES: u64 = 32 * 1024 * 1024;
+
+/// Stale cache recommendation threshold (`24 hours`).
+const STALE_CACHE_THRESHOLD_SECS: u64 = 86_400;
+
+/// Offline advisory cache and workspace lockfile telemetry returned by `uirapia_advisories_status`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AdvisoryDbStatus {
+    pub builtin_advisories_count: usize,
+    pub cache_path: String,
+    pub cache_present: bool,
+    pub cache_valid: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_error: Option<String>,
+    pub cached_advisories_count: usize,
+    pub effective_advisories_count: usize,
+    pub kev_advisories_count: usize,
+    pub high_epss_advisories_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_size_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_modified_utc: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_age_seconds: Option<u64>,
+    pub ecosystems: BTreeMap<String, usize>,
+    pub workspace_lockfiles_count: usize,
+    pub workspace_lockfiles: Vec<String>,
+    pub sync_recommended: bool,
+}
+
+fn summarize_advisories(entries: &[AdvisoryEntry]) -> (usize, usize, BTreeMap<String, usize>) {
+    let mut kev_count = 0usize;
+    let mut high_epss_count = 0usize;
+    let mut ecosystems = BTreeMap::new();
+    for entry in entries {
+        if entry.kev {
+            kev_count += 1;
+        }
+        if entry.epss >= 0.10 {
+            high_epss_count += 1;
+        }
+        let eco = entry
+            .ecosystem
+            .as_deref()
+            .unwrap_or("unspecified")
+            .trim()
+            .to_ascii_lowercase();
+        let key = if eco.is_empty() {
+            "unspecified".to_string()
+        } else {
+            eco
+        };
+        *ecosystems.entry(key).or_insert(0) += 1;
+    }
+    (kev_count, high_epss_count, ecosystems)
+}
+
+fn load_validated_cache_entries(
+    cache_file: &Path,
+) -> Result<(Vec<AdvisoryEntry>, u64, Option<u64>), String> {
+    let meta = fs::symlink_metadata(cache_file).map_err(|err| {
+        format!(
+            "failed inspecting advisory cache `{}`: {err}",
+            cache_file.display()
+        )
+    })?;
+    if meta.file_type().is_symlink() {
+        return Err(format!(
+            "refusing symlinked advisory cache `{}`",
+            cache_file.display()
+        ));
+    }
+    if !meta.file_type().is_file() {
+        return Err(format!(
+            "advisory cache `{}` is not a regular file",
+            cache_file.display()
+        ));
+    }
+    if meta.len() > MAX_ADVISORY_CACHE_BYTES {
+        return Err(format!(
+            "advisory cache `{}` exceeds 32 MiB limit ({} bytes)",
+            cache_file.display(),
+            meta.len()
+        ));
+    }
+    let mtime_secs = meta.modified().ok().and_then(|mtime| {
+        mtime
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .ok()
+            .map(|d| d.as_secs())
+    });
+    let raw = fs::read_to_string(cache_file).map_err(|err| {
+        format!(
+            "failed reading advisory cache `{}`: {err}",
+            cache_file.display()
+        )
+    })?;
+    let extra: Vec<AdvisoryEntry> = serde_json::from_str(&raw).map_err(|err| {
+        format!(
+            "invalid advisory cache JSON in `{}`: {err}",
+            cache_file.display()
+        )
+    })?;
+    Ok((extra, meta.len(), mtime_secs))
+}
+
+/// Inspects the built-in offline catalog alongside `cache_file` (without making any network calls).
+pub fn inspect_advisory_cache(
+    cache_file: &Path,
+    display_cache_path: String,
+    workspace_lockfiles: Vec<String>,
+) -> AdvisoryDbStatus {
+    let builtin = builtin_advisories();
+    let builtin_count = builtin.len();
+    let lockfiles_count = workspace_lockfiles.len();
+
+    let mut combined = builtin;
+    let (cache_present, cache_valid, cache_error, cached_count, size_bytes, mtime_secs) =
+        match fs::symlink_metadata(cache_file) {
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                (false, false, None, 0usize, None, None)
+            }
+            _ => match load_validated_cache_entries(cache_file) {
+                Ok((extra, bytes, modified)) => {
+                    let count = extra.len();
+                    combined.extend(extra);
+                    (true, true, None, count, Some(bytes), modified)
+                }
+                Err(msg) => (true, false, Some(msg), 0usize, None, None),
+            },
+        };
+
+    let (kev_count, high_epss_count, ecosystems) = summarize_advisories(&combined);
+    let now_secs = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .ok()
+        .map(|d| d.as_secs());
+    let cache_modified_utc = mtime_secs.map(format_unix_utc_rfc3339);
+    let cache_age_seconds = match (now_secs, mtime_secs) {
+        (Some(now), Some(mod_s)) => Some(now.saturating_sub(mod_s)),
+        _ => None,
+    };
+    let sync_recommended = lockfiles_count > 0
+        && (!cache_present
+            || !cache_valid
+            || cache_age_seconds.is_some_and(|age| age > STALE_CACHE_THRESHOLD_SECS));
+
+    AdvisoryDbStatus {
+        builtin_advisories_count: builtin_count,
+        cache_path: display_cache_path,
+        cache_present,
+        cache_valid,
+        cache_error,
+        cached_advisories_count: cached_count,
+        effective_advisories_count: combined.len(),
+        kev_advisories_count: kev_count,
+        high_epss_advisories_count: high_epss_count,
+        cache_size_bytes: size_bytes,
+        cache_modified_utc,
+        cache_age_seconds,
+        ecosystems,
+        workspace_lockfiles_count: lockfiles_count,
+        workspace_lockfiles,
+        sync_recommended,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn inspect_advisory_cache_reports_missing_valid_and_corrupt_states() {
+        let pid = std::process::id();
+        let dir = std::env::temp_dir().join(format!("uirapia-adv-status-{pid}"));
+        let _ = fs::create_dir_all(&dir);
+        let cache = dir.join(".uirapia-advisories.json");
+        let _ = fs::remove_file(&cache);
+
+        let missing = inspect_advisory_cache(
+            &cache,
+            ".uirapia-advisories.json".to_string(),
+            vec!["Cargo.lock".to_string()],
+        );
+        assert!(!missing.cache_present);
+        assert!(!missing.cache_valid);
+        assert!(missing.sync_recommended);
+        assert!(missing.builtin_advisories_count > 20);
+        assert_eq!(missing.workspace_lockfiles_count, 1);
+
+        let entry = AdvisoryEntry {
+            package: "serde".to_string(),
+            ecosystem: Some("cargo".to_string()),
+            fixed_version: "1.0.210".to_string(),
+            cve: "CVE-2099-0001".to_string(),
+            cwe: cwe(20),
+            severity: Severity::High,
+            epss: 0.42,
+            kev: true,
+            summary: "Test cached advisory".to_string(),
+        };
+        let encoded = serde_json::to_string(&vec![entry]).unwrap_or_default();
+        assert!(fs::write(&cache, encoded).is_ok());
+
+        let valid = inspect_advisory_cache(
+            &cache,
+            ".uirapia-advisories.json".to_string(),
+            vec!["Cargo.lock".to_string()],
+        );
+        assert!(valid.cache_present);
+        assert!(valid.cache_valid);
+        assert_eq!(valid.cached_advisories_count, 1);
+        assert!(!valid.sync_recommended);
+        assert!(valid.cache_modified_utc.is_some());
+
+        assert!(fs::write(&cache, b"{corrupt").is_ok());
+        let corrupt = inspect_advisory_cache(
+            &cache,
+            ".uirapia-advisories.json".to_string(),
+            vec!["Cargo.lock".to_string()],
+        );
+        assert!(corrupt.cache_present);
+        assert!(!corrupt.cache_valid);
+        assert!(corrupt.cache_error.is_some());
+        assert!(corrupt.sync_recommended);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

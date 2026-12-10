@@ -14,7 +14,7 @@ use uirapia_core::{
     Severity, UirapiaConfig, WalkConfig, discover_workspace_candidates, discover_workspace_root,
     load_scanned_file, normalize_rel_path,
 };
-use uirapia_mcp::McpBackend;
+use uirapia_mcp::{McpBackend, TriageVexRequest};
 use uirapia_sarif::{
     build_cyclonedx_bom, build_openvex_document, to_cyclonedx_json_pretty, to_openvex_json_pretty,
 };
@@ -561,6 +561,23 @@ impl McpBackend for UirapiaMcpEngine {
             .map_err(|err| match err {
                 ScanError::ConfigOrInput(m) | ScanError::Engine(m) => m,
             })
+    }
+
+    fn triage_vex(&self, req: &TriageVexRequest) -> Result<String, String> {
+        crate::triage_vex::record_confined_triage(&self.allowed_root, req)
+    }
+
+    fn advisories_status(&self, path: &str, advisory_db: Option<&str>) -> Result<String, String> {
+        let canonical = self.resolve_confined_path(path)?;
+        let custom_db = advisory_db
+            .map(|p| self.resolve_confined_path(p))
+            .transpose()?;
+        let status = crate::advisories_cmd::compute_workspace_advisory_status(
+            &canonical,
+            custom_db.as_deref(),
+        )?;
+        serde_json::to_string_pretty(&status)
+            .map_err(|err| format!("failed serializing advisory status: {err}"))
     }
 
     fn rules(&self) -> Vec<RuleMetadata> {

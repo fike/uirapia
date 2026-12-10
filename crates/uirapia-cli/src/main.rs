@@ -11,6 +11,7 @@ mod init_cmd;
 mod pipeline;
 mod plugin_cmd;
 mod sbom_cmd;
+mod triage_vex;
 
 use std::collections::HashSet;
 use std::env;
@@ -41,7 +42,7 @@ COMMANDS:
     scan [PATH]               Scan repository or file (SAST, Secrets, Reachable SCA, IaC/MCP)
     image <ARCHIVE>           Stream OCI / Docker archive (.tar, .tar.gz, .tar.zst) without Docker
     sbom [PATH|--image TAR]   Emit CycloneDX 1.6 SBOM or OpenVEX v0.2.0 statement (--with-vex)
-    advisories sync [PATH]    Sync live OSV.dev advisories to .uirapia-advisories.json (--image, --output)
+    advisories <sync|status>  Sync live OSV.dev advisories or inspect offline cache freshness (--image, --output)
     plugin <SUBCMD>           Manage & run SHA-256 verified plugins (list, trust, verify, remove, run)
     rules [--format json]     List all built-in detection rules and CWE mappings
     merge <SARIF...>          Deduplicate and merge multiple SARIF 2.1.0 reports

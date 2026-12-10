@@ -383,3 +383,109 @@ fn cli_sbom_cyclonedx_and_openvex_bidirectional_baseline_work_end_to_end() {
         .output();
     assert!(clean.is_ok_and(|o| o.status.code() == Some(0)));
 }
+
+fn run_git(dir: &std::path::Path, args: &[&str]) {
+    let out = Command::new("git").args(args).current_dir(dir).output();
+    assert!(
+        out.as_ref().is_ok_and(|o| o.status.success()),
+        "git {args:?} failed: {out:?}"
+    );
+}
+
+#[test]
+fn cli_git_history_detects_deleted_secrets_and_pr_ranges_safely() {
+    let Ok(dir) = tempfile::tempdir() else {
+        return;
+    };
+    let root = dir.path();
+    run_git(root, &["init", "-q"]);
+    run_git(root, &["config", "user.email", "ci@uirapia.dev"]);
+    run_git(root, &["config", "user.name", "Uirapia CI"]);
+
+    let old_tok = concat!("AKIA", "8M3N5P7R9T1V3X5Z7B9D");
+    let pr_tok = concat!("ghp_", "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789");
+
+    assert!(fs::write(root.join("old.env"), format!("AWS=\"{old_tok}\"\n")).is_ok());
+    run_git(root, &["add", "old.env"]);
+    run_git(root, &["commit", "-q", "-m", "chore: old commit"]);
+    assert!(fs::write(root.join("old.env"), "AWS=\"${AWS}\"\n").is_ok());
+    run_git(root, &["add", "old.env"]);
+    run_git(root, &["commit", "-q", "-m", "fix: scrub old secret"]);
+    run_git(root, &["tag", "base-tag"]);
+
+    // Commit a secret on a PR branch and scrub it in the very next commit.
+    assert!(fs::write(root.join("pr_cfg.env"), format!("GH=\"{pr_tok}\"\n")).is_ok());
+    run_git(root, &["add", "pr_cfg.env"]);
+    run_git(root, &["commit", "-q", "-m", "feat: leak on branch"]);
+    assert!(fs::write(root.join("pr_cfg.env"), "GH=\"${GH}\"\n").is_ok());
+    run_git(root, &["add", "pr_cfg.env"]);
+    run_git(root, &["commit", "-q", "-m", "fix: scrub branch secret"]);
+
+    // Working tree alone is clean.
+    let wt_clean = Command::new(uirapia_bin())
+        .args(["scan"])
+        .arg(root)
+        .output();
+    assert!(wt_clean.is_ok_and(|o| o.status.code() == Some(0)));
+
+    // `--git-history --max-commits 0` catches both deleted historical secrets without leaking raw values.
+    let full_hist = Command::new(uirapia_bin())
+        .args([
+            "scan",
+            "--git-history",
+            "--max-commits",
+            "0",
+            "--format",
+            "json",
+        ])
+        .arg(root)
+        .output();
+    assert!(full_hist.is_ok());
+    if let Ok(out) = full_hist {
+        assert_eq!(out.status.code(), Some(1));
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.contains("UIRAPIA-SEC-001"));
+        assert!(!stdout.contains(old_tok));
+        assert!(!stdout.contains(pr_tok));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("4 commit(s)"));
+    }
+
+    // `--diff base-tag --git-history` inspects `base-tag..HEAD` (2 commits) and catches `pr_tok` only.
+    let pr_hist = Command::new(uirapia_bin())
+        .args([
+            "scan",
+            "--diff",
+            "base-tag",
+            "--git-history",
+            "--format",
+            "json",
+        ])
+        .arg(root)
+        .output();
+    assert!(pr_hist.is_ok());
+    if let Ok(out) = pr_hist {
+        assert_eq!(out.status.code(), Some(1));
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.contains("pr_cfg.env"));
+        assert!(!stdout.contains("old.env"));
+        assert!(!stdout.contains(pr_tok));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("2 commit(s)"));
+    }
+
+    // Single-file `--git-history` scopes `git log` strictly to `pr_cfg.env` (never leaks `old.env`).
+    let single_hist = Command::new(uirapia_bin())
+        .args(["scan"])
+        .arg(root.join("pr_cfg.env"))
+        .args(["--git-history", "--max-commits", "0", "--format", "json"])
+        .output();
+    assert!(single_hist.is_ok());
+    if let Ok(out) = single_hist {
+        assert_eq!(out.status.code(), Some(1));
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.contains("pr_cfg.env"));
+        assert!(!stdout.contains("old.env"));
+        assert!(!stdout.contains(pr_tok));
+    }
+}

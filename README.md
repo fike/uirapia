@@ -39,7 +39,7 @@ Modern software engineering has fundamentally changed—AI Code Agents (**Antigr
 | **PHP** | Shell exec, PDO/Eloquent/mysqli SQLi, `echo` XSS, `unserialize`/`eval`/LFI, `define` secrets (`PHP-001..005`) | `composer.lock` (`Packagist`) | PSR-4 `use Vendor\Package\...` |
 | **C / C++** | `gets`/`strcpy`/`sprintf`/`scanf("%s")`, format-string, `system`/`popen`, branch-aware UAF/double-free (`CPP-001..004`) | `conanfile.txt`, `vcpkg.json` | `#include <...>` / `"..."` |
 | **Ruby / Rails** | Single-arg `system`/backticks, ActiveRecord SQLi, `Marshal`/`YAML.load`/`eval`, `.html_safe`/CSRF bypass (`RB-001..004`) | `Gemfile.lock` (`RubyGems`, 4-segment SemVer) | `require`, `ActionController::`, `ActiveRecord::`, `puma.rb` |
-| **Secrets (Cross-Language)** | `Aho-Corasick` SIMD prefilter + `Regex` + Shannon entropy + cross-engine snippet scrubbing (`SEC-001..004`) | — | — |
+| **Secrets (Cross-Language)** | `Aho-Corasick` SIMD prefilter + `Regex` + Shannon entropy + cross-engine snippet scrubbing + streaming `.git` history (`--git-history`) (`SEC-001..004`) | — | — |
 | **IaC, Cloud & AI Agents** | Kubernetes & Helm YAML (`K8S-001..005`), Terraform/OpenTofu `.tf`/`.tofu`/`.json` (`TF-001..005`), `mcp.json` (`MCP-001..002`), `SKILL.md`/`AGENTS.md` prompt injection & BiDi (`MCP-003`), GitHub Actions (`GHA-001..002`), `Dockerfile` (`DOCKER-001..002`) | — | — |
 
 ---

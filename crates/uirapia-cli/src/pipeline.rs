@@ -34,6 +34,8 @@ pub(crate) struct ScanInvocation {
     pub(crate) baseline_path: Option<PathBuf>,
     pub(crate) advisory_db_path: Option<PathBuf>,
     pub(crate) collect_sbom: bool,
+    pub(crate) git_history: bool,
+    pub(crate) max_commits: Option<usize>,
 }
 
 /// Summary returned by [`execute_scan`].
@@ -41,6 +43,7 @@ pub(crate) struct ScanInvocation {
 pub(crate) struct ScanReport {
     pub(crate) findings: Vec<Finding>,
     pub(crate) files_scanned: usize,
+    pub(crate) history_commits_scanned: usize,
     pub(crate) suppressed_count: usize,
     pub(crate) effective_fail_on: Severity,
     pub(crate) workspace_name: String,
@@ -196,6 +199,8 @@ struct PreparedTarget {
     ws_root: PathBuf,
     canonical_root: PathBuf,
     candidate_paths: Vec<(PathBuf, PathBuf)>,
+    exclude_prefixes: Vec<String>,
+    single_file_rel: Option<PathBuf>,
     repo_cfg: UirapiaConfig,
     max_file_bytes: u64,
     resolved_advisory_db: Option<PathBuf>,
@@ -222,6 +227,13 @@ fn prepare_target(
         .unwrap_or(DEFAULT_MAX_FILE_BYTES);
     let canonical_target = fs::canonicalize(target).ok();
     let scanning_root = canonical_target.as_deref() == Some(ws_root.as_path());
+    let single_file_rel = if target.is_file() {
+        canonical_target
+            .as_deref()
+            .and_then(|real| normalize_rel_path(&ws_root, real))
+    } else {
+        None
+    };
     let exclude_prefixes = if scanning_root {
         repo_cfg.scan.exclude.clone()
     } else {
@@ -230,7 +242,7 @@ fn prepare_target(
     let walk_cfg = WalkConfig {
         max_file_bytes,
         git_diff_ref: diff_ref.map(str::to_owned),
-        exclude_prefixes,
+        exclude_prefixes: exclude_prefixes.clone(),
     };
     let (canonical_root, candidate_paths) = discover_workspace_candidates(target, &walk_cfg)
         .map_err(|err| {
@@ -253,6 +265,8 @@ fn prepare_target(
         ws_root,
         canonical_root,
         candidate_paths,
+        exclude_prefixes,
+        single_file_rel,
         repo_cfg,
         max_file_bytes,
         resolved_advisory_db,
@@ -281,7 +295,27 @@ pub(crate) fn execute_scan(inv: &ScanInvocation) -> Result<ScanReport, ScanError
         inv.collect_sbom,
     )?;
     let files_scanned = acc.files_scanned;
-    let sorted = dedup_and_sort(acc.findings);
+    let mut all_findings = acc.findings;
+    let mut history_commits_scanned = 0usize;
+    if inv.git_history {
+        let history_cfg = uirapia_secrets::GitHistoryScanConfig {
+            max_commits: inv.max_commits.or(prep.repo_cfg.scan.max_history_commits),
+            diff_base_ref: inv.diff_ref.clone(),
+            exclude_prefixes: prep.exclude_prefixes,
+            path_filter: prep.single_file_rel,
+        };
+        let history = uirapia_secrets::scan_git_history(&prep.canonical_root, &history_cfg)
+            .map_err(|err| {
+                if err.contains("invalid git ref") || err.contains("`git log` failed") {
+                    ScanError::ConfigOrInput(err)
+                } else {
+                    ScanError::Engine(err)
+                }
+            })?;
+        history_commits_scanned = history.commits_scanned;
+        all_findings.extend(history.findings);
+    }
+    let sorted = dedup_and_sort(all_findings);
 
     let loaded_baseline = if let Some(bp) = &prep.resolved_baseline {
         Some(Baseline::load(bp).map_err(ScanError::ConfigOrInput)?)
@@ -297,6 +331,7 @@ pub(crate) fn execute_scan(inv: &ScanInvocation) -> Result<ScanReport, ScanError
     Ok(ScanReport {
         findings,
         files_scanned,
+        history_commits_scanned,
         suppressed_count,
         effective_fail_on,
         workspace_name: workspace_display_name(&prep.ws_root, &prep.canonical_root),
@@ -436,6 +471,16 @@ impl UirapiaMcpEngine {
 
 impl McpBackend for UirapiaMcpEngine {
     fn scan(&self, path: &str, diff_ref: Option<&str>) -> Result<Vec<Finding>, String> {
+        self.scan_with_options(path, diff_ref, false, None)
+    }
+
+    fn scan_with_options(
+        &self,
+        path: &str,
+        diff_ref: Option<&str>,
+        git_history: bool,
+        max_commits: Option<usize>,
+    ) -> Result<Vec<Finding>, String> {
         let canonical = self.resolve_confined_path(path)?;
         let inv = ScanInvocation {
             target: canonical,
@@ -444,6 +489,8 @@ impl McpBackend for UirapiaMcpEngine {
             baseline_path: None,
             advisory_db_path: None,
             collect_sbom: false,
+            git_history,
+            max_commits,
         };
         execute_scan(&inv)
             .map(|report| report.findings)

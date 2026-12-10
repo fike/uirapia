@@ -15,7 +15,7 @@ Run `uirapia init --agents` in any repository to install four `agentskills.io`-c
 `uirapia mcp` speaks JSON-RPC 2.0 (`2024-11-05`) over `stdio`, confining all file access strictly within the workspace root and wrapping untrusted code snippets inside `<untrusted_code_snippet>` boundary tags.
 
 Exposed MCP tools:
-- `uirapia_scan`: Scans a workspace-relative `path` (defaults to `"."`) with an optional Git `diff` ref and returns structured findings.
+- `uirapia_scan`: Scans a workspace-relative `path` (defaults to `"."`) with optional `diff` ref, `git_history` (`bool`), and `max_commits` (`integer`) parameters, returning structured redacted findings.
 - `uirapia_sbom`: Emits a `CycloneDX 1.6` `SBOM` or `OpenVEX v0.2.0` statement document for a confined `path` (supports `format: "cyclonedx" | "openvex"` and `with_vex: bool`).
 - `uirapia_explain_rule`: Explains a `rule_id` (e.g., `UIRAPIA-PY-001`) with `CWE`, `OWASP` mapping, and remediation guidance.
 - `uirapia_list_rules`: Returns the full catalog of built-in rules, severities, and `CWE` mappings.

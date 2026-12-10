@@ -33,6 +33,7 @@ uirapia init --agents
 [scan]
 fail_on = "high"
 max_file_bytes = 4194304
+max_history_commits = 500
 exclude = ["testdata/corpus"]
 ```
 
@@ -44,6 +45,12 @@ uirapia scan .
 
 # Incremental scan restricted to files modified relative to main
 uirapia scan . --diff origin/main
+
+# Stream Git commit history (last 500 commits by default) to catch deleted secrets
+uirapia scan . --git-history
+
+# Audit every commit inside a pull request range (`origin/main..HEAD`)
+uirapia scan . --diff origin/main --git-history --max-commits 0
 ```
 
 Exit codes are deterministic for CI/CD scripts:

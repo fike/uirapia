@@ -527,6 +527,7 @@ pub struct UirapiaConfig {
 pub struct ScanSectionConfig {
     pub fail_on: Option<Severity>,
     pub max_file_bytes: Option<u64>,
+    pub max_history_commits: Option<usize>,
     #[serde(default)]
     pub exclude: Vec<String>,
 }
@@ -615,7 +616,8 @@ fn should_skip_dir(name: &str) -> bool {
     )
 }
 
-fn is_excluded_by_prefix(rel_path: &Path, exclude_prefixes: &[String]) -> bool {
+/// Returns `true` when `rel_path` matches any configured exclude path prefix.
+pub fn is_path_excluded(rel_path: &Path, exclude_prefixes: &[String]) -> bool {
     let rel_str = rel_path.to_string_lossy().replace('\\', "/");
     exclude_prefixes.iter().any(|prefix| {
         let clean = prefix.trim().trim_matches('/');
@@ -627,16 +629,25 @@ fn is_excluded_by_prefix(rel_path: &Path, exclude_prefixes: &[String]) -> bool {
     })
 }
 
-/// Queries `git -c core.quotepath=false diff --name-only --relative <git_ref> --` safely.
-pub fn git_changed_rel_paths(scan_dir: &Path, git_ref: &str) -> Result<HashSet<PathBuf>, String> {
-    let trimmed_ref = git_ref.trim();
-    if trimmed_ref.is_empty() || trimmed_ref.starts_with('-') {
+/// Validates a user- or tool-supplied Git revision expression before passing it to `git`.
+pub fn validate_git_ref(git_ref: &str) -> Result<&str, String> {
+    let trimmed = git_ref.trim();
+    if trimmed.is_empty() || trimmed.starts_with('-') || trimmed.chars().any(char::is_control) {
         return Err(format!("invalid git ref `{git_ref}`"));
     }
+    Ok(trimmed)
+}
+
+/// Queries `git -c core.quotepath=false -c core.fsmonitor=false diff --name-only --relative <git_ref> --` safely.
+pub fn git_changed_rel_paths(scan_dir: &Path, git_ref: &str) -> Result<HashSet<PathBuf>, String> {
+    let trimmed_ref = validate_git_ref(git_ref)?;
     let output = Command::new("git")
         .args([
+            "--no-pager",
             "-c",
             "core.quotepath=false",
+            "-c",
+            "core.fsmonitor=false",
             "diff",
             "--name-only",
             "--relative",
@@ -779,7 +790,7 @@ pub fn discover_workspace_candidates(
         let Some(rel_path) = normalize_rel_path(&canonical_root, &path) else {
             continue;
         };
-        if is_excluded_by_prefix(&rel_path, &cfg.exclude_prefixes) {
+        if is_path_excluded(&rel_path, &cfg.exclude_prefixes) {
             continue;
         }
         if let Some(allowed) = &diff_filter

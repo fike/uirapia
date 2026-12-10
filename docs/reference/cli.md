@@ -6,7 +6,7 @@
 
 | Command | Purpose |
 | :--- | :--- |
-| `uirapia scan [PATH]` | Run single-pass offline SAST (`Tree-sitter`), Secrets (SIMD + entropy), Reachable SCA, and `IaC`/`MCP` checks (`--format text\|json\|sarif\|cyclonedx\|openvex`). |
+| `uirapia scan [PATH]` | Run single-pass offline SAST (`Tree-sitter`), Secrets (SIMD + entropy + `--git-history`), Reachable SCA, and `IaC`/`MCP` checks (`--format text\|json\|sarif\|cyclonedx\|openvex`). |
 | `uirapia sbom [PATH]` | Emit native `CycloneDX 1.6` SBOM (`O(L)` lockfiles-only fast path) or `OpenVEX v0.2.0` JSON-LD (`--format cyclonedx\|openvex`, `--with-vex`, `--output <FILE>`). |
 | `uirapia advisories sync [PATH] [--output <FILE>]` | Query `OSV.dev` for workspace lockfiles and export `.uirapia-advisories.json` (auto-loaded offline by `scan` and `sbom`). |
 | `uirapia rules [--format text\|json]` | List all 49 built-in rules with engine, severity, and CWE metadata. |
@@ -22,12 +22,23 @@
 - `2`: Usage, CLI flag, or configuration/input validation error (`uirapia.toml`, `--baseline`, `--diff`).
 - `3`: Unexpected internal engine or I/O error.
 
+## Scan Flags
+
+- `--format <text|json|sarif|cyclonedx|openvex>` (or `-f`): Select output format (default `text`).
+- `--fail-on <info|low|medium|high|critical>`: Minimum finding severity triggering exit code `1` (default `high`).
+- `--diff <GIT_REF>`: Restrict working-tree scan to files changed relative to `<GIT_REF>`; when paired with `--git-history`, limits history traversal to `<GIT_REF>..HEAD`.
+- `--git-history`: Stream `git log -p -U0` in bounded `64 KiB` / `256 KiB` buffers to detect secrets committed in past revisions (including deleted files).
+- `--max-commits <N>`: Maximum commits inspected by `--git-history` (default `500`; `0` inspects full commit history).
+- `--baseline <FILE>`: Suppress findings via `.uirapia-baseline.json` or an `OpenVEX v0.2.0` JSON-LD document.
+- `--advisory-db <FILE>`: Load a custom offline OSV advisory JSON database.
+
 ## Configuration (`uirapia.toml`)
 
 ```toml
 [scan]
 fail_on = "high"
 max_file_bytes = 4194304
+max_history_commits = 500
 exclude = ["testdata/corpus"]
 ```
 

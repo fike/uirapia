@@ -250,8 +250,8 @@
                 <pre><code id="code-offline"><span class="code-comment"># 100% offline scan (SAST + Secrets + Built-in SCA + IaC/MCP)</span>
 uirapia scan .
 
-<span class="code-comment"># Incremental PR gate on files modified relative to main</span>
-uirapia scan . --diff origin/main --fail-on high
+<span class="code-comment"># Incremental PR gate on files modified relative to main + history commits</span>
+uirapia scan . --diff origin/main --git-history --fail-on high
 
 <span class="code-ok">ok uirapia: scanned 4,149 files in 119 ms (0 active findings >= high)</span></code></pre>
               </div>
@@ -943,7 +943,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
           </article>
           <article class="crate-cell">
             <h3>uirapia-secrets</h3>
-            <p>Aho-Corasick SIMD prefilter, Shannon entropy scoring, and cross-engine snippet secret redaction.</p>
+            <p>Aho-Corasick SIMD prefilter, Shannon entropy scoring, bounded streaming <code>--git-history</code>, and secret redaction.</p>
           </article>
           <article class="crate-cell">
             <h3>uirapia-sca</h3>

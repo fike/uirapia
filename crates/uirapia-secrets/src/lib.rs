@@ -746,7 +746,7 @@ swagger_example = \"-----BEGIN RSA PRIVATE KEY-----\"
         assert!(report.is_ok(), "unexpected error: {report:?}");
         if let Ok(ok) = report {
             assert_eq!(ok.commits_scanned, 0);
-            assert!(ok.findings.is_empty());
+            assert_eq!(ok.findings.len(), 0);
         }
     }
 
@@ -839,7 +839,7 @@ swagger_example = \"-----BEGIN RSA PRIVATE KEY-----\"
         assert!(recent_only.is_ok());
         if let Ok(ok) = recent_only {
             assert_eq!(ok.commits_scanned, 1);
-            assert!(ok.findings.is_empty());
+            assert_eq!(ok.findings.len(), 0);
         }
 
         // Scoped to v0.1.0..HEAD and excluding vendor -> only catches pr_tok.

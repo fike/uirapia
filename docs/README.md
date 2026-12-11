@@ -18,6 +18,8 @@ Documentation in Uirapia follows the four **Diátaxis** quadrants so contributor
 ## 4. Explanation, Security & ADRs (`docs/explanation/`, `docs/security/`, `docs/adr/`)
 - **[Motivation & Single-Pass Engine Architecture](./explanation/motivation-and-architecture.md)** — Why Uirapia was created, lessons from legacy orchestrators, and how AST + SIMD + Reachable SCA work together.
 - **[Empirical Benchmarks & Competitor Comparison](./explanation/benchmarks-and-comparison.md)** — Reproducible latency, memory (`RSS`), binary size, and precision benchmarks across 40,409 files of 2025 open-source releases vs. OpenGrep/Semgrep, Trivy, OSV-Scanner, Gitleaks, and Horusec.
+- **[Project Roadmap & Maintenance Policy (`2026–2027`)](./explanation/roadmap.md)** — 12-month+ feature milestones, explicit non-goals, supported versions, and upgrade paths.
+- **[Security Assurance Case & Requirements](./security/assurance-case.md)** — Security expectations, trust boundaries, secure design principles, and input-validation guarantees.
 - **[STRIDE Threat Model & Defensive Controls](./security/threat-model.md)** — Security invariants protecting Uirapia against malicious repositories and prompt injection.
 - **Architecture Decision Records (`docs/adr/`):**
   - **[ADR 0001: Single-Binary Rust Architecture and Multi-Agent Engineering Harness](./adr/0001-architecture-and-agentic-workflow.md)**

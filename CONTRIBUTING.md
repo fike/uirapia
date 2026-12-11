@@ -8,7 +8,7 @@ Welcome! Uirapia is built following **The Apache Way**, **OpenSSF Best Practices
 
 All contributions—whether authored by humans, AI Code Agents, or both—are licensed under the **Apache License, Version 2.0** ([LICENSE](./LICENSE)).
 - Every source file, rule, and `SKILL.md` must carry `SPDX-License-Identifier: Apache-2.0` (or `license: Apache-2.0` in YAML frontmatter).
-- Sign off commits (`git commit -s`) certifying compliance with the DCO.
+- Sign off commits (`git commit -s`) certifying compliance with the [Developer Certificate of Origin (DCO) v1.1](https://developercertificate.org/).
 - Dependencies must pass `cargo deny check` ([deny.toml](./deny.toml)); copyleft (`GPL`, `AGPL`, `LGPL`) or source-available (`SSPL`, `Elastic-2.0`, `BSL`) crates are strictly forbidden.
 
 ## 2. Issue-First Workflow & ADRs / RFDs
@@ -17,7 +17,19 @@ Follow [`GOVERNANCE.md`](./GOVERNANCE.md) for project-wide governance and issue 
 - **Start with an English GitHub Issue:** Open or claim an issue via [`.github/ISSUE_TEMPLATE/`](./.github/ISSUE_TEMPLATE/) before starting non-trivial work, and reference it in your PR (`Closes #<id>` or `Refs #<id>`). *(Never report suspected security vulnerabilities in public issues—follow [`SECURITY.md`](./SECURITY.md).)*
 - **ADRs for Design Decisions:** Non-trivial architectural changes, new workspace crates, public CLI/SARIF/MCP contract changes, or heavy dependencies require an **Architecture Decision Record** in [`docs/adr/`](./docs/adr/) before or alongside implementation. Agents can use the `write-adr-rfd` skill in [`.agents/skills/write-adr-rfd/SKILL.md`](./.agents/skills/write-adr-rfd/SKILL.md).
 
-## 3. Verification Gate (Mandatory Before Every PR)
+## 3. Coding Standards & Automated Enforcement
+
+- **Rust (`crates/`, `xtask/`, `fuzz/`):** Follow the official [Rust Style Guide](https://doc.rust-lang.org/nightly/style-guide/) and [Rust API Guidelines](https://rust-lang.github.io/api-guidelines/). Style and safety rules are enforced automatically on every PR via `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets -- -D warnings`, together with compiler-enforced `#![forbid(unsafe_code)]` and `deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)`.
+- **POSIX Shell (`install.sh`):** Follow strict POSIX `sh` (`set -eu`) conventions without bashisms or unquoted variable expansions.
+- **Static Web (`site/`):** Maintain semantic HTML, keyboard/screen-reader accessibility, and defensive DOM-only JavaScript (forbidding `.innerHTML`, `.outerHTML`, `eval()`, and `new Function()`).
+
+## 4. Mandatory Automated Testing & Coverage Policy
+
+- **New Functionality Policy:** Every contribution adding major new functionality, CLI flags, protocol tools, lockfile parsers, or detection rules **MUST** include automated unit, integration, or paired `safe`/`unsafe` corpus tests in the same Pull Request.
+- **Bug-Fix Regression Policy:** Every bug fix **MUST** include an automated regression test reproducing the defect (exceeding the OpenSSF Silver `>= 50%` regression-test threshold).
+- **Statement Coverage Gate (`>= 80%`):** Workspace line/statement coverage measured by `cargo llvm-cov --workspace --exclude xtask --summary-only --fail-under-lines 80` **MUST** remain at or above `80%` in CI.
+
+## 5. Verification Gate (Mandatory Before Every PR)
 
 Run the single deterministic verification gate:
 
@@ -32,7 +44,7 @@ This checks:
 4. Multi-agent configuration parity (`cargo xtask sync-agents --check`)
 5. SPDX Apache-2.0 headers & `AGENTS.md` token/byte budget limits
 
-## 4. Working with AI Code Agents
+## 6. Working with AI Code Agents
 
 - Read [`AGENTS.md`](./AGENTS.md) for global repository constraints.
 - Canonical subagents live in [`.agents/subagents/`](./.agents/subagents/) and canonical skills in [`.agents/skills/`](./.agents/skills/).

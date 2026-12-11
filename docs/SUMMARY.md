@@ -22,6 +22,8 @@
 
 - [Motivation & Single-Pass Architecture](explanation/motivation-and-architecture.md)
 - [Empirical Benchmarks & Competitor Comparison](explanation/benchmarks-and-comparison.md)
+- [Project Roadmap & Maintenance Policy](explanation/roadmap.md)
+- [Security Assurance Case & Requirements](security/assurance-case.md)
 - [STRIDE Threat Model & Defensive Controls](security/threat-model.md)
 
 # Architecture Decision Records

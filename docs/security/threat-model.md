@@ -2,7 +2,7 @@
 
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 
-Uirapia scans **untrusted source trees, lockfiles, Git histories, and external SARIF files**, and exposes findings to **human terminals, IDEs (`lsp`), and AI Code Agents (`mcp`)**. Every input from a scanned workspace is treated as adversarial.
+Uirapia scans **untrusted source trees, lockfiles, Git histories, and external SARIF files**, and exposes findings to **human terminals, IDEs (`lsp`), and AI Code Agents (`mcp`)**. Every input from a scanned workspace is treated as adversarial. For security requirements, trust boundaries, and weakness mitigations, see also the formal [`Security Assurance Case & Requirements`](./assurance-case.md).
 
 | STRIDE Category | Attack Vector Against Uirapia | Required Mitigation / Invariant |
 | :--- | :--- | :--- |

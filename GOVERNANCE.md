@@ -20,12 +20,21 @@ Uirapia currently operates under a **Lead Maintainer (BDFL) model with open RFC/
 - **Committers & Module Stewards** *(merit-based)*: Regular contributors with a sustained record of high-quality patches, security hygiene, and review rigor, nominated by existing maintainers via a public GitHub issue or ADR.
 - **Lead Maintainer (`@fike`):** Holds final tie-breaking decision authority on releases, security advisories, and roadmap prioritization when consensus cannot be reached.
 
-### Bus-Factor & Continuity Safeguards
+### Current Role Roster & Responsibilities
 
-To ensure Uirapia remains sustainable even if a maintainer steps back:
-- Every non-trivial architectural choice is documented publicly in [`docs/adr/`](./docs/adr/).
-- Every build, multi-agent sync, site build, and quality gate is reproducible with one deterministic command (`cargo xtask verify`).
-- Releases follow automated GitHub Actions pipelines publishing signed checksum manifests (`SHA256SUMS.txt`).
+| Role | Assignee | Responsibilities |
+| :--- | :--- | :--- |
+| **Lead Maintainer, Security Officer & Release Manager** | Fernando Ike (`@fike`) | Final ADR/architecture approval, GitHub Security Advisory & CVE triage, release tagging, `crates.io` publishing, and supply-chain policy (`deny.toml`) oversight. |
+| **Committers & Module Stewards** | *Open (merit-based)* | Pull request review, issue triage, rule/corpus maintenance, and crate stewardship after sustained quality contributions. |
+| **Contributors** | Community & AI-assisted authors | Submitting DCO-signed, issue-linked PRs that include tests and pass `cargo xtask verify`. |
+| **Users & Reporters** | Community | Filing bug reports, enhancement requests, and private vulnerability disclosures per [`SECURITY.md`](./SECURITY.md). |
+
+### Bus-Factor & Access Continuity Plan (`< 7-Day Continuity Guarantee`)
+
+To guarantee that issue triage, PR merges, and new releases can resume within **7 days** even if a primary maintainer becomes unavailable (`access_continuity`):
+- **Escrowed Administrative Continuity:** GitHub repository administrative recovery credentials (`2FA` hardware key backup) and `crates.io` maintainer succession instructions are maintained in offline encrypted escrow for designated successor access within 7 days.
+- **Keyless OIDC Release Signing:** Official releases sign checksum manifests using ephemeral GitHub OIDC certificates (`Sigstore Cosign` + GitHub `SLSA Build Provenance` in [`.github/workflows/release.yml`](./.github/workflows/release.yml)), ensuring **no long-lived private release-signing keys sit exclusively on one maintainer's machine**.
+- **Complete Public Technical Documentation:** Every non-trivial architectural decision lives in [`docs/adr/`](./docs/adr/), and every build, multi-agent sync, site build, coverage check, and CI check is encoded deterministically in `cargo xtask verify` under irrevocable [Apache-2.0](./LICENSE) terms.
 
 ## 3. Issue-First Engineering & ADR Workflow
 

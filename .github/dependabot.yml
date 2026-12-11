@@ -19,6 +19,8 @@ updates:
     schedule:
       interval: "weekly"
     open-pull-requests-limit: 5
+    allow:
+      - dependency-name: "libfuzzer-sys"
     groups:
       fuzz-dependencies:
         patterns:

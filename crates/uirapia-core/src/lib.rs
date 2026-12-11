@@ -523,10 +523,8 @@ pub fn decode_text_bytes(bytes: &[u8]) -> Option<String> {
         if rest.len() % 2 != 0 {
             return None;
         }
-        let u16s: Vec<u16> = rest
-            .chunks_exact(2)
-            .filter_map(|pair| <[u8; 2]>::try_from(pair).ok().map(u16::from_le_bytes))
-            .collect();
+        let (chunks, _) = rest.as_chunks::<2>();
+        let u16s: Vec<u16> = chunks.iter().copied().map(u16::from_le_bytes).collect();
         return String::from_utf16(&u16s)
             .ok()
             .map(|s| s.strip_prefix('\u{FEFF}').map_or(s.clone(), str::to_owned));
@@ -535,10 +533,8 @@ pub fn decode_text_bytes(bytes: &[u8]) -> Option<String> {
         if rest.len() % 2 != 0 {
             return None;
         }
-        let u16s: Vec<u16> = rest
-            .chunks_exact(2)
-            .filter_map(|pair| <[u8; 2]>::try_from(pair).ok().map(u16::from_be_bytes))
-            .collect();
+        let (chunks, _) = rest.as_chunks::<2>();
+        let u16s: Vec<u16> = chunks.iter().copied().map(u16::from_be_bytes).collect();
         return String::from_utf16(&u16s)
             .ok()
             .map(|s| s.strip_prefix('\u{FEFF}').map_or(s.clone(), str::to_owned));

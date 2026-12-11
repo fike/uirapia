@@ -162,9 +162,54 @@ jobs:
             exit 1
           fi
           cd artifacts
-          cosign sign-blob --yes --bundle SHA256SUMS.txt.sigstore.json SHA256SUMS.txt
           if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
-            gh release upload "$RELEASE_TAG" uirapia-* SHA256SUMS.txt SHA256SUMS.txt.sigstore.json --clobber
+            gh release upload "$RELEASE_TAG" uirapia-* SHA256SUMS.txt --clobber
           else
-            gh release create "$RELEASE_TAG" uirapia-* SHA256SUMS.txt SHA256SUMS.txt.sigstore.json --title "Uirapia ${RELEASE_TAG}" --generate-notes
+            gh release create "$RELEASE_TAG" uirapia-* SHA256SUMS.txt --title "Uirapia ${RELEASE_TAG}" --generate-notes
           fi
+
+          if ! cosign sign-blob --yes --bundle SHA256SUMS.txt.sigstore.json SHA256SUMS.txt; then
+            echo "Default Rekor v1 signing failed; failing over to Sigstore Rekor v2 + Timestamp Authority..." >&2
+            cat > /tmp/rekor-v2-signing-config.json <<'EOF'
+          {
+            "mediaType": "application/vnd.dev.sigstore.signingconfig.v0.2+json",
+            "caUrls": [
+              {
+                "url": "https://fulcio.sigstore.dev",
+                "majorApiVersion": 1,
+                "validFor": { "start": "2022-04-13T20:06:15.000Z" },
+                "operator": "sigstore.dev"
+              }
+            ],
+            "oidcUrls": [
+              {
+                "url": "https://oauth2.sigstore.dev/auth",
+                "majorApiVersion": 1,
+                "validFor": { "start": "2022-04-13T20:06:15.000Z" },
+                "operator": "sigstore.dev"
+              }
+            ],
+            "rekorTlogUrls": [
+              {
+                "url": "https://log2025-1.rekor.sigstore.dev",
+                "majorApiVersion": 2,
+                "validFor": { "start": "2025-09-23T00:00:00Z" },
+                "operator": "sigstore.dev"
+              }
+            ],
+            "tsaUrls": [
+              {
+                "url": "https://timestamp.sigstore.dev/api/v1/timestamp",
+                "majorApiVersion": 1,
+                "validFor": { "start": "2025-07-04T00:00:00Z" },
+                "operator": "sigstore.dev"
+              }
+            ],
+            "rekorTlogConfig": { "selector": "ANY" },
+            "tsaConfig": { "selector": "ANY" }
+          }
+          EOF
+            cosign sign-blob --yes --signing-config /tmp/rekor-v2-signing-config.json --bundle SHA256SUMS.txt.sigstore.json SHA256SUMS.txt
+          fi
+
+          gh release upload "$RELEASE_TAG" SHA256SUMS.txt.sigstore.json --clobber

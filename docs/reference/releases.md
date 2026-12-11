@@ -42,6 +42,7 @@ gh attestation verify SHA256SUMS.txt --repo fike/uirapia
 
 # Verify keyless Sigstore Cosign signature independently
 cosign verify-blob \
+  --use-signed-timestamps \
   --bundle SHA256SUMS.txt.sigstore.json \
   --certificate-oidc-issuer https://token.actions.githubusercontent.com \
   --certificate-identity-regexp 'https://github\.com/fike/uirapia/\.github/workflows/release\.yml@refs/tags/v.*' \

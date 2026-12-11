@@ -1,0 +1,48 @@
+# SPDX-License-Identifier: Apache-2.0
+
+[package]
+name = "uirapia-fuzz"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+libfuzzer-sys = "0.4"
+uirapia-core = { path = "../crates/uirapia-core" }
+uirapia-iac = { path = "../crates/uirapia-iac" }
+uirapia-sarif = { path = "../crates/uirapia-sarif" }
+uirapia-sca = { path = "../crates/uirapia-sca" }
+
+[[bin]]
+name = "fuzz_core_text_and_paths"
+path = "fuzz_targets/fuzz_core_text_and_paths.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_sarif_vex_sbom"
+path = "fuzz_targets/fuzz_sarif_vex_sbom.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_lockfiles_and_tar"
+path = "fuzz_targets/fuzz_lockfiles_and_tar.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_iac_and_oci"
+path = "fuzz_targets/fuzz_iac_and_oci.rs"
+test = false
+doc = false
+bench = false
+
+[workspace]

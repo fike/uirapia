@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **OpenSSF Scorecard Automation & Isolated Fuzz Harness:** Added `site/.well-known/security.txt` (`RFC 9116`), `.github/dependabot.yml` (`cargo` + `fuzz` + `github-actions`), `.github/workflows/scorecard.yml` (public Scorecard publishing + SARIF Code Scanning upload), and an isolated `fuzz/` (`cargo-fuzz` / `libfuzzer_sys`) harness covering text/path decoding, SARIF/OpenVEX/CycloneDX JSON, lockfiles/streaming tar archives, and IaC/OCI configs (`#21`).
+- **Agentic MCP Triage & Advisory Telemetry (`ADR 0010`):** Added bounded `uirapia_triage_vex` (persisting baseline and OpenVEX v0.2.0 triage statements), `uirapia advisories status` CLI command, and `uirapia_advisories_status` MCP tool (`#16`).
 - **OSS Governance & Issue-First Templates:** Added [`GOVERNANCE.md`](./GOVERNANCE.md), structured GitHub Issue Forms (`.github/ISSUE_TEMPLATE/`), `.github/PULL_REQUEST_TEMPLATE.md`, `CONTRIBUTING.md` & `AGENTS.md` issue-first workflow guardrails, and milestone `v0.2.0` tracking (`#17`).
 - **Zero-Trust Subprocess Plugin Dispatcher (`ADR 0009`):** Added `uirapia plugin list|trust|verify|remove|run` plus confined `uirapia_list_plugins` and `uirapia_run_plugin` MCP tools with mandatory pre-spawn `SHA-256` pinning (`plugins.toml`), symlink rejection, bounded `stdio`, timeout reaping, and `SARIF 2.1.0` / `Finding` ingestion (`#14`).
 - **Streaming OCI / Docker Container Image Inspection (`ADR 0008`):** Added zero-Docker, zero-disk-extraction `uirapia image <ARCHIVE>`, `uirapia sbom --image`, `uirapia advisories sync --image`, and `uirapia_image_scan` MCP tool covering `apk`/`dpkg` OS packages, container app lockfiles with `.wh.` whiteout folding, multi-layer secrets, and `UIRAPIA-IMG-001..003` (`49` -> `52` rules) (`#13`).
@@ -27,6 +29,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Website Metadata:** Updated repository homepage and `Cargo.toml` package URLs to `https://fike.github.io/uirapia/` and `https://fike.github.io/uirapia/docs/`, and refined hero copy to highlight speed, low memory footprint, agentic security, and MCP (`#3`).
 
 ### Security
+- **OpenSSF Scorecard Supply-Chain & Release Hardening:** Pinned all GitHub Actions across every workflow to full 40-character commit SHAs, added explicit HTTPS Coordinated Vulnerability Disclosure links in `SECURITY.md`, uploaded dogfooded `uirapia scan . --format sarif` results to GitHub Code Scanning in CI, and added GitHub SLSA Build Provenance attestations (`actions/attest-build-provenance`) plus keyless Sigstore Cosign signatures (`SHA256SUMS.txt.sigstore.json`) to release artifacts (`#21`).
 - **Patched `serde_json` Advisories:** Upgraded `serde_json` to `>= 1.0.157` in `Cargo.toml` and `Cargo.lock` to resolve `RUSTSEC-2026-0649`, `RUSTSEC-2026-0650`, and `RUSTSEC-2026-0659` (`#2`).
 
 ## [0.1.0] - 2026-12-06

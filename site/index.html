@@ -160,7 +160,7 @@
               <text x="263" y="100" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.5" fill="currentColor">Reachable SCA (1)</text>
 
               <rect x="190" y="118" width="146" height="28" fill="none" stroke="currentColor" stroke-width="1.4"/>
-              <text x="263" y="136" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.5" fill="currentColor">IaC &amp; MCP Audit (7)</text>
+              <text x="263" y="136" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.5" fill="currentColor">IaC &amp; MCP Audit (20)</text>
 
               <path d="M336 24h26M336 60h26M336 96h26M336 132h26M362 24v108M362 78h28" stroke="currentColor" stroke-width="1.4" fill="none"/>
 
@@ -175,7 +175,7 @@
           <ul class="channel-list">
             <li class="channel-item">
               <span class="channel-name">Structural AST SAST</span>
-              <span class="channel-meta">Python, JS/TS/TSX, Go, Rust, Java, PHP, C/C++, Ruby</span>
+              <span class="channel-meta">Python, JS/TS/TSX, Go, Rust, Java, PHP, C/C++, Ruby + YAML packs</span>
               <span class="channel-badge">27 RULES</span>
             </li>
             <li class="channel-item">
@@ -185,19 +185,19 @@
             </li>
             <li class="channel-item">
               <span class="channel-name">Import-Reachable OSV.dev SCA</span>
-              <span class="channel-meta">Correlates lockfiles with workspace imports, EPSS, and CISA KEV</span>
-              <span class="channel-badge">1 RULE · 12 FMT</span>
+              <span class="channel-meta">Correlates lockfiles with workspace imports, FIRST.org EPSS, and CISA KEV</span>
+              <span class="channel-badge">1 RULE · 14 FMT</span>
             </li>
             <li class="channel-item">
-              <span class="channel-name">Agentic MCP, CI/CD &amp; Dockerfile</span>
-              <span class="channel-meta">Detects unpinned MCP servers, prompt injection, and BiDi overrides</span>
-              <span class="channel-badge">7 RULES</span>
+              <span class="channel-name">Cloud IaC, OCI Image &amp; Agentic MCP</span>
+              <span class="channel-meta">K8s/Helm, Terraform/OpenTofu, OCI layers, mcp.json, SKILL.md &amp; CI/CD</span>
+              <span class="channel-badge">20 RULES</span>
             </li>
           </ul>
 
           <div class="plate-footer">
-            <span>CORPUS PRECISION: <strong>100.0% (27/27 hits, 0 FP)</strong></span>
-            <span>TIME: <strong>3.5 ms / 11.7 MB RSS</strong></span>
+            <span>CORPUS PRECISION: <strong>100.0% (45/45 hits, 0 FP)</strong></span>
+            <span>TIME: <strong>&lt; 6 ms / 14.0 MB RSS</strong></span>
           </div>
         </aside>
       </div>
@@ -815,24 +815,24 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
             <tbody>
               <tr>
                 <th scope="row">PostgreSQL</th>
-                <td data-label="Release / Commit"><code>REL_19_0</code> / <code>4e088f2</code></td>
+                <td data-label="Release / Commit"><code>REL_19_0</code> / <code>ae32e88</code></td>
                 <td data-label="Files Scanned" class="num">7,711</td>
-                <td data-label="Peak RAM (RSS)" class="num"><strong>140.4 MB</strong></td>
-                <td data-label="Wall-Clock Time" class="num delta-good">259 ms</td>
+                <td data-label="Peak RAM (RSS)" class="num"><strong>141.4 MiB</strong></td>
+                <td data-label="Wall-Clock Time" class="num delta-good">251.4 ms</td>
               </tr>
               <tr>
                 <th scope="row">Kubernetes</th>
-                <td data-label="Release / Commit"><code>v1.37.4</code> / <code>471bc453</code></td>
+                <td data-label="Release / Commit"><code>HEAD</code> / <code>b63bb470</code></td>
                 <td data-label="Files Scanned" class="num">25,621</td>
-                <td data-label="Peak RAM (RSS)" class="num"><strong>324.5 MB</strong></td>
-                <td data-label="Wall-Clock Time" class="num delta-good">484 ms</td>
+                <td data-label="Peak RAM (RSS)" class="num"><strong>336.4 MiB</strong></td>
+                <td data-label="Wall-Clock Time" class="num delta-good">489.0 ms</td>
               </tr>
               <tr>
                 <th scope="row">Linux Kernel</th>
-                <td data-label="Release / Commit"><code>v7.3</code> / <code>b83b037f9</code></td>
+                <td data-label="Release / Commit"><code>HEAD</code> / <code>b3b75d4f1</code></td>
                 <td data-label="Files Scanned" class="num">97,111</td>
-                <td data-label="Peak RAM (RSS)" class="num"><strong>337.4 MB</strong></td>
-                <td data-label="Wall-Clock Time" class="num delta-good">2.28 s</td>
+                <td data-label="Peak RAM (RSS)" class="num"><strong>333.8 MiB</strong></td>
+                <td data-label="Wall-Clock Time" class="num delta-good">2.17 s</td>
               </tr>
             </tbody>
           </table>
@@ -939,7 +939,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
           </article>
           <article class="crate-cell">
             <h3>uirapia-sast</h3>
-            <p>Tree-sitter CST/AST pattern matching and intraprocedural taint tracking across 8 compiled languages.</p>
+            <p>Tree-sitter CST/AST pattern matching, intraprocedural taint tracking, and zero-dependency YAML custom rule packs (<code>--rules</code>).</p>
           </article>
           <article class="crate-cell">
             <h3>uirapia-secrets</h3>
@@ -1005,7 +1005,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
               </li>
               <li class="channel-item">
                 <span class="channel-name">Post-v0.1.0 Updates on main</span>
-                <span class="channel-meta">OCI image streaming (<code>uirapia image</code>), <code>SHA-256</code> plugin host (<code>uirapia plugin</code>), git history secrets, CycloneDX 1.6 + OpenVEX v0.2.0, K8s/Terraform IaC (52 rules), and <code>mdBook</code> portal</span>
+                <span class="channel-meta">Declarative YAML custom rules (<code>--rules</code>), 14 lockfiles (<code>pnpm</code>/<code>Yarn</code>) + live <code>FIRST.org</code> EPSS / <code>CISA KEV</code>, OCI image streaming (<code>uirapia image</code>), <code>SHA-256</code> plugin host (<code>uirapia plugin</code>), git history secrets, CycloneDX 1.6 + OpenVEX v0.2.0, K8s/Terraform IaC (52 rules), Sigstore Cosign + SLSA release provenance, and <code>mdBook</code> portal</span>
                 <span class="channel-badge">UNRELEASED</span>
               </li>
             </ul>

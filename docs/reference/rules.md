@@ -53,7 +53,7 @@ Run `uirapia rules` (or `uirapia rules --format json`) to inspect all `52` built
 
 | Rule ID | Default Severity | Primary CWE | Summary |
 | :--- | :--- | :--- | :--- |
-| `UIRAPIA-SCA-001` | Advisory-driven (`low`–`critical`) | `CWE-1395` (+ advisory `CWE`) | Locked dependency version is older than `fixed_version` in built-in or synced `OSV.dev` catalog, enriched with `reachable`, `epss`, and `kev`. |
+| `UIRAPIA-SCA-001` | Advisory-driven (`low`–`critical`) | `CWE-1395` (+ advisory `CWE`) | Locked dependency version is older than `fixed_version` in built-in or synced `OSV.dev` catalog, enriched with `reachable`, `epss`, `epss_percentile`, and `kev` across 14 lockfile/manifest formats plus `apk`/`dpkg` container databases. |
 
 ## 4. IaC, CI/CD, Cloud & Agentic Security (`uirapia-iac` — 20 Rules)
 

@@ -1,0 +1,511 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Automated pre-release parity and verification gate (`cargo xtask release-check`).
+
+use std::collections::BTreeSet;
+use std::fs;
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+const MAX_RELEASE_BINARY_BYTES: u64 = 20 * 1024 * 1024;
+
+pub(crate) fn run(root: &Path, args: &[String]) -> Result<(), String> {
+    let expected_tag = parse_release_tag_arg(args.get(1..).unwrap_or(&[]))?;
+
+    let _ = writeln!(
+        io::stdout(),
+        "xtask release-check: [1/6] Cargo.toml & version/MSRV parity"
+    );
+    check_cargo_and_version_parity(root, expected_tag.as_deref())?;
+
+    let _ = writeln!(
+        io::stdout(),
+        "xtask release-check: [2/6] docs/ navigation & link parity"
+    );
+    check_docs_navigation(root)?;
+
+    let _ = writeln!(
+        io::stdout(),
+        "xtask release-check: [3/6] building release binary & checking < 20 MiB budget"
+    );
+    let bin_path = build_and_check_release_binary(root)?;
+
+    let _ = writeln!(
+        io::stdout(),
+        "xtask release-check: [4/6] rule catalog parity, self-scan & corpus 0-FP gate"
+    );
+    check_rules_and_corpus_parity(root, &bin_path)?;
+
+    let _ = writeln!(
+        io::stdout(),
+        "xtask release-check: [5/6] static site + mdBook build & defensive JS audit"
+    );
+    check_site_and_defensive_js(root)?;
+
+    let _ = writeln!(
+        io::stdout(),
+        "xtask release-check: [6/6] running `cargo xtask verify`"
+    );
+    crate::verify(root)?;
+
+    let _ = writeln!(
+        io::stdout(),
+        "xtask release-check: all pre-release gates PASSED."
+    );
+    Ok(())
+}
+
+fn parse_release_tag_arg(rest: &[String]) -> Result<Option<String>, String> {
+    match rest {
+        [] => Ok(None),
+        [flag, tag] if flag == "--tag" => validate_semver_tag(tag).map(Some),
+        [flag] if flag == "--tag" => {
+            Err("missing version value after `--tag` (expected e.g. v0.2.0)".to_string())
+        }
+        [other, ..] => Err(format!(
+            "unknown argument for `release-check`: {other} (usage: cargo xtask release-check [--tag vX.Y.Z])"
+        )),
+    }
+}
+
+fn validate_semver_tag(tag: &str) -> Result<String, String> {
+    let version = tag
+        .strip_prefix('v')
+        .ok_or_else(|| format!("release tag `{tag}` must start with `v` (e.g. `v0.2.0`)"))?;
+    let parts: Vec<&str> = version.split('.').collect();
+    let [major, minor, patch_and_pre] = parts.as_slice() else {
+        return Err(format!(
+            "release tag `{tag}` must follow `vMAJOR.MINOR.PATCH`"
+        ));
+    };
+    let patch = patch_and_pre.split('-').next().unwrap_or("");
+    for segment in [*major, *minor, patch] {
+        if segment.is_empty() || !segment.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(format!(
+                "release tag `{tag}` contains non-numeric SemVer component `{segment}`"
+            ));
+        }
+    }
+    Ok(tag.to_string())
+}
+
+fn extract_workspace_package_value(cargo_toml: &str, key: &str) -> Option<String> {
+    let mut in_section = false;
+    for raw_line in cargo_toml.lines() {
+        let line = raw_line.trim();
+        if line.starts_with('[') {
+            in_section = line == "[workspace.package]";
+            continue;
+        }
+        if !in_section || line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some((lhs, rhs)) = line.split_once('=')
+            && lhs.trim() == key
+        {
+            let value = rhs.trim().trim_matches('"').trim_matches('\'');
+            if !value.is_empty() {
+                return Some(value.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn extract_workspace_internal_versions(cargo_toml: &str) -> Vec<(String, String)> {
+    let mut in_deps = false;
+    let mut result = Vec::new();
+    for raw_line in cargo_toml.lines() {
+        let line = raw_line.trim();
+        if line.starts_with('[') {
+            in_deps = line == "[workspace.dependencies]";
+            continue;
+        }
+        if !in_deps || !line.contains("crates/uirapia-") {
+            continue;
+        }
+        let Some((lhs, rhs)) = line.split_once('=') else {
+            continue;
+        };
+        if let Some((_, after_ver)) = rhs.split_once("version")
+            && let Some((_, quoted)) = after_ver.split_once('"')
+            && let Some((ver, _)) = quoted.split_once('"')
+        {
+            result.push((lhs.trim().to_string(), ver.to_string()));
+        }
+    }
+    result
+}
+
+fn read_text(path: &Path) -> Result<String, String> {
+    fs::read_to_string(path).map_err(|err| format!("failed reading {}: {err}", path.display()))
+}
+
+fn check_cargo_and_version_parity(root: &Path, expected_tag: Option<&str>) -> Result<(), String> {
+    let cargo_toml = read_text(&root.join("Cargo.toml"))?;
+    let pkg_version = extract_workspace_package_value(&cargo_toml, "version")
+        .ok_or_else(|| "Cargo.toml missing `[workspace.package].version`".to_string())?;
+    let rust_version = extract_workspace_package_value(&cargo_toml, "rust-version")
+        .ok_or_else(|| "Cargo.toml missing `[workspace.package].rust-version`".to_string())?;
+
+    let readme = read_text(&root.join("README.md"))?;
+    let expected_msrv = format!("Rust `{rust_version}+`");
+    if !readme.contains(&expected_msrv) {
+        return Err(format!(
+            "README.md missing expected MSRV badge `{expected_msrv}` matching Cargo.toml"
+        ));
+    }
+
+    for (crate_name, dep_ver) in extract_workspace_internal_versions(&cargo_toml) {
+        if dep_ver != pkg_version {
+            return Err(format!(
+                "Cargo.toml `[workspace.dependencies]` `{crate_name}` has version `{dep_ver}`, expected `{pkg_version}`"
+            ));
+        }
+    }
+
+    let changelog = read_text(&root.join("CHANGELOG.md"))?;
+    if !changelog.contains("## [Unreleased]") {
+        return Err("CHANGELOG.md missing `## [Unreleased]` heading".to_string());
+    }
+
+    if let Some(tag) = expected_tag {
+        let ver = tag.strip_prefix('v').unwrap_or(tag);
+        if pkg_version != ver {
+            return Err(format!(
+                "Cargo.toml `[workspace.package].version` is `{pkg_version}`, expected `{ver}` for `{tag}`"
+            ));
+        }
+        let changelog_heading = format!("## [{ver}]");
+        if !changelog.contains(&changelog_heading) {
+            return Err(format!(
+                "CHANGELOG.md missing `{changelog_heading}` section"
+            ));
+        }
+        let releases_md = read_text(&root.join("docs/reference/releases.md"))?;
+        let releases_tag = format!("`{tag}`");
+        if !releases_md.contains(&releases_tag) {
+            return Err(format!(
+                "docs/reference/releases.md missing release entry `{releases_tag}`"
+            ));
+        }
+        let version_badge = format!("<span class=\"logo-version\">{tag}</span>");
+        for html_rel in ["site/index.html", "site/404.html"] {
+            let html = read_text(&root.join(html_rel))?;
+            if !html.contains(&version_badge) {
+                return Err(format!(
+                    "{html_rel} missing `{version_badge}` matching `{tag}`"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn collect_relative_markdown_files(
+    base_dir: &Path,
+    dir: &Path,
+    out: &mut Vec<String>,
+) -> Result<(), String> {
+    let entries =
+        fs::read_dir(dir).map_err(|err| format!("failed reading {}: {err}", dir.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|err| err.to_string())?;
+        let path = entry.path();
+        if path.is_dir() {
+            collect_relative_markdown_files(base_dir, &path, out)?;
+        } else if path.extension().is_some_and(|ext| ext == "md") {
+            let rel = path
+                .strip_prefix(base_dir)
+                .map_err(|err| err.to_string())?
+                .to_string_lossy()
+                .replace('\\', "/");
+            if rel != "README.md" && rel != "SUMMARY.md" {
+                out.push(rel);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn extract_markdown_targets(markdown: &str) -> Vec<String> {
+    let mut targets = Vec::new();
+    let mut rest = markdown;
+    while let Some((_, after_open)) = rest.split_once("](") {
+        let Some((target, after_close)) = after_open.split_once(')') else {
+            break;
+        };
+        let trimmed = target.trim();
+        let path_only = trimmed.split('#').next().unwrap_or("");
+        if !path_only.is_empty()
+            && !path_only.starts_with("http://")
+            && !path_only.starts_with("https://")
+            && !path_only.starts_with("../")
+            && path_only
+                .rsplit('.')
+                .next()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+        {
+            targets.push(path_only.trim_start_matches("./").to_string());
+        }
+        rest = after_close;
+    }
+    targets
+}
+
+fn check_docs_navigation(root: &Path) -> Result<(), String> {
+    let docs_dir = root.join("docs");
+    let readme = read_text(&docs_dir.join("README.md"))?;
+    let summary = read_text(&docs_dir.join("SUMMARY.md"))?;
+
+    let mut pages = Vec::new();
+    collect_relative_markdown_files(&docs_dir, &docs_dir, &mut pages)?;
+    pages.sort();
+
+    for page in &pages {
+        if !readme.contains(page) {
+            return Err(format!("docs/{page} is not linked in docs/README.md"));
+        }
+        if !summary.contains(page) {
+            return Err(format!("docs/{page} is not registered in docs/SUMMARY.md"));
+        }
+    }
+
+    for (index_name, content) in [("docs/README.md", &readme), ("docs/SUMMARY.md", &summary)] {
+        for target in extract_markdown_targets(content) {
+            if !docs_dir.join(&target).is_file() {
+                return Err(format!(
+                    "{index_name} links to missing documentation file `docs/{target}`"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn build_and_check_release_binary(root: &Path) -> Result<PathBuf, String> {
+    crate::run_cmd(root, "cargo", &["build", "--release", "-p", "uirapia"])?;
+    let bin_name = if cfg!(windows) {
+        "uirapia.exe"
+    } else {
+        "uirapia"
+    };
+    let bin_path = root.join("target/release").join(bin_name);
+    let meta = fs::metadata(&bin_path)
+        .map_err(|err| format!("failed stating {}: {err}", bin_path.display()))?;
+    let size = meta.len();
+    if size == 0 || size >= MAX_RELEASE_BINARY_BYTES {
+        return Err(format!(
+            "release binary {} size {} bytes exceeds < 20 MiB ({MAX_RELEASE_BINARY_BYTES} B) budget",
+            bin_path.display(),
+            size
+        ));
+    }
+    let scaled_mib = (size.saturating_mul(100)) / (1024 * 1024);
+    let whole_mib = scaled_mib / 100;
+    let frac_mib = scaled_mib % 100;
+    let _ = writeln!(
+        io::stdout(),
+        "xtask release-check: release binary size = {size} B ({whole_mib}.{frac_mib:02} MiB < 20.00 MiB)"
+    );
+    Ok(bin_path)
+}
+
+fn extract_json_string_fields(json: &str, key: &str) -> Vec<String> {
+    let needle = format!("\"{key}\": \"");
+    let mut values = Vec::new();
+    let mut rest = json;
+    while let Some((_, after_key)) = rest.split_once(&needle) {
+        let Some((val, tail)) = after_key.split_once('"') else {
+            break;
+        };
+        values.push(val.to_string());
+        rest = tail;
+    }
+    values
+}
+
+fn check_rules_and_corpus_parity(root: &Path, bin_path: &Path) -> Result<(), String> {
+    let rules_out = Command::new(bin_path)
+        .args(["rules", "--format", "json"])
+        .current_dir(root)
+        .output()
+        .map_err(|err| format!("failed spawning `uirapia rules`: {err}"))?;
+    if !rules_out.status.success() {
+        return Err(format!(
+            "`uirapia rules --format json` failed with {}",
+            rules_out.status
+        ));
+    }
+    let rules_json = String::from_utf8(rules_out.stdout)
+        .map_err(|err| format!("invalid UTF-8 from `uirapia rules`: {err}"))?;
+    let rule_ids: BTreeSet<String> = extract_json_string_fields(&rules_json, "id")
+        .into_iter()
+        .filter(|id| id.starts_with("UIRAPIA-"))
+        .collect();
+    if rule_ids.is_empty() {
+        return Err("`uirapia rules --format json` returned zero UIRAPIA-* rules".to_string());
+    }
+
+    let rules_md = read_text(&root.join("docs/reference/rules.md"))?;
+    for id in &rule_ids {
+        if !rules_md.contains(id) {
+            return Err(format!(
+                "built-in rule `{id}` is missing from docs/reference/rules.md"
+            ));
+        }
+    }
+
+    let index_html = read_text(&root.join("site/index.html"))?;
+    let pill = format!("<strong>{}</strong> built-in rules", rule_ids.len());
+    if !index_html.contains(&pill) {
+        return Err(format!(
+            "site/index.html missing `{pill}` tolerance pill matching live catalog"
+        ));
+    }
+
+    let self_scan = Command::new(bin_path)
+        .args(["scan", ".", "--fail-on", "high"])
+        .current_dir(root)
+        .output()
+        .map_err(|err| format!("failed running self-scan: {err}"))?;
+    if !self_scan.status.success() {
+        let stderr = String::from_utf8_lossy(&self_scan.stderr);
+        return Err(format!(
+            "dogfood `uirapia scan . --fail-on high` failed ({}): {stderr}",
+            self_scan.status
+        ));
+    }
+
+    let corpus_out = Command::new(bin_path)
+        .args(["scan", "testdata/corpus", "--format", "json"])
+        .current_dir(root)
+        .output()
+        .map_err(|err| format!("failed scanning testdata/corpus: {err}"))?;
+    if !matches!(corpus_out.status.code(), Some(0 | 1)) {
+        let stderr = String::from_utf8_lossy(&corpus_out.stderr);
+        return Err(format!(
+            "`uirapia scan testdata/corpus` errored with {}: {stderr}",
+            corpus_out.status
+        ));
+    }
+    let corpus_json = String::from_utf8(corpus_out.stdout)
+        .map_err(|err| format!("invalid UTF-8 from corpus scan: {err}"))?;
+    let finding_paths = extract_json_string_fields(&corpus_json, "path");
+    if finding_paths.is_empty() {
+        return Err("`uirapia scan testdata/corpus` produced 0 findings".to_string());
+    }
+    for path_str in &finding_paths {
+        let file_name = Path::new(path_str)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("");
+        if file_name.to_ascii_lowercase().starts_with("safe") {
+            return Err(format!(
+                "false positive on safe corpus fixture: `{path_str}`"
+            ));
+        }
+    }
+    let _ = writeln!(
+        io::stdout(),
+        "xtask release-check: {} built-in rules verified; corpus = {} TP / 0 FP.",
+        rule_ids.len(),
+        finding_paths.len()
+    );
+    Ok(())
+}
+
+fn check_site_and_defensive_js(root: &Path) -> Result<(), String> {
+    crate::build_site(root, &root.join(".site-dist"))?;
+
+    for rel_dir in ["site/scripts", "site/mdbook/theme"] {
+        let dir = root.join(rel_dir);
+        if !dir.is_dir() {
+            continue;
+        }
+        let entries =
+            fs::read_dir(&dir).map_err(|err| format!("failed reading {}: {err}", dir.display()))?;
+        for entry in entries {
+            let entry = entry.map_err(|err| err.to_string())?;
+            let path = entry.path();
+            if path.extension().is_none_or(|ext| ext != "js") {
+                continue;
+            }
+            let src = read_text(&path)?;
+            for banned in [".innerHTML", ".outerHTML", "eval(", "new Function("] {
+                if src.contains(banned) {
+                    return Err(format!(
+                        "{} uses forbidden DOM/eval API `{banned}`",
+                        path.display()
+                    ));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{
+        extract_json_string_fields, extract_markdown_targets, extract_workspace_internal_versions,
+        extract_workspace_package_value, parse_release_tag_arg,
+    };
+
+    #[test]
+    fn parses_valid_and_missing_tag_args() -> Result<(), String> {
+        assert_eq!(parse_release_tag_arg(&[])?, None);
+        assert_eq!(
+            parse_release_tag_arg(&["--tag".to_string(), "v0.2.0".to_string()])?,
+            Some("v0.2.0".to_string())
+        );
+        assert!(parse_release_tag_arg(&["--tag".to_string(), "0.2.0".to_string()]).is_err());
+        assert!(parse_release_tag_arg(&["--unknown".to_string()]).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn extracts_workspace_package_and_dependency_versions() {
+        let sample = r#"
+[workspace.package]
+version = "0.2.0"
+rust-version = "1.90"
+
+[workspace.dependencies]
+uirapia-core = { path = "crates/uirapia-core", version = "0.2.0" }
+serde = "1.0.230"
+"#;
+        assert_eq!(
+            extract_workspace_package_value(sample, "version").as_deref(),
+            Some("0.2.0")
+        );
+        assert_eq!(
+            extract_workspace_package_value(sample, "rust-version").as_deref(),
+            Some("1.90")
+        );
+        assert_eq!(
+            extract_workspace_internal_versions(sample),
+            vec![("uirapia-core".to_string(), "0.2.0".to_string())]
+        );
+    }
+
+    #[test]
+    fn extracts_relative_markdown_targets_and_json_fields() {
+        let md = "- [CLI](reference/cli.md#flags)\n- [External](https://example.com/a.md)\n- [Parent](../CHANGELOG.md)\n";
+        assert_eq!(
+            extract_markdown_targets(md),
+            vec!["reference/cli.md".to_string()]
+        );
+
+        let json = r#"[{"id": "UIRAPIA-PY-001", "path": "testdata/corpus/python/unsafe.py"}]"#;
+        assert_eq!(
+            extract_json_string_fields(json, "id"),
+            vec!["UIRAPIA-PY-001".to_string()]
+        );
+        assert_eq!(
+            extract_json_string_fields(json, "path"),
+            vec!["testdata/corpus/python/unsafe.py".to_string()]
+        );
+    }
+}

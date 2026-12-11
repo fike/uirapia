@@ -8,8 +8,12 @@
 //!   validates `AGENTS.md` size budgets + `SKILL.md` Apache-2.0 metadata.
 //! - `cargo xtask verify`: Runs `sync-agents --check`, SPDX Apache-2.0 header checks, `cargo fmt`,
 //!   `cargo clippy -- -D warnings`, `cargo test`, and `cargo deny` (when installed).
+//! - `cargo xtask release-check [--tag vX.Y.Z]`: Enforces full pre-release doc, rule, MSRV,
+//!   binary size (`< 20 MiB`), corpus (`0` FP), `mdBook`/site, and `verify` readiness.
 //! - `cargo xtask build-site [--out <dir>]`: Assembles static site assets (`site/`) and compiles
 //!   canonical `docs/` via `mdbook` into `.site-dist/` (or `--out <dir>`).
+
+mod release_check;
 
 use std::env;
 use std::fs;
@@ -723,12 +727,13 @@ fn main() -> ExitCode {
                 sync_agents(&root, check_only)
             }
             Some("verify") => verify(&root),
+            Some("release-check") => release_check::run(&root, &args),
             Some("build-site") => {
                 let out_dir = parse_out_dir(&root, &args)?;
                 build_site(&root, &out_dir)
             }
             _ => Err(
-                "usage: cargo xtask <sync-agents [--check] | verify | build-site [--out <dir>]>"
+                "usage: cargo xtask <sync-agents [--check] | verify | release-check [--tag vX.Y.Z] | build-site [--out <dir>]>"
                     .to_string(),
             ),
         }

@@ -44,6 +44,8 @@ This checks:
 4. Multi-agent configuration parity (`cargo xtask sync-agents --check`)
 5. SPDX Apache-2.0 headers & `AGENTS.md` token/byte budget limits
 
+For documentation synchronization and release preparation, also run `cargo xtask release-check` (or `cargo xtask release-check --tag vX.Y.Z` on the release-cut branch) following the [Pre-Release Readiness Checklist](./docs/reference/releases.md#4-pre-release-readiness-checklist).
+
 ## 6. Working with AI Code Agents
 
 - Read [`AGENTS.md`](./AGENTS.md) for global repository constraints.

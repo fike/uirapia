@@ -220,6 +220,7 @@ impl<'a> StreamState<'a> {
                     fingerprint,
                     reachable: None,
                     epss: None,
+                    epss_percentile: None,
                     kev: None,
                 });
             }

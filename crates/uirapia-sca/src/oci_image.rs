@@ -661,6 +661,7 @@ fn evaluate_image_packages(
                     summary: adv.summary.clone(),
                     reachable: true,
                     epss: adv.epss,
+                    epss_percentile: adv.epss_percentile,
                     kev: adv.kev,
                     fingerprint: finding.fingerprint.clone(),
                 });

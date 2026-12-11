@@ -241,6 +241,8 @@ pub struct Finding {
     pub reachable: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub epss: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub epss_percentile: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kev: Option<bool>,
 }
@@ -1170,6 +1172,7 @@ mod tests {
             fingerprint: compute_fingerprint("UIRAPIA-SCA-001", "package-lock.json", "lodash"),
             reachable: Some(false),
             epss: Some(0.1),
+            epss_percentile: None,
             kev: Some(false),
         };
         let openssl = Finding {
@@ -1189,6 +1192,7 @@ mod tests {
             fingerprint: compute_fingerprint("UIRAPIA-SCA-001", "Cargo.lock", "openssl"),
             reachable: Some(true),
             epss: Some(0.1),
+            epss_percentile: None,
             kev: Some(false),
         };
         let (kept, suppressed) = bl.filter_findings(vec![lodash, openssl]);

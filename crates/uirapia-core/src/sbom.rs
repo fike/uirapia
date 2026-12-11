@@ -38,6 +38,8 @@ pub struct SbomVulnerability {
     pub summary: String,
     pub reachable: bool,
     pub epss: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub epss_percentile: Option<f64>,
     pub kev: bool,
     pub fingerprint: String,
 }

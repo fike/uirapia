@@ -24,6 +24,8 @@ fuzz_target!(|data: &[u8]| {
     let files: Vec<ScannedFile> = [
         "Cargo.lock",
         "package-lock.json",
+        "pnpm-lock.yaml",
+        "yarn.lock",
         "requirements.txt",
         "go.mod",
         "Gemfile.lock",

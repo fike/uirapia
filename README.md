@@ -22,7 +22,7 @@ Modern software engineering has fundamentally changed—AI Code Agents (**Antigr
 **Uirapia** solves all three in a single, memory-safe Rust binary (`#![forbid(unsafe_code)]`):
 - **Fast Single-Pass Engine:** Reads and decodes each workspace file **once** in parallel (`ignore` + `rayon`), dispatching in-memory buffers across **Tree-sitter SAST** (27 built-in AST rules + declarative YAML custom rule packs via `--rules` / `[rules]`), **SIMD + Entropy Secrets**, **Reachable SCA**, and **IaC / Agentic Config** auditors simultaneously.
 - **72.5% Less SCA Noise via Source Reachability:** Correlates lockfile advisories (`OSV.dev`, `EPSS`, `CISA KEV`) against actual workspace `use` / `import` / `require` / `#include` statements across 9 language ecosystems.
-- **Offline by Default, Live OSV When Wanted:** `uirapia scan` makes zero network calls; `uirapia advisories sync` queries `OSV.dev` in batches over `rustls` and caches `.uirapia-advisories.json` locally.
+- **Offline by Default, Live OSV + EPSS/KEV When Wanted:** `uirapia scan` makes zero network calls; `uirapia advisories sync` queries `OSV.dev` in batches over `rustls`, enriches matched CVEs with `FIRST.org` `EPSS` (probability + `epss_percentile`) and `CISA KEV`, and caches `.uirapia-advisories.json` locally.
 - **Native Protocols (`SARIF` + `CycloneDX 1.6` + `OpenVEX v0.2.0` + `MCP` + `LSP`):** Emits native `CycloneDX 1.6` SBOMs (`uirapia sbom`) and reachability-backed `OpenVEX v0.2.0` triage documents (`--format openvex`, bidirectional `--baseline`), alongside `uirapia mcp`, UTF-16 `uirapia lsp`, and OASIS SARIF 2.1.0 merging.
 
 ---
@@ -32,7 +32,7 @@ Modern software engineering has fundamentally changed—AI Code Agents (**Antigr
 | Ecosystem | SAST (`Tree-sitter` AST) | SCA Lockfiles & Manifests | Import Reachability |
 | :--- | :--- | :--- | :--- |
 | **Python** | Command/SQL injection, `pickle`/`yaml.load`/`eval`, weak crypto/TLS (`PY-001..004`) | `requirements*.txt`, `poetry.lock`, `uv.lock` (`PyPI`) | `import` / `from ... import` (`yaml` -> `PyYAML`, `PIL` -> `Pillow`) |
-| **JavaScript / TypeScript / TSX** | `eval`/`new Function`, DOM XSS (`innerHTML`, `dangerouslySetInnerHTML`), shell exec (`JS-001..003`) | `package-lock.json` v1/v2/v3 (`npm`) | ESM `import`, dynamic `import()`, CJS `require()` (`@scope/pkg`) |
+| **JavaScript / TypeScript / TSX** | `eval`/`new Function`, DOM XSS (`innerHTML`, `dangerouslySetInnerHTML`), shell exec (`JS-001..003`) | `package-lock.json` v1/v2/v3, `pnpm-lock.yaml` v5.4–v9, `yarn.lock` v1/Berry v2+ (`npm`) | ESM `import`, dynamic `import()`, CJS `require()` (`@scope/pkg`) |
 | **Go** | `exec.Command` (`sh -c`), `InsecureSkipVerify`, `md5`/`sha1` (`GO-001..003`) | `go.mod` (`v2+` module-aware) | Single & block `import "..."` |
 | **Rust** | Shell `Command::new`, `unsafe` audit, `danger_accept_invalid_certs` (`RS-001..002`) | `Cargo.lock` (`crates.io`) | `use`, `extern crate`, path `crate_name::` |
 | **Java** | `Runtime.exec`/`ProcessBuilder`, JDBC/JPA SQLi, TLS/XXE/SHA-1, `ObjectInputStream` (`JAVA-001..004`) | `pom.xml` (`${prop}` aware), `build.gradle`, `build.gradle.kts` (`Maven`) | `import` (`log4j`, `snakeyaml`, `jackson`, `spring`, etc.) |
@@ -150,7 +150,7 @@ uirapia/
 │   ├── uirapia-core/      # Single-pass walker, UTF-8/UTF-16 LineIndex, BiDi/ANSI sanitizer, OpenVEX baseline
 │   ├── uirapia-sast/      # Tree-sitter AST engine (Python, JS/TS/TSX, Go, Rust, Java, PHP, C/C++, Ruby)
 │   ├── uirapia-secrets/   # Aho-Corasick SIMD prefilter, Shannon entropy, cross-engine snippet scrubber
-│   ├── uirapia-sca/       # 12 lockfile parsers, OSV.dev batch sync, EPSS/KEV, import reachability
+│   ├── uirapia-sca/       # 14 lockfile parsers, OSV.dev + FIRST EPSS/CISA KEV sync, import reachability
 │   ├── uirapia-iac/       # Kubernetes/Helm, Terraform, MCP/SKILL.md, GitHub Actions, Dockerfiles
 │   ├── uirapia-sarif/     # OASIS SARIF 2.1.0, CycloneDX 1.6 SBOM, OpenVEX v0.2.0, and deduplicator
 │   ├── uirapia-mcp/       # Confined JSON-RPC 2.0 MCP server with untrusted-snippet fencing

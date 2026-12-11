@@ -15,6 +15,10 @@ use uirapia_core::{CweId, ScannedFile, Severity};
 use ureq::Agent;
 
 use crate::advisories::{AdvisoryEntry, is_version_vulnerable, parse_semver};
+use crate::epss_kev_sync::{
+    AdvisorySyncOptions, MAX_OSV_RESPONSE_BYTES, enrich_advisories_with_epss_and_kev,
+    read_bounded_body, resolve_sync_urls,
+};
 use crate::lockfiles::{is_lockfile, parse_lockfile};
 
 /// Default `OSV.dev` v1 `HTTPS` API base URL.
@@ -24,11 +28,13 @@ const MAX_QUERY_BATCH_SIZE: usize = 500;
 const HYDRATE_WORKER_THREADS: usize = 6;
 const UNPATCHED_SENTINEL_VERSION: &str = "999999.0.0";
 
-/// Summary statistics returned by [`sync_osv_advisories`].
+/// Summary statistics returned by [`sync_osv_advisories`] and [`sync_osv_advisories_with_options`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct OsvSyncReport {
     pub lockfiles_scanned: usize,
     pub unique_packages_queried: usize,
+    pub epss_enriched_count: usize,
+    pub kev_enriched_count: usize,
     pub advisories: Vec<AdvisoryEntry>,
 }
 
@@ -150,7 +156,7 @@ fn normalize_osv_query_version(local_eco: &str, raw_ver: &str) -> String {
     }
 }
 
-fn validate_api_url(raw_url: &str) -> Result<String, String> {
+pub(crate) fn validate_api_url(raw_url: &str) -> Result<String, String> {
     let clean = raw_url.trim().trim_end_matches('/');
     if clean.starts_with("https://") {
         return Ok(clean.to_string());
@@ -236,14 +242,12 @@ fn query_osv_batches(
         };
         let body_json = serde_json::to_string(&req_payload)
             .map_err(|e| format!("failed serializing OSV batch request: {e}"))?;
-        let resp_str = agent
+        let mut resp = agent
             .post(&endpoint)
             .header("Content-Type", "application/json")
             .send(body_json.as_str())
-            .map_err(|e| format!("OSV `/querybatch` request failed: {e}"))?
-            .body_mut()
-            .read_to_string()
-            .map_err(|e| format!("failed reading OSV `/querybatch` response: {e}"))?;
+            .map_err(|e| format!("OSV `/querybatch` request failed: {e}"))?;
+        let resp_str = read_bounded_body(&mut resp, MAX_OSV_RESPONSE_BYTES, "OSV `/querybatch`")?;
 
         let parsed: OsvBatchResponse = serde_json::from_str(&resp_str)
             .map_err(|e| format!("invalid OSV `/querybatch` JSON: {e}"))?;
@@ -262,13 +266,12 @@ fn query_osv_batches(
 
 fn fetch_single_vuln(agent: &Agent, base_url: &str, id: &str) -> Result<OsvVulnerability, String> {
     let url = format!("{base_url}/vulns/{id}");
-    let body = agent
+    let mut resp = agent
         .get(&url)
         .call()
-        .map_err(|e| format!("OSV `/vulns/{id}` request failed: {e}"))?
-        .body_mut()
-        .read_to_string()
-        .map_err(|e| format!("failed reading OSV `/vulns/{id}` response: {e}"))?;
+        .map_err(|e| format!("OSV `/vulns/{id}` request failed: {e}"))?;
+    let label = format!("OSV `/vulns/{id}`");
+    let body = read_bounded_body(&mut resp, MAX_OSV_RESPONSE_BYTES, &label)?;
     serde_json::from_str::<OsvVulnerability>(&body)
         .map_err(|e| format!("invalid OSV `/vulns/{id}` JSON: {e}"))
 }
@@ -394,9 +397,20 @@ fn build_advisory_entry(target: &QueryTarget, vuln: &OsvVulnerability) -> Adviso
         cwe: parse_osv_cwe(vuln),
         severity: parse_osv_severity(vuln),
         epss: 0.0,
+        epss_percentile: None,
         kev: false,
         summary,
     }
+}
+
+/// Queries `OSV.dev` (or a custom `OSV` v1 mirror) for all lockfile dependencies in `files`,
+/// enriching matched `CVE`s with `FIRST.org` `EPSS` and `CISA KEV` telemetry when enabled.
+pub fn sync_osv_advisories_with_options(
+    files: &[ScannedFile],
+    opts: &AdvisorySyncOptions<'_>,
+) -> Result<OsvSyncReport, String> {
+    let (lockfiles_scanned, targets) = collect_query_targets(files);
+    execute_osv_sync(lockfiles_scanned, &targets, opts)
 }
 
 /// Queries `OSV.dev` (or a custom `OSV` v1 mirror) for all lockfile dependencies in `files`
@@ -405,15 +419,20 @@ pub fn sync_osv_advisories(
     files: &[ScannedFile],
     api_url: Option<&str>,
 ) -> Result<OsvSyncReport, String> {
-    let (lockfiles_scanned, targets) = collect_query_targets(files);
-    execute_osv_sync(lockfiles_scanned, &targets, api_url)
+    sync_osv_advisories_with_options(
+        files,
+        &AdvisorySyncOptions {
+            osv_api_url: api_url,
+            ..Default::default()
+        },
+    )
 }
 
 /// Inventories packages from an OCI / `docker save` container archive and queries `OSV.dev`
-/// for OS (`apk`/`deb`) and application dependencies cleanly.
-pub fn sync_image_osv_advisories(
+/// plus optional `EPSS`/`KEV` feeds for OS (`apk`/`deb`) and application dependencies.
+pub fn sync_image_osv_advisories_with_options(
     archive_path: &Path,
-    api_url: Option<&str>,
+    opts: &AdvisorySyncOptions<'_>,
 ) -> Result<OsvSyncReport, String> {
     let report =
         crate::scan_oci_image_archive_with_visitor(archive_path, None, |_, _, _| Vec::new())?;
@@ -452,19 +471,36 @@ pub fn sync_image_osv_advisories(
         });
     }
     let collected: Vec<QueryTarget> = targets.into_iter().collect();
-    execute_osv_sync(report.layers_scanned, &collected, api_url)
+    execute_osv_sync(report.layers_scanned, &collected, opts)
+}
+
+/// Inventories packages from an OCI / `docker save` container archive and queries `OSV.dev`
+/// for OS (`apk`/`deb`) and application dependencies cleanly.
+pub fn sync_image_osv_advisories(
+    archive_path: &Path,
+    api_url: Option<&str>,
+) -> Result<OsvSyncReport, String> {
+    sync_image_osv_advisories_with_options(
+        archive_path,
+        &AdvisorySyncOptions {
+            osv_api_url: api_url,
+            ..Default::default()
+        },
+    )
 }
 
 fn execute_osv_sync(
     lockfiles_scanned: usize,
     targets: &[QueryTarget],
-    api_url: Option<&str>,
+    opts: &AdvisorySyncOptions<'_>,
 ) -> Result<OsvSyncReport, String> {
-    let base_url = validate_api_url(api_url.unwrap_or(DEFAULT_OSV_API_URL))?;
+    let (base_url, epss_url, kev_url) = resolve_sync_urls(opts, DEFAULT_OSV_API_URL)?;
     if targets.is_empty() {
         return Ok(OsvSyncReport {
             lockfiles_scanned,
             unique_packages_queried: 0,
+            epss_enriched_count: 0,
+            kev_enriched_count: 0,
             advisories: Vec::new(),
         });
     }
@@ -482,6 +518,8 @@ fn execute_osv_sync(
         return Ok(OsvSyncReport {
             lockfiles_scanned,
             unique_packages_queried: targets.len(),
+            epss_enriched_count: 0,
+            kev_enriched_count: 0,
             advisories: Vec::new(),
         });
     }
@@ -511,9 +549,18 @@ fn execute_osv_sync(
         }
     }
 
+    let (epss_enriched_count, kev_enriched_count) = enrich_advisories_with_epss_and_kev(
+        &agent,
+        &mut advisories,
+        epss_url.as_deref(),
+        kev_url.as_deref(),
+    )?;
+
     Ok(OsvSyncReport {
         lockfiles_scanned,
         unique_packages_queried: targets.len(),
+        epss_enriched_count,
+        kev_enriched_count,
         advisories,
     })
 }

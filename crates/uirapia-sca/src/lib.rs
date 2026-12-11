@@ -1,9 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Lockfile parser (`Cargo.lock`, `package-lock.json`, `requirements.txt`, `go.mod`),
-//! `OSV`/`EPSS`/`CISA` `KEV` enrichment, and workspace source reachability analyzer.
+//! Lockfile parser (`Cargo.lock`, `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`,
+//! `requirements.txt`, `go.mod`, ...), `OSV`/`EPSS`/`CISA` `KEV` enrichment, and workspace source
+//! reachability analyzer.
 
 mod advisories;
+mod epss_kev_sync;
+mod js_lockfiles;
 mod lockfiles;
 mod oci_image;
 mod osv_sync;
@@ -23,10 +26,12 @@ pub use advisories::{
     AdvisoryDbStatus, AdvisoryEntry, builtin_advisories, inspect_advisory_cache,
     is_ecosystem_version_vulnerable, is_version_vulnerable, parse_semver_tuple,
 };
+pub use epss_kev_sync::{AdvisorySyncOptions, DEFAULT_EPSS_API_URL, DEFAULT_KEV_FEED_URL};
 pub use lockfiles::is_lockfile_path;
 pub use oci_image::{ImageScanReport, scan_oci_image_archive_with_visitor};
 pub use osv_sync::{
-    DEFAULT_OSV_API_URL, OsvSyncReport, sync_image_osv_advisories, sync_osv_advisories,
+    DEFAULT_OSV_API_URL, OsvSyncReport, sync_image_osv_advisories,
+    sync_image_osv_advisories_with_options, sync_osv_advisories, sync_osv_advisories_with_options,
 };
 pub use reachability::record_file_imports;
 pub use tar_stream::fuzz_tar_stream_bytes;
@@ -133,6 +138,7 @@ pub(crate) fn build_sca_finding_from_parts(
         fingerprint: compute_fingerprint(RULE_SCA_VULNERABLE_DEP, rel_path_str, &token),
         reachable: Some(reachable),
         epss: Some(adv.epss),
+        epss_percentile: adv.epss_percentile,
         kev: Some(adv.kev),
     }
 }
@@ -405,6 +411,7 @@ impl ScaWatchPlan {
                         summary: hit.adv.summary.clone(),
                         reachable,
                         epss: hit.adv.epss,
+                        epss_percentile: hit.adv.epss_percentile,
                         kev: hit.adv.kev,
                         fingerprint: finding.fingerprint.clone(),
                     });
@@ -596,6 +603,7 @@ urllib3==2.0.5
             "cwe": "CWE-327",
             "severity": "critical",
             "epss": 0.875,
+            "epss_percentile": 0.9642,
             "kev": true,
             "summary": "Broken MAC verification"
           }
@@ -612,6 +620,7 @@ urllib3==2.0.5
         if let Some(f) = findings.first() {
             assert_eq!(f.kev, Some(true));
             assert_eq!(f.epss, Some(0.875));
+            assert_eq!(f.epss_percentile, Some(0.9642));
             assert_eq!(f.reachable, Some(true));
             assert_eq!(f.cwe, CweId::new(327));
         }

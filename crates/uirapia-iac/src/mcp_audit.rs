@@ -199,6 +199,7 @@ fn audit_mcp_server_entry(
             fingerprint: compute_fingerprint(RULE_MCP_UNPINNED_EXEC, &rel, server_name),
             reachable: None,
             epss: None,
+            epss_percentile: None,
             kev: None,
         });
     }
@@ -265,6 +266,7 @@ fn audit_mcp_env_map(
             fingerprint: compute_fingerprint(RULE_MCP_HARDCODED_SECRET, &rel, &token),
             reachable: None,
             epss: None,
+            epss_percentile: None,
             kev: None,
         });
     }
@@ -341,6 +343,7 @@ fn push_prompt_injection_finding(
         fingerprint: compute_fingerprint(RULE_MCP_PROMPT_INJECTION, &rel, &token),
         reachable: None,
         epss: None,
+        epss_percentile: None,
         kev: None,
     });
 }

@@ -182,6 +182,12 @@ pub fn findings_to_sarif(
             if let Some(epss) = f.epss {
                 props.insert("epss".to_string(), serde_json::json!(epss));
             }
+            if let Some(epss_percentile) = f.epss_percentile {
+                props.insert(
+                    "epss_percentile".to_string(),
+                    serde_json::json!(epss_percentile),
+                );
+            }
             if let Some(kev) = f.kev {
                 props.insert("kev".to_string(), serde_json::json!(kev));
             }
@@ -373,6 +379,10 @@ pub fn sarif_to_findings(log: &SarifLog) -> Vec<Finding> {
                     .properties
                     .get("epss")
                     .and_then(serde_json::Value::as_f64),
+                epss_percentile: res
+                    .properties
+                    .get("epss_percentile")
+                    .and_then(serde_json::Value::as_f64),
                 kev: res
                     .properties
                     .get("kev")
@@ -464,7 +474,8 @@ mod tests {
             snippet: Some("subprocess.check_output(cmd, shell=True)".to_string()),
             fingerprint: compute_fingerprint("UIRAPIA-PY-001", "app.py", "line7"),
             reachable: Some(true),
-            epss: None,
+            epss: Some(0.12),
+            epss_percentile: Some(0.95),
             kev: None,
         };
         let log1 = findings_to_sarif(std::slice::from_ref(&finding), &[], "0.1.0");
@@ -472,6 +483,8 @@ mod tests {
         let parsed = parse_sarif_json(&json);
         assert!(parsed.is_ok());
         if let Ok(log2) = parsed {
+            let rt = sarif_to_findings(&log2);
+            assert_eq!(rt.first().and_then(|f| f.epss_percentile), Some(0.95));
             let merged = merge_sarif_logs(&[log1, log2], "0.1.0");
             assert_eq!(merged.runs.len(), 1);
             assert_eq!(merged.runs.first().map_or(0, |r| r.results.len()), 1);
@@ -515,6 +528,7 @@ mod tests {
                     summary: "Command injection in lodash template".to_string(),
                     reachable: false,
                     epss: 0.052,
+                    epss_percentile: Some(0.9125),
                     kev: false,
                     fingerprint: compute_fingerprint("UIRAPIA-SCA-001", "package-lock.json", "l"),
                 },
@@ -531,6 +545,7 @@ mod tests {
                     summary: "ASN.1 OBJ_obj2txt DoS".to_string(),
                     reachable: true,
                     epss: 0.011,
+                    epss_percentile: None,
                     kev: false,
                     fingerprint: compute_fingerprint("UIRAPIA-SCA-001", "Cargo.lock", "o"),
                 },

@@ -556,6 +556,7 @@ fn build_redacted_findings(file: &ScannedFile, hits: &[RawSecretHit<'_>]) -> Vec
                 fingerprint,
                 reachable: None,
                 epss: None,
+                epss_percentile: None,
                 kev: None,
             }
         })

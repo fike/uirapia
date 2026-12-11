@@ -420,6 +420,7 @@ mod tests {
                     fingerprint: compute_fingerprint("UIRAPIA-DOCKER-001", "Dockerfile", "tls"),
                     reachable: None,
                     epss: None,
+                    epss_percentile: None,
                     kev: None,
                 });
             }

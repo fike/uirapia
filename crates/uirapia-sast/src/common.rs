@@ -233,6 +233,7 @@ pub(crate) fn make_finding(
         fingerprint,
         reachable: Some(true),
         epss: None,
+        epss_percentile: None,
         kev: None,
     }
 }

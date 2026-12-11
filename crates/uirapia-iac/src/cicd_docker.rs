@@ -138,6 +138,7 @@ fn emit_gha_finding(
         fingerprint: compute_fingerprint(rule_id, &rel, &token),
         reachable: None,
         epss: None,
+        epss_percentile: None,
         kev: None,
     }
 }
@@ -302,6 +303,7 @@ pub(crate) fn scan_dockerfile(file: &ScannedFile) -> Vec<Finding> {
                 ),
                 reachable: None,
                 epss: None,
+                epss_percentile: None,
                 kev: None,
             });
         }
@@ -349,6 +351,7 @@ pub(crate) fn scan_dockerfile(file: &ScannedFile) -> Vec<Finding> {
             ),
             reachable: None,
             epss: None,
+            epss_percentile: None,
             kev: None,
         });
     }

@@ -9,7 +9,7 @@
 | `uirapia scan [PATH]` | Run single-pass offline SAST (`Tree-sitter`), Secrets (SIMD + entropy + `--git-history`), Reachable SCA, and `IaC`/`MCP` checks (`--format text\|json\|sarif\|cyclonedx\|openvex`). |
 | `uirapia image <ARCHIVE>` | Stream an OCI / `docker save` container archive (`.tar`, `.tar.gz`, `.tar.zst`) without Docker (`apk`, `dpkg`, lockfiles, multi-layer secrets, `UIRAPIA-IMG-001..003`). |
 | `uirapia sbom [PATH\|--image TAR]` | Emit native `CycloneDX 1.6` SBOM (`O(L)` fast path) or `OpenVEX v0.2.0` JSON-LD (`--format cyclonedx\|openvex`, `--with-vex`, `--output <FILE>`). |
-| `uirapia advisories sync [PATH\|--image TAR]` | Query `OSV.dev` for workspace lockfiles or OCI container image packages and export `.uirapia-advisories.json` (auto-loaded offline by `scan`, `image`, and `sbom`). |
+| `uirapia advisories sync [PATH\|--image TAR]` | Query `OSV.dev`, `FIRST.org` `EPSS` (`epss` + `epss_percentile`), and `CISA KEV` for lockfiles or OCI archives (`--api-url`, `--epss-url`, `--kev-url`, `--no-enrich`, `--output`) into `.uirapia-advisories.json`. |
 | `uirapia advisories status [PATH] [--advisory-db <FILE>] [--format text\|json]` | Inspect offline built-in + cached advisory telemetry (`KEV`/`EPSS`, lockfiles, cache age, `sync_recommended`) without network calls; exits `2` on corrupt cache JSON. |
 | `uirapia plugin <list\|trust\|verify\|remove\|run>` | Manage and execute `SHA-256`-verified external subprocess plugins (`uirapia-<name>`) isolated from scanned repositories (`ADR 0009`). |
 | `uirapia rules [--format text\|json] [--rules <PATH>]` | List all 52 built-in rules plus any workspace or `--rules` declarative YAML custom rules. |

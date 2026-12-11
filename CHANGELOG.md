@@ -9,7 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-- _No unreleased changes yet._
+### Fixed
+- **Sigstore Rekor v2 Release Signing Failover:** Hardened `.github/workflows/release.yml` to publish SLSA-attested release archives prior to bundle upload and automatically fail over `cosign sign-blob` to Sigstore's production Rekor v2 transparency log (`log2025-1.rekor.sigstore.dev`) and Timestamp Authority when Rekor v1 (`rekor.sigstore.dev`) returns upstream HTTP 500 errors (`#55`).
 
 ## [0.2.0] - 2026-12-11
 

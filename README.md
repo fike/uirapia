@@ -82,7 +82,7 @@ Key highlights from the [full benchmark & comparison study](./docs/explanation/b
 curl -fsSL https://raw.githubusercontent.com/fike/uirapia/main/install.sh | sh
 
 # Or pin a specific version & directory (honors PREFIX and DESTDIR staging)
-curl -fsSL https://raw.githubusercontent.com/fike/uirapia/main/install.sh | sh -s -- --version v0.1.0 --dir /usr/local/bin
+curl -fsSL https://raw.githubusercontent.com/fike/uirapia/main/install.sh | sh -s -- --version v0.2.0 --dir /usr/local/bin
 
 # Cleanly uninstall the binary installed by install.sh
 curl -fsSL https://raw.githubusercontent.com/fike/uirapia/main/install.sh | sh -s -- --uninstall
@@ -105,11 +105,11 @@ cosign verify-blob \
 **Direct Binary Download (`curl` + `sha256sum` + `tar`, no wrapper script):**
 
 ```bash
-curl -fsSLO https://github.com/fike/uirapia/releases/download/v0.1.0/uirapia-v0.1.0-x86_64-unknown-linux-gnu.tar.gz
-curl -fsSLO https://github.com/fike/uirapia/releases/download/v0.1.0/SHA256SUMS.txt
+curl -fsSLO https://github.com/fike/uirapia/releases/download/v0.2.0/uirapia-v0.2.0-x86_64-unknown-linux-gnu.tar.gz
+curl -fsSLO https://github.com/fike/uirapia/releases/download/v0.2.0/SHA256SUMS.txt
 sha256sum --check --ignore-missing SHA256SUMS.txt
-tar -xzf uirapia-v0.1.0-x86_64-unknown-linux-gnu.tar.gz
-sudo install -m 755 uirapia-v0.1.0-x86_64-unknown-linux-gnu/uirapia /usr/local/bin/uirapia
+tar -xzf uirapia-v0.2.0-x86_64-unknown-linux-gnu.tar.gz
+sudo install -m 755 uirapia-v0.2.0-x86_64-unknown-linux-gnu/uirapia /usr/local/bin/uirapia
 ```
 
 *(Pre-built archives for Linux, macOS, and Windows `AMD64`/`ARM64` are available on [GitHub Releases](https://github.com/fike/uirapia/releases).)*

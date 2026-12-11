@@ -27,7 +27,7 @@
       <a class="site-logo" href="./">
         <img src="./assets/favicon.svg" alt="" width="28" height="28">
         <span>Uirapia</span>
-        <span class="logo-version">v0.1.0</span>
+        <span class="logo-version">v0.2.0</span>
       </a>
 
       <div class="header-controls">
@@ -848,7 +848,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
         </div>
 
         <div tabindex="0" role="region" aria-labelledby="coverage-caption" class="table-wrapper">
-          <div id="coverage-caption" class="table-caption">Uirapia ecosystem coverage across Tree-sitter SAST, SCA lockfiles, import reachability, Secrets, and Cloud IaC / Container / MCP (52 rules on <code>main</code>)</div>
+          <div id="coverage-caption" class="table-caption">Uirapia ecosystem coverage across Tree-sitter SAST, SCA lockfiles, import reachability, Secrets, and Cloud IaC / Container / MCP (52 built-in rules in <code>v0.2.0</code>)</div>
           <table class="data-table">
             <thead>
               <tr>
@@ -981,43 +981,43 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
         </div>
 
         <div class="release-grid">
-          <article class="calibration-plate" aria-label="v0.1.0 release notes summary">
+          <article class="calibration-plate" aria-label="v0.2.0 release notes summary">
             <div class="plate-header">
-              <span class="plate-title">RELEASE v0.1.0 · 2026-12-06</span>
+              <span class="plate-title">RELEASE v0.2.0 · 2026-12-11</span>
               <span class="plate-status">LATEST STABLE</span>
             </div>
 
             <ul class="channel-list">
               <li class="channel-item">
-                <span class="channel-name">Four Concurrent Engines</span>
-                <span class="channel-meta">27 Tree-sitter SAST rules, 4 SIMD + entropy Secrets rules, 12-format Reachable SCA, and 7 IaC/MCP rules</span>
-                <span class="channel-badge">39 RULES</span>
+                <span class="channel-name">Four Engines + Custom YAML Rules</span>
+                <span class="channel-meta">27 Tree-sitter SAST rules + <code>--rules</code> YAML packs, 4 Secrets rules + <code>--git-history</code>, 14-format Reachable SCA + live <code>FIRST.org</code> EPSS/<code>CISA KEV</code>, and 20 Cloud IaC/OCI/MCP rules</span>
+                <span class="channel-badge">52 RULES</span>
               </li>
               <li class="channel-item">
-                <span class="channel-name">Native Protocols &amp; Agent Harness</span>
-                <span class="channel-meta">OASIS SARIF 2.1.0, OpenVEX baselines, confined <code>uirapia mcp</code>, UTF-16 <code>uirapia lsp</code>, and <code>init --agents</code></span>
-                <span class="channel-badge">MCP + LSP</span>
+                <span class="channel-name">Zero-Docker OCI, SBOM &amp; OpenVEX</span>
+                <span class="channel-meta">Streaming <code>uirapia image</code> (<code>.tar</code>/<code>.tar.gz</code>/<code>.tar.zst</code>, <code>apk</code>/<code>dpkg</code>), native <code>CycloneDX 1.6</code> SBOM, bidirectional <code>OpenVEX v0.2.0</code>, and <code>SHA-256</code> plugin host</span>
+                <span class="channel-badge">OCI + SBOM</span>
               </li>
               <li class="channel-item">
-                <span class="channel-name">Supply-Chain &amp; Memory Safety</span>
-                <span class="channel-meta">Rust 2024 with <code>#![forbid(unsafe_code)]</code>, Apache-2.0 license, offline default, and <code>SHA256SUMS.txt</code></span>
-                <span class="channel-badge">APACHE-2.0</span>
+                <span class="channel-name">Agentic MCP Triage &amp; LSP</span>
+                <span class="channel-meta">9 confined <code>uirapia mcp</code> stdio tools including <code>uirapia_triage_vex</code> &amp; <code>uirapia_advisories_status</code>, UTF-16 <code>uirapia lsp</code>, and <code>init --agents</code></span>
+                <span class="channel-badge">9 MCP TOOLS</span>
               </li>
               <li class="channel-item">
-                <span class="channel-name">Post-v0.1.0 Updates on main</span>
-                <span class="channel-meta">Declarative YAML custom rules (<code>--rules</code>), 14 lockfiles (<code>pnpm</code>/<code>Yarn</code>) + live <code>FIRST.org</code> EPSS / <code>CISA KEV</code>, OCI image streaming (<code>uirapia image</code>), <code>SHA-256</code> plugin host (<code>uirapia plugin</code>), git history secrets, CycloneDX 1.6 + OpenVEX v0.2.0, K8s/Terraform IaC (52 rules), Sigstore Cosign + SLSA release provenance, and <code>mdBook</code> portal</span>
-                <span class="channel-badge">UNRELEASED</span>
+                <span class="channel-name">Sigstore Cosign &amp; SLSA Provenance</span>
+                <span class="channel-meta">Rust 2024 (<code>#![forbid(unsafe_code)]</code>, Apache-2.0), keyless Cosign bundle, GitHub SLSA Build Provenance, CodeQL, and <code>&gt;= 80%</code> CI coverage gate</span>
+                <span class="channel-badge">COSIGN + SLSA</span>
               </li>
             </ul>
 
             <div class="plate-footer">
               <a href="./docs/reference/releases.html">Full Release Notes &amp; Checksums</a>
-              <a href="https://github.com/fike/uirapia/releases/tag/v0.1.0">Tag v0.1.0</a>
+              <a href="https://github.com/fike/uirapia/releases/tag/v0.2.0">Tag v0.2.0</a>
             </div>
           </article>
 
           <div tabindex="0" role="region" aria-labelledby="releases-table-caption" class="table-wrapper">
-            <div id="releases-table-caption" class="table-caption">Pre-built v0.1.0 release archives (verified with SHA256SUMS.txt)</div>
+            <div id="releases-table-caption" class="table-caption">Pre-built v0.2.0 release archives (verified with SHA256SUMS.txt &amp; Sigstore Cosign)</div>
             <table class="data-table">
               <thead>
                 <tr>
@@ -1030,37 +1030,42 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
                 <tr>
                   <th scope="row">Linux <code>x86_64</code></th>
                   <td data-label="Target Triple"><code>x86_64-unknown-linux-gnu</code></td>
-                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.1.0/uirapia-v0.1.0-x86_64-unknown-linux-gnu.tar.gz">.tar.gz</a></td>
+                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.2.0/uirapia-v0.2.0-x86_64-unknown-linux-gnu.tar.gz">.tar.gz</a></td>
                 </tr>
                 <tr>
                   <th scope="row">Linux <code>ARM64</code></th>
                   <td data-label="Target Triple"><code>aarch64-unknown-linux-gnu</code></td>
-                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.1.0/uirapia-v0.1.0-aarch64-unknown-linux-gnu.tar.gz">.tar.gz</a></td>
+                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.2.0/uirapia-v0.2.0-aarch64-unknown-linux-gnu.tar.gz">.tar.gz</a></td>
                 </tr>
                 <tr>
                   <th scope="row">macOS <code>ARM64</code></th>
                   <td data-label="Target Triple"><code>aarch64-apple-darwin</code></td>
-                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.1.0/uirapia-v0.1.0-aarch64-apple-darwin.tar.gz">.tar.gz</a></td>
+                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.2.0/uirapia-v0.2.0-aarch64-apple-darwin.tar.gz">.tar.gz</a></td>
                 </tr>
                 <tr>
                   <th scope="row">macOS <code>x86_64</code></th>
                   <td data-label="Target Triple"><code>x86_64-apple-darwin</code></td>
-                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.1.0/uirapia-v0.1.0-x86_64-apple-darwin.tar.gz">.tar.gz</a></td>
+                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.2.0/uirapia-v0.2.0-x86_64-apple-darwin.tar.gz">.tar.gz</a></td>
                 </tr>
                 <tr>
                   <th scope="row">Windows <code>x86_64</code></th>
                   <td data-label="Target Triple"><code>x86_64-pc-windows-msvc</code></td>
-                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.1.0/uirapia-v0.1.0-x86_64-pc-windows-msvc.zip">.zip</a></td>
+                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.2.0/uirapia-v0.2.0-x86_64-pc-windows-msvc.zip">.zip</a></td>
                 </tr>
                 <tr>
                   <th scope="row">Windows <code>ARM64</code></th>
                   <td data-label="Target Triple"><code>aarch64-pc-windows-msvc</code></td>
-                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.1.0/uirapia-v0.1.0-aarch64-pc-windows-msvc.zip">.zip</a></td>
+                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.2.0/uirapia-v0.2.0-aarch64-pc-windows-msvc.zip">.zip</a></td>
                 </tr>
                 <tr>
                   <th scope="row">Checksums</th>
                   <td data-label="Target Triple">All 6 release targets</td>
-                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.1.0/SHA256SUMS.txt">SHA256SUMS.txt</a></td>
+                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.2.0/SHA256SUMS.txt">SHA256SUMS.txt</a></td>
+                </tr>
+                <tr>
+                  <th scope="row">Sigstore Bundle</th>
+                  <td data-label="Target Triple">Keyless Cosign + OIDC</td>
+                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.2.0/SHA256SUMS.txt.sigstore.json">.sigstore.json</a></td>
                 </tr>
               </tbody>
             </table>

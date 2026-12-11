@@ -9,6 +9,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+- _No unreleased changes yet._
+
+## [0.2.0] - 2026-12-11
+
 ### Added
 - **Automated Pre-Release Readiness Gate & Synchronized Pre-`v0.2.0` Documentation:** Added `cargo xtask release-check [--tag vX.Y.Z]` (`xtask/src/release_check.rs`) enforcing `Cargo.toml` MSRV parity with `README.md` and `fuzz/Cargo.toml`, `docs/README.md` <-> `docs/SUMMARY.md` navigation parity, `< 20 MiB` release binary budget, live `uirapia rules --format json` parity against `docs/reference/rules.md` and `site/index.html`, self-scan (`--fail-on high`), `testdata/corpus` `0` false positives, `mdBook`/site build + defensive JS audit, `fuzz/` Clippy/MSRV + bounded `cargo +nightly fuzz` smoke runs, SemVer progression + `cargo semver-checks` compatibility checks, and `cargo xtask verify`; synchronized pre-`v0.2.0` documentation across `README.md`, `docs/`, `site/index.html`, and `PRODUCT.md`, and codified the 4-phase Pre-Release Readiness Checklist in [`docs/reference/releases.md`](./docs/reference/releases.md) (`#51`).
 - **OpenSSF Best Practices Passing & Silver Readiness:** Added 12-month+ roadmap ([`ROADMAP.md`](./ROADMAP.md) & [`docs/explanation/roadmap.md`](./docs/explanation/roadmap.md)), formal Security Assurance Case ([`docs/security/assurance-case.md`](./docs/security/assurance-case.md)), explicit coding/testing/regression policies in [`CONTRIBUTING.md`](./CONTRIBUTING.md), CVE response workflow & researcher credit policy in [`SECURITY.md`](./SECURITY.md), `< 7`-day access continuity safeguards in [`GOVERNANCE.md`](./GOVERNANCE.md), POSIX `PREFIX`/`DESTDIR` + `--uninstall` support in [`install.sh`](./install.sh), Cosign/SLSA signature verification instructions, and a `>= 80%` `cargo-llvm-cov` statement coverage CI gate in [`.github/workflows/ci.yml`](./.github/workflows/ci.yml) (`#49`, `Refs #21`).
@@ -49,5 +53,6 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Native Standards & Agent Protocols:** OASIS SARIF 2.1.0 output and fingerprint-deduplicating `uirapia merge` (`uirapia-sarif`), confined `uirapia mcp` JSON-RPC 2.0 stdio server (`2024-11-05`), UTF-16 `uirapia lsp` editor diagnostics server, and `uirapia init --agents` installing 4 distributable Apache-2.0 AppSec skills.
 - **Multi-Platform Release Matrix:** Pre-built release archives with `SHA256SUMS.txt` across 6 targets (`x86_64` and `ARM64` for Linux, macOS, and Windows) alongside `crates.io` publication.
 
-[Unreleased]: https://github.com/fike/uirapia/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/fike/uirapia/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/fike/uirapia/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/fike/uirapia/releases/tag/v0.1.0

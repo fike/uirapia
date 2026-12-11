@@ -834,6 +834,7 @@ fn cmd_plugin_run(args: &[String]) -> Result<ExitCode, CliError> {
         workspace_name: parsed.name.clone(),
         sbom_report: SbomReport::default(),
         loaded_baseline,
+        active_rules: crate::pipeline::all_builtin_rules(),
     };
 
     let color = use_ansi_color();

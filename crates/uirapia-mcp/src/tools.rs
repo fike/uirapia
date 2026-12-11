@@ -75,7 +75,8 @@ fn scan_and_rule_tools() -> Vec<Value> {
                 "path": { "type": "string", "description": "Target path to scan (defaults to `.`)." },
                 "diff": { "type": "string", "description": "Optional Git revision for `--diff` incremental scanning." },
                 "git_history": { "type": "boolean", "description": "Stream `.git` commit history diffs to detect secrets committed in past revisions." },
-                "max_commits": { "type": "integer", "description": "Maximum commits to inspect when `git_history` is true (default 500; 0 scans full history)." }
+                "max_commits": { "type": "integer", "description": "Maximum commits to inspect when `git_history` is true (default 500; 0 scans full history)." },
+                "rules_dir": { "type": "string", "description": "Optional workspace-confined directory or file containing declarative YAML SAST rules." }
             }),
             &[],
         ),
@@ -213,7 +214,13 @@ fn handle_scan<B: McpBackend>(backend: &B, args: Option<&Map<String, Value>>) ->
         }
     };
 
-    match backend.scan_with_options(path, diff, git_history, max_commits) {
+    let rules_dir = args
+        .and_then(|a| a.get("rules_dir"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    match backend.scan_with_custom_rules(path, diff, git_history, max_commits, rules_dir) {
         Ok(findings) => {
             let fenced: Vec<Finding> = findings.into_iter().map(fence_finding).collect();
             let payload = json!({
@@ -240,8 +247,13 @@ fn handle_explain_rule<B: McpBackend>(
         .ok_or_else(|| "Invalid params: `rule_id` string is required".to_string())?;
 
     let rules = backend.rules();
-    if let Some(found) = rules.iter().find(|r| r.id.eq_ignore_ascii_case(rule_id)) {
-        let text = serde_json::to_string(found).unwrap_or_else(|_| "{}".to_string());
+    if let Some(mut found) = rules
+        .into_iter()
+        .find(|r| r.id.eq_ignore_ascii_case(rule_id))
+    {
+        found.message = sanitize_field(&found.message);
+        found.remediation = sanitize_field(&found.remediation);
+        let text = serde_json::to_string(&found).unwrap_or_else(|_| "{}".to_string());
         Ok(call_result(&text, false))
     } else {
         Ok(call_result(&format!("Unknown rule_id: `{rule_id}`"), true))
@@ -259,8 +271,8 @@ fn handle_list_rules<B: McpBackend>(backend: &B) -> Value {
                 "severity": r.severity,
                 "confidence": r.confidence,
                 "cwe": r.cwe,
-                "owasp": r.owasp,
-                "message": r.message
+                "owasp": r.owasp.map(|o| sanitize_field(&o)),
+                "message": sanitize_field(&r.message)
             })
         })
         .collect();

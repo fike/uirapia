@@ -11,8 +11,9 @@ use tree_sitter::{Language, Node};
 use uirapia_core::{Confidence, Finding, RuleMetadata, ScannedFile, Severity};
 
 use crate::common::{
-    MAX_AST_DEPTH, RuleSpec, build_prefilter, make_finding, node_text, with_parsed_tree,
+    MAX_AST_DEPTH, RuleSpec, build_prefilter, make_finding, node_text, scan_with_optional_custom,
 };
+use crate::custom_rules::{CustomRuleSet, SastGrammar};
 
 static CPP_PREFILTER: LazyLock<Option<AhoCorasick>> = LazyLock::new(|| {
     build_prefilter(
@@ -148,21 +149,28 @@ pub(crate) fn rules() -> Vec<RuleMetadata> {
     ]
 }
 
-pub(crate) fn scan(file: &ScannedFile, is_cpp: bool) -> Vec<Finding> {
-    if !cpp_has_candidate_sink(&file.content, is_cpp) {
-        return Vec::new();
-    }
-    let language = if is_cpp {
-        Language::from(tree_sitter_cpp::LANGUAGE)
+pub(crate) fn scan(
+    file: &ScannedFile,
+    is_cpp: bool,
+    custom: Option<&CustomRuleSet>,
+) -> Vec<Finding> {
+    let run_builtin = cpp_has_candidate_sink(&file.content, is_cpp);
+    let (language, grammar) = if is_cpp {
+        (Language::from(tree_sitter_cpp::LANGUAGE), SastGrammar::Cpp)
     } else {
-        Language::from(tree_sitter_c::LANGUAGE)
+        (Language::from(tree_sitter_c::LANGUAGE), SastGrammar::C)
     };
-    with_parsed_tree(file, &language, |root| {
-        let mut findings = Vec::new();
-        let mut freed_ptrs = HashSet::new();
-        walk_c_cpp(root, file, &mut freed_ptrs, &mut findings, 0);
-        findings
-    })
+    scan_with_optional_custom(
+        file,
+        &language,
+        grammar,
+        run_builtin,
+        custom,
+        |root, findings| {
+            let mut freed_ptrs = HashSet::new();
+            walk_c_cpp(root, file, &mut freed_ptrs, findings, 0);
+        },
+    )
 }
 
 fn walk_c_cpp(

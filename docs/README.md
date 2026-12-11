@@ -30,3 +30,4 @@ Documentation in Uirapia follows the four **Diátaxis** quadrants so contributor
   - **[ADR 0008: Streaming OCI Container Image Inspection (`uirapia image`)](./adr/0008-streaming-oci-container-image-inspection.md)**
   - **[ADR 0009: Zero-Trust Subprocess Plugin Dispatcher (`uirapia plugin`)](./adr/0009-zero-trust-subprocess-plugin-dispatcher.md)**
   - **[ADR 0010: Agentic MCP Triage (`uirapia_triage_vex`) and Advisory Telemetry (`uirapia_advisories_status`)](./adr/0010-agentic-mcp-triage-and-advisory-telemetry.md)**
+  - **[ADR 0011: Declarative YAML Custom SAST Rule Packs (`--rules` & `[rules]`)](./adr/0011-declarative-yaml-custom-sast-rules.md)**

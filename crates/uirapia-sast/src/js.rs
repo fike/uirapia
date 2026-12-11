@@ -11,8 +11,9 @@ use uirapia_core::{Confidence, Finding, RuleMetadata, ScannedFile, Severity};
 
 use crate::common::{
     MAX_AST_DEPTH, RuleSpec, build_prefilter, contains_kind, make_finding, node_text,
-    prefilter_matches, with_parsed_tree,
+    prefilter_matches, scan_with_optional_custom,
 };
+use crate::custom_rules::{CustomRuleSet, SastGrammar};
 
 static JS_PREFILTER: LazyLock<Option<AhoCorasick>> = LazyLock::new(|| {
     build_prefilter(
@@ -67,29 +68,37 @@ pub(crate) fn rules() -> Vec<RuleMetadata> {
     ]
 }
 
-pub(crate) fn scan(file: &ScannedFile) -> Vec<Finding> {
+pub(crate) fn scan(file: &ScannedFile, custom: Option<&CustomRuleSet>) -> Vec<Finding> {
     let head = file.content.trim_start_matches('\u{feff}').trim_start();
     if head.starts_with("<?xml") || head.starts_with("<!DOCTYPE TS") {
         return Vec::new();
     }
-    if !prefilter_matches(JS_PREFILTER.as_ref(), &file.content) {
-        return Vec::new();
-    }
-    let language = match file.extension_str() {
-        Some(ext) if ext.eq_ignore_ascii_case("ts") => {
-            Language::from(tree_sitter_typescript::LANGUAGE_TYPESCRIPT)
-        }
-        Some(ext) if ext.eq_ignore_ascii_case("tsx") => {
-            Language::from(tree_sitter_typescript::LANGUAGE_TSX)
-        }
-        _ => Language::from(tree_sitter_javascript::LANGUAGE),
+    let run_builtin = prefilter_matches(JS_PREFILTER.as_ref(), &file.content);
+    let (language, grammar) = match file.extension_str() {
+        Some(ext) if ext.eq_ignore_ascii_case("ts") => (
+            Language::from(tree_sitter_typescript::LANGUAGE_TYPESCRIPT),
+            SastGrammar::TypeScript,
+        ),
+        Some(ext) if ext.eq_ignore_ascii_case("tsx") => (
+            Language::from(tree_sitter_typescript::LANGUAGE_TSX),
+            SastGrammar::Tsx,
+        ),
+        _ => (
+            Language::from(tree_sitter_javascript::LANGUAGE),
+            SastGrammar::JavaScript,
+        ),
     };
-    with_parsed_tree(file, &language, |root| {
-        let mut findings = Vec::new();
-        let mut tainted_cmd_vars = HashSet::new();
-        walk_js(root, file, &mut tainted_cmd_vars, &mut findings, 0);
-        findings
-    })
+    scan_with_optional_custom(
+        file,
+        &language,
+        grammar,
+        run_builtin,
+        custom,
+        |root, findings| {
+            let mut tainted_cmd_vars = HashSet::new();
+            walk_js(root, file, &mut tainted_cmd_vars, findings, 0);
+        },
+    )
 }
 
 fn walk_js(

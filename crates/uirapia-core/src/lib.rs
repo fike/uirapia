@@ -597,6 +597,8 @@ pub fn normalize_rel_path(root: &Path, full_path: &Path) -> Option<PathBuf> {
 pub struct UirapiaConfig {
     #[serde(default)]
     pub scan: ScanSectionConfig,
+    #[serde(default)]
+    pub rules: RulesSectionConfig,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -606,6 +608,13 @@ pub struct ScanSectionConfig {
     pub max_history_commits: Option<usize>,
     #[serde(default)]
     pub exclude: Vec<String>,
+}
+
+/// Custom declarative rule directory configuration (`[rules]` section in `uirapia.toml`).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct RulesSectionConfig {
+    #[serde(default)]
+    pub dirs: Vec<String>,
 }
 
 impl UirapiaConfig {
@@ -1243,5 +1252,30 @@ mod tests {
             bl.entries.first().map(|e| e.status.as_str()),
             Some("not_affected")
         );
+    }
+
+    #[test]
+    fn uirapia_config_deserializes_rules_section_and_defaults() {
+        let with_rules: Result<UirapiaConfig, _> = toml::from_str(
+            r#"
+[scan]
+fail_on = "medium"
+
+[rules]
+dirs = ["rules/custom", "policies/sast.yaml"]
+"#,
+        );
+        assert!(with_rules.is_ok());
+        if let Ok(cfg) = with_rules {
+            assert_eq!(cfg.scan.fail_on, Some(Severity::Medium));
+            assert_eq!(cfg.rules.dirs, vec!["rules/custom", "policies/sast.yaml"]);
+        }
+
+        let without_rules: Result<UirapiaConfig, _> =
+            toml::from_str("[scan]\nfail_on = \"high\"\n");
+        assert!(without_rules.is_ok());
+        if let Ok(cfg) = without_rules {
+            assert_eq!(cfg.rules.dirs, Vec::<String>::new());
+        }
     }
 }

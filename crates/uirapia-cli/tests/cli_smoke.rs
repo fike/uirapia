@@ -920,3 +920,219 @@ fn cli_mcp_advisories_status_and_triage_vex_roundtrip_suppresses_finding() {
         o.status.success() && String::from_utf8_lossy(&o.stderr).contains("1 suppressed")
     }));
 }
+
+fn setup_custom_rule_fixture() -> Option<tempfile::TempDir> {
+    let dir = tempfile::tempdir().ok()?;
+    let root = dir.path();
+    let rules_dir = root.join("custom-rules");
+    assert!(fs::create_dir_all(&rules_dir).is_ok());
+
+    let custom_rule = "\
+# SPDX-License-Identifier: Apache-2.0
+id: ACME-PY-001
+license: Apache-2.0
+engine: sast
+languages:
+  - python
+severity: high
+confidence: high
+cwe: CWE-327
+owasp: \"A02:2021\"
+message: \"Legacy `acme_weak_hash()` is banned in production code.\"
+remediation: \"Replace `acme_weak_hash()` with `acme_sha256()`. \"
+prefilters:
+  - acme_weak_hash
+query: |
+  (call
+    function: (identifier) @finding
+    (#eq? @finding \"acme_weak_hash\"))
+";
+    assert!(fs::write(rules_dir.join("acme-py.yaml"), custom_rule).is_ok());
+    assert!(
+        fs::write(
+            root.join("uirapia.toml"),
+            "[scan]\nfail_on = \"high\"\n\n[rules]\ndirs = [\"custom-rules\"]\n"
+        )
+        .is_ok()
+    );
+    assert!(
+        fs::write(
+            root.join("app.py"),
+            "# acme_weak_hash() in comment\nx = acme_weak_hash(b\"abc\")\n"
+        )
+        .is_ok()
+    );
+    Some(dir)
+}
+
+#[test]
+fn cli_custom_yaml_rules_sarif_and_rules_subcommand_work_end_to_end() {
+    let Some(dir) = setup_custom_rule_fixture() else {
+        return;
+    };
+    let root = dir.path();
+    let rules_dir = root.join("custom-rules");
+
+    let sarif_out = Command::new(uirapia_bin())
+        .args(["scan", "--format", "sarif"])
+        .arg(root)
+        .output();
+    let Ok(sarif_res) = sarif_out else {
+        return;
+    };
+    assert_eq!(sarif_res.status.code(), Some(1));
+    let sarif_json: serde_json::Value =
+        serde_json::from_slice(&sarif_res.stdout).unwrap_or(serde_json::Value::Null);
+    let first_run = sarif_json
+        .get("runs")
+        .and_then(|v| v.as_array())
+        .and_then(|runs| runs.first());
+    let results = first_run
+        .and_then(|r| r.get("results"))
+        .and_then(|v| v.as_array());
+    assert_eq!(results.map(Vec::len), Some(1));
+    assert_eq!(
+        results
+            .and_then(|r| r.first())
+            .and_then(|v| v.get("ruleId"))
+            .and_then(|v| v.as_str()),
+        Some("ACME-PY-001")
+    );
+    let driver_rules = first_run
+        .and_then(|r| r.get("tool"))
+        .and_then(|t| t.get("driver"))
+        .and_then(|d| d.get("rules"))
+        .and_then(|v| v.as_array());
+    assert!(driver_rules.is_some_and(|list| {
+        list.iter()
+            .any(|r| r.get("id").and_then(|v| v.as_str()) == Some("ACME-PY-001"))
+    }));
+
+    let cli_rules_out = Command::new(uirapia_bin())
+        .args(["rules", "--format", "json", "--rules"])
+        .arg(&rules_dir)
+        .current_dir(root)
+        .output();
+    assert!(cli_rules_out.is_ok_and(|o| {
+        o.status.success() && String::from_utf8_lossy(&o.stdout).contains("ACME-PY-001")
+    }));
+
+    let auto_rules = Command::new(uirapia_bin())
+        .args(["rules", "--format", "json"])
+        .current_dir(root)
+        .output();
+    assert!(auto_rules.is_ok_and(|o| {
+        o.status.success() && String::from_utf8_lossy(&o.stdout).contains("ACME-PY-001")
+    }));
+
+    assert!(fs::write(root.join("app.py"), "x = acme_sha256(b\"abc\")\n").is_ok());
+    let clean = Command::new(uirapia_bin())
+        .args(["scan"])
+        .arg(root)
+        .output();
+    assert!(clean.is_ok_and(|o| o.status.success()));
+}
+
+#[test]
+fn cli_mcp_exposes_custom_rules_and_confines_rules_dir() {
+    use std::io::Write as _;
+    use std::process::Stdio;
+
+    let Some(dir) = setup_custom_rule_fixture() else {
+        return;
+    };
+    let root = dir.path();
+
+    let Ok(mut child) = Command::new(uirapia_bin())
+        .arg("mcp")
+        .current_dir(root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+    else {
+        return;
+    };
+    let reqs = concat!(
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n",
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"uirapia_list_rules\",\"arguments\":{}}}\n",
+        "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"uirapia_explain_rule\",\"arguments\":{\"rule_id\":\"ACME-PY-001\"}}}\n",
+        "{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{\"name\":\"uirapia_scan\",\"arguments\":{\"path\":\".\"}}}\n",
+        "{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{\"name\":\"uirapia_scan\",\"arguments\":{\"path\":\".\",\"rules_dir\":\"../outside\"}}}\n"
+    );
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(reqs.as_bytes());
+    }
+    let mcp_out = child.wait_with_output();
+    let Ok(mcp_res) = mcp_out else {
+        return;
+    };
+    assert!(mcp_res.status.success());
+    let stdout_str = String::from_utf8_lossy(&mcp_res.stdout);
+    let resp_lines: Vec<&str> = stdout_str.lines().collect();
+    assert_eq!(resp_lines.len(), 5);
+    assert!(resp_lines.get(1).is_some_and(|l| l.contains("ACME-PY-001")));
+    assert!(resp_lines.get(2).is_some_and(|l| l.contains("CWE-327")));
+    assert!(resp_lines.get(3).is_some_and(|l| l.contains("ACME-PY-001")));
+    assert!(
+        resp_lines
+            .get(4)
+            .is_some_and(|l| l.contains("\"isError\":true"))
+    );
+}
+
+#[test]
+fn cli_custom_rules_fail_explicitly_on_invalid_queries_and_traversal() {
+    let Ok(dir) = tempfile::tempdir() else {
+        return;
+    };
+    let root = dir.path();
+    assert!(fs::write(root.join("app.py"), "print('ok')\n").is_ok());
+
+    // 1. Traversal out of workspace in `uirapia.toml` `[rules].dirs` exits 2.
+    assert!(
+        fs::write(
+            root.join("uirapia.toml"),
+            "[rules]\ndirs = [\"../outside\"]\n"
+        )
+        .is_ok()
+    );
+    let trav = Command::new(uirapia_bin()).arg("scan").arg(root).output();
+    assert!(trav.is_ok_and(|o| {
+        let err = String::from_utf8_lossy(&o.stderr);
+        o.status.code() == Some(2)
+            && (err.contains("escapes workspace root") || err.contains("traverses outside"))
+    }));
+
+    // 2. Malformed S-expression passed via `--rules` exits 2.
+    assert!(fs::write(root.join("uirapia.toml"), "[scan]\nfail_on = \"high\"\n").is_ok());
+    let bad_file = root.join("broken.yaml");
+    assert!(
+        fs::write(
+            &bad_file,
+            "id: ACME-BROKEN-001\nlanguages: [python]\nseverity: high\nconfidence: high\ncwe: CWE-20\nmessage: \"Bad\"\nremediation: \"Fix\"\nquery: (call (broken\n"
+        )
+        .is_ok()
+    );
+    let bad_out = Command::new(uirapia_bin())
+        .args(["scan", "--rules"])
+        .arg(&bad_file)
+        .arg(root)
+        .output();
+    assert!(bad_out.is_ok_and(|o| o.status.code() == Some(2)));
+
+    // 3. Symlinked rule file rejected explicitly on Unix (`exit 2`).
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let sym_rule = root.join("sym.yaml");
+        assert!(symlink(&bad_file, &sym_rule).is_ok());
+        let sym_out = Command::new(uirapia_bin())
+            .args(["scan", "--rules"])
+            .arg(&sym_rule)
+            .arg(root)
+            .output();
+        assert!(sym_out.is_ok_and(|o| {
+            o.status.code() == Some(2) && String::from_utf8_lossy(&o.stderr).contains("symlinked")
+        }));
+    }
+}

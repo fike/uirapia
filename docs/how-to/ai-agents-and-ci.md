@@ -142,7 +142,18 @@ jobs:
         run: uirapia scan . --format sarif > uirapia.sarif
       - name: Upload SARIF to GitHub Code Scanning
         if: always()
-        uses: github/codeql-action/upload-sarif@45775bd8235c68ba998cffa5171334d58593da47
+        uses: github/codeql-action/upload-sarif@33d7b85da1a04171e211befe2c739303b9a4c066 # v4.39.3
         with:
           sarif_file: uirapia.sarif
 ```
+
+## 5. Custom Organization SAST Rules (`--rules` & `[rules].dirs`)
+
+Commit your team's YAML SAST rule pack inside the repository (e.g. `.uirapia/rules/*.yaml`) and enable it in `uirapia.toml`:
+
+```toml
+[rules]
+dirs = [".uirapia/rules"]
+```
+
+Both `uirapia scan` (including `--format sarif`), `uirapia rules`, `uirapia lsp`, and `uirapia mcp` (`uirapia_list_rules`, `uirapia_explain_rule`, and `uirapia_scan` with optional confined `rules_dir`) automatically load and validate those packs on Uirapia's shared single-pass CST. You can also pass ad-hoc packs explicitly via `uirapia scan . --rules ./policy.yaml`.

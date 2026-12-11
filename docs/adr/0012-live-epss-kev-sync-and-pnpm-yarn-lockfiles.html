@@ -1,0 +1,295 @@
+<!DOCTYPE HTML>
+<html lang="en" class="light" dir="ltr">
+    <head>
+        <!-- Book generated using mdBook -->
+        <meta charset="UTF-8">
+        <title>ADR 0012: Live EPSS/KEV Sync &amp; pnpm/Yarn Lockfiles - Uirapia Documentation</title>
+
+
+        <!-- Custom HTML head -->
+        
+        <meta name="description" content="">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="theme-color" content="#ffffff">
+
+        <link rel="icon" href="../favicon.svg">
+        <link rel="shortcut icon" href="../favicon.png">
+        <link rel="stylesheet" href="../css/variables.css">
+        <link rel="stylesheet" href="../css/general.css">
+        <link rel="stylesheet" href="../css/chrome.css">
+        <link rel="stylesheet" href="../css/print.css" media="print">
+
+        <!-- Fonts -->
+        <link rel="stylesheet" href="../FontAwesome/css/font-awesome.css">
+        <link rel="stylesheet" href="../fonts/fonts.css">
+
+        <!-- Highlight.js Stylesheets -->
+        <link rel="stylesheet" href="../highlight.css">
+        <link rel="stylesheet" href="../tomorrow-night.css">
+        <link rel="stylesheet" href="../ayu-highlight.css">
+
+        <!-- Custom theme stylesheets -->
+        <link rel="stylesheet" href="../theme/uirapia-book.css?v=1fba5882726e">
+
+    </head>
+    <body class="sidebar-visible no-js">
+    <div id="body-container">
+        <!-- Provide site root to javascript -->
+        <script>
+            var path_to_root = "../";
+            var default_theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? "navy" : "light";
+        </script>
+
+        <!-- Work around some values being stored in localStorage wrapped in quotes -->
+        <script>
+            try {
+                var theme = localStorage.getItem('mdbook-theme');
+                var sidebar = localStorage.getItem('mdbook-sidebar');
+
+                if (theme.startsWith('"') && theme.endsWith('"')) {
+                    localStorage.setItem('mdbook-theme', theme.slice(1, theme.length - 1));
+                }
+
+                if (sidebar.startsWith('"') && sidebar.endsWith('"')) {
+                    localStorage.setItem('mdbook-sidebar', sidebar.slice(1, sidebar.length - 1));
+                }
+            } catch (e) { }
+        </script>
+
+        <!-- Set the theme before any content is loaded, prevents flash -->
+        <script>
+            var theme;
+            try { theme = localStorage.getItem('mdbook-theme'); } catch(e) { }
+            if (theme === null || theme === undefined) { theme = default_theme; }
+            var html = document.querySelector('html');
+            html.classList.remove('light')
+            html.classList.add(theme);
+            var body = document.querySelector('body');
+            body.classList.remove('no-js')
+            body.classList.add('js');
+        </script>
+
+        <input type="checkbox" id="sidebar-toggle-anchor" class="hidden">
+
+        <!-- Hide / unhide sidebar before it is displayed -->
+        <script>
+            var body = document.querySelector('body');
+            var sidebar = null;
+            var sidebar_toggle = document.getElementById("sidebar-toggle-anchor");
+            if (document.body.clientWidth >= 1080) {
+                try { sidebar = localStorage.getItem('mdbook-sidebar'); } catch(e) { }
+                sidebar = sidebar || 'visible';
+            } else {
+                sidebar = 'hidden';
+            }
+            sidebar_toggle.checked = sidebar === 'visible';
+            body.classList.remove('sidebar-visible');
+            body.classList.add("sidebar-" + sidebar);
+        </script>
+
+        <nav id="sidebar" class="sidebar" aria-label="Table of contents">
+            <div class="sidebar-scrollbox">
+                <ol class="chapter"><li class="chapter-item expanded affix "><a href="../index.html">Documentation Hub</a></li><li class="chapter-item expanded affix "><li class="part-title">Tutorials</li><li class="chapter-item expanded "><a href="../tutorials/quickstart.html"><strong aria-hidden="true">1.</strong> Quickstart: First Scan, OSV Sync & Baseline</a></li><li class="chapter-item expanded affix "><li class="part-title">How-To Guides</li><li class="chapter-item expanded "><a href="../how-to/ai-agents-and-ci.html"><strong aria-hidden="true">2.</strong> AI Code Agents (MCP, Skills), LSP & CI/CD</a></li><li class="chapter-item expanded affix "><li class="part-title">Reference</li><li class="chapter-item expanded "><a href="../reference/cli.html"><strong aria-hidden="true">3.</strong> CLI Subcommands, Flags & uirapia.toml</a></li><li class="chapter-item expanded "><a href="../reference/rules.html"><strong aria-hidden="true">4.</strong> Built-in Detection Rules Catalog (52 Rules)</a></li><li class="chapter-item expanded "><a href="../reference/releases.html"><strong aria-hidden="true">5.</strong> Releases, Binaries & Changelog</a></li><li class="chapter-item expanded affix "><li class="part-title">Explanation & Security</li><li class="chapter-item expanded "><a href="../explanation/motivation-and-architecture.html"><strong aria-hidden="true">6.</strong> Motivation & Single-Pass Architecture</a></li><li class="chapter-item expanded "><a href="../explanation/benchmarks-and-comparison.html"><strong aria-hidden="true">7.</strong> Empirical Benchmarks & Competitor Comparison</a></li><li class="chapter-item expanded "><a href="../explanation/roadmap.html"><strong aria-hidden="true">8.</strong> Project Roadmap & Maintenance Policy</a></li><li class="chapter-item expanded "><a href="../security/assurance-case.html"><strong aria-hidden="true">9.</strong> Security Assurance Case & Requirements</a></li><li class="chapter-item expanded "><a href="../security/threat-model.html"><strong aria-hidden="true">10.</strong> STRIDE Threat Model & Defensive Controls</a></li><li class="chapter-item expanded affix "><li class="part-title">Architecture Decision Records</li><li class="chapter-item expanded "><a href="../adr/0001-architecture-and-agentic-workflow.html"><strong aria-hidden="true">11.</strong> ADR 0001: Single-Binary Rust & Multi-Agent Harness</a></li><li class="chapter-item expanded "><a href="../adr/0002-mvp-v0-1-engine-and-protocols.html"><strong aria-hidden="true">12.</strong> ADR 0002: MVP v0.1 Engines, Protocols & Dependencies</a></li><li class="chapter-item expanded "><a href="../adr/0003-modular-plugins-and-roadmap.html"><strong aria-hidden="true">13.</strong> ADR 0003: Compact Core & Modular Plugin Architecture</a></li><li class="chapter-item expanded "><a href="../adr/0004-static-website-mdbook-and-tech-writer.html"><strong aria-hidden="true">14.</strong> ADR 0004: Static Website, mdBook & Tech Writer Harness</a></li><li class="chapter-item expanded "><a href="../adr/0005-zero-alloc-k8s-helm-terraform-iac.html"><strong aria-hidden="true">15.</strong> ADR 0005: Zero-Allocation Kubernetes, Helm & Terraform IaC</a></li><li class="chapter-item expanded "><a href="../adr/0006-native-cyclonedx-sbom-and-openvex.html"><strong aria-hidden="true">16.</strong> ADR 0006: Native CycloneDX 1.6 SBOM & OpenVEX v0.2.0</a></li><li class="chapter-item expanded "><a href="../adr/0007-streaming-git-history-secret-scanning.html"><strong aria-hidden="true">17.</strong> ADR 0007: Streaming Git History Secret Scanning</a></li><li class="chapter-item expanded "><a href="../adr/0008-streaming-oci-container-image-inspection.html"><strong aria-hidden="true">18.</strong> ADR 0008: Streaming OCI Container Image Inspection</a></li><li class="chapter-item expanded "><a href="../adr/0009-zero-trust-subprocess-plugin-dispatcher.html"><strong aria-hidden="true">19.</strong> ADR 0009: Zero-Trust Subprocess Plugin Dispatcher</a></li><li class="chapter-item expanded "><a href="../adr/0010-agentic-mcp-triage-and-advisory-telemetry.html"><strong aria-hidden="true">20.</strong> ADR 0010: Agentic MCP Triage & Advisory Telemetry</a></li><li class="chapter-item expanded "><a href="../adr/0011-declarative-yaml-custom-sast-rules.html"><strong aria-hidden="true">21.</strong> ADR 0011: Declarative YAML Custom SAST Rule Packs</a></li><li class="chapter-item expanded "><a href="../adr/0012-live-epss-kev-sync-and-pnpm-yarn-lockfiles.html" class="active"><strong aria-hidden="true">22.</strong> ADR 0012: Live EPSS/KEV Sync & pnpm/Yarn Lockfiles</a></li></ol>
+            </div>
+            <div id="sidebar-resize-handle" class="sidebar-resize-handle">
+                <div class="sidebar-resize-indicator"></div>
+            </div>
+        </nav>
+
+        <!-- Track and set sidebar scroll position -->
+        <script>
+            var sidebarScrollbox = document.querySelector('#sidebar .sidebar-scrollbox');
+            sidebarScrollbox.addEventListener('click', function(e) {
+                if (e.target.tagName === 'A') {
+                    sessionStorage.setItem('sidebar-scroll', sidebarScrollbox.scrollTop);
+                }
+            }, { passive: true });
+            var sidebarScrollTop = sessionStorage.getItem('sidebar-scroll');
+            sessionStorage.removeItem('sidebar-scroll');
+            if (sidebarScrollTop) {
+                // preserve sidebar scroll position when navigating via links within sidebar
+                sidebarScrollbox.scrollTop = sidebarScrollTop;
+            } else {
+                // scroll sidebar to current active section when navigating via "next/previous chapter" buttons
+                var activeSection = document.querySelector('#sidebar .active');
+                if (activeSection) {
+                    activeSection.scrollIntoView({ block: 'center' });
+                }
+            }
+        </script>
+
+        <div id="page-wrapper" class="page-wrapper">
+
+            <div class="page">
+                                <div id="menu-bar-hover-placeholder"></div>
+                <div id="menu-bar" class="menu-bar sticky">
+                    <div class="left-buttons">
+                        <label id="sidebar-toggle" class="icon-button" for="sidebar-toggle-anchor" title="Toggle Table of Contents" aria-label="Toggle Table of Contents" aria-controls="sidebar">
+                            <i class="fa fa-bars"></i>
+                        </label>
+                        <button id="theme-toggle" class="icon-button" type="button" title="Change theme" aria-label="Change theme" aria-haspopup="true" aria-expanded="false" aria-controls="theme-list">
+                            <i class="fa fa-paint-brush"></i>
+                        </button>
+                        <ul id="theme-list" class="theme-popup" aria-label="Themes" role="menu">
+                            <li role="none"><button role="menuitem" class="theme" id="light">Light</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="rust">Rust</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="coal">Coal</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="navy">Navy</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="ayu">Ayu</button></li>
+                        </ul>
+                        <button id="search-toggle" class="icon-button" type="button" title="Search. (Shortkey: s)" aria-label="Toggle Searchbar" aria-expanded="false" aria-keyshortcuts="S" aria-controls="searchbar">
+                            <i class="fa fa-search"></i>
+                        </button>
+                    </div>
+
+                    <h1 class="menu-title">Uirapia Documentation</h1>
+
+                    <div class="right-buttons">
+                        <a href="../print.html" title="Print this book" aria-label="Print this book">
+                            <i id="print-button" class="fa fa-print"></i>
+                        </a>
+                        <a href="https://github.com/fike/uirapia" title="Git repository" aria-label="Git repository">
+                            <i id="git-repository-button" class="fa fa-github"></i>
+                        </a>
+                        <a href="https://github.com/fike/uirapia/edit/main/docs/../../docs/adr/0012-live-epss-kev-sync-and-pnpm-yarn-lockfiles.md" title="Suggest an edit" aria-label="Suggest an edit">
+                            <i id="git-edit-button" class="fa fa-edit"></i>
+                        </a>
+
+                    </div>
+                </div>
+
+                <div id="search-wrapper" class="hidden">
+                    <form id="searchbar-outer" class="searchbar-outer">
+                        <input type="search" id="searchbar" name="searchbar" placeholder="Search this book ..." aria-controls="searchresults-outer" aria-describedby="searchresults-header">
+                    </form>
+                    <div id="searchresults-outer" class="searchresults-outer hidden">
+                        <div id="searchresults-header" class="searchresults-header"></div>
+                        <ul id="searchresults">
+                        </ul>
+                    </div>
+                </div>
+
+                <!-- Apply ARIA attributes after the sidebar and the sidebar toggle button are added to the DOM -->
+                <script>
+                    document.getElementById('sidebar-toggle').setAttribute('aria-expanded', sidebar === 'visible');
+                    document.getElementById('sidebar').setAttribute('aria-hidden', sidebar !== 'visible');
+                    Array.from(document.querySelectorAll('#sidebar a')).forEach(function(link) {
+                        link.setAttribute('tabIndex', sidebar === 'visible' ? 0 : -1);
+                    });
+                </script>
+
+                <div id="content" class="content">
+                    <main>
+                        <!-- SPDX-License-Identifier: Apache-2.0 -->
+<h1 id="adr-0012-live-firstorg-epss--cisa-kev-sync-enrichment-and-pnpm--yarn-lockfile-parsers"><a class="header" href="#adr-0012-live-firstorg-epss--cisa-kev-sync-enrichment-and-pnpm--yarn-lockfile-parsers">ADR 0012: Live FIRST.org EPSS + CISA KEV Sync Enrichment and pnpm / Yarn Lockfile Parsers</a></h1>
+<ul>
+<li><strong>Status:</strong> Accepted</li>
+<li><strong>Date:</strong> 2026-12-11</li>
+<li><strong>Deciders:</strong> Uirapia maintainers</li>
+<li><strong>License:</strong> Apache-2.0</li>
+</ul>
+<h2 id="context"><a class="header" href="#context">Context</a></h2>
+<p>Per <a href="https://github.com/fike/uirapia/issues/19">Issue #19</a>, completing the <code>v0.2.0</code> Software Composition Analysis (<code>SCA</code>) roadmap requires two cohesive capabilities without violating Uirapia's defining constraints:</p>
+<ol>
+<li><strong>Live Exploitability Enrichment (<code>FIRST.org</code> EPSS Score + Percentile &amp; <code>CISA KEV</code>) during <code>uirapia advisories sync</code>:</strong> While <code>uirapia advisories sync</code> already queries <code>OSV.dev</code> in batches over <code>rustls</code>, the resulting <code>.uirapia-advisories.json</code> records left <code>epss = 0.0</code> and <code>kev = false</code> (<code>epss_percentile</code> absent), restricting live exploitability telemetry to the built-in curated catalog. Meanwhile, <code>FIRST.org</code> returns both <code>epss</code> (probability) and <code>percentile</code> in every EPSS API response row at zero additional network cost.</li>
+<li><strong>Additional JS/TS Lockfile Coverage (<code>pnpm-lock.yaml</code> and <code>yarn.lock</code>):</strong> JavaScript and TypeScript monorepos frequently lock dependencies via <code>pnpm</code> (<code>v5.4</code> and <code>v6–v9</code> formats) or <code>Yarn</code> (<code>Classic v1</code> and <code>Berry v2–v4</code> formats) alongside <code>package-lock.json</code>.</li>
+</ol>
+<p>Both additions must preserve:</p>
+<ul>
+<li><strong>100% Offline-by-Default Scanning:</strong> <code>uirapia scan</code>, <code>uirapia image</code>, and <code>uirapia sbom</code> must never make outbound network requests.</li>
+<li><strong>Zero New Dependencies &amp; <code>&lt; 20 MiB</code> Release Binary Budget (<code>ADR 0003</code>):</strong> Reuse existing <code>ureq</code>, <code>rustls</code>, and <code>serde_json</code> without pulling in heavy or deprecated DOM YAML crates (<code>serde_yaml</code>, <code>yaml-rust2</code>).</li>
+<li><strong>Linear-Time Bounded Parsing:</strong> Every lockfile and remote HTTP payload is untrusted input.</li>
+</ul>
+<h2 id="considered-alternatives"><a class="header" href="#considered-alternatives">Considered Alternatives</a></h2>
+<ol>
+<li><strong>Query EPSS/KEV Dynamically During <code>uirapia scan</code>:</strong> Breaks air-gapped CI determinism, adds variable network latency to every IDE/agent scan, and conflicts with <code>uirapia</code>'s offline-first design. <strong>Rejected.</strong></li>
+<li><strong>Add <code>serde_yaml</code> / <code>serde_yml</code> for <code>pnpm-lock.yaml</code> Parsing:</strong> Introduces extra transitive code and YAML anchor/alias expansion surfaces, risking the <code>&lt; 20 MiB</code> release binary budget. <strong>Rejected.</strong></li>
+<li><strong>Explicit Opt-In Sync Enrichment + Zero-Dependency Line-State JS Lockfile Parsers:</strong> Enrich matched <code>CVE</code> entries during <code>uirapia advisories sync</code> (<code>FIRST.org</code> EPSS batching + single <code>CISA KEV</code> catalog fetch) using bounded <code>rustls</code> reads, persist <code>epss</code> + <code>epss_percentile</code> + <code>kev</code> in <code>.uirapia-advisories.json</code>, and parse <code>pnpm-lock.yaml</code> and <code>yarn.lock</code> via zero-dependency linear <code>O(N)</code> state machines feeding existing <code>npm</code> import reachability and <code>pkg:npm/...</code> <code>PURL</code> builders. <strong>Selected.</strong></li>
+</ol>
+<h2 id="decision"><a class="header" href="#decision">Decision</a></h2>
+<ol>
+<li>
+<p><strong>Exploitability Schema Expansion (<code>epss_percentile: Option&lt;f64&gt;</code>):</strong></p>
+<ul>
+<li>Add <code>epss_percentile: Option&lt;f64&gt;</code> (<code>#[serde(default, skip_serializing_if = "Option::is_none")]</code>) to <code>AdvisoryEntry</code> (<code>uirapia-sca</code>), <code>Finding</code> (<code>uirapia-core</code>), and <code>SbomVulnerability</code> (<code>uirapia-core</code>).</li>
+<li>Emit and ingest <code>properties.epss_percentile</code> in <code>uirapia-sarif</code> (<code>findings_to_sarif</code> and <code>sarif_to_findings</code>) and <code>uirapia:epss_percentile</code> in <code>CycloneDX 1.6</code> vulnerability properties (<code>uirapia-sarif::cyclonedx</code>).</li>
+<li>Expose <code>epss_percentile</code> automatically in <code>uirapia scan --format json</code> and confined <code>uirapia_scan</code> MCP results when present.</li>
+</ul>
+</li>
+<li>
+<p><strong>Opt-In <code>FIRST.org</code> EPSS &amp; <code>CISA KEV</code> Sync (<code>uirapia-sca::epss_kev_sync</code>):</strong></p>
+<ul>
+<li>Extend <code>uirapia advisories sync</code> with <code>--epss-url &lt;URL&gt;</code>, <code>--kev-url &lt;URL&gt;</code>, and <code>--no-enrich</code> (default endpoints: <code>https://api.first.org/data/v1/epss</code> and <code>https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json</code>).</li>
+<li>Query <code>FIRST.org</code> EPSS in batches of up to <code>80</code> strictly validated <code>CVE-YYYY-NNNN...</code> IDs, decoding both stringified and JSON numeric floats in <code>[0.0, 1.0]</code> for <code>epss</code> and <code>percentile</code>.</li>
+<li>Fetch the <code>CISA KEV</code> JSON feed once per sync when at least one <code>CVE-*</code> candidate exists and mark <code>kev = true</code> for matching <code>cveID</code> entries.</li>
+<li>Preserve hermetic mock-server ergonomics: when <code>osv_api_url</code> targets a loopback HTTP server without explicit <code>--epss-url</code>/<code>--kev-url</code>, automatic enrichment skips live public endpoints unless explicitly configured.</li>
+</ul>
+</li>
+<li>
+<p><strong>Bounded <code>pnpm-lock.yaml</code> and <code>yarn.lock</code> Parsers (<code>uirapia-sca::js_lockfiles</code>):</strong></p>
+<ul>
+<li><strong><code>pnpm-lock.yaml</code>:</strong> Support <code>packages:</code> (v5.4–v9) and <code>snapshots:</code> (v9), leading <code>/</code> normalization, scoped packages (<code>@scope/pkg</code>), peer-dependency suffixes (<code>(...)</code> / <code>_...</code>), <code>npm:</code> aliases, v5 <code>/pkg/version</code> and <code>/@scope/pkg/version</code> descriptors, and optional 4-space <code>name:</code>/<code>version:</code> child overrides while skipping local <code>link:</code> / <code>file:</code> / <code>workspace:</code> entries.</li>
+<li><strong><code>yarn.lock</code>:</strong> Support <code>Classic v1</code> (<code>version "x.y.z"</code>) and <code>Berry v2–v4</code> (<code>version: x.y.z</code>), quoted multi-selector headers, scoped packages, <code>@npm:</code> aliases, <code>@patch:</code> descriptors, and ignore <code>__metadata:</code> blocks plus <code>@workspace:</code>, <code>@portal:</code>, <code>@link:</code>, and <code>@file:</code> entries (<code>0.0.0-use.local</code>).</li>
+<li>Feed both directly into <code>npm</code> workspace import reachability (<code>js</code>/<code>ts</code>/<code>tsx</code>/<code>jsx</code>/<code>mjs</code>/<code>cjs</code>), <code>CycloneDX 1.6</code> / <code>OpenVEX v0.2.0</code> <code>pkg:npm/...</code> <code>PURL</code> emission, <code>uirapia image</code> container scanning, and the <code>fuzz_lockfiles_and_tar</code> <code>cargo-fuzz</code> harness.</li>
+</ul>
+</li>
+</ol>
+<h2 id="security--supply-chain-consequences"><a class="header" href="#security--supply-chain-consequences">Security &amp; Supply-Chain Consequences</a></h2>
+<ul>
+<li><strong>Supply Chain (<code>Cargo.lock</code>):</strong> Zero new external crates (<code>0</code> changes to workspace <code>Cargo.lock</code>).</li>
+<li><strong>Threat Model (<code>docs/security/threat-model.md</code>):</strong>
+<ul>
+<li><strong>SSRF &amp; Transport Security:</strong> All OSV, EPSS, and KEV URLs reject plaintext non-loopback <code>http://</code> schemes upfront via <code>validate_api_url</code> (<code>https://</code> or loopback HTTP test servers only).</li>
+<li><strong>Query Parameter Injection:</strong> Only normalized <code>CVE-YYYY-NNNN...</code> identifiers (<code>9..=32</code> uppercase <code>[A-Z0-9-]</code>) may enter <code>?cve=</code> queries; non-CVE OSV aliases (<code>GHSA-*</code>, <code>GO-*</code>, <code>RUSTSEC-*</code>) are ignored during EPSS/KEV lookup.</li>
+<li><strong>Denial of Service:</strong> All HTTP responses enforce bounded reads (<code>4 MiB</code> EPSS, <code>16 MiB</code> KEV, <code>16 MiB</code> OSV); JS lockfile parsers reject YAML anchors/aliases, cap key sizes (<code>512</code> bytes), and cap extracted entries at <code>100,000</code> dependencies per file without recursion.</li>
+<li><strong>Information Integrity:</strong> Every parsed package name and version undergoes existing control/BiDi stripping and percent-encoding before <code>PURL</code>, SARIF, or terminal rendering.</li>
+</ul>
+</li>
+</ul>
+
+                    </main>
+
+                    <nav class="nav-wrapper" aria-label="Page navigation">
+                        <!-- Mobile navigation buttons -->
+                            <a rel="prev" href="../adr/0011-declarative-yaml-custom-sast-rules.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                                <i class="fa fa-angle-left"></i>
+                            </a>
+
+
+                        <div style="clear: both"></div>
+                    </nav>
+                </div>
+            </div>
+
+            <nav class="nav-wide-wrapper" aria-label="Page navigation">
+                    <a rel="prev" href="../adr/0011-declarative-yaml-custom-sast-rules.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                        <i class="fa fa-angle-left"></i>
+                    </a>
+
+            </nav>
+
+        </div>
+
+
+
+
+        <script>
+            window.playground_copyable = true;
+        </script>
+
+
+        <script src="../elasticlunr.min.js"></script>
+        <script src="../mark.min.js"></script>
+        <script src="../searcher.js"></script>
+
+        <script src="../clipboard.min.js"></script>
+        <script src="../highlight.js"></script>
+        <script src="../book.js"></script>
+
+        <!-- Custom JS scripts -->
+        <script src="../theme/uirapia-book.js?v=a0b032c41702"></script>
+
+
+    </div>
+    </body>
+</html>

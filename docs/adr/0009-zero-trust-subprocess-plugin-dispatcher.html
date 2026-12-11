@@ -1,0 +1,282 @@
+<!DOCTYPE HTML>
+<html lang="en" class="light" dir="ltr">
+    <head>
+        <!-- Book generated using mdBook -->
+        <meta charset="UTF-8">
+        <title>ADR 0009: Zero-Trust Subprocess Plugin Dispatcher - Uirapia Documentation</title>
+
+
+        <!-- Custom HTML head -->
+        
+        <meta name="description" content="">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="theme-color" content="#ffffff">
+
+        <link rel="icon" href="../favicon.svg">
+        <link rel="shortcut icon" href="../favicon.png">
+        <link rel="stylesheet" href="../css/variables.css">
+        <link rel="stylesheet" href="../css/general.css">
+        <link rel="stylesheet" href="../css/chrome.css">
+        <link rel="stylesheet" href="../css/print.css" media="print">
+
+        <!-- Fonts -->
+        <link rel="stylesheet" href="../FontAwesome/css/font-awesome.css">
+        <link rel="stylesheet" href="../fonts/fonts.css">
+
+        <!-- Highlight.js Stylesheets -->
+        <link rel="stylesheet" href="../highlight.css">
+        <link rel="stylesheet" href="../tomorrow-night.css">
+        <link rel="stylesheet" href="../ayu-highlight.css">
+
+        <!-- Custom theme stylesheets -->
+        <link rel="stylesheet" href="../theme/uirapia-book.css?v=1fba5882726e">
+
+    </head>
+    <body class="sidebar-visible no-js">
+    <div id="body-container">
+        <!-- Provide site root to javascript -->
+        <script>
+            var path_to_root = "../";
+            var default_theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? "navy" : "light";
+        </script>
+
+        <!-- Work around some values being stored in localStorage wrapped in quotes -->
+        <script>
+            try {
+                var theme = localStorage.getItem('mdbook-theme');
+                var sidebar = localStorage.getItem('mdbook-sidebar');
+
+                if (theme.startsWith('"') && theme.endsWith('"')) {
+                    localStorage.setItem('mdbook-theme', theme.slice(1, theme.length - 1));
+                }
+
+                if (sidebar.startsWith('"') && sidebar.endsWith('"')) {
+                    localStorage.setItem('mdbook-sidebar', sidebar.slice(1, sidebar.length - 1));
+                }
+            } catch (e) { }
+        </script>
+
+        <!-- Set the theme before any content is loaded, prevents flash -->
+        <script>
+            var theme;
+            try { theme = localStorage.getItem('mdbook-theme'); } catch(e) { }
+            if (theme === null || theme === undefined) { theme = default_theme; }
+            var html = document.querySelector('html');
+            html.classList.remove('light')
+            html.classList.add(theme);
+            var body = document.querySelector('body');
+            body.classList.remove('no-js')
+            body.classList.add('js');
+        </script>
+
+        <input type="checkbox" id="sidebar-toggle-anchor" class="hidden">
+
+        <!-- Hide / unhide sidebar before it is displayed -->
+        <script>
+            var body = document.querySelector('body');
+            var sidebar = null;
+            var sidebar_toggle = document.getElementById("sidebar-toggle-anchor");
+            if (document.body.clientWidth >= 1080) {
+                try { sidebar = localStorage.getItem('mdbook-sidebar'); } catch(e) { }
+                sidebar = sidebar || 'visible';
+            } else {
+                sidebar = 'hidden';
+            }
+            sidebar_toggle.checked = sidebar === 'visible';
+            body.classList.remove('sidebar-visible');
+            body.classList.add("sidebar-" + sidebar);
+        </script>
+
+        <nav id="sidebar" class="sidebar" aria-label="Table of contents">
+            <div class="sidebar-scrollbox">
+                <ol class="chapter"><li class="chapter-item expanded affix "><a href="../index.html">Documentation Hub</a></li><li class="chapter-item expanded affix "><li class="part-title">Tutorials</li><li class="chapter-item expanded "><a href="../tutorials/quickstart.html"><strong aria-hidden="true">1.</strong> Quickstart: First Scan, OSV Sync & Baseline</a></li><li class="chapter-item expanded affix "><li class="part-title">How-To Guides</li><li class="chapter-item expanded "><a href="../how-to/ai-agents-and-ci.html"><strong aria-hidden="true">2.</strong> AI Code Agents (MCP, Skills), LSP & CI/CD</a></li><li class="chapter-item expanded affix "><li class="part-title">Reference</li><li class="chapter-item expanded "><a href="../reference/cli.html"><strong aria-hidden="true">3.</strong> CLI Subcommands, Flags & uirapia.toml</a></li><li class="chapter-item expanded "><a href="../reference/rules.html"><strong aria-hidden="true">4.</strong> Built-in Detection Rules Catalog (52 Rules)</a></li><li class="chapter-item expanded "><a href="../reference/releases.html"><strong aria-hidden="true">5.</strong> Releases, Binaries & Changelog</a></li><li class="chapter-item expanded affix "><li class="part-title">Explanation & Security</li><li class="chapter-item expanded "><a href="../explanation/motivation-and-architecture.html"><strong aria-hidden="true">6.</strong> Motivation & Single-Pass Architecture</a></li><li class="chapter-item expanded "><a href="../explanation/benchmarks-and-comparison.html"><strong aria-hidden="true">7.</strong> Empirical Benchmarks & Competitor Comparison</a></li><li class="chapter-item expanded "><a href="../explanation/roadmap.html"><strong aria-hidden="true">8.</strong> Project Roadmap & Maintenance Policy</a></li><li class="chapter-item expanded "><a href="../security/assurance-case.html"><strong aria-hidden="true">9.</strong> Security Assurance Case & Requirements</a></li><li class="chapter-item expanded "><a href="../security/threat-model.html"><strong aria-hidden="true">10.</strong> STRIDE Threat Model & Defensive Controls</a></li><li class="chapter-item expanded affix "><li class="part-title">Architecture Decision Records</li><li class="chapter-item expanded "><a href="../adr/0001-architecture-and-agentic-workflow.html"><strong aria-hidden="true">11.</strong> ADR 0001: Single-Binary Rust & Multi-Agent Harness</a></li><li class="chapter-item expanded "><a href="../adr/0002-mvp-v0-1-engine-and-protocols.html"><strong aria-hidden="true">12.</strong> ADR 0002: MVP v0.1 Engines, Protocols & Dependencies</a></li><li class="chapter-item expanded "><a href="../adr/0003-modular-plugins-and-roadmap.html"><strong aria-hidden="true">13.</strong> ADR 0003: Compact Core & Modular Plugin Architecture</a></li><li class="chapter-item expanded "><a href="../adr/0004-static-website-mdbook-and-tech-writer.html"><strong aria-hidden="true">14.</strong> ADR 0004: Static Website, mdBook & Tech Writer Harness</a></li><li class="chapter-item expanded "><a href="../adr/0005-zero-alloc-k8s-helm-terraform-iac.html"><strong aria-hidden="true">15.</strong> ADR 0005: Zero-Allocation Kubernetes, Helm & Terraform IaC</a></li><li class="chapter-item expanded "><a href="../adr/0006-native-cyclonedx-sbom-and-openvex.html"><strong aria-hidden="true">16.</strong> ADR 0006: Native CycloneDX 1.6 SBOM & OpenVEX v0.2.0</a></li><li class="chapter-item expanded "><a href="../adr/0007-streaming-git-history-secret-scanning.html"><strong aria-hidden="true">17.</strong> ADR 0007: Streaming Git History Secret Scanning</a></li><li class="chapter-item expanded "><a href="../adr/0008-streaming-oci-container-image-inspection.html"><strong aria-hidden="true">18.</strong> ADR 0008: Streaming OCI Container Image Inspection</a></li><li class="chapter-item expanded "><a href="../adr/0009-zero-trust-subprocess-plugin-dispatcher.html" class="active"><strong aria-hidden="true">19.</strong> ADR 0009: Zero-Trust Subprocess Plugin Dispatcher</a></li><li class="chapter-item expanded "><a href="../adr/0010-agentic-mcp-triage-and-advisory-telemetry.html"><strong aria-hidden="true">20.</strong> ADR 0010: Agentic MCP Triage & Advisory Telemetry</a></li><li class="chapter-item expanded "><a href="../adr/0011-declarative-yaml-custom-sast-rules.html"><strong aria-hidden="true">21.</strong> ADR 0011: Declarative YAML Custom SAST Rule Packs</a></li><li class="chapter-item expanded "><a href="../adr/0012-live-epss-kev-sync-and-pnpm-yarn-lockfiles.html"><strong aria-hidden="true">22.</strong> ADR 0012: Live EPSS/KEV Sync & pnpm/Yarn Lockfiles</a></li></ol>
+            </div>
+            <div id="sidebar-resize-handle" class="sidebar-resize-handle">
+                <div class="sidebar-resize-indicator"></div>
+            </div>
+        </nav>
+
+        <!-- Track and set sidebar scroll position -->
+        <script>
+            var sidebarScrollbox = document.querySelector('#sidebar .sidebar-scrollbox');
+            sidebarScrollbox.addEventListener('click', function(e) {
+                if (e.target.tagName === 'A') {
+                    sessionStorage.setItem('sidebar-scroll', sidebarScrollbox.scrollTop);
+                }
+            }, { passive: true });
+            var sidebarScrollTop = sessionStorage.getItem('sidebar-scroll');
+            sessionStorage.removeItem('sidebar-scroll');
+            if (sidebarScrollTop) {
+                // preserve sidebar scroll position when navigating via links within sidebar
+                sidebarScrollbox.scrollTop = sidebarScrollTop;
+            } else {
+                // scroll sidebar to current active section when navigating via "next/previous chapter" buttons
+                var activeSection = document.querySelector('#sidebar .active');
+                if (activeSection) {
+                    activeSection.scrollIntoView({ block: 'center' });
+                }
+            }
+        </script>
+
+        <div id="page-wrapper" class="page-wrapper">
+
+            <div class="page">
+                                <div id="menu-bar-hover-placeholder"></div>
+                <div id="menu-bar" class="menu-bar sticky">
+                    <div class="left-buttons">
+                        <label id="sidebar-toggle" class="icon-button" for="sidebar-toggle-anchor" title="Toggle Table of Contents" aria-label="Toggle Table of Contents" aria-controls="sidebar">
+                            <i class="fa fa-bars"></i>
+                        </label>
+                        <button id="theme-toggle" class="icon-button" type="button" title="Change theme" aria-label="Change theme" aria-haspopup="true" aria-expanded="false" aria-controls="theme-list">
+                            <i class="fa fa-paint-brush"></i>
+                        </button>
+                        <ul id="theme-list" class="theme-popup" aria-label="Themes" role="menu">
+                            <li role="none"><button role="menuitem" class="theme" id="light">Light</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="rust">Rust</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="coal">Coal</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="navy">Navy</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="ayu">Ayu</button></li>
+                        </ul>
+                        <button id="search-toggle" class="icon-button" type="button" title="Search. (Shortkey: s)" aria-label="Toggle Searchbar" aria-expanded="false" aria-keyshortcuts="S" aria-controls="searchbar">
+                            <i class="fa fa-search"></i>
+                        </button>
+                    </div>
+
+                    <h1 class="menu-title">Uirapia Documentation</h1>
+
+                    <div class="right-buttons">
+                        <a href="../print.html" title="Print this book" aria-label="Print this book">
+                            <i id="print-button" class="fa fa-print"></i>
+                        </a>
+                        <a href="https://github.com/fike/uirapia" title="Git repository" aria-label="Git repository">
+                            <i id="git-repository-button" class="fa fa-github"></i>
+                        </a>
+                        <a href="https://github.com/fike/uirapia/edit/main/docs/../../docs/adr/0009-zero-trust-subprocess-plugin-dispatcher.md" title="Suggest an edit" aria-label="Suggest an edit">
+                            <i id="git-edit-button" class="fa fa-edit"></i>
+                        </a>
+
+                    </div>
+                </div>
+
+                <div id="search-wrapper" class="hidden">
+                    <form id="searchbar-outer" class="searchbar-outer">
+                        <input type="search" id="searchbar" name="searchbar" placeholder="Search this book ..." aria-controls="searchresults-outer" aria-describedby="searchresults-header">
+                    </form>
+                    <div id="searchresults-outer" class="searchresults-outer hidden">
+                        <div id="searchresults-header" class="searchresults-header"></div>
+                        <ul id="searchresults">
+                        </ul>
+                    </div>
+                </div>
+
+                <!-- Apply ARIA attributes after the sidebar and the sidebar toggle button are added to the DOM -->
+                <script>
+                    document.getElementById('sidebar-toggle').setAttribute('aria-expanded', sidebar === 'visible');
+                    document.getElementById('sidebar').setAttribute('aria-hidden', sidebar !== 'visible');
+                    Array.from(document.querySelectorAll('#sidebar a')).forEach(function(link) {
+                        link.setAttribute('tabIndex', sidebar === 'visible' ? 0 : -1);
+                    });
+                </script>
+
+                <div id="content" class="content">
+                    <main>
+                        <!-- SPDX-License-Identifier: Apache-2.0 -->
+<h1 id="adr-0009-zero-trust-subprocess-plugin-dispatcher-uirapia-plugin"><a class="header" href="#adr-0009-zero-trust-subprocess-plugin-dispatcher-uirapia-plugin">ADR 0009: Zero-Trust Subprocess Plugin Dispatcher (<code>uirapia plugin</code>)</a></h1>
+<ul>
+<li><strong>Status:</strong> Accepted</li>
+<li><strong>Date:</strong> 2026-12-10</li>
+<li><strong>Deciders:</strong> Uirapia maintainers</li>
+<li><strong>License:</strong> Apache-2.0</li>
+</ul>
+<h2 id="context"><a class="header" href="#context">Context</a></h2>
+<p>Per <strong>ADR 0003</strong>, Uirapia must keep its single binary compact (<code>&lt; 20 MiB</code>), <code>#![forbid(unsafe_code)]</code>, and statically portable without bundling <code>100+ MiB</code> of heavy runtime dependencies such as cloud provider SDKs (<code>aws</code>, <code>gcp</code>, <code>azure</code>) or live Kubernetes <code>client-go</code> stacks.</p>
+<p>At the same time, security teams need extensible live Cloud Security Posture Management (<code>CSPM</code>), cluster runtime auditors, and organization-specific compliance probes that participate natively in <code>--format sarif|json|text</code>, <code>--fail-on</code>, <code>--baseline</code> (<code>OpenVEX</code>), <code>uirapia merge</code>, and <code>uirapia mcp</code> workflows. Loading arbitrary repository binaries or searching working-directory <code>PATH</code> introduces severe arbitrary code execution (<code>RCE</code>) risks when scanning untrusted repositories.</p>
+<h2 id="considered-alternatives"><a class="header" href="#considered-alternatives">Considered Alternatives</a></h2>
+<ol>
+<li><strong>Embed Cloud/Cluster SDKs in Core Binary:</strong> Violates the <code>&lt; 20 MiB</code> compact footprint budget and slows down local developer and CI scans for users who never query live cloud APIs. Rejected.</li>
+<li><strong>Dynamic Shared Library Plugins (<code>dlopen</code> / <code>.so</code> / <code>.dll</code> via <code>libloading</code>):</strong> Requires <code>unsafe</code> FFI, suffers from unstable Rust ABIs across compiler upgrades, breaks static <code>musl</code> distribution, and exposes dynamic linker hijacking vectors. Rejected.</li>
+<li><strong>Unverified <code>PATH</code> Subcommand Lookup (<code>git-&lt;cmd&gt;</code> / <code>cargo-&lt;cmd&gt;</code> style):</strong> Vulnerable to malicious executables placed inside cloned workspaces or compromised user <code>PATH</code> entries. Rejected.</li>
+<li><strong>Zero-Trust Verified Subprocess Plugin Dispatcher (<code>~/.uirapia/plugins</code> + Mandatory <code>SHA-256</code>):</strong> Isolates plugins as independent binaries speaking <code>uirapia-plugin/v1</code> JSON over <code>stdin</code> and emitting <code>SARIF 2.1.0</code> or <code>Finding</code> JSON on <code>stdout</code>, loaded solely from a trusted user directory and cryptographically pinned by <code>SHA-256</code> before every spawn. Selected.</li>
+</ol>
+<h2 id="decision"><a class="header" href="#decision">Decision</a></h2>
+<ol>
+<li><strong>Strict Zero-Trust Confinement &amp; Integrity Verification:</strong>
+<ul>
+<li>Resolve plugins strictly from an explicit user-controlled directory: <code>--plugin-dir &lt;DIR&gt;</code>, <code>UIRAPIA_PLUGIN_DIR</code>, or <code>$HOME/.uirapia/plugins</code> (<code>$USERPROFILE/.uirapia/plugins</code>), rejecting relative workspace paths.</li>
+<li>Pin trusted binaries in <code>&lt;plugin_dir&gt;/plugins.toml</code> (<code>name</code>, 64-hex <code>sha256</code>, optional <code>version</code>/<code>description</code>) via human-invoked <code>uirapia plugin trust &lt;BIN&gt; [--name &lt;NAME&gt;]</code>.</li>
+<li>Before every <code>Command::spawn</code>: validate plugin identifier (<code>[a-z0-9][a-z0-9_-]*</code>, rejecting reserved CLI names), reject symlinks via <code>symlink_metadata</code>, confirm canonical path confinement inside canonical <code>plugin_dir</code>, and compute streaming <code>sha256_file_hex</code> (<code>64 KiB</code> buffer) to verify an exact match against <code>plugins.toml</code>. Never invoke <code>sh -c</code>.</li>
+</ul>
+</li>
+<li><strong>Bounded Process Lifecycle &amp; Protocol (<code>uirapia-plugin/v1</code>):</strong>
+<ul>
+<li>Pass request metadata JSON (<code>protocol_version</code>, <code>plugin</code>, <code>workspace_root</code>, <code>args</code>) on <code>stdin</code> alongside explicit <code>--</code> CLI arguments.</li>
+<li>Read <code>stdout</code> (capped at <code>32 MiB</code>) and <code>stderr</code> (capped at <code>64 KiB</code>) on dedicated worker threads while enforcing a configurable wall-clock timeout (<code>DEFAULT_PLUGIN_TIMEOUT_SECS = 120</code>) and RAII child <code>kill()</code>/<code>wait()</code> on drop or timeout.</li>
+<li>Parse plugin <code>stdout</code> as OASIS <code>SARIF 2.1.0</code> (<code>sarif_to_findings</code>), <code>{ "findings": [...] }</code>, or <code>[...]</code> JSON, and sanitize all fields via <code>sanitize_snippet</code> plus cross-engine <code>scrub_secrets</code>.</li>
+</ul>
+</li>
+<li><strong>CLI &amp; MCP Boundary:</strong>
+<ul>
+<li>Provide <code>uirapia plugin list|trust|verify|remove|run</code> in <code>uirapia-cli</code>.</li>
+<li>Expose read-only <code>uirapia_list_plugins</code> and execution-only <code>uirapia_run_plugin</code> (on already-trusted plugins with <code>&lt;untrusted_code_snippet&gt;</code> boundary fencing) over <code>uirapia mcp</code>; <strong>never</strong> expose <code>trust</code> or <code>remove</code> over MCP.</li>
+<li>Add <strong>0</strong> external dependencies to <code>Cargo.lock</code>, reusing <code>sha2</code>, <code>serde</code>, <code>serde_json</code>, <code>toml</code>, <code>uirapia-core</code>, <code>uirapia-sarif</code>, and <code>uirapia-secrets</code>.</li>
+</ul>
+</li>
+</ol>
+<h2 id="security--supply-chain-consequences"><a class="header" href="#security--supply-chain-consequences">Security &amp; Supply-Chain Consequences</a></h2>
+<ul>
+<li><strong>Supply Chain (<code>Cargo.lock</code>):</strong> Zero new external crates (<code>#![forbid(unsafe_code)]</code> preserved).</li>
+<li><strong>Threat Model (<code>docs/security/threat-model.md</code>):</strong> Untrusted repository contents can never register, substitute, symlink, or trigger unpinned plugin executables; tampered plugins fail deterministically with non-zero exit codes before execution; plugin outputs cannot leak raw secrets or ANSI/BiDi sequences to terminals or MCP clients.</li>
+</ul>
+
+                    </main>
+
+                    <nav class="nav-wrapper" aria-label="Page navigation">
+                        <!-- Mobile navigation buttons -->
+                            <a rel="prev" href="../adr/0008-streaming-oci-container-image-inspection.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                                <i class="fa fa-angle-left"></i>
+                            </a>
+
+                            <a rel="next prefetch" href="../adr/0010-agentic-mcp-triage-and-advisory-telemetry.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                                <i class="fa fa-angle-right"></i>
+                            </a>
+
+                        <div style="clear: both"></div>
+                    </nav>
+                </div>
+            </div>
+
+            <nav class="nav-wide-wrapper" aria-label="Page navigation">
+                    <a rel="prev" href="../adr/0008-streaming-oci-container-image-inspection.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                        <i class="fa fa-angle-left"></i>
+                    </a>
+
+                    <a rel="next prefetch" href="../adr/0010-agentic-mcp-triage-and-advisory-telemetry.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                        <i class="fa fa-angle-right"></i>
+                    </a>
+            </nav>
+
+        </div>
+
+
+
+
+        <script>
+            window.playground_copyable = true;
+        </script>
+
+
+        <script src="../elasticlunr.min.js"></script>
+        <script src="../mark.min.js"></script>
+        <script src="../searcher.js"></script>
+
+        <script src="../clipboard.min.js"></script>
+        <script src="../highlight.js"></script>
+        <script src="../book.js"></script>
+
+        <!-- Custom JS scripts -->
+        <script src="../theme/uirapia-book.js?v=a0b032c41702"></script>
+
+
+    </div>
+    </body>
+</html>

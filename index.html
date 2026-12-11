@@ -27,7 +27,7 @@
       <a class="site-logo" href="./">
         <img src="./assets/favicon.svg" alt="" width="28" height="28">
         <span>Uirapia</span>
-        <span class="logo-version">v0.1.0</span>
+        <span class="logo-version">v0.2.0</span>
       </a>
 
       <div class="header-controls">
@@ -84,10 +84,10 @@
           </p>
 
           <ul class="tolerance-strip" aria-label="Verified engine tolerances">
-            <li class="tolerance-pill"><strong>2.08 s</strong> across 37,683 files</li>
+            <li class="tolerance-pill"><strong>1.29 s</strong> across 37,683 files</li>
             <li class="tolerance-pill"><strong>0</strong> Docker containers</li>
             <li class="tolerance-pill"><strong>-72.5%</strong> SCA alert noise</li>
-            <li class="tolerance-pill"><strong>39</strong> built-in rules</li>
+            <li class="tolerance-pill"><strong>52</strong> built-in rules</li>
           </ul>
 
           <div class="install-console" aria-label="Quick installation commands">
@@ -160,7 +160,7 @@
               <text x="263" y="100" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.5" fill="currentColor">Reachable SCA (1)</text>
 
               <rect x="190" y="118" width="146" height="28" fill="none" stroke="currentColor" stroke-width="1.4"/>
-              <text x="263" y="136" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.5" fill="currentColor">IaC &amp; MCP Audit (7)</text>
+              <text x="263" y="136" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.5" fill="currentColor">IaC &amp; MCP Audit (20)</text>
 
               <path d="M336 24h26M336 60h26M336 96h26M336 132h26M362 24v108M362 78h28" stroke="currentColor" stroke-width="1.4" fill="none"/>
 
@@ -175,7 +175,7 @@
           <ul class="channel-list">
             <li class="channel-item">
               <span class="channel-name">Structural AST SAST</span>
-              <span class="channel-meta">Python, JS/TS/TSX, Go, Rust, Java, PHP, C/C++, Ruby</span>
+              <span class="channel-meta">Python, JS/TS/TSX, Go, Rust, Java, PHP, C/C++, Ruby + YAML packs</span>
               <span class="channel-badge">27 RULES</span>
             </li>
             <li class="channel-item">
@@ -185,19 +185,19 @@
             </li>
             <li class="channel-item">
               <span class="channel-name">Import-Reachable OSV.dev SCA</span>
-              <span class="channel-meta">Correlates lockfiles with workspace imports, EPSS, and CISA KEV</span>
-              <span class="channel-badge">1 RULE · 12 FMT</span>
+              <span class="channel-meta">Correlates lockfiles with workspace imports, FIRST.org EPSS, and CISA KEV</span>
+              <span class="channel-badge">1 RULE · 14 FMT</span>
             </li>
             <li class="channel-item">
-              <span class="channel-name">Agentic MCP, CI/CD &amp; Dockerfile</span>
-              <span class="channel-meta">Detects unpinned MCP servers, prompt injection, and BiDi overrides</span>
-              <span class="channel-badge">7 RULES</span>
+              <span class="channel-name">Cloud IaC, OCI Image &amp; Agentic MCP</span>
+              <span class="channel-meta">K8s/Helm, Terraform/OpenTofu, OCI layers, mcp.json, SKILL.md &amp; CI/CD</span>
+              <span class="channel-badge">20 RULES</span>
             </li>
           </ul>
 
           <div class="plate-footer">
-            <span>CORPUS PRECISION: <strong>100.0% (27/27 hits, 0 FP)</strong></span>
-            <span>TIME: <strong>6.1 ms / 11 MB RSS</strong></span>
+            <span>CORPUS PRECISION: <strong>100.0% (45/45 hits, 0 FP)</strong></span>
+            <span>TIME: <strong>&lt; 6 ms / 14.0 MB RSS</strong></span>
           </div>
         </aside>
       </div>
@@ -250,8 +250,8 @@
                 <pre><code id="code-offline"><span class="code-comment"># 100% offline scan (SAST + Secrets + Built-in SCA + IaC/MCP)</span>
 uirapia scan .
 
-<span class="code-comment"># Incremental PR gate on files modified relative to main</span>
-uirapia scan . --diff origin/main --fail-on high
+<span class="code-comment"># Incremental PR gate on files modified relative to main + history commits</span>
+uirapia scan . --diff origin/main --git-history --fail-on high
 
 <span class="code-ok">ok uirapia: scanned 4,149 files in 119 ms (0 active findings >= high)</span></code></pre>
               </div>
@@ -392,7 +392,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
             <div class="plate-header">
               <span class="plate-title">TOTAL SCAN TIME · 8 REPOS (37,683 FILES)</span>
               <div class="plate-header-actions">
-                <span class="plate-status">2.08 s OFFLINE</span>
+                <span class="plate-status">1.29 s OFFLINE</span>
                 <button type="button" class="chart-zoom-btn" data-zoom-target="chart-total-time" aria-label="Zoom chart: Total Scan Time">
                   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" aria-hidden="true">
                     <circle cx="11" cy="11" r="7"/>
@@ -407,19 +407,19 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
                 <span class="chart-row-label">Uirapia v0.1 (Offline)</span>
                 <span class="chart-track">
                   <svg class="chart-bar-svg" width="100%" height="18" viewBox="0 0 100 18" preserveAspectRatio="none" aria-hidden="true">
-                    <rect class="bar-fill-emerald" fill="#086646" x="0" y="0" width="3.14" height="18"/>
+                    <rect class="bar-fill-emerald" fill="#086646" x="0" y="0" width="1.95" height="18"/>
                   </svg>
                 </span>
-                <span class="chart-row-val delta-good">2.08 s (1.0x)</span>
+                <span class="chart-row-val delta-good">1.29 s (1.0x)</span>
               </li>
               <li class="chart-row">
                 <span class="chart-row-label">Uirapia v0.1 (+OSV)</span>
                 <span class="chart-track">
                   <svg class="chart-bar-svg" width="100%" height="18" viewBox="0 0 100 18" preserveAspectRatio="none" aria-hidden="true">
-                    <rect class="bar-fill-emerald" fill="#086646" x="0" y="0" width="3.86" height="18"/>
+                    <rect class="bar-fill-emerald" fill="#086646" x="0" y="0" width="2.24" height="18"/>
                   </svg>
                 </span>
-                <span class="chart-row-val delta-good">2.56 s (+0.48 s)</span>
+                <span class="chart-row-val delta-good">1.49 s (+0.20 s)</span>
               </li>
               <li class="chart-row">
                 <span class="chart-row-label">Gitleaks v8.30.1</span>
@@ -428,7 +428,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
                     <rect class="bar-fill-muted" fill="#394841" x="0" y="0" width="13.89" height="18"/>
                   </svg>
                 </span>
-                <span class="chart-row-val">9.21 s (4.4x)</span>
+                <span class="chart-row-val">9.21 s (7.1x)</span>
               </li>
               <li class="chart-row">
                 <span class="chart-row-label">Trivy v0.77.0</span>
@@ -437,7 +437,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
                     <rect class="bar-fill-muted" fill="#394841" x="0" y="0" width="15.41" height="18"/>
                   </svg>
                 </span>
-                <span class="chart-row-val">10.22 s (4.9x)</span>
+                <span class="chart-row-val">10.22 s (7.9x)</span>
               </li>
               <li class="chart-row">
                 <span class="chart-row-label">Horusec v2.8.0</span>
@@ -446,7 +446,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
                     <rect class="bar-fill-muted" fill="#394841" x="0" y="0" width="51.30" height="18"/>
                   </svg>
                 </span>
-                <span class="chart-row-val">34.02 s (16.4x)</span>
+                <span class="chart-row-val">34.02 s (26.4x)</span>
               </li>
               <li class="chart-row">
                 <span class="chart-row-label">OpenGrep v2.1.0</span>
@@ -455,7 +455,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
                     <rect class="bar-fill-muted" fill="#394841" x="0" y="0" width="56.06" height="18"/>
                   </svg>
                 </span>
-                <span class="chart-row-val">37.18 s (17.9x)</span>
+                <span class="chart-row-val">37.18 s (28.8x)</span>
               </li>
               <li class="chart-row">
                 <span class="chart-row-label">OSV-Scanner v2.7.1</span>
@@ -464,12 +464,12 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
                     <rect class="bar-fill-muted" fill="#394841" x="0" y="0" width="100" height="18"/>
                   </svg>
                 </span>
-                <span class="chart-row-val">66.32 s (31.9x)</span>
+                <span class="chart-row-val">66.32 s (51.4x)</span>
               </li>
             </ol>
             <figcaption class="plate-footer">
               <span>SCALE: 0 – 66.32 s (LOWER IS BETTER)</span>
-              <span><strong>4.4x–31.9x FASTER</strong></span>
+              <span><strong>7.1x–51.4x FASTER</strong></span>
             </figcaption>
           </figure>
 
@@ -477,7 +477,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
             <div class="plate-header">
               <span class="plate-title">PEAK MEMORY (MAX RSS)</span>
               <div class="plate-header-actions">
-                <span class="plate-status">180.8 MB PEAK</span>
+                <span class="plate-status">164.0 MB PEAK</span>
                 <button type="button" class="chart-zoom-btn" data-zoom-target="chart-peak-memory" aria-label="Zoom chart: Peak Memory (Max RSS)">
                   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" aria-hidden="true">
                     <circle cx="11" cy="11" r="7"/>
@@ -510,10 +510,10 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
                 <span class="chart-row-label">Uirapia v0.1 (Offline)</span>
                 <span class="chart-track">
                   <svg class="chart-bar-svg" width="100%" height="18" viewBox="0 0 100 18" preserveAspectRatio="none" aria-hidden="true">
-                    <rect class="bar-fill-emerald" fill="#086646" x="0" y="0" width="14.99" height="18"/>
+                    <rect class="bar-fill-emerald" fill="#086646" x="0" y="0" width="13.60" height="18"/>
                   </svg>
                 </span>
-                <span class="chart-row-val delta-good">180.8 MB</span>
+                <span class="chart-row-val delta-good">164.0 MB</span>
               </li>
               <li class="chart-row">
                 <span class="chart-row-label">Trivy v0.77.0</span>
@@ -545,7 +545,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
             </ol>
             <figcaption class="plate-footer">
               <span>SCALE: 0 – 1,206.5 MB RSS</span>
-              <span><strong>6.7x LESS RAM VS. OPENGREP</strong></span>
+              <span><strong>7.4x LESS RAM VS. OPENGREP</strong></span>
             </figcaption>
           </figure>
         </div>
@@ -568,17 +568,17 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
                 <th scope="row">Uirapia <code>v0.1.0</code> (Offline)</th>
                 <td data-label="Active Engines">SAST + Secrets + Reachable SCA + IaC/MCP</td>
                 <td data-label="Binary Size" class="num"><strong>17.5 MiB</strong></td>
-                <td data-label="Peak RAM (RSS)" class="num"><strong>180.8 MB</strong></td>
-                <td data-label="Total Time" class="num delta-good">2.08 s</td>
+                <td data-label="Peak RAM (RSS)" class="num"><strong>164.0 MB</strong></td>
+                <td data-label="Total Time" class="num delta-good">1.29 s</td>
                 <td data-label="Uirapia Speedup" class="num delta-good">1.0x (baseline)</td>
               </tr>
               <tr>
                 <th scope="row">Uirapia <code>v0.1.0</code> (+ Live OSV DB)</th>
                 <td data-label="Active Engines">SAST + Secrets + Full OSV Reachable + IaC/MCP</td>
                 <td data-label="Binary Size" class="num">17.5 MiB</td>
-                <td data-label="Peak RAM (RSS)" class="num">183.3 MB</td>
-                <td data-label="Total Time" class="num delta-good">2.56 s</td>
-                <td data-label="Uirapia Speedup" class="num">0.81x (+0.48 s)</td>
+                <td data-label="Peak RAM (RSS)" class="num">162.4 MB</td>
+                <td data-label="Total Time" class="num delta-good">1.49 s</td>
+                <td data-label="Uirapia Speedup" class="num">0.87x (+0.20 s)</td>
               </tr>
               <tr>
                 <th scope="row">Gitleaks <code>v8.30.1</code></th>
@@ -586,7 +586,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
                 <td data-label="Binary Size" class="num">20.9 MiB</td>
                 <td data-label="Peak RAM (RSS)" class="num">123.1 MB</td>
                 <td data-label="Total Time" class="num">9.21 s</td>
-                <td data-label="Uirapia Speedup" class="num delta-good">4.4x faster</td>
+                <td data-label="Uirapia Speedup" class="num delta-good">7.1x faster</td>
               </tr>
               <tr>
                 <th scope="row">Trivy <code>v0.77.0</code> <span class="sub-note">(warmed DB)</span></th>
@@ -594,7 +594,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
                 <td data-label="Binary Size" class="num">169.1 MiB <span class="sub-note">(+700 MB DB)</span></td>
                 <td data-label="Peak RAM (RSS)" class="num">261.2 MB</td>
                 <td data-label="Total Time" class="num">10.22 s</td>
-                <td data-label="Uirapia Speedup" class="num delta-good">4.9x faster</td>
+                <td data-label="Uirapia Speedup" class="num delta-good">7.9x faster</td>
               </tr>
               <tr>
                 <th scope="row">Horusec <code>v2.8.0</code> <span class="sub-note">(standalone)</span></th>
@@ -602,7 +602,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
                 <td data-label="Binary Size" class="num">21.0 MiB</td>
                 <td data-label="Peak RAM (RSS)" class="num">290.8 MB</td>
                 <td data-label="Total Time" class="num">34.02 s</td>
-                <td data-label="Uirapia Speedup" class="num delta-good">16.4x faster</td>
+                <td data-label="Uirapia Speedup" class="num delta-good">26.4x faster</td>
               </tr>
               <tr>
                 <th scope="row">OpenGrep <code>v2.1.0</code> <span class="sub-note">(Semgrep OSS)</span></th>
@@ -610,7 +610,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
                 <td data-label="Binary Size" class="num">154.2 MiB <span class="sub-note">(+YAML repo)</span></td>
                 <td data-label="Peak RAM (RSS)" class="num delta-warn">1,206.5 MB</td>
                 <td data-label="Total Time" class="num">37.18 s</td>
-                <td data-label="Uirapia Speedup" class="num delta-good">17.9x faster</td>
+                <td data-label="Uirapia Speedup" class="num delta-good">28.8x faster</td>
               </tr>
               <tr>
                 <th scope="row">OSV-Scanner <code>v2.7.1</code></th>
@@ -618,7 +618,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
                 <td data-label="Binary Size" class="num">55.5 MiB</td>
                 <td data-label="Peak RAM (RSS)" class="num">114.1 MB</td>
                 <td data-label="Total Time" class="num">66.32 s</td>
-                <td data-label="Uirapia Speedup" class="num delta-good">31.9x faster</td>
+                <td data-label="Uirapia Speedup" class="num delta-good">51.4x faster</td>
               </tr>
             </tbody>
           </table>
@@ -629,7 +629,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
             <div class="plate-header">
               <span class="plate-title">PER-REPO OFFLINE LATENCY · 8 FLAGSHIP REPOS</span>
               <div class="plate-header-actions">
-                <span class="plate-status">119 – 490 ms</span>
+                <span class="plate-status">51 – 429 ms</span>
                 <button type="button" class="chart-zoom-btn" data-zoom-target="chart-repo-latency" aria-label="Zoom chart: Per-Repo Offline Latency">
                   <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" aria-hidden="true">
                     <circle cx="11" cy="11" r="7"/>
@@ -641,67 +641,67 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
             </div>
             <ol class="chart-list">
               <li class="chart-row">
-                <span class="chart-row-label">curl 8.17.0 (4,149 f)</span>
+                <span class="chart-row-label">uv 0.9.21 (1,154 f)</span>
                 <span class="chart-track">
                   <svg class="chart-bar-svg" width="100%" height="18" viewBox="0 0 100 18" preserveAspectRatio="none" aria-hidden="true">
-                    <rect class="bar-fill-emerald" fill="#086646" x="0" y="0" width="24.29" height="18"/>
+                    <rect class="bar-fill-emerald" fill="#086646" x="0" y="0" width="11.98" height="18"/>
                   </svg>
                 </span>
-                <span class="chart-row-val delta-good">119 ms (79 MB)</span>
+                <span class="chart-row-val delta-good">51 ms (42 MB)</span>
               </li>
               <li class="chart-row">
                 <span class="chart-row-label">mastodon v4.5.3 (9,188 f)</span>
                 <span class="chart-track">
                   <svg class="chart-bar-svg" width="100%" height="18" viewBox="0 0 100 18" preserveAspectRatio="none" aria-hidden="true">
-                    <rect class="bar-fill-emerald" fill="#086646" x="0" y="0" width="25.92" height="18"/>
+                    <rect class="bar-fill-emerald" fill="#086646" x="0" y="0" width="15.95" height="18"/>
                   </svg>
                 </span>
-                <span class="chart-row-val delta-good">127 ms (97 MB)</span>
+                <span class="chart-row-val delta-good">68 ms (47 MB)</span>
               </li>
               <li class="chart-row">
-                <span class="chart-row-label">uv 0.9.21 (1,154 f)</span>
+                <span class="chart-row-label">curl 8.17.0 (4,149 f)</span>
                 <span class="chart-track">
                   <svg class="chart-bar-svg" width="100%" height="18" viewBox="0 0 100 18" preserveAspectRatio="none" aria-hidden="true">
-                    <rect class="bar-fill-emerald" fill="#086646" x="0" y="0" width="31.02" height="18"/>
+                    <rect class="bar-fill-emerald" fill="#086646" x="0" y="0" width="17.11" height="18"/>
                   </svg>
                 </span>
-                <span class="chart-row-val delta-good">152 ms (156 MB)</span>
-              </li>
-              <li class="chart-row">
-                <span class="chart-row-label">laravel v12.44 (2,993 f)</span>
-                <span class="chart-track">
-                  <svg class="chart-bar-svg" width="100%" height="18" viewBox="0 0 100 18" preserveAspectRatio="none" aria-hidden="true">
-                    <rect class="bar-fill-emerald" fill="#086646" x="0" y="0" width="45.51" height="18"/>
-                  </svg>
-                </span>
-                <span class="chart-row-val delta-good">223 ms (181 MB)</span>
+                <span class="chart-row-val delta-good">73 ms (62 MB)</span>
               </li>
               <li class="chart-row">
                 <span class="chart-row-label">django 6.0 (5,529 f)</span>
                 <span class="chart-track">
                   <svg class="chart-bar-svg" width="100%" height="18" viewBox="0 0 100 18" preserveAspectRatio="none" aria-hidden="true">
-                    <rect class="bar-fill-emerald" fill="#086646" x="0" y="0" width="55.71" height="18"/>
+                    <rect class="bar-fill-emerald" fill="#086646" x="0" y="0" width="31.86" height="18"/>
                   </svg>
                 </span>
-                <span class="chart-row-val delta-good">273 ms (156 MB)</span>
+                <span class="chart-row-val delta-good">137 ms (111 MB)</span>
               </li>
               <li class="chart-row">
-                <span class="chart-row-label">prometheus v3.8 (1,506 f)</span>
+                <span class="chart-row-label">laravel v12.44 (2,993 f)</span>
                 <span class="chart-track">
                   <svg class="chart-bar-svg" width="100%" height="18" viewBox="0 0 100 18" preserveAspectRatio="none" aria-hidden="true">
-                    <rect class="bar-fill-emerald" fill="#086646" x="0" y="0" width="66.73" height="18"/>
+                    <rect class="bar-fill-emerald" fill="#086646" x="0" y="0" width="36.21" height="18"/>
                   </svg>
                 </span>
-                <span class="chart-row-val delta-good">327 ms (134 MB)</span>
+                <span class="chart-row-val delta-good">155 ms (164 MB)</span>
               </li>
               <li class="chart-row">
                 <span class="chart-row-label">spring-boot v4.0 (11,054 f)</span>
                 <span class="chart-track">
                   <svg class="chart-bar-svg" width="100%" height="18" viewBox="0 0 100 18" preserveAspectRatio="none" aria-hidden="true">
-                    <rect class="bar-fill-emerald" fill="#086646" x="0" y="0" width="74.49" height="18"/>
+                    <rect class="bar-fill-emerald" fill="#086646" x="0" y="0" width="41.46" height="18"/>
                   </svg>
                 </span>
-                <span class="chart-row-val delta-good">365 ms (99 MB)</span>
+                <span class="chart-row-val delta-good">178 ms (43 MB)</span>
+              </li>
+              <li class="chart-row">
+                <span class="chart-row-label">prometheus v3.8 (1,506 f)</span>
+                <span class="chart-track">
+                  <svg class="chart-bar-svg" width="100%" height="18" viewBox="0 0 100 18" preserveAspectRatio="none" aria-hidden="true">
+                    <rect class="bar-fill-emerald" fill="#086646" x="0" y="0" width="46.45" height="18"/>
+                  </svg>
+                </span>
+                <span class="chart-row-val delta-good">199 ms (34 MB)</span>
               </li>
               <li class="chart-row">
                 <span class="chart-row-label">nest v11.1.11 (2,110 f)</span>
@@ -710,11 +710,11 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
                     <rect class="bar-fill-emerald" fill="#086646" x="0" y="0" width="100" height="18"/>
                   </svg>
                 </span>
-                <span class="chart-row-val delta-good">490 ms (40 MB)</span>
+                <span class="chart-row-val delta-good">429 ms (31 MB)</span>
               </li>
             </ol>
             <figcaption class="plate-footer">
-              <span>SCALE: 0 – 490 ms (LOWER IS BETTER)</span>
+              <span>SCALE: 0 – 429 ms (LOWER IS BETTER)</span>
               <span><a href="./docs/explanation/benchmarks-and-comparison.html">Full Study</a></span>
             </figcaption>
           </figure>
@@ -799,18 +799,56 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
             </figcaption>
           </figure>
         </div>
+
+        <div tabindex="0" role="region" aria-labelledby="mega-bench-caption" class="table-wrapper">
+          <div id="mega-bench-caption" class="table-caption">Mega-repository scale stress test (streaming single-pass engine, 32 threads)</div>
+          <table class="data-table">
+            <thead>
+              <tr>
+                <th scope="col">Workload</th>
+                <th scope="col">Release / Commit</th>
+                <th scope="col" class="num">Files Scanned</th>
+                <th scope="col" class="num">Peak RAM (RSS)</th>
+                <th scope="col" class="num">Wall-Clock Time</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <th scope="row">PostgreSQL</th>
+                <td data-label="Release / Commit"><code>REL_19_0</code> / <code>ae32e88</code></td>
+                <td data-label="Files Scanned" class="num">7,711</td>
+                <td data-label="Peak RAM (RSS)" class="num"><strong>141.4 MiB</strong></td>
+                <td data-label="Wall-Clock Time" class="num delta-good">251.4 ms</td>
+              </tr>
+              <tr>
+                <th scope="row">Kubernetes</th>
+                <td data-label="Release / Commit"><code>HEAD</code> / <code>b63bb470</code></td>
+                <td data-label="Files Scanned" class="num">25,621</td>
+                <td data-label="Peak RAM (RSS)" class="num"><strong>336.4 MiB</strong></td>
+                <td data-label="Wall-Clock Time" class="num delta-good">489.0 ms</td>
+              </tr>
+              <tr>
+                <th scope="row">Linux Kernel</th>
+                <td data-label="Release / Commit"><code>HEAD</code> / <code>b3b75d4f1</code></td>
+                <td data-label="Files Scanned" class="num">97,111</td>
+                <td data-label="Peak RAM (RSS)" class="num"><strong>333.8 MiB</strong></td>
+                <td data-label="Wall-Clock Time" class="num delta-good">2.17 s</td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
       </div>
     </section>
 
     <section id="coverage" class="dossier-section" aria-labelledby="coverage-heading">
       <div class="container">
         <div class="section-header">
-          <h2 id="coverage-heading">Language, lockfile, and agentic coverage (39 rules)</h2>
+          <h2 id="coverage-heading">Language, lockfile, cloud IaC, and agentic coverage (52 rules)</h2>
           <p>Every built-in rule maps to CWE and OWASP categories and ships under Apache-2.0. Inspect the full rule catalog via <code>uirapia rules</code> or browse <a href="./docs/reference/rules.html">Rules Reference</a>.</p>
         </div>
 
         <div tabindex="0" role="region" aria-labelledby="coverage-caption" class="table-wrapper">
-          <div id="coverage-caption" class="table-caption">Uirapia v0.1.0 ecosystem coverage across Tree-sitter SAST, SCA lockfiles, import reachability, Secrets, and IaC/MCP</div>
+          <div id="coverage-caption" class="table-caption">Uirapia ecosystem coverage across Tree-sitter SAST, SCA lockfiles, import reachability, Secrets, and Cloud IaC / Container / MCP (52 built-in rules in <code>v0.2.0</code>)</div>
           <table class="data-table">
             <thead>
               <tr>
@@ -830,7 +868,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
               <tr>
                 <th scope="row">JS / TS / TSX</th>
                 <td data-label="AST / Rule Coverage"><code>eval</code>/<code>new Function</code>, DOM XSS, <code>child_process</code> exec (<code>JS-001..003</code>)</td>
-                <td data-label="SCA Lockfiles &amp; Manifests"><code>package-lock.json</code> v1/v2/v3</td>
+                <td data-label="SCA Lockfiles &amp; Manifests"><code>package-lock.json</code> v1/v2/v3, <code>pnpm-lock.yaml</code> v5.4&ndash;v9, <code>yarn.lock</code> v1/Berry</td>
                 <td data-label="Import Reachability">ESM <code>import</code>, dynamic <code>import()</code>, CJS <code>require()</code></td>
               </tr>
               <tr>
@@ -876,9 +914,9 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
                 <td data-label="Import Reachability">&mdash;</td>
               </tr>
               <tr>
-                <th scope="row">IaC, CI/CD &amp; AI Agents</th>
-                <td data-label="AST / Rule Coverage"><code>mcp.json</code> unpinned/secrets (<code>MCP-001..002</code>), <code>SKILL.md</code>/<code>AGENTS.md</code> prompt injection &amp; BiDi (<code>MCP-003</code>), GitHub Actions (<code>GHA-001..002</code>), <code>Dockerfile</code> (<code>DOCKER-001..002</code>)</td>
-                <td data-label="SCA Lockfiles &amp; Manifests">&mdash;</td>
+                <th scope="row">IaC, Cloud &amp; AI Agents</th>
+                <td data-label="AST / Rule Coverage">Kubernetes &amp; Helm YAML (<code>K8S-001..005</code>), Terraform / OpenTofu <code>.tf</code>/<code>.tofu</code>/<code>.json</code> (<code>TF-001..005</code>), OCI image config (<code>IMG-001..003</code> via <code>uirapia image</code>), <code>mcp.json</code> (<code>MCP-001..002</code>), <code>SKILL.md</code>/<code>AGENTS.md</code> prompt injection &amp; BiDi (<code>MCP-003</code>), GitHub Actions (<code>GHA-001..002</code>), <code>Dockerfile</code> (<code>DOCKER-001..002</code>)</td>
+                <td data-label="SCA Lockfiles &amp; Manifests"><code>lib/apk/db/installed</code>, <code>var/lib/dpkg/status*</code>, <code>.dist-info/METADATA</code></td>
                 <td data-label="Import Reachability">&mdash;</td>
               </tr>
             </tbody>
@@ -901,27 +939,27 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
           </article>
           <article class="crate-cell">
             <h3>uirapia-sast</h3>
-            <p>Tree-sitter CST/AST pattern matching and intraprocedural taint tracking across 8 compiled languages.</p>
+            <p>Tree-sitter CST/AST pattern matching, intraprocedural taint tracking, and zero-dependency YAML custom rule packs (<code>--rules</code>).</p>
           </article>
           <article class="crate-cell">
             <h3>uirapia-secrets</h3>
-            <p>Aho-Corasick SIMD prefilter, Shannon entropy scoring, and cross-engine snippet secret redaction.</p>
+            <p>Aho-Corasick SIMD prefilter, Shannon entropy scoring, bounded streaming <code>--git-history</code>, and secret redaction.</p>
           </article>
           <article class="crate-cell">
             <h3>uirapia-sca</h3>
-            <p>12 lockfile/manifest parsers, batch <code>OSV.dev</code> sync over <code>rustls</code>, EPSS/KEV enrichment, and import reachability.</p>
+            <p>14 lockfile/manifest parsers, batch <code>OSV.dev</code> + <code>FIRST.org</code> EPSS/KEV sync over <code>rustls</code>, and import reachability.</p>
           </article>
           <article class="crate-cell">
             <h3>uirapia-iac</h3>
-            <p><code>mcp.json</code>, <code>SKILL.md</code>, <code>AGENTS.md</code>, GitHub Actions, and multi-stage <code>Dockerfile</code> security checks.</p>
+            <p>Kubernetes &amp; Helm YAML, Terraform/OpenTofu, <code>mcp.json</code>, <code>SKILL.md</code>, GitHub Actions, and <code>Dockerfile</code> checks.</p>
           </article>
           <article class="crate-cell">
             <h3>uirapia-sarif</h3>
-            <p>OASIS SARIF 2.1.0 serialization, parsing, and <code>SHA-256</code> fingerprint deduplication via <code>uirapia merge</code>.</p>
+            <p>OASIS SARIF 2.1.0, native <code>CycloneDX 1.6</code> SBOM, <code>OpenVEX v0.2.0</code> JSON-LD, and <code>uirapia merge</code> deduplication.</p>
           </article>
           <article class="crate-cell">
             <h3>uirapia-mcp</h3>
-            <p>Confined JSON-RPC 2.0 MCP server (2024-11-05) with untrusted-snippet fencing over stdio.</p>
+            <p>Confined JSON-RPC 2.0 MCP server (2024-11-05) with 9 tools, OpenVEX triage persistence, and untrusted-snippet fencing over stdio.</p>
           </article>
           <article class="crate-cell">
             <h3>uirapia-lsp</h3>
@@ -929,7 +967,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
           </article>
           <article class="crate-cell">
             <h3>uirapia-cli</h3>
-            <p>Single binary entry point (<code>scan</code>, <code>advisories</code>, <code>rules</code>, <code>merge</code>, <code>mcp</code>, <code>lsp</code>, <code>init</code>).</p>
+            <p>Single binary entry point (<code>scan</code>, <code>image</code>, <code>sbom</code>, <code>advisories</code>, <code>plugin</code>, <code>rules</code>, <code>merge</code>, <code>mcp</code>, <code>lsp</code>, <code>init</code>).</p>
           </article>
         </div>
       </div>
@@ -943,43 +981,43 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
         </div>
 
         <div class="release-grid">
-          <article class="calibration-plate" aria-label="v0.1.0 release notes summary">
+          <article class="calibration-plate" aria-label="v0.2.0 release notes summary">
             <div class="plate-header">
-              <span class="plate-title">RELEASE v0.1.0 · 2026-12-06</span>
+              <span class="plate-title">RELEASE v0.2.0 · 2026-12-11</span>
               <span class="plate-status">LATEST STABLE</span>
             </div>
 
             <ul class="channel-list">
               <li class="channel-item">
-                <span class="channel-name">Four Concurrent Engines</span>
-                <span class="channel-meta">27 Tree-sitter SAST rules, 4 SIMD + entropy Secrets rules, 12-format Reachable SCA, and 7 IaC/MCP rules</span>
-                <span class="channel-badge">39 RULES</span>
+                <span class="channel-name">Four Engines + Custom YAML Rules</span>
+                <span class="channel-meta">27 Tree-sitter SAST rules + <code>--rules</code> YAML packs, 4 Secrets rules + <code>--git-history</code>, 14-format Reachable SCA + live <code>FIRST.org</code> EPSS/<code>CISA KEV</code>, and 20 Cloud IaC/OCI/MCP rules</span>
+                <span class="channel-badge">52 RULES</span>
               </li>
               <li class="channel-item">
-                <span class="channel-name">Native Protocols &amp; Agent Harness</span>
-                <span class="channel-meta">OASIS SARIF 2.1.0, OpenVEX baselines, confined <code>uirapia mcp</code>, UTF-16 <code>uirapia lsp</code>, and <code>init --agents</code></span>
-                <span class="channel-badge">MCP + LSP</span>
+                <span class="channel-name">Zero-Docker OCI, SBOM &amp; OpenVEX</span>
+                <span class="channel-meta">Streaming <code>uirapia image</code> (<code>.tar</code>/<code>.tar.gz</code>/<code>.tar.zst</code>, <code>apk</code>/<code>dpkg</code>), native <code>CycloneDX 1.6</code> SBOM, bidirectional <code>OpenVEX v0.2.0</code>, and <code>SHA-256</code> plugin host</span>
+                <span class="channel-badge">OCI + SBOM</span>
               </li>
               <li class="channel-item">
-                <span class="channel-name">Supply-Chain &amp; Memory Safety</span>
-                <span class="channel-meta">Rust 2024 with <code>#![forbid(unsafe_code)]</code>, Apache-2.0 license, offline default, and <code>SHA256SUMS.txt</code></span>
-                <span class="channel-badge">APACHE-2.0</span>
+                <span class="channel-name">Agentic MCP Triage &amp; LSP</span>
+                <span class="channel-meta">9 confined <code>uirapia mcp</code> stdio tools including <code>uirapia_triage_vex</code> &amp; <code>uirapia_advisories_status</code>, UTF-16 <code>uirapia lsp</code>, and <code>init --agents</code></span>
+                <span class="channel-badge">9 MCP TOOLS</span>
               </li>
               <li class="channel-item">
-                <span class="channel-name">Post-v0.1.0 Updates on main</span>
-                <span class="channel-meta">POSIX <code>install.sh</code>, GitHub Pages + <code>mdBook</code> docs portal, and <code>serde_json &gt;= 1.0.157</code></span>
-                <span class="channel-badge">UNRELEASED</span>
+                <span class="channel-name">Sigstore Cosign &amp; SLSA Provenance</span>
+                <span class="channel-meta">Rust 2024 (<code>#![forbid(unsafe_code)]</code>, Apache-2.0), keyless Cosign bundle, GitHub SLSA Build Provenance, CodeQL, and <code>&gt;= 80%</code> CI coverage gate</span>
+                <span class="channel-badge">COSIGN + SLSA</span>
               </li>
             </ul>
 
             <div class="plate-footer">
               <a href="./docs/reference/releases.html">Full Release Notes &amp; Checksums</a>
-              <a href="https://github.com/fike/uirapia/releases/tag/v0.1.0">Tag v0.1.0</a>
+              <a href="https://github.com/fike/uirapia/releases/tag/v0.2.0">Tag v0.2.0</a>
             </div>
           </article>
 
           <div tabindex="0" role="region" aria-labelledby="releases-table-caption" class="table-wrapper">
-            <div id="releases-table-caption" class="table-caption">Pre-built v0.1.0 release archives (verified with SHA256SUMS.txt)</div>
+            <div id="releases-table-caption" class="table-caption">Pre-built v0.2.0 release archives (verified with SHA256SUMS.txt &amp; Sigstore Cosign)</div>
             <table class="data-table">
               <thead>
                 <tr>
@@ -992,37 +1030,42 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
                 <tr>
                   <th scope="row">Linux <code>x86_64</code></th>
                   <td data-label="Target Triple"><code>x86_64-unknown-linux-gnu</code></td>
-                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.1.0/uirapia-v0.1.0-x86_64-unknown-linux-gnu.tar.gz">.tar.gz</a></td>
+                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.2.0/uirapia-v0.2.0-x86_64-unknown-linux-gnu.tar.gz">.tar.gz</a></td>
                 </tr>
                 <tr>
                   <th scope="row">Linux <code>ARM64</code></th>
                   <td data-label="Target Triple"><code>aarch64-unknown-linux-gnu</code></td>
-                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.1.0/uirapia-v0.1.0-aarch64-unknown-linux-gnu.tar.gz">.tar.gz</a></td>
+                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.2.0/uirapia-v0.2.0-aarch64-unknown-linux-gnu.tar.gz">.tar.gz</a></td>
                 </tr>
                 <tr>
                   <th scope="row">macOS <code>ARM64</code></th>
                   <td data-label="Target Triple"><code>aarch64-apple-darwin</code></td>
-                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.1.0/uirapia-v0.1.0-aarch64-apple-darwin.tar.gz">.tar.gz</a></td>
+                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.2.0/uirapia-v0.2.0-aarch64-apple-darwin.tar.gz">.tar.gz</a></td>
                 </tr>
                 <tr>
                   <th scope="row">macOS <code>x86_64</code></th>
                   <td data-label="Target Triple"><code>x86_64-apple-darwin</code></td>
-                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.1.0/uirapia-v0.1.0-x86_64-apple-darwin.tar.gz">.tar.gz</a></td>
+                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.2.0/uirapia-v0.2.0-x86_64-apple-darwin.tar.gz">.tar.gz</a></td>
                 </tr>
                 <tr>
                   <th scope="row">Windows <code>x86_64</code></th>
                   <td data-label="Target Triple"><code>x86_64-pc-windows-msvc</code></td>
-                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.1.0/uirapia-v0.1.0-x86_64-pc-windows-msvc.zip">.zip</a></td>
+                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.2.0/uirapia-v0.2.0-x86_64-pc-windows-msvc.zip">.zip</a></td>
                 </tr>
                 <tr>
                   <th scope="row">Windows <code>ARM64</code></th>
                   <td data-label="Target Triple"><code>aarch64-pc-windows-msvc</code></td>
-                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.1.0/uirapia-v0.1.0-aarch64-pc-windows-msvc.zip">.zip</a></td>
+                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.2.0/uirapia-v0.2.0-aarch64-pc-windows-msvc.zip">.zip</a></td>
                 </tr>
                 <tr>
                   <th scope="row">Checksums</th>
                   <td data-label="Target Triple">All 6 release targets</td>
-                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.1.0/SHA256SUMS.txt">SHA256SUMS.txt</a></td>
+                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.2.0/SHA256SUMS.txt">SHA256SUMS.txt</a></td>
+                </tr>
+                <tr>
+                  <th scope="row">Sigstore Bundle</th>
+                  <td data-label="Target Triple">Keyless Cosign + OIDC</td>
+                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.2.0/SHA256SUMS.txt.sigstore.json">.sigstore.json</a></td>
                 </tr>
               </tbody>
             </table>
@@ -1071,7 +1114,11 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
         <li><a href="https://github.com/fike/uirapia/blob/main/CHANGELOG.md">Changelog</a></li>
         <li><a href="./docs/reference/cli.html">CLI Reference</a></li>
         <li><a href="./docs/reference/rules.html">Rules Catalog</a></li>
+        <li><a href="./docs/security/assurance-case.html">Assurance Case</a></li>
         <li><a href="./docs/security/threat-model.html">Threat Model</a></li>
+        <li><a href="./docs/explanation/roadmap.html">Roadmap</a></li>
+        <li><a href="https://www.bestpractices.dev/projects/17996">OpenSSF Best Practices</a></li>
+        <li><a href="https://scorecard.dev/viewer/?uri=github.com/fike/uirapia">OpenSSF Scorecard</a></li>
         <li><a href="https://crates.io/crates/uirapia">crates.io</a></li>
         <li><a href="https://github.com/fike/uirapia">GitHub</a></li>
       </ul>

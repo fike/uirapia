@@ -1,0 +1,282 @@
+<!DOCTYPE HTML>
+<html lang="en" class="light" dir="ltr">
+    <head>
+        <!-- Book generated using mdBook -->
+        <meta charset="UTF-8">
+        <title>ADR 0010: Agentic MCP Triage &amp; Advisory Telemetry - Uirapia Documentation</title>
+
+
+        <!-- Custom HTML head -->
+        
+        <meta name="description" content="">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="theme-color" content="#ffffff">
+
+        <link rel="icon" href="../favicon.svg">
+        <link rel="shortcut icon" href="../favicon.png">
+        <link rel="stylesheet" href="../css/variables.css">
+        <link rel="stylesheet" href="../css/general.css">
+        <link rel="stylesheet" href="../css/chrome.css">
+        <link rel="stylesheet" href="../css/print.css" media="print">
+
+        <!-- Fonts -->
+        <link rel="stylesheet" href="../FontAwesome/css/font-awesome.css">
+        <link rel="stylesheet" href="../fonts/fonts.css">
+
+        <!-- Highlight.js Stylesheets -->
+        <link rel="stylesheet" href="../highlight.css">
+        <link rel="stylesheet" href="../tomorrow-night.css">
+        <link rel="stylesheet" href="../ayu-highlight.css">
+
+        <!-- Custom theme stylesheets -->
+        <link rel="stylesheet" href="../theme/uirapia-book.css?v=1fba5882726e">
+
+    </head>
+    <body class="sidebar-visible no-js">
+    <div id="body-container">
+        <!-- Provide site root to javascript -->
+        <script>
+            var path_to_root = "../";
+            var default_theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? "navy" : "light";
+        </script>
+
+        <!-- Work around some values being stored in localStorage wrapped in quotes -->
+        <script>
+            try {
+                var theme = localStorage.getItem('mdbook-theme');
+                var sidebar = localStorage.getItem('mdbook-sidebar');
+
+                if (theme.startsWith('"') && theme.endsWith('"')) {
+                    localStorage.setItem('mdbook-theme', theme.slice(1, theme.length - 1));
+                }
+
+                if (sidebar.startsWith('"') && sidebar.endsWith('"')) {
+                    localStorage.setItem('mdbook-sidebar', sidebar.slice(1, sidebar.length - 1));
+                }
+            } catch (e) { }
+        </script>
+
+        <!-- Set the theme before any content is loaded, prevents flash -->
+        <script>
+            var theme;
+            try { theme = localStorage.getItem('mdbook-theme'); } catch(e) { }
+            if (theme === null || theme === undefined) { theme = default_theme; }
+            var html = document.querySelector('html');
+            html.classList.remove('light')
+            html.classList.add(theme);
+            var body = document.querySelector('body');
+            body.classList.remove('no-js')
+            body.classList.add('js');
+        </script>
+
+        <input type="checkbox" id="sidebar-toggle-anchor" class="hidden">
+
+        <!-- Hide / unhide sidebar before it is displayed -->
+        <script>
+            var body = document.querySelector('body');
+            var sidebar = null;
+            var sidebar_toggle = document.getElementById("sidebar-toggle-anchor");
+            if (document.body.clientWidth >= 1080) {
+                try { sidebar = localStorage.getItem('mdbook-sidebar'); } catch(e) { }
+                sidebar = sidebar || 'visible';
+            } else {
+                sidebar = 'hidden';
+            }
+            sidebar_toggle.checked = sidebar === 'visible';
+            body.classList.remove('sidebar-visible');
+            body.classList.add("sidebar-" + sidebar);
+        </script>
+
+        <nav id="sidebar" class="sidebar" aria-label="Table of contents">
+            <div class="sidebar-scrollbox">
+                <ol class="chapter"><li class="chapter-item expanded affix "><a href="../index.html">Documentation Hub</a></li><li class="chapter-item expanded affix "><li class="part-title">Tutorials</li><li class="chapter-item expanded "><a href="../tutorials/quickstart.html"><strong aria-hidden="true">1.</strong> Quickstart: First Scan, OSV Sync & Baseline</a></li><li class="chapter-item expanded affix "><li class="part-title">How-To Guides</li><li class="chapter-item expanded "><a href="../how-to/ai-agents-and-ci.html"><strong aria-hidden="true">2.</strong> AI Code Agents (MCP, Skills), LSP & CI/CD</a></li><li class="chapter-item expanded affix "><li class="part-title">Reference</li><li class="chapter-item expanded "><a href="../reference/cli.html"><strong aria-hidden="true">3.</strong> CLI Subcommands, Flags & uirapia.toml</a></li><li class="chapter-item expanded "><a href="../reference/rules.html"><strong aria-hidden="true">4.</strong> Built-in Detection Rules Catalog (52 Rules)</a></li><li class="chapter-item expanded "><a href="../reference/releases.html"><strong aria-hidden="true">5.</strong> Releases, Binaries & Changelog</a></li><li class="chapter-item expanded affix "><li class="part-title">Explanation & Security</li><li class="chapter-item expanded "><a href="../explanation/motivation-and-architecture.html"><strong aria-hidden="true">6.</strong> Motivation & Single-Pass Architecture</a></li><li class="chapter-item expanded "><a href="../explanation/benchmarks-and-comparison.html"><strong aria-hidden="true">7.</strong> Empirical Benchmarks & Competitor Comparison</a></li><li class="chapter-item expanded "><a href="../explanation/roadmap.html"><strong aria-hidden="true">8.</strong> Project Roadmap & Maintenance Policy</a></li><li class="chapter-item expanded "><a href="../security/assurance-case.html"><strong aria-hidden="true">9.</strong> Security Assurance Case & Requirements</a></li><li class="chapter-item expanded "><a href="../security/threat-model.html"><strong aria-hidden="true">10.</strong> STRIDE Threat Model & Defensive Controls</a></li><li class="chapter-item expanded affix "><li class="part-title">Architecture Decision Records</li><li class="chapter-item expanded "><a href="../adr/0001-architecture-and-agentic-workflow.html"><strong aria-hidden="true">11.</strong> ADR 0001: Single-Binary Rust & Multi-Agent Harness</a></li><li class="chapter-item expanded "><a href="../adr/0002-mvp-v0-1-engine-and-protocols.html"><strong aria-hidden="true">12.</strong> ADR 0002: MVP v0.1 Engines, Protocols & Dependencies</a></li><li class="chapter-item expanded "><a href="../adr/0003-modular-plugins-and-roadmap.html"><strong aria-hidden="true">13.</strong> ADR 0003: Compact Core & Modular Plugin Architecture</a></li><li class="chapter-item expanded "><a href="../adr/0004-static-website-mdbook-and-tech-writer.html"><strong aria-hidden="true">14.</strong> ADR 0004: Static Website, mdBook & Tech Writer Harness</a></li><li class="chapter-item expanded "><a href="../adr/0005-zero-alloc-k8s-helm-terraform-iac.html"><strong aria-hidden="true">15.</strong> ADR 0005: Zero-Allocation Kubernetes, Helm & Terraform IaC</a></li><li class="chapter-item expanded "><a href="../adr/0006-native-cyclonedx-sbom-and-openvex.html"><strong aria-hidden="true">16.</strong> ADR 0006: Native CycloneDX 1.6 SBOM & OpenVEX v0.2.0</a></li><li class="chapter-item expanded "><a href="../adr/0007-streaming-git-history-secret-scanning.html"><strong aria-hidden="true">17.</strong> ADR 0007: Streaming Git History Secret Scanning</a></li><li class="chapter-item expanded "><a href="../adr/0008-streaming-oci-container-image-inspection.html"><strong aria-hidden="true">18.</strong> ADR 0008: Streaming OCI Container Image Inspection</a></li><li class="chapter-item expanded "><a href="../adr/0009-zero-trust-subprocess-plugin-dispatcher.html"><strong aria-hidden="true">19.</strong> ADR 0009: Zero-Trust Subprocess Plugin Dispatcher</a></li><li class="chapter-item expanded "><a href="../adr/0010-agentic-mcp-triage-and-advisory-telemetry.html" class="active"><strong aria-hidden="true">20.</strong> ADR 0010: Agentic MCP Triage & Advisory Telemetry</a></li><li class="chapter-item expanded "><a href="../adr/0011-declarative-yaml-custom-sast-rules.html"><strong aria-hidden="true">21.</strong> ADR 0011: Declarative YAML Custom SAST Rule Packs</a></li><li class="chapter-item expanded "><a href="../adr/0012-live-epss-kev-sync-and-pnpm-yarn-lockfiles.html"><strong aria-hidden="true">22.</strong> ADR 0012: Live EPSS/KEV Sync & pnpm/Yarn Lockfiles</a></li></ol>
+            </div>
+            <div id="sidebar-resize-handle" class="sidebar-resize-handle">
+                <div class="sidebar-resize-indicator"></div>
+            </div>
+        </nav>
+
+        <!-- Track and set sidebar scroll position -->
+        <script>
+            var sidebarScrollbox = document.querySelector('#sidebar .sidebar-scrollbox');
+            sidebarScrollbox.addEventListener('click', function(e) {
+                if (e.target.tagName === 'A') {
+                    sessionStorage.setItem('sidebar-scroll', sidebarScrollbox.scrollTop);
+                }
+            }, { passive: true });
+            var sidebarScrollTop = sessionStorage.getItem('sidebar-scroll');
+            sessionStorage.removeItem('sidebar-scroll');
+            if (sidebarScrollTop) {
+                // preserve sidebar scroll position when navigating via links within sidebar
+                sidebarScrollbox.scrollTop = sidebarScrollTop;
+            } else {
+                // scroll sidebar to current active section when navigating via "next/previous chapter" buttons
+                var activeSection = document.querySelector('#sidebar .active');
+                if (activeSection) {
+                    activeSection.scrollIntoView({ block: 'center' });
+                }
+            }
+        </script>
+
+        <div id="page-wrapper" class="page-wrapper">
+
+            <div class="page">
+                                <div id="menu-bar-hover-placeholder"></div>
+                <div id="menu-bar" class="menu-bar sticky">
+                    <div class="left-buttons">
+                        <label id="sidebar-toggle" class="icon-button" for="sidebar-toggle-anchor" title="Toggle Table of Contents" aria-label="Toggle Table of Contents" aria-controls="sidebar">
+                            <i class="fa fa-bars"></i>
+                        </label>
+                        <button id="theme-toggle" class="icon-button" type="button" title="Change theme" aria-label="Change theme" aria-haspopup="true" aria-expanded="false" aria-controls="theme-list">
+                            <i class="fa fa-paint-brush"></i>
+                        </button>
+                        <ul id="theme-list" class="theme-popup" aria-label="Themes" role="menu">
+                            <li role="none"><button role="menuitem" class="theme" id="light">Light</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="rust">Rust</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="coal">Coal</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="navy">Navy</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="ayu">Ayu</button></li>
+                        </ul>
+                        <button id="search-toggle" class="icon-button" type="button" title="Search. (Shortkey: s)" aria-label="Toggle Searchbar" aria-expanded="false" aria-keyshortcuts="S" aria-controls="searchbar">
+                            <i class="fa fa-search"></i>
+                        </button>
+                    </div>
+
+                    <h1 class="menu-title">Uirapia Documentation</h1>
+
+                    <div class="right-buttons">
+                        <a href="../print.html" title="Print this book" aria-label="Print this book">
+                            <i id="print-button" class="fa fa-print"></i>
+                        </a>
+                        <a href="https://github.com/fike/uirapia" title="Git repository" aria-label="Git repository">
+                            <i id="git-repository-button" class="fa fa-github"></i>
+                        </a>
+                        <a href="https://github.com/fike/uirapia/edit/main/docs/../../docs/adr/0010-agentic-mcp-triage-and-advisory-telemetry.md" title="Suggest an edit" aria-label="Suggest an edit">
+                            <i id="git-edit-button" class="fa fa-edit"></i>
+                        </a>
+
+                    </div>
+                </div>
+
+                <div id="search-wrapper" class="hidden">
+                    <form id="searchbar-outer" class="searchbar-outer">
+                        <input type="search" id="searchbar" name="searchbar" placeholder="Search this book ..." aria-controls="searchresults-outer" aria-describedby="searchresults-header">
+                    </form>
+                    <div id="searchresults-outer" class="searchresults-outer hidden">
+                        <div id="searchresults-header" class="searchresults-header"></div>
+                        <ul id="searchresults">
+                        </ul>
+                    </div>
+                </div>
+
+                <!-- Apply ARIA attributes after the sidebar and the sidebar toggle button are added to the DOM -->
+                <script>
+                    document.getElementById('sidebar-toggle').setAttribute('aria-expanded', sidebar === 'visible');
+                    document.getElementById('sidebar').setAttribute('aria-hidden', sidebar !== 'visible');
+                    Array.from(document.querySelectorAll('#sidebar a')).forEach(function(link) {
+                        link.setAttribute('tabIndex', sidebar === 'visible' ? 0 : -1);
+                    });
+                </script>
+
+                <div id="content" class="content">
+                    <main>
+                        <!-- SPDX-License-Identifier: Apache-2.0 -->
+<h1 id="adr-0010-agentic-mcp-triage-uirapia_triage_vex-and-advisory-telemetry-uirapia_advisories_status"><a class="header" href="#adr-0010-agentic-mcp-triage-uirapia_triage_vex-and-advisory-telemetry-uirapia_advisories_status">ADR 0010: Agentic MCP Triage (<code>uirapia_triage_vex</code>) and Advisory Telemetry (<code>uirapia_advisories_status</code>)</a></h1>
+<ul>
+<li><strong>Status:</strong> Accepted</li>
+<li><strong>Date:</strong> 2026-12-10</li>
+<li><strong>Deciders:</strong> Uirapia maintainers</li>
+<li><strong>License:</strong> Apache-2.0</li>
+</ul>
+<h2 id="context"><a class="header" href="#context">Context</a></h2>
+<p>Uirapia's built-in <code>uirapia mcp</code> server already exposes scanning, SBOM/OpenVEX generation, container archive inspection, rule explanations, and verified plugin execution. However, AI Code Agents operating the <code>uirapia-smart-triage</code> workflow still faced two gaps:</p>
+<ol>
+<li><strong>No structured telemetry for offline SCA advisory freshness:</strong> Agents running <code>uirapia_scan</code> had no MCP tool to inspect whether <code>.uirapia-advisories.json</code> was present, valid, stale, or covering workspace lockfiles without falling back to ad-hoc shell commands or raw JSON parsing.</li>
+<li><strong>No schema-validated MCP persistence for OpenVEX / baseline triage:</strong> Recording <code>not_affected</code> or <code>under_investigation</code> decisions required agents to manually edit <code>.uirapia-baseline.json</code> or OpenVEX JSON-LD documents, risking malformed schemas, stripped AST fingerprints, symlink escapes, or arbitrary file overwrites inside MCP sessions.</li>
+</ol>
+<p>At the same time, allowing an MCP server to initiate outbound HTTP requests to external vulnerability feeds on untrusted prompts breaks Uirapia's offline-by-default agent isolation and opens SSRF/exfiltration vectors.</p>
+<h2 id="considered-alternatives"><a class="header" href="#considered-alternatives">Considered Alternatives</a></h2>
+<ol>
+<li><strong>Free-form File Writes by LLM Agents:</strong> Rely on editor/agent file-editing tools to mutate <code>.uirapia-baseline.json</code> or OpenVEX files directly. Rejected due to frequent JSON-LD schema drift, unvalidated <code>uirapia fingerprint:</code> bindings, and lack of <code>.json</code>/symlink confinement guarantees inside Uirapia.</li>
+<li><strong>Expose Live <code>OSV.dev</code> Sync Over <code>MCP</code>:</strong> Add <code>uirapia_advisories_sync</code> directly to <code>uirapia mcp</code> performing outbound network requests. Rejected to keep <code>uirapia mcp</code> 100% offline by default and prevent indirect prompt injection from triggering network lookups or arbitrary URL requests (<code>api_url</code>).</li>
+<li><strong>Read-Only Advisory Telemetry (<code>uirapia_advisories_status</code>) + Strictly Confined VEX Persistence (<code>uirapia_triage_vex</code>) + CLI Parity (<code>uirapia advisories status</code>):</strong> Expose cache/lockfile freshness telemetry without network I/O, persist triage statements only to validated <code>.json</code> files inside the workspace root with strict <code>SHA-256</code> fingerprint and OpenVEX validation, and provide matching <code>uirapia advisories status</code> telemetry in the CLI. Selected.</li>
+</ol>
+<h2 id="decision"><a class="header" href="#decision">Decision</a></h2>
+<ol>
+<li><strong>Offline Advisory Telemetry (<code>uirapia_advisories_status</code> &amp; <code>uirapia advisories status</code>):</strong>
+<ul>
+<li>Inspect built-in catalog counts alongside the resolved offline <code>.uirapia-advisories.json</code> (or confined custom <code>--advisory-db</code> / <code>advisory_db</code> JSON file), workspace lockfiles discovered in <code>O(walk)</code> without reading source buffers, ecosystem breakdown, <code>CISA KEV</code> count, <code>EPSS &gt;= 0.10</code> count, cache modification timestamp (<code>UTC RFC 3339</code>), age in seconds, and <code>sync_recommended</code>.</li>
+<li>Enforce <code>symlink_metadata</code>, regular-file, workspace containment (<code>advisory_db</code>), and <code>32 MiB</code> (<code>MAX_ADVISORY_CACHE_BYTES</code>) caps; return explicit errors (<code>cache_valid: false</code> in JSON / exit code <code>2</code> in CLI) on corrupt caches.</li>
+</ul>
+</li>
+<li><strong>Confined OpenVEX &amp; Baseline Persistence (<code>uirapia_triage_vex</code>):</strong>
+<ul>
+<li>Require a canonical 64-char hex <code>fingerprint</code>, validated <code>rule_id</code> (<code>1..=128</code> chars), canonical OpenVEX v0.2.0 <code>status</code> (<code>not_affected</code>, <code>under_investigation</code>, <code>fixed</code>, <code>affected</code>), optional OpenVEX <code>vex_justification</code> (allowed only when <code>status == "not_affected"</code>), non-trivial sanitized <code>justification</code> (<code>&gt;= 8</code> chars, ANSI/BiDi stripped), and optional <code>pkg:</code> PURL.</li>
+<li>Confine <code>baseline_path</code> (default <code>.uirapia-baseline.json</code>) strictly inside <code>allowed_root</code> with <code>.json</code> extension enforcement, <code>.git</code>/<code>target</code>/<code>node_modules</code>/<code>..</code> component rejection, per-component <code>symlink_metadata</code> symlink rejection, <code>4 MiB</code> cap, and schema mismatch protection (refusing to overwrite an existing <code>.uirapia-baseline.json</code> as OpenVEX or vice versa unless explicit formats match).</li>
+<li>Auto-upsert statements by fingerprint (<code>inserted</code> / <code>updated</code>) while preserving <code>(uirapia fingerprint: &lt;64-hex&gt;)</code> for lossless round-trip suppression in <code>Baseline::from_json_str</code>.</li>
+</ul>
+</li>
+<li><strong>Zero New Dependencies (<code>Cargo.lock</code>):</strong>
+<ul>
+<li>Reuse existing workspace crates (<code>uirapia-core</code>, <code>uirapia-sarif</code>, <code>uirapia-sca</code>, <code>uirapia-mcp</code>, <code>uirapia-cli</code>) with <code>0</code> new entries in <code>Cargo.lock</code> and <code>#![forbid(unsafe_code)]</code>.</li>
+</ul>
+</li>
+</ol>
+<h2 id="security--supply-chain-consequences"><a class="header" href="#security--supply-chain-consequences">Security &amp; Supply-Chain Consequences</a></h2>
+<ul>
+<li><strong>Supply Chain (<code>Cargo.lock</code>):</strong> Zero new external crates; release binary remains comfortably below the <code>20 MiB</code> (<code>ADR 0003</code>) budget.</li>
+<li><strong>Threat Model (<code>docs/security/threat-model.md</code>):</strong> Indirect prompt injections cannot perform outbound SSRF through <code>uirapia mcp</code>, cannot spoof non-hex fingerprints or invalid OpenVEX statuses, cannot symlink-escape or overwrite non-JSON/repository source files via <code>baseline_path</code>, and cannot smuggle ANSI/BiDi control sequences into persisted OpenVEX/baseline artifacts.</li>
+</ul>
+
+                    </main>
+
+                    <nav class="nav-wrapper" aria-label="Page navigation">
+                        <!-- Mobile navigation buttons -->
+                            <a rel="prev" href="../adr/0009-zero-trust-subprocess-plugin-dispatcher.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                                <i class="fa fa-angle-left"></i>
+                            </a>
+
+                            <a rel="next prefetch" href="../adr/0011-declarative-yaml-custom-sast-rules.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                                <i class="fa fa-angle-right"></i>
+                            </a>
+
+                        <div style="clear: both"></div>
+                    </nav>
+                </div>
+            </div>
+
+            <nav class="nav-wide-wrapper" aria-label="Page navigation">
+                    <a rel="prev" href="../adr/0009-zero-trust-subprocess-plugin-dispatcher.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                        <i class="fa fa-angle-left"></i>
+                    </a>
+
+                    <a rel="next prefetch" href="../adr/0011-declarative-yaml-custom-sast-rules.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                        <i class="fa fa-angle-right"></i>
+                    </a>
+            </nav>
+
+        </div>
+
+
+
+
+        <script>
+            window.playground_copyable = true;
+        </script>
+
+
+        <script src="../elasticlunr.min.js"></script>
+        <script src="../mark.min.js"></script>
+        <script src="../searcher.js"></script>
+
+        <script src="../clipboard.min.js"></script>
+        <script src="../highlight.js"></script>
+        <script src="../book.js"></script>
+
+        <!-- Custom JS scripts -->
+        <script src="../theme/uirapia-book.js?v=a0b032c41702"></script>
+
+
+    </div>
+    </body>
+</html>

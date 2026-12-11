@@ -1,0 +1,284 @@
+<!DOCTYPE HTML>
+<html lang="en" class="light" dir="ltr">
+    <head>
+        <!-- Book generated using mdBook -->
+        <meta charset="UTF-8">
+        <title>ADR 0008: Streaming OCI Container Image Inspection - Uirapia Documentation</title>
+
+
+        <!-- Custom HTML head -->
+        
+        <meta name="description" content="">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="theme-color" content="#ffffff">
+
+        <link rel="icon" href="../favicon.svg">
+        <link rel="shortcut icon" href="../favicon.png">
+        <link rel="stylesheet" href="../css/variables.css">
+        <link rel="stylesheet" href="../css/general.css">
+        <link rel="stylesheet" href="../css/chrome.css">
+        <link rel="stylesheet" href="../css/print.css" media="print">
+
+        <!-- Fonts -->
+        <link rel="stylesheet" href="../FontAwesome/css/font-awesome.css">
+        <link rel="stylesheet" href="../fonts/fonts.css">
+
+        <!-- Highlight.js Stylesheets -->
+        <link rel="stylesheet" href="../highlight.css">
+        <link rel="stylesheet" href="../tomorrow-night.css">
+        <link rel="stylesheet" href="../ayu-highlight.css">
+
+        <!-- Custom theme stylesheets -->
+        <link rel="stylesheet" href="../theme/uirapia-book.css?v=1fba5882726e">
+
+    </head>
+    <body class="sidebar-visible no-js">
+    <div id="body-container">
+        <!-- Provide site root to javascript -->
+        <script>
+            var path_to_root = "../";
+            var default_theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? "navy" : "light";
+        </script>
+
+        <!-- Work around some values being stored in localStorage wrapped in quotes -->
+        <script>
+            try {
+                var theme = localStorage.getItem('mdbook-theme');
+                var sidebar = localStorage.getItem('mdbook-sidebar');
+
+                if (theme.startsWith('"') && theme.endsWith('"')) {
+                    localStorage.setItem('mdbook-theme', theme.slice(1, theme.length - 1));
+                }
+
+                if (sidebar.startsWith('"') && sidebar.endsWith('"')) {
+                    localStorage.setItem('mdbook-sidebar', sidebar.slice(1, sidebar.length - 1));
+                }
+            } catch (e) { }
+        </script>
+
+        <!-- Set the theme before any content is loaded, prevents flash -->
+        <script>
+            var theme;
+            try { theme = localStorage.getItem('mdbook-theme'); } catch(e) { }
+            if (theme === null || theme === undefined) { theme = default_theme; }
+            var html = document.querySelector('html');
+            html.classList.remove('light')
+            html.classList.add(theme);
+            var body = document.querySelector('body');
+            body.classList.remove('no-js')
+            body.classList.add('js');
+        </script>
+
+        <input type="checkbox" id="sidebar-toggle-anchor" class="hidden">
+
+        <!-- Hide / unhide sidebar before it is displayed -->
+        <script>
+            var body = document.querySelector('body');
+            var sidebar = null;
+            var sidebar_toggle = document.getElementById("sidebar-toggle-anchor");
+            if (document.body.clientWidth >= 1080) {
+                try { sidebar = localStorage.getItem('mdbook-sidebar'); } catch(e) { }
+                sidebar = sidebar || 'visible';
+            } else {
+                sidebar = 'hidden';
+            }
+            sidebar_toggle.checked = sidebar === 'visible';
+            body.classList.remove('sidebar-visible');
+            body.classList.add("sidebar-" + sidebar);
+        </script>
+
+        <nav id="sidebar" class="sidebar" aria-label="Table of contents">
+            <div class="sidebar-scrollbox">
+                <ol class="chapter"><li class="chapter-item expanded affix "><a href="../index.html">Documentation Hub</a></li><li class="chapter-item expanded affix "><li class="part-title">Tutorials</li><li class="chapter-item expanded "><a href="../tutorials/quickstart.html"><strong aria-hidden="true">1.</strong> Quickstart: First Scan, OSV Sync & Baseline</a></li><li class="chapter-item expanded affix "><li class="part-title">How-To Guides</li><li class="chapter-item expanded "><a href="../how-to/ai-agents-and-ci.html"><strong aria-hidden="true">2.</strong> AI Code Agents (MCP, Skills), LSP & CI/CD</a></li><li class="chapter-item expanded affix "><li class="part-title">Reference</li><li class="chapter-item expanded "><a href="../reference/cli.html"><strong aria-hidden="true">3.</strong> CLI Subcommands, Flags & uirapia.toml</a></li><li class="chapter-item expanded "><a href="../reference/rules.html"><strong aria-hidden="true">4.</strong> Built-in Detection Rules Catalog (52 Rules)</a></li><li class="chapter-item expanded "><a href="../reference/releases.html"><strong aria-hidden="true">5.</strong> Releases, Binaries & Changelog</a></li><li class="chapter-item expanded affix "><li class="part-title">Explanation & Security</li><li class="chapter-item expanded "><a href="../explanation/motivation-and-architecture.html"><strong aria-hidden="true">6.</strong> Motivation & Single-Pass Architecture</a></li><li class="chapter-item expanded "><a href="../explanation/benchmarks-and-comparison.html"><strong aria-hidden="true">7.</strong> Empirical Benchmarks & Competitor Comparison</a></li><li class="chapter-item expanded "><a href="../explanation/roadmap.html"><strong aria-hidden="true">8.</strong> Project Roadmap & Maintenance Policy</a></li><li class="chapter-item expanded "><a href="../security/assurance-case.html"><strong aria-hidden="true">9.</strong> Security Assurance Case & Requirements</a></li><li class="chapter-item expanded "><a href="../security/threat-model.html"><strong aria-hidden="true">10.</strong> STRIDE Threat Model & Defensive Controls</a></li><li class="chapter-item expanded affix "><li class="part-title">Architecture Decision Records</li><li class="chapter-item expanded "><a href="../adr/0001-architecture-and-agentic-workflow.html"><strong aria-hidden="true">11.</strong> ADR 0001: Single-Binary Rust & Multi-Agent Harness</a></li><li class="chapter-item expanded "><a href="../adr/0002-mvp-v0-1-engine-and-protocols.html"><strong aria-hidden="true">12.</strong> ADR 0002: MVP v0.1 Engines, Protocols & Dependencies</a></li><li class="chapter-item expanded "><a href="../adr/0003-modular-plugins-and-roadmap.html"><strong aria-hidden="true">13.</strong> ADR 0003: Compact Core & Modular Plugin Architecture</a></li><li class="chapter-item expanded "><a href="../adr/0004-static-website-mdbook-and-tech-writer.html"><strong aria-hidden="true">14.</strong> ADR 0004: Static Website, mdBook & Tech Writer Harness</a></li><li class="chapter-item expanded "><a href="../adr/0005-zero-alloc-k8s-helm-terraform-iac.html"><strong aria-hidden="true">15.</strong> ADR 0005: Zero-Allocation Kubernetes, Helm & Terraform IaC</a></li><li class="chapter-item expanded "><a href="../adr/0006-native-cyclonedx-sbom-and-openvex.html"><strong aria-hidden="true">16.</strong> ADR 0006: Native CycloneDX 1.6 SBOM & OpenVEX v0.2.0</a></li><li class="chapter-item expanded "><a href="../adr/0007-streaming-git-history-secret-scanning.html"><strong aria-hidden="true">17.</strong> ADR 0007: Streaming Git History Secret Scanning</a></li><li class="chapter-item expanded "><a href="../adr/0008-streaming-oci-container-image-inspection.html" class="active"><strong aria-hidden="true">18.</strong> ADR 0008: Streaming OCI Container Image Inspection</a></li><li class="chapter-item expanded "><a href="../adr/0009-zero-trust-subprocess-plugin-dispatcher.html"><strong aria-hidden="true">19.</strong> ADR 0009: Zero-Trust Subprocess Plugin Dispatcher</a></li><li class="chapter-item expanded "><a href="../adr/0010-agentic-mcp-triage-and-advisory-telemetry.html"><strong aria-hidden="true">20.</strong> ADR 0010: Agentic MCP Triage & Advisory Telemetry</a></li><li class="chapter-item expanded "><a href="../adr/0011-declarative-yaml-custom-sast-rules.html"><strong aria-hidden="true">21.</strong> ADR 0011: Declarative YAML Custom SAST Rule Packs</a></li><li class="chapter-item expanded "><a href="../adr/0012-live-epss-kev-sync-and-pnpm-yarn-lockfiles.html"><strong aria-hidden="true">22.</strong> ADR 0012: Live EPSS/KEV Sync & pnpm/Yarn Lockfiles</a></li></ol>
+            </div>
+            <div id="sidebar-resize-handle" class="sidebar-resize-handle">
+                <div class="sidebar-resize-indicator"></div>
+            </div>
+        </nav>
+
+        <!-- Track and set sidebar scroll position -->
+        <script>
+            var sidebarScrollbox = document.querySelector('#sidebar .sidebar-scrollbox');
+            sidebarScrollbox.addEventListener('click', function(e) {
+                if (e.target.tagName === 'A') {
+                    sessionStorage.setItem('sidebar-scroll', sidebarScrollbox.scrollTop);
+                }
+            }, { passive: true });
+            var sidebarScrollTop = sessionStorage.getItem('sidebar-scroll');
+            sessionStorage.removeItem('sidebar-scroll');
+            if (sidebarScrollTop) {
+                // preserve sidebar scroll position when navigating via links within sidebar
+                sidebarScrollbox.scrollTop = sidebarScrollTop;
+            } else {
+                // scroll sidebar to current active section when navigating via "next/previous chapter" buttons
+                var activeSection = document.querySelector('#sidebar .active');
+                if (activeSection) {
+                    activeSection.scrollIntoView({ block: 'center' });
+                }
+            }
+        </script>
+
+        <div id="page-wrapper" class="page-wrapper">
+
+            <div class="page">
+                                <div id="menu-bar-hover-placeholder"></div>
+                <div id="menu-bar" class="menu-bar sticky">
+                    <div class="left-buttons">
+                        <label id="sidebar-toggle" class="icon-button" for="sidebar-toggle-anchor" title="Toggle Table of Contents" aria-label="Toggle Table of Contents" aria-controls="sidebar">
+                            <i class="fa fa-bars"></i>
+                        </label>
+                        <button id="theme-toggle" class="icon-button" type="button" title="Change theme" aria-label="Change theme" aria-haspopup="true" aria-expanded="false" aria-controls="theme-list">
+                            <i class="fa fa-paint-brush"></i>
+                        </button>
+                        <ul id="theme-list" class="theme-popup" aria-label="Themes" role="menu">
+                            <li role="none"><button role="menuitem" class="theme" id="light">Light</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="rust">Rust</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="coal">Coal</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="navy">Navy</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="ayu">Ayu</button></li>
+                        </ul>
+                        <button id="search-toggle" class="icon-button" type="button" title="Search. (Shortkey: s)" aria-label="Toggle Searchbar" aria-expanded="false" aria-keyshortcuts="S" aria-controls="searchbar">
+                            <i class="fa fa-search"></i>
+                        </button>
+                    </div>
+
+                    <h1 class="menu-title">Uirapia Documentation</h1>
+
+                    <div class="right-buttons">
+                        <a href="../print.html" title="Print this book" aria-label="Print this book">
+                            <i id="print-button" class="fa fa-print"></i>
+                        </a>
+                        <a href="https://github.com/fike/uirapia" title="Git repository" aria-label="Git repository">
+                            <i id="git-repository-button" class="fa fa-github"></i>
+                        </a>
+                        <a href="https://github.com/fike/uirapia/edit/main/docs/../../docs/adr/0008-streaming-oci-container-image-inspection.md" title="Suggest an edit" aria-label="Suggest an edit">
+                            <i id="git-edit-button" class="fa fa-edit"></i>
+                        </a>
+
+                    </div>
+                </div>
+
+                <div id="search-wrapper" class="hidden">
+                    <form id="searchbar-outer" class="searchbar-outer">
+                        <input type="search" id="searchbar" name="searchbar" placeholder="Search this book ..." aria-controls="searchresults-outer" aria-describedby="searchresults-header">
+                    </form>
+                    <div id="searchresults-outer" class="searchresults-outer hidden">
+                        <div id="searchresults-header" class="searchresults-header"></div>
+                        <ul id="searchresults">
+                        </ul>
+                    </div>
+                </div>
+
+                <!-- Apply ARIA attributes after the sidebar and the sidebar toggle button are added to the DOM -->
+                <script>
+                    document.getElementById('sidebar-toggle').setAttribute('aria-expanded', sidebar === 'visible');
+                    document.getElementById('sidebar').setAttribute('aria-hidden', sidebar !== 'visible');
+                    Array.from(document.querySelectorAll('#sidebar a')).forEach(function(link) {
+                        link.setAttribute('tabIndex', sidebar === 'visible' ? 0 : -1);
+                    });
+                </script>
+
+                <div id="content" class="content">
+                    <main>
+                        <!-- SPDX-License-Identifier: Apache-2.0 -->
+<h1 id="adr-0008-streaming-oci-container-image-inspection-uirapia-image"><a class="header" href="#adr-0008-streaming-oci-container-image-inspection-uirapia-image">ADR 0008: Streaming OCI Container Image Inspection (<code>uirapia image</code>)</a></h1>
+<ul>
+<li><strong>Status:</strong> Accepted</li>
+<li><strong>Date:</strong> 2026-12-10</li>
+<li><strong>Deciders:</strong> Uirapia maintainers</li>
+<li><strong>License:</strong> Apache-2.0</li>
+</ul>
+<h2 id="context"><a class="header" href="#context">Context</a></h2>
+<p>Scanning OCI / Docker container images in traditional AppSec pipelines typically pulls monolithic multi-hundred-megabyte scanners (e.g., Trivy <code>169 MiB</code> + <code>~700 MB</code> DB), invokes root-privileged Docker daemons, or extracts gigabytes of untrusted layer tarballs onto local scratch disks—reintroducing Tar-Slip path traversal risks, symlink escapes, slow disk I/O, and large heap spikes.</p>
+<p>Uirapia's <strong>ADR 0003</strong> mandates keeping static artifact analyzers inside the compact <code>&lt; 20 MiB</code> Rust 2024 core binary (<code>#![forbid(unsafe_code)]</code>) with bounded streaming memory and zero external container daemons. Meanwhile, modern <code>docker save</code> (Docker 25+ containerd image store) and BuildKit/Podman OCI archives frequently store raw/compressed blobs under <code>blobs/sha256/*</code> <strong>before</strong> <code>manifest.json</code> or nested <code>index.json</code> manifests appear at the end of the outer tar stream, and encode layer layers in <code>.tar</code>, <code>.tar.gz</code> (<code>gzip</code>), or <code>.tar.zst</code> (<code>zstd</code>).</p>
+<h2 id="considered-alternatives"><a class="header" href="#considered-alternatives">Considered Alternatives</a></h2>
+<ol>
+<li><strong>Extract layers to temporary directories (<code>std::fs</code>) or shell out to <code>docker</code> / <code>tar</code> / <code>zstd</code>:</strong> Breaks daemonless/rootless environments, creates Tar-Slip and symlink escape attack surface, wastes disk I/O writing and deleting gigabytes of image assets, and introduces external binary dependencies. Rejected.</li>
+<li><strong>Pull <code>oci-spec</code> + <code>tar</code> + C <code>zstd-sys</code> (<code>libzstd</code>):</strong> Compiles C FFI (<code>unsafe</code>) bindings for <code>libzstd</code> and pulls heavy descriptor types across builds. Rejected.</li>
+<li><strong>Single-Pass Pure-Rust Streaming Tar/Gzip/Zstd Inspector (<code>uirapia-sca</code> + <code>uirapia-iac</code>):</strong> Stream-parses <code>ustar</code>/GNU/PAX tar entries in memory with strict window/byte caps, summarizes each layer into compact package/whiteout state while scanning candidate text files inline for leaked secrets, resolves manifests/indexes at outer EOF, folds <code>.wh.</code> whiteouts in layer order, and evaluates OCI config posture rules (<code>UIRAPIA-IMG-001..003</code>). Selected.</li>
+</ol>
+<h2 id="decision"><a class="header" href="#decision">Decision</a></h2>
+<ol>
+<li><strong>Dependencies &amp; Rust MSRV:</strong>
+<ul>
+<li>Reuse <strong><code>flate2 = "1.1"</code></strong> (already present in <code>Cargo.lock</code> via <code>ureq</code>) for gzip layers and archives.</li>
+<li>Add <strong><code>ruzstd = "0.9"</code></strong> (<code>MIT</code>, pure Rust, <code>#![forbid(unsafe_code)]</code>, pulls only <code>twox-hash</code> <code>MIT</code>) for Zstandard (<code>zstd</code>) decompression with bounded window allocation (<code>MAX_ZSTD_WINDOW_BYTES = 32 MiB</code>), bumping <code>[workspace.package] rust-version</code> to <code>"1.87"</code>.</li>
+</ul>
+</li>
+<li><strong>Zero-Disk Single-Pass OCI / <code>docker save</code> Scanner (<code>crates/uirapia-sca</code>):</strong>
+<ul>
+<li>Implement a pure-Rust bounded <code>tar_stream</code> reader (<code>MAX_TAR_ENTRIES = 100_000</code>, <code>MAX_TOTAL_STREAM_BYTES = 8 GiB</code>) skipping large compiled binaries (<code>&gt; 2 MiB</code> / non-manifest ELF/blobs) directly in the stream without heap allocation.</li>
+<li>Inventory OS packages (<code>lib/apk/db/installed</code> for Alpine/Wolfi/Chainguard, <code>var/lib/dpkg/status</code> &amp; <code>status.d/*</code> for Debian/Ubuntu/Distroless), all 12 application lockfile formats, Python <code>.dist-info/METADATA</code>, and Node <code>node_modules/*/package.json</code>.</li>
+<li>Resolve <code>manifest.json</code> and nested <code>index.json</code> manifests (following tar symlinks safely within archive bounds), fold <code>.wh.&lt;name&gt;</code> and <code>.wh..wh..opq</code> whiteouts chronologically, and emit unified OS + application <code>CycloneDX 1.6</code> SBOMs, <code>OpenVEX v0.2.0</code> documents, and <code>UIRAPIA-SCA-001</code> findings (plus opt-in <code>OSV.dev</code> batch sync via <code>uirapia advisories sync --image</code>).</li>
+<li>Run <code>uirapia-secrets</code> inline via visitor callback across every layer so credentials added in earlier layers and deleted via <code>.wh.</code> whiteouts remain detected and redacted.</li>
+</ul>
+</li>
+<li><strong>OCI Config Posture Rules (<code>crates/uirapia-iac</code>):</strong>
+<ul>
+<li>Add <code>UIRAPIA-IMG-001</code> (root runtime user), <code>UIRAPIA-IMG-002</code> (hardcoded secrets in <code>config.Env</code> / <code>history[].created_by</code>, guarding against official base image <code>SHA256</code>/<code>GPG_KEY</code> false positives), and <code>UIRAPIA-IMG-003</code> (dangerous exposed ports, <code>LD_PRELOAD</code>, and <code>curl|sh</code>/TLS-bypass build steps), raising built-in coverage from <code>49</code> to <code>52</code> rules.</li>
+</ul>
+</li>
+<li><strong>CLI &amp; MCP Integration:</strong>
+<ul>
+<li>Add <code>uirapia image &lt;ARCHIVE&gt;</code> (<code>--format text|json|sarif|cyclonedx|openvex</code>, <code>--fail-on</code>, <code>--baseline</code>, <code>--advisory-db</code>, <code>--output</code>), <code>uirapia sbom --image &lt;ARCHIVE&gt;</code>, <code>uirapia advisories sync --image &lt;ARCHIVE&gt;</code>, and confined <code>uirapia_image_scan</code> in <code>uirapia mcp</code>.</li>
+</ul>
+</li>
+</ol>
+<h2 id="security--supply-chain-consequences"><a class="header" href="#security--supply-chain-consequences">Security &amp; Supply-Chain Consequences</a></h2>
+<ul>
+<li><strong>Supply Chain (<code>deny.toml</code>):</strong> <code>flate2</code> (<code>MIT OR Apache-2.0</code>) and <code>ruzstd</code> + <code>twox-hash</code> (<code>MIT</code>) comply cleanly with <code>deny.toml</code> and preserve <code>#![forbid(unsafe_code)]</code>.</li>
+<li><strong>Threat Model (<code>docs/security/threat-model.md</code>):</strong> Zero disk extraction eliminates Tar-Slip and host symlink writes; gzip/zstd window bounds, 8 GiB total stream budget, and per-entry byte caps neutralize archive decompression bombs without holding full images in RAM.</li>
+</ul>
+
+                    </main>
+
+                    <nav class="nav-wrapper" aria-label="Page navigation">
+                        <!-- Mobile navigation buttons -->
+                            <a rel="prev" href="../adr/0007-streaming-git-history-secret-scanning.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                                <i class="fa fa-angle-left"></i>
+                            </a>
+
+                            <a rel="next prefetch" href="../adr/0009-zero-trust-subprocess-plugin-dispatcher.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                                <i class="fa fa-angle-right"></i>
+                            </a>
+
+                        <div style="clear: both"></div>
+                    </nav>
+                </div>
+            </div>
+
+            <nav class="nav-wide-wrapper" aria-label="Page navigation">
+                    <a rel="prev" href="../adr/0007-streaming-git-history-secret-scanning.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                        <i class="fa fa-angle-left"></i>
+                    </a>
+
+                    <a rel="next prefetch" href="../adr/0009-zero-trust-subprocess-plugin-dispatcher.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                        <i class="fa fa-angle-right"></i>
+                    </a>
+            </nav>
+
+        </div>
+
+
+
+
+        <script>
+            window.playground_copyable = true;
+        </script>
+
+
+        <script src="../elasticlunr.min.js"></script>
+        <script src="../mark.min.js"></script>
+        <script src="../searcher.js"></script>
+
+        <script src="../clipboard.min.js"></script>
+        <script src="../highlight.js"></script>
+        <script src="../book.js"></script>
+
+        <!-- Custom JS scripts -->
+        <script src="../theme/uirapia-book.js?v=a0b032c41702"></script>
+
+
+    </div>
+    </body>
+</html>

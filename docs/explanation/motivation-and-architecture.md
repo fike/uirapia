@@ -47,9 +47,9 @@ Because rules inspect typed CST/AST nodes and intraprocedural variable scopes:
 - **Cross-engine secret scrubbing:** Every code snippet emitted by SAST, SCA, or IaC is passed through `uirapia_secrets::scrub_secrets` before reaching `text`, `json`, `sarif`, `lsp`, or `mcp` outputs—ensuring an injection finding on a line containing a live API key never leaks that secret into CI logs or LLM context windows.
 
 ### 2.4. Source-Level Reachable SCA & Opt-In OSV Sync (`uirapia-sca`)
-- Exact-line parsers extract locked versions from **12 manifest/lockfile formats**: `Cargo.lock`, `poetry.lock`, `uv.lock`, `requirements*.txt`, `package-lock.json`, `go.mod`, `pom.xml`, `build.gradle`, `build.gradle.kts`, `composer.lock`, `conanfile.txt`, `vcpkg.json`, and `Gemfile.lock`.
+- Exact-line parsers extract locked versions from **14 manifest/lockfile formats**: `Cargo.lock`, `poetry.lock`, `uv.lock`, `requirements*.txt`, `package-lock.json`, `pnpm-lock.yaml` (v5.4–v9), `yarn.lock` (Classic v1 & Berry v2–v4), `go.mod`, `pom.xml`, `build.gradle`, `build.gradle.kts`, `composer.lock`, `conanfile.txt`, `vcpkg.json`, and `Gemfile.lock`.
 - `uirapia scan` runs **100% offline** by default against Uirapia's built-in curated catalog (`OSV`, `EPSS`, `CISA KEV`) plus `.uirapia-advisories.json` when present.
-- `uirapia advisories sync` queries `OSV.dev` (`/v1/querybatch` + parallel `/v1/vulns/{id}` over `rustls`) to export up-to-date `.uirapia-advisories.json` bundles, automatically selecting the lowest patched version matching the installed release branch.
+- `uirapia advisories sync` queries `OSV.dev` (`/v1/querybatch` + parallel `/v1/vulns/{id}` over `rustls`), enriches matched CVEs with `FIRST.org` `EPSS` (probability + `epss_percentile`) and the `CISA KEV` JSON feed, and exports updated `.uirapia-advisories.json` bundles (taking precedence over static built-in records for matched CVEs).
 - Workspace import graphs (`use`, `import`, `require`, `#include`, framework base classes) classify each vulnerable dependency as `reachable: true` (`Confidence::High`) or `reachable: false` (`Confidence::Low`), cutting transitive alert noise by **~72.5%** on large real-world repositories.
 
 ### 2.5. Agentic Security & Defensive Output Hygiene (`uirapia-iac`, `uirapia-mcp`, `uirapia-lsp`)

@@ -247,6 +247,7 @@ mod tests {
                 fingerprint: compute_fingerprint("UIRAPIA-TEST-001", path, "sh"),
                 reachable: None,
                 epss: None,
+                epss_percentile: None,
                 kev: None,
             }])
         }
@@ -277,6 +278,7 @@ mod tests {
                 fingerprint: "img-fp-1".to_string(),
                 reachable: None,
                 epss: None,
+                epss_percentile: None,
                 kev: None,
             }])
         }
@@ -302,6 +304,7 @@ mod tests {
                 fingerprint: "plg-fp-1".to_string(),
                 reachable: None,
                 epss: None,
+                epss_percentile: None,
                 kev: None,
             }])
         }

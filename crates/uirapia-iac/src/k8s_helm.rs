@@ -461,6 +461,7 @@ fn push_k8s_finding(
         fingerprint: compute_fingerprint(rule_id, &rel, &fp_token),
         reachable: None,
         epss: None,
+        epss_percentile: None,
         kev: None,
     });
 }

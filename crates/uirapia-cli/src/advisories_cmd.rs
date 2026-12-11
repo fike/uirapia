@@ -15,7 +15,8 @@ use uirapia_core::{
     discover_workspace_root, load_scanned_file,
 };
 use uirapia_sca::{
-    AdvisoryDbStatus, inspect_advisory_cache, sync_image_osv_advisories, sync_osv_advisories,
+    AdvisoryDbStatus, AdvisorySyncOptions, inspect_advisory_cache,
+    sync_image_osv_advisories_with_options, sync_osv_advisories_with_options,
 };
 
 use crate::CliError;
@@ -28,6 +29,9 @@ struct SyncArgs {
     image: Option<PathBuf>,
     output: Option<String>,
     api_url: Option<String>,
+    epss_url: Option<String>,
+    kev_url: Option<String>,
+    no_enrich: bool,
 }
 
 fn parse_sync_args(args: &[String]) -> Result<SyncArgs, CliError> {
@@ -36,6 +40,9 @@ fn parse_sync_args(args: &[String]) -> Result<SyncArgs, CliError> {
     let mut image = None;
     let mut output = None;
     let mut api_url = None;
+    let mut epss_url = None;
+    let mut kev_url = None;
+    let mut no_enrich = false;
 
     let mut idx = 0usize;
     while let Some(arg) = args.get(idx) {
@@ -61,6 +68,23 @@ fn parse_sync_args(args: &[String]) -> Result<SyncArgs, CliError> {
                     .ok_or_else(|| CliError::Usage("--api-url requires a URL".to_string()))?;
                 api_url = Some(val.clone());
             }
+            "--epss-url" => {
+                idx += 1;
+                let val = args
+                    .get(idx)
+                    .ok_or_else(|| CliError::Usage("--epss-url requires a URL".to_string()))?;
+                epss_url = Some(val.clone());
+            }
+            "--kev-url" => {
+                idx += 1;
+                let val = args
+                    .get(idx)
+                    .ok_or_else(|| CliError::Usage("--kev-url requires a URL".to_string()))?;
+                kev_url = Some(val.clone());
+            }
+            "--no-enrich" => {
+                no_enrich = true;
+            }
             flag if flag.starts_with('-') => {
                 return Err(CliError::Usage(format!(
                     "unknown `advisories sync` option `{flag}`"
@@ -84,6 +108,9 @@ fn parse_sync_args(args: &[String]) -> Result<SyncArgs, CliError> {
         image,
         output,
         api_url,
+        epss_url,
+        kev_url,
+        no_enrich,
     })
 }
 
@@ -271,6 +298,13 @@ pub(crate) fn cmd_advisories(args: &[String]) -> Result<ExitCode, CliError> {
 fn cmd_advisories_sync(args: &[String]) -> Result<ExitCode, CliError> {
     let parsed = parse_sync_args(args)?;
 
+    let sync_opts = AdvisorySyncOptions {
+        osv_api_url: parsed.api_url.as_deref(),
+        epss_api_url: parsed.epss_url.as_deref(),
+        kev_feed_url: parsed.kev_url.as_deref(),
+        skip_enrichment: parsed.no_enrich,
+    };
+
     let (ws_root, report, source_label) = if let Some(archive_path) = &parsed.image {
         if !archive_path.is_file() {
             return Err(CliError::Usage(format!(
@@ -279,7 +313,7 @@ fn cmd_advisories_sync(args: &[String]) -> Result<ExitCode, CliError> {
             )));
         }
         let ws_root = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        let report = sync_image_osv_advisories(archive_path, parsed.api_url.as_deref())
+        let report = sync_image_osv_advisories_with_options(archive_path, &sync_opts)
             .map_err(CliError::Engine)?;
         (ws_root, report, "layer(s)")
     } else {
@@ -309,7 +343,7 @@ fn cmd_advisories_sync(args: &[String]) -> Result<ExitCode, CliError> {
             .collect();
 
         let report =
-            sync_osv_advisories(&files, parsed.api_url.as_deref()).map_err(CliError::Engine)?;
+            sync_osv_advisories_with_options(&files, &sync_opts).map_err(CliError::Engine)?;
         (ws_root, report, "lockfile(s)")
     };
 
@@ -321,10 +355,12 @@ fn cmd_advisories_sync(args: &[String]) -> Result<ExitCode, CliError> {
         writeln!(stdout, "{json}").map_err(|e| CliError::Engine(format!("stdout error: {e}")))?;
         let _ = writeln!(
             io::stderr(),
-            "uirapia advisories sync: {} {source_label}, {} package(s) -> {} advisory record(s) written to stdout",
+            "uirapia advisories sync: {} {source_label}, {} package(s) -> {} advisory record(s) ({} EPSS, {} KEV) written to stdout",
             report.lockfiles_scanned,
             report.unique_packages_queried,
-            report.advisories.len()
+            report.advisories.len(),
+            report.epss_enriched_count,
+            report.kev_enriched_count
         );
     } else {
         let dest = parsed.output.map_or_else(
@@ -342,10 +378,12 @@ fn cmd_advisories_sync(args: &[String]) -> Result<ExitCode, CliError> {
             .map_err(|e| CliError::Engine(format!("failed writing `{}`: {e}", dest.display())))?;
         let _ = writeln!(
             io::stderr(),
-            "uirapia advisories sync: {} {source_label}, {} package(s) -> {} advisory record(s) saved to {}",
+            "uirapia advisories sync: {} {source_label}, {} package(s) -> {} advisory record(s) ({} EPSS, {} KEV) saved to {}",
             report.lockfiles_scanned,
             report.unique_packages_queried,
             report.advisories.len(),
+            report.epss_enriched_count,
+            report.kev_enriched_count,
             dest.display()
         );
     }

@@ -868,7 +868,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
               <tr>
                 <th scope="row">JS / TS / TSX</th>
                 <td data-label="AST / Rule Coverage"><code>eval</code>/<code>new Function</code>, DOM XSS, <code>child_process</code> exec (<code>JS-001..003</code>)</td>
-                <td data-label="SCA Lockfiles &amp; Manifests"><code>package-lock.json</code> v1/v2/v3</td>
+                <td data-label="SCA Lockfiles &amp; Manifests"><code>package-lock.json</code> v1/v2/v3, <code>pnpm-lock.yaml</code> v5.4&ndash;v9, <code>yarn.lock</code> v1/Berry</td>
                 <td data-label="Import Reachability">ESM <code>import</code>, dynamic <code>import()</code>, CJS <code>require()</code></td>
               </tr>
               <tr>
@@ -947,7 +947,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
           </article>
           <article class="crate-cell">
             <h3>uirapia-sca</h3>
-            <p>12 lockfile/manifest parsers, batch <code>OSV.dev</code> sync over <code>rustls</code>, EPSS/KEV enrichment, and import reachability.</p>
+            <p>14 lockfile/manifest parsers, batch <code>OSV.dev</code> + <code>FIRST.org</code> EPSS/KEV sync over <code>rustls</code>, and import reachability.</p>
           </article>
           <article class="crate-cell">
             <h3>uirapia-iac</h3>

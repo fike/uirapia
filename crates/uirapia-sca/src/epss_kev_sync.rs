@@ -1,0 +1,508 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Bounded `HTTPS` exploitability enrichment from `FIRST.org` (`EPSS` score + percentile) and the
+//! `CISA KEV` catalog during explicit `uirapia advisories sync`.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::io::Read as _;
+
+use serde::Deserialize;
+use serde_json::Value;
+use ureq::Agent;
+
+use crate::advisories::AdvisoryEntry;
+use crate::osv_sync::validate_api_url;
+
+/// Default `FIRST.org` `EPSS` v1 `HTTPS` API endpoint.
+pub const DEFAULT_EPSS_API_URL: &str = "https://api.first.org/data/v1/epss";
+
+/// Default `CISA KEV` `HTTPS` JSON catalog feed URL.
+pub const DEFAULT_KEV_FEED_URL: &str =
+    "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vulnerabilities.json";
+
+pub(crate) const MAX_OSV_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_EPSS_RESPONSE_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_KEV_RESPONSE_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_EPSS_CVE_BATCH: usize = 80;
+
+/// Optional endpoint and enrichment controls for [`crate::sync_osv_advisories_with_options`] and
+/// [`crate::sync_image_osv_advisories_with_options`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct AdvisorySyncOptions<'a> {
+    pub osv_api_url: Option<&'a str>,
+    pub epss_api_url: Option<&'a str>,
+    pub kev_feed_url: Option<&'a str>,
+    pub skip_enrichment: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct EpssScores {
+    probability: f64,
+    percentile: f64,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct KevCatalog {
+    #[serde(default)]
+    vulnerabilities: Vec<KevEntry>,
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct KevEntry {
+    #[serde(rename = "cveID", default)]
+    cve_id: String,
+}
+
+pub(crate) fn is_loopback_http(raw_url: &str) -> bool {
+    let clean = raw_url.trim();
+    clean.starts_with("http://127.0.0.1")
+        || clean.starts_with("http://localhost")
+        || clean.starts_with("http://[::1]")
+}
+
+pub(crate) fn resolve_sync_urls(
+    opts: &AdvisorySyncOptions<'_>,
+    default_osv_url: &str,
+) -> Result<(String, Option<String>, Option<String>), String> {
+    let osv_url = validate_api_url(opts.osv_api_url.unwrap_or(default_osv_url))?;
+    let validated_epss = opts.epss_api_url.map(validate_api_url).transpose()?;
+    let validated_kev = opts.kev_feed_url.map(validate_api_url).transpose()?;
+
+    if opts.skip_enrichment {
+        return Ok((osv_url, None, None));
+    }
+
+    let use_loopback_hermetic_default = opts.osv_api_url.is_some_and(is_loopback_http);
+    let epss_url = match validated_epss {
+        Some(url) => Some(url),
+        None if use_loopback_hermetic_default => None,
+        None => Some(DEFAULT_EPSS_API_URL.to_string()),
+    };
+    let kev_url = match validated_kev {
+        Some(url) => Some(url),
+        None if use_loopback_hermetic_default => None,
+        None => Some(DEFAULT_KEV_FEED_URL.to_string()),
+    };
+
+    Ok((osv_url, epss_url, kev_url))
+}
+
+pub(crate) fn read_bounded_body(
+    resp: &mut ureq::http::Response<ureq::Body>,
+    max_bytes: u64,
+    label: &str,
+) -> Result<String, String> {
+    let cap = max_bytes.saturating_add(1);
+    let mut buf = Vec::new();
+    resp.body_mut()
+        .as_reader()
+        .take(cap)
+        .read_to_end(&mut buf)
+        .map_err(|e| format!("failed reading {label} response: {e}"))?;
+    if buf.len() as u64 > max_bytes {
+        return Err(format!(
+            "{label} response exceeded {max_bytes} byte safety limit"
+        ));
+    }
+    String::from_utf8(buf).map_err(|e| format!("non-UTF-8 {label} response: {e}"))
+}
+
+pub(crate) fn normalize_valid_cve(raw: &str) -> Option<String> {
+    let upper = raw.trim().to_ascii_uppercase();
+    if !(9..=32).contains(&upper.len()) {
+        return None;
+    }
+    let rest = upper.strip_prefix("CVE-")?;
+    let (year, seq) = rest.split_once('-')?;
+    if year.len() < 4 || seq.is_empty() {
+        return None;
+    }
+    if !year.bytes().all(|b| b.is_ascii_digit()) || !seq.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some(upper)
+}
+
+fn parse_unit_prob(val: &Value) -> Option<f64> {
+    let num = match val {
+        Value::Number(n) => n.as_f64(),
+        Value::String(s) => s.trim().parse::<f64>().ok(),
+        _ => None,
+    }?;
+    (num.is_finite() && (0.0..=1.0).contains(&num)).then_some(num)
+}
+
+fn parse_epss_response(body: &str, out: &mut BTreeMap<String, EpssScores>) -> Result<(), String> {
+    let root: Value =
+        serde_json::from_str(body).map_err(|e| format!("invalid FIRST.org EPSS JSON: {e}"))?;
+    let Some(rows) = root.get("data").and_then(Value::as_array) else {
+        return Ok(());
+    };
+    for row in rows {
+        let Some(cve_raw) = row.get("cve").and_then(Value::as_str) else {
+            continue;
+        };
+        let Some(cve) = normalize_valid_cve(cve_raw) else {
+            continue;
+        };
+        let Some(probability) = row.get("epss").and_then(parse_unit_prob) else {
+            continue;
+        };
+        let percentile = row
+            .get("percentile")
+            .and_then(parse_unit_prob)
+            .unwrap_or(0.0);
+        out.insert(
+            cve,
+            EpssScores {
+                probability,
+                percentile,
+            },
+        );
+    }
+    Ok(())
+}
+
+fn fetch_epss_scores(
+    agent: &Agent,
+    epss_base: &str,
+    cves: &[String],
+) -> Result<BTreeMap<String, EpssScores>, String> {
+    let mut scores = BTreeMap::new();
+    let sep = if epss_base.contains('?') { '&' } else { '?' };
+
+    for chunk in cves.chunks(MAX_EPSS_CVE_BATCH) {
+        let url = format!("{epss_base}{sep}cve={}", chunk.join(","));
+        let mut resp = agent
+            .get(&url)
+            .call()
+            .map_err(|e| format!("FIRST.org EPSS request failed: {e}"))?;
+        let body = read_bounded_body(&mut resp, MAX_EPSS_RESPONSE_BYTES, "FIRST.org EPSS")?;
+        parse_epss_response(&body, &mut scores)?;
+    }
+
+    Ok(scores)
+}
+
+fn fetch_kev_cves(agent: &Agent, kev_url: &str) -> Result<BTreeSet<String>, String> {
+    let mut resp = agent
+        .get(kev_url)
+        .call()
+        .map_err(|e| format!("CISA KEV request failed: {e}"))?;
+    let body = read_bounded_body(&mut resp, MAX_KEV_RESPONSE_BYTES, "CISA KEV")?;
+    let catalog: KevCatalog =
+        serde_json::from_str(&body).map_err(|e| format!("invalid CISA KEV JSON: {e}"))?;
+
+    let mut set = BTreeSet::new();
+    for item in catalog.vulnerabilities {
+        if let Some(cve) = normalize_valid_cve(&item.cve_id) {
+            set.insert(cve);
+        }
+    }
+    Ok(set)
+}
+
+/// Enriches synced `OSV` [`AdvisoryEntry`] records with `FIRST.org` `EPSS` scores/percentiles and
+/// `CISA KEV` active-exploitation flags over `rustls`, returning `(epss_enriched, kev_enriched)`.
+pub(crate) fn enrich_advisories_with_epss_and_kev(
+    agent: &Agent,
+    advisories: &mut [AdvisoryEntry],
+    epss_url: Option<&str>,
+    kev_url: Option<&str>,
+) -> Result<(usize, usize), String> {
+    if advisories.is_empty() || (epss_url.is_none() && kev_url.is_none()) {
+        return Ok((0, 0));
+    }
+
+    let cves: Vec<String> = advisories
+        .iter()
+        .filter_map(|entry| normalize_valid_cve(&entry.cve))
+        .collect::<BTreeSet<String>>()
+        .into_iter()
+        .collect();
+    if cves.is_empty() {
+        return Ok((0, 0));
+    }
+
+    let epss_map = match epss_url {
+        Some(url) => fetch_epss_scores(agent, url, &cves)?,
+        None => BTreeMap::new(),
+    };
+    let kev_set = match kev_url {
+        Some(url) => fetch_kev_cves(agent, url)?,
+        None => BTreeSet::new(),
+    };
+
+    let mut epss_enriched = 0usize;
+    let mut kev_enriched = 0usize;
+    for entry in advisories {
+        let Some(cve) = normalize_valid_cve(&entry.cve) else {
+            continue;
+        };
+        if let Some(scores) = epss_map.get(&cve) {
+            entry.epss = scores.probability;
+            entry.epss_percentile = Some(scores.percentile);
+            epss_enriched += 1;
+        }
+        if kev_set.contains(&cve) {
+            entry.kev = true;
+            kev_enriched += 1;
+        }
+    }
+
+    Ok((epss_enriched, kev_enriched))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::path::PathBuf;
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use std::thread;
+
+    use uirapia_core::{LineIndex, ScannedFile};
+
+    use super::*;
+    use crate::{sync_osv_advisories, sync_osv_advisories_with_options};
+
+    fn mem_file(rel: &str, content: &str) -> ScannedFile {
+        ScannedFile {
+            abs_path: PathBuf::from(rel),
+            rel_path: PathBuf::from(rel),
+            content: content.to_string(),
+            line_index: LineIndex::new(content),
+        }
+    }
+
+    fn spawn_full_mock_server(listener: TcpListener) -> thread::JoinHandle<()> {
+        thread::spawn(move || {
+            for _ in 0..5 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(buf.get(..n).unwrap_or(&[]));
+                let first_line = req.lines().next().unwrap_or("");
+                let body = if first_line.starts_with("POST /v1/querybatch") {
+                    r#"{"results":[{"vulns":[{"id":"GHSA-lod1"}]},{"vulns":[{"id":"PYSEC-2023-pil"}]}]}"#
+                        .to_string()
+                } else if first_line.contains("/v1/vulns/GHSA-lod1") {
+                    r#"{"id":"GHSA-lod1","aliases":["CVE-2021-23337"],"summary":"lodash template injection","database_specific":{"severity":"HIGH","cwe_ids":["CWE-94"]},"affected":[{"ranges":[{"events":[{"fixed":"4.17.21"}]}]}]}"#
+                        .to_string()
+                } else if first_line.contains("/v1/vulns/PYSEC-2023-pil") {
+                    r#"{"id":"PYSEC-2023-pil","aliases":["CVE-2023-4863"],"summary":"libwebp heap overflow","database_specific":{"severity":"CRITICAL","cwe_ids":["CWE-787"]},"affected":[{"ranges":[{"events":[{"fixed":"10.0.1"}]}]}]}"#
+                        .to_string()
+                } else if first_line.contains("GET /epss") {
+                    r#"{"status":"OK","data":[{"cve":"CVE-2021-23337","epss":"0.4215","percentile":"0.9735"},{"cve":"CVE-2023-4863","epss":0.9412,"percentile":0.9998}]}"#
+                        .to_string()
+                } else if first_line.contains("GET /kev.json") {
+                    r#"{"catalogVersion":"2026.12","vulnerabilities":[{"cveID":"CVE-2023-4863"}]}"#
+                        .to_string()
+                } else {
+                    "{}".to_string()
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        })
+    }
+
+    fn spawn_oversized_epss_server(listener: TcpListener) -> thread::JoinHandle<()> {
+        thread::spawn(move || {
+            for _ in 0..3 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(buf.get(..n).unwrap_or(&[]));
+                let first_line = req.lines().next().unwrap_or("");
+                let body = if first_line.starts_with("POST /v1/querybatch") {
+                    r#"{"results":[{"vulns":[{"id":"GHSA-lod1"}]}]}"#.to_string()
+                } else if first_line.contains("/v1/vulns/GHSA-lod1") {
+                    r#"{"id":"GHSA-lod1","aliases":["CVE-2021-23337"],"summary":"lodash","database_specific":{"severity":"HIGH"},"affected":[{"ranges":[{"events":[{"fixed":"4.17.21"}]}]}]}"#
+                        .to_string()
+                } else {
+                    "x".repeat(usize::try_from(MAX_EPSS_RESPONSE_BYTES).unwrap_or(0) + 64)
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        })
+    }
+
+    #[test]
+    fn cve_normalization_blocks_query_injection_and_non_cve_ids() {
+        assert_eq!(
+            normalize_valid_cve(" cve-2024-12345 "),
+            Some("CVE-2024-12345".to_string())
+        );
+        assert_eq!(normalize_valid_cve("GHSA-1234-5678"), None);
+        assert_eq!(normalize_valid_cve("CVE-2024-1234&admin=true"), None);
+        assert_eq!(normalize_valid_cve("CVE-24-1"), None);
+    }
+
+    #[test]
+    fn sync_with_options_rejects_plaintext_remote_epss_and_kev_urls() {
+        let opts_epss = AdvisorySyncOptions {
+            osv_api_url: Some("http://127.0.0.1:9999/v1"),
+            epss_api_url: Some("http://example.com/epss"),
+            kev_feed_url: None,
+            skip_enrichment: false,
+        };
+        assert!(sync_osv_advisories_with_options(&[], &opts_epss).is_err());
+
+        let opts_kev = AdvisorySyncOptions {
+            osv_api_url: Some("http://127.0.0.1:9999/v1"),
+            epss_api_url: None,
+            kev_feed_url: Some("http://example.com/kev.json"),
+            skip_enrichment: false,
+        };
+        assert!(sync_osv_advisories_with_options(&[], &opts_kev).is_err());
+    }
+
+    #[test]
+    fn enriches_synced_advisories_with_first_epss_percentile_and_cisa_kev() {
+        let Ok(listener) = TcpListener::bind("127.0.0.1:0") else {
+            return;
+        };
+        let Ok(addr) = listener.local_addr() else {
+            return;
+        };
+        let handle = spawn_full_mock_server(listener);
+
+        let files = vec![
+            mem_file(
+                "package-lock.json",
+                "{\"packages\":{\"node_modules/lodash\":{\"version\":\"4.17.20\"}}}",
+            ),
+            mem_file("requirements.txt", "pillow==10.0.0\n"),
+        ];
+        let osv_url = format!("http://{addr}/v1");
+        let epss_url = format!("http://{addr}/epss");
+        let kev_url = format!("http://{addr}/kev.json");
+        let opts = AdvisorySyncOptions {
+            osv_api_url: Some(&osv_url),
+            epss_api_url: Some(&epss_url),
+            kev_feed_url: Some(&kev_url),
+            skip_enrichment: false,
+        };
+        let res = sync_osv_advisories_with_options(&files, &opts);
+        let _ = handle.join();
+        assert!(res.is_ok(), "expected EPSS+KEV sync success, got {res:?}");
+        let Ok(report) = res else { return };
+        assert_eq!(report.epss_enriched_count, 2);
+        assert_eq!(report.kev_enriched_count, 1);
+
+        let lodash = report.advisories.iter().find(|a| a.package == "lodash");
+        let pillow = report.advisories.iter().find(|a| a.package == "pillow");
+        assert_eq!(lodash.map(|a| a.epss), Some(0.4215));
+        assert_eq!(lodash.and_then(|a| a.epss_percentile), Some(0.9735));
+        assert_eq!(lodash.map(|a| a.kev), Some(false));
+        assert_eq!(pillow.map(|a| a.epss), Some(0.9412));
+        assert_eq!(pillow.and_then(|a| a.epss_percentile), Some(0.9998));
+        assert_eq!(pillow.map(|a| a.kev), Some(true));
+    }
+
+    #[test]
+    fn no_enrich_skips_epss_and_kev_requests() {
+        let Ok(listener) = TcpListener::bind("127.0.0.1:0") else {
+            return;
+        };
+        let Ok(addr) = listener.local_addr() else {
+            return;
+        };
+        let enrich_hits = Arc::new(AtomicUsize::new(0));
+        let hits_clone = Arc::clone(&enrich_hits);
+        let handle = thread::spawn(move || {
+            for _ in 0..2 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(buf.get(..n).unwrap_or(&[]));
+                let first_line = req.lines().next().unwrap_or("");
+                if first_line.contains("/epss") || first_line.contains("/kev") {
+                    hits_clone.fetch_add(1, Ordering::Relaxed);
+                }
+                let body = if first_line.starts_with("POST /v1/querybatch") {
+                    r#"{"results":[{"vulns":[{"id":"GHSA-lod1"}]}]}"#
+                } else {
+                    r#"{"id":"GHSA-lod1","aliases":["CVE-2021-23337"],"summary":"lodash","database_specific":{"severity":"HIGH"},"affected":[{"ranges":[{"events":[{"fixed":"4.17.21"}]}]}]}"#
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let files = vec![mem_file(
+            "package-lock.json",
+            "{\"packages\":{\"node_modules/lodash\":{\"version\":\"4.17.20\"}}}",
+        )];
+        let osv_url = format!("http://{addr}/v1");
+        let epss_url = format!("http://{addr}/epss");
+        let kev_url = format!("http://{addr}/kev.json");
+        let opts = AdvisorySyncOptions {
+            osv_api_url: Some(&osv_url),
+            epss_api_url: Some(&epss_url),
+            kev_feed_url: Some(&kev_url),
+            skip_enrichment: true,
+        };
+        let res = sync_osv_advisories_with_options(&files, &opts);
+        let _ = handle.join();
+        assert!(res.is_ok());
+        assert_eq!(enrich_hits.load(Ordering::Relaxed), 0);
+        if let Ok(report) = res {
+            assert_eq!(report.epss_enriched_count, 0);
+            assert_eq!(report.kev_enriched_count, 0);
+            assert_eq!(
+                report.advisories.first().and_then(|a| a.epss_percentile),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn rejects_oversized_epss_http_response_body() {
+        let Ok(listener) = TcpListener::bind("127.0.0.1:0") else {
+            return;
+        };
+        let Ok(addr) = listener.local_addr() else {
+            return;
+        };
+        let handle = spawn_oversized_epss_server(listener);
+        let files = vec![mem_file(
+            "package-lock.json",
+            "{\"packages\":{\"node_modules/lodash\":{\"version\":\"4.17.20\"}}}",
+        )];
+        let osv_url = format!("http://{addr}/v1");
+        let epss_url = format!("http://{addr}/epss");
+        let opts = AdvisorySyncOptions {
+            osv_api_url: Some(&osv_url),
+            epss_api_url: Some(&epss_url),
+            kev_feed_url: None,
+            skip_enrichment: false,
+        };
+        let res = sync_osv_advisories_with_options(&files, &opts);
+        let _ = handle.join();
+        assert!(res.is_err());
+        assert!(res.err().unwrap_or_default().contains("byte safety limit"));
+
+        let _ = sync_osv_advisories(&[], Some("http://127.0.0.1:1/v1"));
+    }
+}

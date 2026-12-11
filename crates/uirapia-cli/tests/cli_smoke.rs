@@ -1136,3 +1136,114 @@ fn cli_custom_rules_fail_explicitly_on_invalid_queries_and_traversal() {
         }));
     }
 }
+
+fn spawn_mock_enrichment_server(listener: std::net::TcpListener) -> std::thread::JoinHandle<()> {
+    use std::io::{Read as _, Write as _};
+    std::thread::spawn(move || {
+        for _ in 0..5 {
+            let Ok((mut stream, _)) = listener.accept() else {
+                break;
+            };
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(buf.get(..n).unwrap_or(&[]));
+            let first = req.lines().next().unwrap_or("");
+            let body = if first.starts_with("POST /v1/querybatch") {
+                r#"{"results":[{"vulns":[{"id":"GHSA-grpc"}]},{"vulns":[{"id":"GHSA-lod"}]}]}"#
+            } else if first.contains("/v1/vulns/GHSA-grpc") {
+                r#"{"id":"GHSA-grpc","aliases":["CVE-2026-48068"],"summary":"gRPC server crash","database_specific":{"severity":"HIGH","cwe_ids":["CWE-400"]},"affected":[{"ranges":[{"events":[{"fixed":"1.14.4"}]}]}]}"#
+            } else if first.contains("/v1/vulns/GHSA-lod") {
+                r#"{"id":"GHSA-lod","aliases":["CVE-2021-23337"],"summary":"lodash template injection","database_specific":{"severity":"HIGH","cwe_ids":["CWE-94"]},"affected":[{"ranges":[{"events":[{"fixed":"4.17.21"}]}]}]}"#
+            } else if first.contains("GET /epss") {
+                r#"{"data":[{"cve":"CVE-2026-48068","epss":"0.8125","percentile":"0.9912"},{"cve":"CVE-2021-23337","epss":"0.2200","percentile":"0.8800"}]}"#
+            } else if first.contains("GET /kev.json") {
+                r#"{"vulnerabilities":[{"cveID":"CVE-2026-48068"}]}"#
+            } else {
+                "{}"
+            };
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        }
+    })
+}
+
+#[test]
+fn cli_advisories_sync_enriches_epss_percentile_and_kev_for_pnpm_and_yarn() {
+    let Ok(listener) = std::net::TcpListener::bind("127.0.0.1:0") else {
+        return;
+    };
+    let Ok(addr) = listener.local_addr() else {
+        return;
+    };
+    let handle = spawn_mock_enrichment_server(listener);
+
+    let Ok(dir) = tempfile::tempdir() else {
+        return;
+    };
+    let root = dir.path();
+    assert!(
+        fs::write(
+            root.join("pnpm-lock.yaml"),
+            "lockfileVersion: '9.0'\npackages:\n  '@grpc/grpc-js@1.14.0':\n    resolution: {integrity: sha512-ok}\n"
+        )
+        .is_ok()
+    );
+    assert!(
+        fs::write(
+            root.join("yarn.lock"),
+            "# yarn lockfile v1\n\nlodash@^4.17.20:\n  version \"4.17.20\"\n"
+        )
+        .is_ok()
+    );
+    assert!(
+        fs::write(
+            root.join("src.ts"),
+            "import * as grpc from '@grpc/grpc-js';\nexport const g = grpc;\n"
+        )
+        .is_ok()
+    );
+
+    let osv_url = format!("http://{addr}/v1");
+    let epss_url = format!("http://{addr}/epss");
+    let kev_url = format!("http://{addr}/kev.json");
+    let sync_out = Command::new(uirapia_bin())
+        .args([
+            "advisories",
+            "sync",
+            "--api-url",
+            &osv_url,
+            "--epss-url",
+            &epss_url,
+            "--kev-url",
+            &kev_url,
+        ])
+        .arg(root)
+        .output();
+    let _ = handle.join();
+    assert!(
+        sync_out
+            .as_ref()
+            .is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stderr).contains("KEV"))
+    );
+
+    let scan_json = Command::new(uirapia_bin())
+        .args(["scan", "--format", "json"])
+        .arg(root)
+        .output();
+    assert!(scan_json.as_ref().is_ok_and(|o| o.status.code() == Some(1)));
+    let json_txt =
+        String::from_utf8_lossy(scan_json.as_ref().map_or(&[][..], |o| o.stdout.as_slice()));
+    assert!(json_txt.contains("\"epss_percentile\": 0.9912"));
+    assert!(json_txt.contains("\"kev\": true"));
+
+    let scan_sarif = Command::new(uirapia_bin())
+        .args(["scan", "--format", "sarif"])
+        .arg(root)
+        .output();
+    let sarif_txt =
+        String::from_utf8_lossy(scan_sarif.as_ref().map_or(&[][..], |o| o.stdout.as_slice()));
+    assert!(sarif_txt.contains("\"epss_percentile\": 0.9912"));
+}

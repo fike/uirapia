@@ -209,6 +209,7 @@ impl<'a> OciScanCtx<'a> {
             fingerprint,
             reachable: None,
             epss: None,
+            epss_percentile: None,
             kev: None,
         });
     }

@@ -225,7 +225,7 @@ fn map_cdx_vulnerability(vuln: &SbomVulnerability) -> CdxVulnerability {
         }
     };
     let cwes = vuln.cwe.map(CweId::number).into_iter().collect();
-    let props = vec![
+    let mut props = vec![
         CdxProperty {
             name: "uirapia:reachable".to_string(),
             value: vuln.reachable.to_string(),
@@ -234,15 +234,21 @@ fn map_cdx_vulnerability(vuln: &SbomVulnerability) -> CdxVulnerability {
             name: "uirapia:epss".to_string(),
             value: format!("{:.4}", vuln.epss),
         },
-        CdxProperty {
-            name: "uirapia:kev".to_string(),
-            value: vuln.kev.to_string(),
-        },
-        CdxProperty {
-            name: "uirapia:fingerprint".to_string(),
-            value: vuln.fingerprint.clone(),
-        },
     ];
+    if let Some(pct) = vuln.epss_percentile {
+        props.push(CdxProperty {
+            name: "uirapia:epss_percentile".to_string(),
+            value: format!("{pct:.4}"),
+        });
+    }
+    props.push(CdxProperty {
+        name: "uirapia:kev".to_string(),
+        value: vuln.kev.to_string(),
+    });
+    props.push(CdxProperty {
+        name: "uirapia:fingerprint".to_string(),
+        value: vuln.fingerprint.clone(),
+    });
     let clean_id = sanitize_snippet(&vuln.id);
     let fp12 = vuln.fingerprint.get(..12).unwrap_or(&vuln.fingerprint);
     CdxVulnerability {

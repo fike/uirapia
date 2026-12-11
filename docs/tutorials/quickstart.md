@@ -59,12 +59,13 @@ Exit codes are deterministic for CI/CD scripts:
 - `2`: Invalid CLI flag or configuration/input file
 - `3`: Unexpected internal I/O or engine error
 
-## 4. Synchronize Live `OSV.dev` Advisories (Optional)
+## 4. Synchronize Live `OSV.dev`, `FIRST.org EPSS`, and `CISA KEV` Advisories (Optional)
 
-`uirapia scan` never makes network requests. When you want fresh vulnerability intelligence for your lockfiles (`Cargo.lock`, `package-lock.json`, `requirements.txt`, `poetry.lock`, `uv.lock`, `go.mod`, `pom.xml`, `build.gradle`, `composer.lock`, `Gemfile.lock`):
+`uirapia scan` never makes network requests. When you want fresh vulnerability and exploitability telemetry (`epss`, `epss_percentile`, and `CISA KEV` flags) for your lockfiles (`Cargo.lock`, `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `requirements*.txt`, `poetry.lock`, `uv.lock`, `go.mod`, `pom.xml`, `build.gradle`, `composer.lock`, `conanfile.txt`, `vcpkg.json`, `Gemfile.lock`):
 
 ```bash
-# Queries OSV.dev in batch over HTTPS and writes .uirapia-advisories.json
+# Queries OSV.dev + FIRST.org EPSS + CISA KEV over HTTPS and writes .uirapia-advisories.json
+# (Pass --no-enrich to query OSV.dev alone)
 uirapia advisories sync .
 
 # Subsequent offline scans automatically load .uirapia-advisories.json

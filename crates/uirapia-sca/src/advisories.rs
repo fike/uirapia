@@ -23,6 +23,8 @@ pub struct AdvisoryEntry {
     pub cwe: Option<CweId>,
     pub severity: Severity,
     pub epss: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub epss_percentile: Option<f64>,
     pub kev: bool,
     #[serde(default)]
     pub summary: String,
@@ -250,6 +252,7 @@ fn npm_advisories() -> Vec<AdvisoryEntry> {
             cwe: cwe(94),
             severity: Severity::High,
             epss: 0.0124,
+            epss_percentile: None,
             kev: false,
             summary: "Command injection via template function in lodash".to_string(),
         },
@@ -261,6 +264,7 @@ fn npm_advisories() -> Vec<AdvisoryEntry> {
             cwe: cwe(359),
             severity: Severity::Medium,
             epss: 0.0042,
+            epss_percentile: None,
             kev: false,
             summary: "Cross-site request forgery token leakage in axios".to_string(),
         },
@@ -272,6 +276,7 @@ fn npm_advisories() -> Vec<AdvisoryEntry> {
             cwe: cwe(1321),
             severity: Severity::High,
             epss: 0.0089,
+            epss_percentile: None,
             kev: false,
             summary: "Prototype pollution in SheetJS xlsx".to_string(),
         },
@@ -283,6 +288,7 @@ fn npm_advisories() -> Vec<AdvisoryEntry> {
             cwe: cwe(400),
             severity: Severity::High,
             epss: 0.0110,
+            epss_percentile: None,
             kev: false,
             summary: "Malformed gRPC request triggers server crash in @grpc/grpc-js".to_string(),
         },
@@ -294,6 +300,7 @@ fn npm_advisories() -> Vec<AdvisoryEntry> {
             cwe: cwe(400),
             severity: Severity::High,
             epss: 0.0080,
+            epss_percentile: None,
             kev: false,
             summary: "Denial of service in @apollo/server startStandaloneServer".to_string(),
         },
@@ -310,6 +317,7 @@ fn pypi_advisories() -> Vec<AdvisoryEntry> {
             cwe: cwe(20),
             severity: Severity::Critical,
             epss: 0.0431,
+            epss_percentile: None,
             kev: false,
             summary: "Arbitrary code execution on untrusted YAML input in PyYAML".to_string(),
         },
@@ -321,6 +329,7 @@ fn pypi_advisories() -> Vec<AdvisoryEntry> {
             cwe: cwe(200),
             severity: Severity::Medium,
             epss: 0.0035,
+            epss_percentile: None,
             kev: false,
             summary: "Proxy-Authorization header leak on cross-origin redirect in requests"
                 .to_string(),
@@ -333,6 +342,7 @@ fn pypi_advisories() -> Vec<AdvisoryEntry> {
             cwe: cwe(200),
             severity: Severity::Medium,
             epss: 0.0021,
+            epss_percentile: None,
             kev: false,
             summary: "Request body not stripped on HTTP redirect in urllib3".to_string(),
         },
@@ -344,6 +354,7 @@ fn pypi_advisories() -> Vec<AdvisoryEntry> {
             cwe: cwe(203),
             severity: Severity::Medium,
             epss: 0.0019,
+            epss_percentile: None,
             kev: false,
             summary: "Minerva timing side-channel attack on P-256 ECDSA signatures in python-ecdsa"
                 .to_string(),
@@ -356,6 +367,7 @@ fn pypi_advisories() -> Vec<AdvisoryEntry> {
             cwe: cwe(787),
             severity: Severity::Critical,
             epss: 0.9412,
+            epss_percentile: None,
             kev: true,
             summary: "Heap buffer overflow in bundled libwebp (CISA KEV)".to_string(),
         },
@@ -372,6 +384,7 @@ fn systems_advisories() -> Vec<AdvisoryEntry> {
             cwe: cwe(400),
             severity: Severity::High,
             epss: 0.0068,
+            epss_percentile: None,
             kev: false,
             summary: "Denial of service processing ASN.1 object identifiers in openssl".to_string(),
         },
@@ -383,6 +396,7 @@ fn systems_advisories() -> Vec<AdvisoryEntry> {
             cwe: cwe(287),
             severity: Severity::High,
             epss: 0.0156,
+            epss_percentile: None,
             kev: false,
             summary: "Audience claim verification bypass in dgrijalva/jwt-go".to_string(),
         },
@@ -394,6 +408,7 @@ fn systems_advisories() -> Vec<AdvisoryEntry> {
             cwe: cwe(400),
             severity: Severity::High,
             epss: 0.0145,
+            epss_percentile: None,
             kev: false,
             summary: "Remote memory exhaustion in quinn-proto out-of-order stream reassembly"
                 .to_string(),
@@ -406,6 +421,7 @@ fn systems_advisories() -> Vec<AdvisoryEntry> {
             cwe: cwe(190),
             severity: Severity::High,
             epss: 0.0090,
+            epss_percentile: None,
             kev: false,
             summary: "Integer overflow in bytes BytesMut::reserve (RUSTSEC-2026-0007)".to_string(),
         },
@@ -417,6 +433,7 @@ fn systems_advisories() -> Vec<AdvisoryEntry> {
             cwe: cwe(285),
             severity: Severity::Critical,
             epss: 0.0320,
+            epss_percentile: None,
             kev: false,
             summary: "Authorization bypass via missing leading slash in :path in gRPC-Go"
                 .to_string(),
@@ -429,6 +446,7 @@ fn systems_advisories() -> Vec<AdvisoryEntry> {
             cwe: cwe(287),
             severity: Severity::Critical,
             epss: 0.0240,
+            epss_percentile: None,
             kev: false,
             summary: "Authentication bypass via unenforced @revoked status in golang.org/x/crypto"
                 .to_string(),
@@ -441,6 +459,7 @@ fn systems_advisories() -> Vec<AdvisoryEntry> {
             cwe: cwe(787),
             severity: Severity::High,
             epss: 0.0130,
+            epss_percentile: None,
             kev: false,
             summary: "Integer overflow and out-of-bounds write/read in klauspost/compress/s2"
                 .to_string(),
@@ -458,6 +477,7 @@ fn maven_advisories() -> Vec<AdvisoryEntry> {
             cwe: cwe(502),
             severity: Severity::Critical,
             epss: 0.9750,
+            epss_percentile: None,
             kev: true,
             summary: "Log4Shell JNDI remote code execution in Apache Log4j2 (CISA KEV)".to_string(),
         },
@@ -469,6 +489,7 @@ fn maven_advisories() -> Vec<AdvisoryEntry> {
             cwe: cwe(94),
             severity: Severity::Critical,
             epss: 0.9680,
+            epss_percentile: None,
             kev: true,
             summary: "Text4Shell script interpolation RCE in Apache Commons Text (CISA KEV)"
                 .to_string(),
@@ -481,6 +502,7 @@ fn maven_advisories() -> Vec<AdvisoryEntry> {
             cwe: cwe(94),
             severity: Severity::Critical,
             epss: 0.9740,
+            epss_percentile: None,
             kev: true,
             summary: "Spring4Shell data-binding RCE in Spring Framework (CISA KEV)".to_string(),
         },
@@ -492,6 +514,7 @@ fn maven_advisories() -> Vec<AdvisoryEntry> {
             cwe: cwe(502),
             severity: Severity::High,
             epss: 0.0410,
+            epss_percentile: None,
             kev: false,
             summary: "Unsafe Constructor deserialization RCE in SnakeYAML".to_string(),
         },
@@ -503,6 +526,7 @@ fn maven_advisories() -> Vec<AdvisoryEntry> {
             cwe: cwe(502),
             severity: Severity::High,
             epss: 0.0150,
+            epss_percentile: None,
             kev: false,
             summary: "Deep wrapper array deserialization DoS in jackson-databind".to_string(),
         },
@@ -519,6 +543,7 @@ fn packagist_advisories() -> Vec<AdvisoryEntry> {
             cwe: cwe(94),
             severity: Severity::Critical,
             epss: 0.9742,
+            epss_percentile: None,
             kev: true,
             summary: "Unauthenticated Phar deserialization RCE in Laravel Ignition (CISA KEV)"
                 .to_string(),
@@ -531,6 +556,7 @@ fn packagist_advisories() -> Vec<AdvisoryEntry> {
             cwe: cwe(200),
             severity: Severity::High,
             epss: 0.0085,
+            epss_percentile: None,
             kev: false,
             summary: "Authorization header leak on cross-host redirect in Guzzle".to_string(),
         },
@@ -542,6 +568,7 @@ fn packagist_advisories() -> Vec<AdvisoryEntry> {
             cwe: cwe(347),
             severity: Severity::High,
             epss: 0.0190,
+            epss_percentile: None,
             kev: false,
             summary: "Algorithm confusion signature verification bypass in firebase/php-jwt"
                 .to_string(),
@@ -554,6 +581,7 @@ fn packagist_advisories() -> Vec<AdvisoryEntry> {
             cwe: cwe(22),
             severity: Severity::High,
             epss: 0.0092,
+            epss_percentile: None,
             kev: false,
             summary: "Template loader path traversal outside configured namespace in Twig"
                 .to_string(),
@@ -566,6 +594,7 @@ fn packagist_advisories() -> Vec<AdvisoryEntry> {
             cwe: cwe(200),
             severity: Severity::High,
             epss: 0.0061,
+            epss_percentile: None,
             kev: false,
             summary: "Private response headers stored in Symfony HTTP cache".to_string(),
         },
@@ -582,6 +611,7 @@ fn cpp_advisories() -> Vec<AdvisoryEntry> {
             cwe: cwe(787),
             severity: Severity::Critical,
             epss: 0.9412,
+            epss_percentile: None,
             kev: true,
             summary: "Huffman table heap buffer overflow in libwebp (CISA KEV)".to_string(),
         },
@@ -593,6 +623,7 @@ fn cpp_advisories() -> Vec<AdvisoryEntry> {
             cwe: cwe(787),
             severity: Severity::Critical,
             epss: 0.6820,
+            epss_percentile: None,
             kev: false,
             summary: "Heap buffer overflow in zlib inflateGetHeader".to_string(),
         },
@@ -604,6 +635,7 @@ fn cpp_advisories() -> Vec<AdvisoryEntry> {
             cwe: cwe(190),
             severity: Severity::Critical,
             epss: 0.0520,
+            epss_percentile: None,
             kev: false,
             summary: "Integer overflow / malformed UTF-8 processing in libexpat".to_string(),
         },
@@ -615,6 +647,7 @@ fn cpp_advisories() -> Vec<AdvisoryEntry> {
             cwe: cwe(787),
             severity: Severity::Critical,
             epss: 0.9320,
+            epss_percentile: None,
             kev: false,
             summary: "SOCKS5 handshake heap buffer overflow in libcurl".to_string(),
         },
@@ -631,6 +664,7 @@ fn rubygems_advisories() -> Vec<AdvisoryEntry> {
             cwe: cwe(200),
             severity: Severity::High,
             epss: 0.0140,
+            epss_percentile: None,
             kev: false,
             summary: "Information disclosure / unintended method invocation in Rails Action Pack"
                 .to_string(),
@@ -643,6 +677,7 @@ fn rubygems_advisories() -> Vec<AdvisoryEntry> {
             cwe: cwe(400),
             severity: Severity::High,
             epss: 0.0095,
+            epss_percentile: None,
             kev: false,
             summary: "Regular expression denial of service in Nokogiri XML/HTML parser".to_string(),
         },
@@ -654,6 +689,7 @@ fn rubygems_advisories() -> Vec<AdvisoryEntry> {
             cwe: cwe(444),
             severity: Severity::High,
             epss: 0.0180,
+            epss_percentile: None,
             kev: false,
             summary: "HTTP request smuggling and response body information leak in Puma"
                 .to_string(),
@@ -666,6 +702,7 @@ fn rubygems_advisories() -> Vec<AdvisoryEntry> {
             cwe: cwe(400),
             severity: Severity::High,
             epss: 0.0070,
+            epss_percentile: None,
             kev: false,
             summary: "Denial of service crafting RFC2183 multipart headers in Rack".to_string(),
         },
@@ -677,6 +714,7 @@ fn rubygems_advisories() -> Vec<AdvisoryEntry> {
             cwe: cwe(22),
             severity: Severity::High,
             epss: 0.0210,
+            epss_percentile: None,
             kev: false,
             summary: "Zip-Slip arbitrary file write via path traversal in rubyzip".to_string(),
         },
@@ -688,6 +726,7 @@ fn rubygems_advisories() -> Vec<AdvisoryEntry> {
             cwe: cwe(285),
             severity: Severity::High,
             epss: 0.0105,
+            epss_percentile: None,
             kev: false,
             summary: "Public OAuth client can revoke arbitrary access tokens in Doorkeeper"
                 .to_string(),
@@ -700,6 +739,7 @@ fn rubygems_advisories() -> Vec<AdvisoryEntry> {
             cwe: cwe(79),
             severity: Severity::High,
             epss: 0.0120,
+            epss_percentile: None,
             kev: false,
             summary: "Cross-site scripting via shared scrubber state in rails-html-sanitizer"
                 .to_string(),
@@ -717,6 +757,7 @@ fn os_advisories() -> Vec<AdvisoryEntry> {
             cwe: cwe(787),
             severity: Severity::High,
             epss: 0.0320,
+            epss_percentile: None,
             kev: false,
             summary: "Heap-based buffer over-read/corruption in zlib deflate".to_string(),
         },
@@ -728,6 +769,7 @@ fn os_advisories() -> Vec<AdvisoryEntry> {
             cwe: cwe(787),
             severity: Severity::Critical,
             epss: 0.0510,
+            epss_percentile: None,
             kev: false,
             summary: "Malformed UTF-8 sequence handling vulnerability in Expat XML parser"
                 .to_string(),
@@ -740,6 +782,7 @@ fn os_advisories() -> Vec<AdvisoryEntry> {
             cwe: cwe(94),
             severity: Severity::Critical,
             epss: 0.0440,
+            epss_percentile: None,
             kev: false,
             summary: "Terminal escape sequence handling issue in BusyBox utilities".to_string(),
         },
@@ -760,7 +803,7 @@ pub fn builtin_advisories() -> Vec<AdvisoryEntry> {
 }
 
 pub(crate) fn load_advisories(custom_path: Option<&Path>) -> Result<Vec<AdvisoryEntry>, String> {
-    let mut all = builtin_advisories();
+    let mut all = Vec::new();
     if let Some(path) = custom_path {
         let raw = fs::read_to_string(path).map_err(|err| {
             format!(
@@ -776,6 +819,7 @@ pub(crate) fn load_advisories(custom_path: Option<&Path>) -> Result<Vec<Advisory
         })?;
         all.extend(extra);
     }
+    all.extend(builtin_advisories());
     Ok(all)
 }
 
@@ -1007,6 +1051,7 @@ mod tests {
             cwe: cwe(20),
             severity: Severity::High,
             epss: 0.42,
+            epss_percentile: None,
             kev: true,
             summary: "Test cached advisory".to_string(),
         };

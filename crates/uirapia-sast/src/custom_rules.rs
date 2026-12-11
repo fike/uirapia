@@ -751,6 +751,7 @@ fn build_custom_finding(
         fingerprint,
         reachable: Some(true),
         epss: None,
+        epss_percentile: None,
         kev: None,
     }
 }

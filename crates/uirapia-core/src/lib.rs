@@ -1275,7 +1275,7 @@ dirs = ["rules/custom", "policies/sast.yaml"]
             toml::from_str("[scan]\nfail_on = \"high\"\n");
         assert!(without_rules.is_ok());
         if let Ok(cfg) = without_rules {
-            assert!(cfg.rules.dirs.is_empty());
+            assert_eq!(cfg.rules.dirs, Vec::<String>::new());
         }
     }
 }

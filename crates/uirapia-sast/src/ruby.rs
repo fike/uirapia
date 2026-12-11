@@ -12,8 +12,9 @@ use uirapia_core::{Confidence, Finding, RuleMetadata, ScannedFile, Severity};
 
 use crate::common::{
     MAX_AST_DEPTH, RuleSpec, build_prefilter, make_finding, node_text, prefilter_matches,
-    with_parsed_tree,
+    scan_with_optional_custom,
 };
+use crate::custom_rules::{CustomRuleSet, SastGrammar};
 
 static RUBY_PREFILTER: LazyLock<Option<AhoCorasick>> = LazyLock::new(|| {
     build_prefilter(
@@ -109,17 +110,20 @@ pub(crate) fn rules() -> Vec<RuleMetadata> {
     ]
 }
 
-pub(crate) fn scan(file: &ScannedFile) -> Vec<Finding> {
-    if !prefilter_matches(RUBY_PREFILTER.as_ref(), &file.content) {
-        return Vec::new();
-    }
+pub(crate) fn scan(file: &ScannedFile, custom: Option<&CustomRuleSet>) -> Vec<Finding> {
+    let run_builtin = prefilter_matches(RUBY_PREFILTER.as_ref(), &file.content);
     let language = Language::from(tree_sitter_ruby::LANGUAGE);
-    with_parsed_tree(file, &language, |root| {
-        let mut findings = Vec::new();
-        let mut tainted_vars = HashSet::new();
-        walk_ruby(root, file, &mut tainted_vars, &mut findings, 0);
-        findings
-    })
+    scan_with_optional_custom(
+        file,
+        &language,
+        SastGrammar::Ruby,
+        run_builtin,
+        custom,
+        |root, findings| {
+            let mut tainted_vars = HashSet::new();
+            walk_ruby(root, file, &mut tainted_vars, findings, 0);
+        },
+    )
 }
 
 fn walk_ruby(

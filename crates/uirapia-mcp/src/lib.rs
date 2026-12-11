@@ -38,6 +38,24 @@ pub trait McpBackend {
         self.scan(path, diff_ref)
     }
 
+    /// Scans `path` with optional `diff_ref`, `.git` history options, and a workspace-confined
+    /// custom YAML rules directory/file (`rules_dir`).
+    fn scan_with_custom_rules(
+        &self,
+        path: &str,
+        diff_ref: Option<&str>,
+        git_history: bool,
+        max_commits: Option<usize>,
+        rules_dir: Option<&str>,
+    ) -> Result<Vec<Finding>, String> {
+        if let Some(dir) = rules_dir {
+            return Err(format!(
+                "custom rules directory `{dir}` is not enabled on this MCP backend"
+            ));
+        }
+        self.scan_with_options(path, diff_ref, git_history, max_commits)
+    }
+
     /// Generates a `CycloneDX` 1.6 `SBOM` or `OpenVEX` v0.2.0 `JSON` document for `path`.
     fn sbom(&self, path: &str, format: &str, with_vex: bool) -> Result<String, String>;
 

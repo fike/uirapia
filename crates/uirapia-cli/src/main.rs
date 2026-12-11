@@ -21,10 +21,10 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use pipeline::{
-    ScanError, ScanInvocation, UirapiaMcpEngine, all_builtin_rules, execute_scan,
+    ScanError, ScanInvocation, UirapiaMcpEngine, execute_scan, resolve_custom_rules,
     scan_in_memory_document,
 };
-use uirapia_core::{Finding, SbomReport, Severity};
+use uirapia_core::{Finding, SbomReport, Severity, UirapiaConfig, discover_workspace_root};
 use uirapia_sarif::{
     build_cyclonedx_bom, build_openvex_document, findings_to_sarif, merge_sarif_logs,
     parse_sarif_json, to_cyclonedx_json_pretty, to_openvex_json_pretty, to_sarif_json_pretty,
@@ -44,7 +44,7 @@ COMMANDS:
     sbom [PATH|--image TAR]   Emit CycloneDX 1.6 SBOM or OpenVEX v0.2.0 statement (--with-vex)
     advisories <sync|status>  Sync live OSV.dev advisories or inspect offline cache freshness (--image, --output)
     plugin <SUBCMD>           Manage & run SHA-256 verified plugins (list, trust, verify, remove, run)
-    rules [--format json]     List all built-in detection rules and CWE mappings
+    rules [--format json]     List built-in and custom YAML detection rules (--rules <PATH>)
     merge <SARIF...>          Deduplicate and merge multiple SARIF 2.1.0 reports
     mcp                       Start Model Context Protocol (MCP) JSON-RPC server over stdio
     lsp                       Start Language Server Protocol (LSP) server over stdio
@@ -60,6 +60,7 @@ SCAN OPTIONS:
     --max-commits <N>                             Limit --git-history depth (default: 500, 0 = all)
     --baseline <FILE>                             Suppress findings via .uirapia-baseline.json or OpenVEX JSON
     --advisory-db <FILE>                          Load additional SCA advisories from JSON <FILE>
+    --rules <PATH>                                Load custom YAML SAST rule pack(s) from file or directory
 ";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,6 +147,7 @@ fn parse_scan_args(args: &[String]) -> Result<(ScanInvocation, OutputFormat), Cl
     let mut max_commits = None;
     let mut baseline_path = None;
     let mut advisory_db_path = None;
+    let mut custom_rule_paths = Vec::new();
 
     let mut idx = 0usize;
     while let Some(arg) = args.get(idx) {
@@ -200,6 +202,13 @@ fn parse_scan_args(args: &[String]) -> Result<(ScanInvocation, OutputFormat), Cl
                 })?;
                 advisory_db_path = Some(PathBuf::from(val));
             }
+            "--rules" => {
+                idx += 1;
+                let val = args.get(idx).ok_or_else(|| {
+                    CliError::Usage("--rules requires a file or directory path".to_string())
+                })?;
+                custom_rule_paths.push(PathBuf::from(val));
+            }
             flag if flag.starts_with('-') => {
                 return Err(CliError::Usage(format!("unknown scan option `{flag}`")));
             }
@@ -227,6 +236,7 @@ fn parse_scan_args(args: &[String]) -> Result<(ScanInvocation, OutputFormat), Cl
             collect_sbom,
             git_history,
             max_commits,
+            custom_rule_paths,
         },
         fmt,
     ))
@@ -247,8 +257,7 @@ pub(crate) fn render_scan_report(
         OutputFormat::Json => serde_json::to_string_pretty(&report.findings)
             .map_err(|e| CliError::Engine(format!("JSON error: {e}"))),
         OutputFormat::Sarif => {
-            let rules = all_builtin_rules();
-            let sarif = findings_to_sarif(&report.findings, &rules, VERSION);
+            let sarif = findings_to_sarif(&report.findings, &report.active_rules, VERSION);
             to_sarif_json_pretty(&sarif).map_err(CliError::Engine)
         }
         OutputFormat::CycloneDx => {
@@ -344,6 +353,7 @@ fn cmd_scan(args: &[String]) -> Result<ExitCode, CliError> {
 
 fn cmd_rules(args: &[String]) -> Result<ExitCode, CliError> {
     let mut json_mode = false;
+    let mut custom_rule_paths = Vec::new();
     let mut idx = 0usize;
     while let Some(arg) = args.get(idx) {
         match arg.as_str() {
@@ -360,12 +370,29 @@ fn cmd_rules(args: &[String]) -> Result<ExitCode, CliError> {
                     }
                 }
             }
+            "--rules" => {
+                idx += 1;
+                let val = args.get(idx).ok_or_else(|| {
+                    CliError::Usage("--rules requires a file or directory path".to_string())
+                })?;
+                custom_rule_paths.push(PathBuf::from(val));
+            }
             other => return Err(CliError::Usage(format!("unknown rules option `{other}`"))),
         }
         idx += 1;
     }
 
-    let rules = all_builtin_rules();
+    let cwd =
+        env::current_dir().map_err(|e| CliError::Engine(format!("failed resolving CWD: {e}")))?;
+    let ws_root = discover_workspace_root(&cwd);
+    let repo_cfg = UirapiaConfig::load_from_root(&ws_root).map_err(CliError::Usage)?;
+    let (_custom, rules) =
+        resolve_custom_rules(Some(&ws_root), Some(&repo_cfg), &custom_rule_paths).map_err(
+            |err| match err {
+                ScanError::ConfigOrInput(m) => CliError::Usage(m),
+                ScanError::Engine(m) => CliError::Engine(m),
+            },
+        )?;
     let mut stdout = io::stdout().lock();
     if json_mode {
         let payload = serde_json::to_string_pretty(&rules)

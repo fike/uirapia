@@ -164,6 +164,35 @@ where
     })
 }
 
+/// Scans `file` in a single `Tree-sitter` parse when either the built-in prefilter or any custom
+/// YAML rule for `grammar` matches.
+pub(crate) fn scan_with_optional_custom<F>(
+    file: &ScannedFile,
+    language: &Language,
+    grammar: crate::custom_rules::SastGrammar,
+    run_builtin: bool,
+    custom: Option<&crate::custom_rules::CustomRuleSet>,
+    walk_builtin: F,
+) -> Vec<Finding>
+where
+    F: FnOnce(Node<'_>, &mut Vec<Finding>),
+{
+    let run_custom = custom.is_some_and(|set| set.should_parse(grammar, &file.content));
+    if !run_builtin && !run_custom {
+        return Vec::new();
+    }
+    with_parsed_tree(file, language, |root| {
+        let mut findings = Vec::new();
+        if run_builtin {
+            walk_builtin(root, &mut findings);
+        }
+        if run_custom && let Some(set) = custom {
+            set.eval_tree(grammar, root, file, &mut findings);
+        }
+        findings
+    })
+}
+
 /// Constructs a canonical [`Finding`] anchored at `node` with a sanitized preview and `SHA-256` fingerprint.
 pub(crate) fn make_finding(
     file: &ScannedFile,

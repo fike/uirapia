@@ -4,6 +4,7 @@
 
 mod common;
 mod cpp;
+mod custom_rules;
 mod go;
 mod java;
 mod js;
@@ -11,8 +12,11 @@ mod php;
 mod python;
 mod ruby;
 mod rust_lang;
+mod yaml_manifest;
 
 use uirapia_core::{EngineKind, Finding, RuleMetadata, ScannedFile};
+
+pub use custom_rules::CustomRuleSet;
 
 /// Returns the canonical identifier of the `sast` subsystem.
 pub const fn subsystem_name() -> &'static str {
@@ -40,6 +44,12 @@ pub fn builtin_rules() -> Vec<RuleMetadata> {
 
 /// Parses `file` at most once with `Tree-sitter` and evaluates structural AST security rules.
 pub fn scan_file(file: &ScannedFile) -> Vec<Finding> {
+    scan_file_with_custom(file, None)
+}
+
+/// Parses `file` at most once with `Tree-sitter` and evaluates built-in and optional custom YAML
+/// `Tree-sitter` security rules on the shared CST.
+pub fn scan_file_with_custom(file: &ScannedFile, custom: Option<&CustomRuleSet>) -> Vec<Finding> {
     let mut findings = if let Some(ext) = file.extension_str()
         && ext.len() <= 8
         && ext.is_ascii()
@@ -49,19 +59,19 @@ pub fn scan_file(file: &ScannedFile) -> Vec<Finding> {
             *dst = src.to_ascii_lowercase();
         }
         match lower.get(..ext.len()).unwrap_or(&[]) {
-            b"py" => python::scan(file),
-            b"js" | b"jsx" | b"ts" | b"tsx" | b"mjs" | b"cjs" => js::scan(file),
-            b"go" => go::scan(file),
-            b"rs" => rust_lang::scan(file),
-            b"java" => java::scan(file),
-            b"php" | b"phtml" | b"php5" | b"inc" => php::scan(file),
-            b"c" | b"h" => cpp::scan(file, false),
-            b"cc" | b"cpp" | b"cxx" | b"hpp" | b"hh" | b"hxx" => cpp::scan(file, true),
-            b"rb" | b"rake" => ruby::scan(file),
+            b"py" => python::scan(file, custom),
+            b"js" | b"jsx" | b"ts" | b"tsx" | b"mjs" | b"cjs" => js::scan(file, custom),
+            b"go" => go::scan(file, custom),
+            b"rs" => rust_lang::scan(file, custom),
+            b"java" => java::scan(file, custom),
+            b"php" | b"phtml" | b"php5" | b"inc" => php::scan(file, custom),
+            b"c" | b"h" => cpp::scan(file, false, custom),
+            b"cc" | b"cpp" | b"cxx" | b"hpp" | b"hh" | b"hxx" => cpp::scan(file, true, custom),
+            b"rb" | b"rake" => ruby::scan(file, custom),
             _ => Vec::new(),
         }
     } else if file.file_name_str() == Some("Rakefile") {
-        ruby::scan(file)
+        ruby::scan(file, custom)
     } else {
         Vec::new()
     };
@@ -280,5 +290,245 @@ fn safe(host: &str) {
         verify_corpus_dir("testdata/corpus/php/web-vulns");
         verify_corpus_dir("testdata/corpus/cpp/memory-and-format");
         verify_corpus_dir("testdata/corpus/ruby/rails-vulns");
+    }
+
+    #[test]
+    fn custom_yaml_rules_share_single_pass_cst_on_python_with_exact_positions() {
+        let yaml = r#"# SPDX-License-Identifier: Apache-2.0
+id: ORG-PY-001
+license: Apache-2.0
+engine: sast
+languages: [python]
+severity: high
+confidence: high
+cwe: CWE-327
+owasp: "A02:2021"
+message: "Banned legacy `md5()` helper invoked in Python service."
+remediation: "Use `hashlib.sha256()` instead."
+prefilters:
+  - hashlib.md5
+query: |
+  (call
+    function: (attribute
+      object: (identifier) @mod
+      attribute: (identifier) @fn) @finding
+    (#eq? @mod "hashlib")
+    (#eq? @fn "md5"))
+"#;
+        let parsed = CustomRuleSet::from_yaml_str(yaml, Path::new("org-py.yaml"));
+        assert!(parsed.is_ok(), "failed compiling custom YAML: {parsed:?}");
+        let Ok(rules) = parsed else {
+            return;
+        };
+        assert_eq!(rules.metadata().len(), 1);
+
+        let unsafe_py = "\
+import hashlib
+def handler(x):
+    h = hashlib.md5(x)
+    eval(x)
+    return h
+";
+        let py_findings = scan_file_with_custom(&mem_file("svc.py", unsafe_py), Some(&rules));
+        assert_eq!(py_findings.len(), 2);
+        assert!(py_findings.iter().any(|f| {
+            f.rule_id == "ORG-PY-001"
+                && f.start.line.get() == 3
+                && f.start.column.get() == 9
+                && f.cwe == CweId::new(327)
+        }));
+        assert!(
+            py_findings
+                .iter()
+                .any(|f| f.rule_id == "UIRAPIA-PY-003" && f.start.line.get() == 4)
+        );
+
+        let safe_py = "\
+# hashlib.md5(x) inside comment must not match
+import hashlib
+msg = \"hashlib.md5(x)\"
+digest = hashlib.sha256(b\"ok\").hexdigest()
+";
+        assert_eq!(
+            scan_file_with_custom(&mem_file("safe.py", safe_py), Some(&rules)).len(),
+            0
+        );
+    }
+
+    #[test]
+    fn custom_yaml_rules_support_multi_language_typescript_go_and_rust() {
+        let yaml = r#"# SPDX-License-Identifier: Apache-2.0
+id: ORG-TS-001
+license: Apache-2.0
+engine: sast
+languages:
+  - typescript
+  - go
+  - rust
+severity: medium
+confidence: high
+cwe: CWE-94
+message: "Organization policy forbids banned_eval/BannedExec helpers."
+remediation: "Use the reviewed safe wrapper."
+prefilters:
+  - banned_eval
+  - BannedExec
+query: |
+  (call_expression
+    function: (identifier) @finding
+    (#match? @finding "^(banned_eval|BannedExec)$"))
+---
+id: ORG-RS-002
+license: Apache-2.0
+engine: sast
+languages:
+  - rust
+severity: medium
+confidence: high
+cwe: CWE-94
+message: "Organization policy forbids qualified sec::banned_eval calls."
+remediation: "Use the reviewed safe wrapper."
+prefilters:
+  - banned_eval
+query: |
+  (call_expression
+    function: (scoped_identifier
+      name: (identifier) @finding)
+    (#eq? @finding "banned_eval"))
+"#;
+        let parsed = CustomRuleSet::from_yaml_str(yaml, Path::new("org-rules.yaml"));
+        assert!(parsed.is_ok(), "failed compiling custom YAML: {parsed:?}");
+        let Ok(rules) = parsed else {
+            return;
+        };
+        assert_eq!(rules.metadata().len(), 2);
+
+        let jsx_component =
+            "export const View = () => { return <div>{banned_eval('x')}</div>; };\n";
+        let jsx_hits = scan_file_with_custom(&mem_file("view.tsx", jsx_component), Some(&rules));
+        assert_eq!(jsx_hits.len(), 1);
+        assert_eq!(
+            jsx_hits.first().map(|f| f.rule_id.as_str()),
+            Some("ORG-TS-001")
+        );
+
+        let module_ts = "const r = banned_eval('y');\n";
+        assert_eq!(
+            scan_file_with_custom(&mem_file("mod.ts", module_ts), Some(&rules)).len(),
+            1
+        );
+
+        let go_src = "package main\nfunc main() { BannedExec() }\n";
+        assert_eq!(
+            scan_file_with_custom(&mem_file("main.go", go_src), Some(&rules)).len(),
+            1
+        );
+
+        let rust_src =
+            "mod sec { pub fn banned_eval(_: &str) {} }\nfn main() { sec::banned_eval(\"z\"); }\n";
+        let rust_hits = scan_file_with_custom(&mem_file("main.rs", rust_src), Some(&rules));
+        assert_eq!(rust_hits.len(), 1);
+        assert_eq!(rust_hits.first().map(|f| f.start.line.get()), Some(2));
+    }
+
+    #[test]
+    fn custom_yaml_rules_reject_malformed_queries_anchors_unknown_keys_and_collisions() {
+        // 1. Built-in rule ID collision rejected.
+        let collide = "\
+id: UIRAPIA-PY-001
+languages: [python]
+severity: high
+confidence: high
+cwe: CWE-78
+message: \"Shadow built-in rule\"
+remediation: \"Pick an org prefix\"
+query: (call) @finding
+";
+        assert!(
+            CustomRuleSet::from_yaml_str(collide, Path::new("collide.yaml"))
+                .is_err_and(|e| e.contains("collides"))
+        );
+
+        // 2. Malformed S-expression query rejected explicitly.
+        let bad_query = "\
+id: ORG-BAD-001
+languages: [python]
+severity: low
+confidence: high
+cwe: CWE-20
+message: \"Broken S-exp\"
+remediation: \"Fix query\"
+query: (call (unclosed
+";
+        assert!(
+            CustomRuleSet::from_yaml_str(bad_query, Path::new("bad_query.yaml"))
+                .is_err_and(|e| e.contains("invalid Tree-sitter query"))
+        );
+
+        // 3. Query with zero captures rejected.
+        let no_capture = "\
+id: ORG-BAD-002
+languages: [python]
+severity: low
+confidence: high
+cwe: CWE-20
+message: \"Missing capture\"
+remediation: \"Add @finding\"
+query: (call)
+";
+        assert!(
+            CustomRuleSet::from_yaml_str(no_capture, Path::new("no_cap.yaml"))
+                .is_err_and(|e| e.contains("capture"))
+        );
+
+        // 4. Unknown YAML key rejected.
+        let unknown_key = "\
+id: ORG-BAD-003
+languages: [python]
+severity: low
+confidence: high
+cwe: CWE-20
+message: \"Unknown key\"
+remediation: \"Remove unknown key\"
+bogus_field: true
+query: (call) @finding
+";
+        assert!(
+            CustomRuleSet::from_yaml_str(unknown_key, Path::new("unk.yaml"))
+                .is_err_and(|e| e.contains("unsupported YAML rule field"))
+        );
+
+        // 5. YAML anchor/alias rejected.
+        let anchor = "\
+id: &anchor_id ORG-BAD-004
+languages: [python]
+severity: low
+confidence: high
+cwe: CWE-20
+message: \"Anchor test\"
+remediation: \"No anchors\"
+query: (call) @finding
+";
+        assert!(
+            CustomRuleSet::from_yaml_str(anchor, Path::new("anchor.yaml"))
+                .is_err_and(|e| e.contains("anchors"))
+        );
+
+        // 6. Non-SAST custom engine rejected.
+        let wrong_engine = "\
+id: ORG-BAD-005
+engine: iac
+languages: [python]
+severity: low
+confidence: high
+cwe: CWE-20
+message: \"Wrong engine\"
+remediation: \"Set engine: sast\"
+query: (call) @finding
+";
+        assert!(
+            CustomRuleSet::from_yaml_str(wrong_engine, Path::new("eng.yaml"))
+                .is_err_and(|e| e.contains("only `sast`"))
+        );
     }
 }

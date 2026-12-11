@@ -18,6 +18,7 @@ fuzz_target!(|data: &[u8]| {
     };
 
     let _ = scan_oci_image_config(Path::new("config.json"), content);
+    let _ = uirapia_sast::CustomRuleSet::from_yaml_str(content, Path::new("fuzz.yaml"));
 
     for rel in [
         "deployment.yaml",

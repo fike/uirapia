@@ -11,8 +11,9 @@ use tree_sitter::{Language, Node};
 use uirapia_core::{Confidence, Finding, RuleMetadata, ScannedFile, Severity, redact_secret};
 
 use crate::common::{
-    MAX_AST_DEPTH, RuleSpec, build_prefilter, make_finding, node_text, with_parsed_tree,
+    MAX_AST_DEPTH, RuleSpec, build_prefilter, make_finding, node_text, scan_with_optional_custom,
 };
+use crate::custom_rules::{CustomRuleSet, SastGrammar};
 
 static PHP_PREFILTER: LazyLock<Option<AhoCorasick>> = LazyLock::new(|| {
     build_prefilter(
@@ -140,17 +141,20 @@ struct PhpScope {
     dynamic_str_vars: HashSet<String>,
 }
 
-pub(crate) fn scan(file: &ScannedFile) -> Vec<Finding> {
-    if !php_has_candidate_sink(&file.content) {
-        return Vec::new();
-    }
+pub(crate) fn scan(file: &ScannedFile, custom: Option<&CustomRuleSet>) -> Vec<Finding> {
+    let run_builtin = php_has_candidate_sink(&file.content);
     let language = Language::from(tree_sitter_php::LANGUAGE_PHP);
-    with_parsed_tree(file, &language, |root| {
-        let mut findings = Vec::new();
-        let mut scope = PhpScope::default();
-        walk_php(root, file, &mut scope, &mut findings, 0);
-        findings
-    })
+    scan_with_optional_custom(
+        file,
+        &language,
+        SastGrammar::Php,
+        run_builtin,
+        custom,
+        |root, findings| {
+            let mut scope = PhpScope::default();
+            walk_php(root, file, &mut scope, findings, 0);
+        },
+    )
 }
 
 fn walk_php(

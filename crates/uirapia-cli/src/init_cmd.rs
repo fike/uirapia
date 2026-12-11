@@ -13,6 +13,9 @@ const STARTER_CONFIG_TOML: &str = "\
 [scan]
 fail_on = \"high\"
 max_file_bytes = 4194304
+
+# [rules]
+# dirs = [\"rules/custom\"]
 ";
 
 const EMBEDDED_SKILLS: &[(&str, &str)] = &[

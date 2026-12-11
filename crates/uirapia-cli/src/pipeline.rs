@@ -36,6 +36,7 @@ pub(crate) struct ScanInvocation {
     pub(crate) collect_sbom: bool,
     pub(crate) git_history: bool,
     pub(crate) max_commits: Option<usize>,
+    pub(crate) custom_rule_paths: Vec<PathBuf>,
 }
 
 /// Summary returned by [`execute_scan`].
@@ -49,6 +50,7 @@ pub(crate) struct ScanReport {
     pub(crate) workspace_name: String,
     pub(crate) sbom_report: SbomReport,
     pub(crate) loaded_baseline: Option<Baseline>,
+    pub(crate) active_rules: Vec<RuleMetadata>,
 }
 
 /// Output returned by [`generate_workspace_sbom`].
@@ -69,17 +71,51 @@ pub(crate) fn all_builtin_rules() -> Vec<RuleMetadata> {
     rules
 }
 
+/// Resolves declarative YAML custom SAST rules from workspace `uirapia.toml` (`[rules].dirs`,
+/// strictly confined to `ws_root`) and explicit `--rules` operator paths.
+pub(crate) fn resolve_custom_rules(
+    ws_root: Option<&Path>,
+    repo_cfg: Option<&UirapiaConfig>,
+    cli_paths: &[PathBuf],
+) -> Result<(uirapia_sast::CustomRuleSet, Vec<RuleMetadata>), ScanError> {
+    let confined_paths: Vec<PathBuf> = repo_cfg
+        .map(|cfg| cfg.rules.dirs.iter().map(PathBuf::from).collect())
+        .unwrap_or_default();
+    let custom = uirapia_sast::CustomRuleSet::load_combined(ws_root, &confined_paths, cli_paths)
+        .map_err(ScanError::ConfigOrInput)?;
+
+    let mut active_rules = all_builtin_rules();
+    let builtin_ids: HashSet<String> = active_rules
+        .iter()
+        .map(|r| r.id.to_ascii_lowercase())
+        .collect();
+    for meta in custom.metadata() {
+        if builtin_ids.contains(&meta.id.to_ascii_lowercase()) {
+            return Err(ScanError::ConfigOrInput(format!(
+                "custom rule `{}` collides with a built-in Uirapia rule ID",
+                meta.id
+            )));
+        }
+        active_rules.push(meta.clone());
+    }
+    Ok((custom, active_rules))
+}
+
 /// Scans an in-memory document (used by `uirapia lsp` on `didOpen`/`didChange`).
 pub(crate) fn scan_in_memory_document(path: &Path, text: &str) -> Vec<Finding> {
     let ws_root = discover_workspace_root(path);
     let rel_path = normalize_rel_path(&ws_root, path).unwrap_or_else(|| PathBuf::from("document"));
+    let custom_rules = UirapiaConfig::load_from_root(&ws_root)
+        .ok()
+        .and_then(|cfg| resolve_custom_rules(Some(&ws_root), Some(&cfg), &[]).ok())
+        .map(|(set, _)| set);
     let file = ScannedFile {
         abs_path: path.to_path_buf(),
         rel_path,
         content: text.to_string(),
         line_index: LineIndex::new(text),
     };
-    let mut out = uirapia_sast::scan_file(&file);
+    let mut out = uirapia_sast::scan_file_with_custom(&file, custom_rules.as_ref());
     out.extend(uirapia_secrets::scan_file(&file));
     out.extend(uirapia_iac::scan_file(&file));
     scrub_cross_engine_snippets(&mut out);
@@ -118,8 +154,11 @@ struct StreamAcc {
     sbom_report: SbomReport,
 }
 
-fn scan_non_sca_engines(file: &ScannedFile) -> Vec<Finding> {
-    let mut local = uirapia_sast::scan_file(file);
+fn scan_non_sca_engines(
+    file: &ScannedFile,
+    custom_rules: &uirapia_sast::CustomRuleSet,
+) -> Vec<Finding> {
+    let mut local = uirapia_sast::scan_file_with_custom(file, Some(custom_rules));
     local.extend(uirapia_secrets::scan_file(file));
     local.extend(uirapia_iac::scan_file(file));
     scrub_cross_engine_snippets(&mut local);
@@ -132,6 +171,7 @@ fn stream_scan_candidates(
     max_file_bytes: u64,
     advisory_db_path: Option<&Path>,
     collect_sbom: bool,
+    custom_rules: &uirapia_sast::CustomRuleSet,
 ) -> Result<StreamAcc, ScanError> {
     let mut lockfile_paths = Vec::new();
     let mut source_paths = Vec::with_capacity(candidate_paths.len());
@@ -154,7 +194,9 @@ fn stream_scan_candidates(
             continue;
         };
         lockfile_acc.files_scanned += 1;
-        lockfile_acc.findings.extend(scan_non_sca_engines(&file));
+        lockfile_acc
+            .findings
+            .extend(scan_non_sca_engines(&file, custom_rules));
         sca_builder.ingest_lockfile(&file);
     }
 
@@ -167,7 +209,9 @@ fn stream_scan_candidates(
                 return worker;
             };
             worker.files_scanned += 1;
-            worker.findings.extend(scan_non_sca_engines(&file));
+            worker
+                .findings
+                .extend(scan_non_sca_engines(&file, custom_rules));
             sca_plan.observe_source_file(&file);
             worker
         })
@@ -286,6 +330,11 @@ pub(crate) fn execute_scan(inv: &ScanInvocation) -> Result<ScanReport, ScanError
         .fail_on_override
         .or(prep.repo_cfg.scan.fail_on)
         .unwrap_or(Severity::High);
+    let (custom_rules, active_rules) = resolve_custom_rules(
+        Some(&prep.ws_root),
+        Some(&prep.repo_cfg),
+        &inv.custom_rule_paths,
+    )?;
 
     let acc = stream_scan_candidates(
         &prep.canonical_root,
@@ -293,6 +342,7 @@ pub(crate) fn execute_scan(inv: &ScanInvocation) -> Result<ScanReport, ScanError
         prep.max_file_bytes,
         prep.resolved_advisory_db.as_deref(),
         inv.collect_sbom,
+        &custom_rules,
     )?;
     let files_scanned = acc.files_scanned;
     let mut all_findings = acc.findings;
@@ -337,6 +387,7 @@ pub(crate) fn execute_scan(inv: &ScanInvocation) -> Result<ScanReport, ScanError
         workspace_name: workspace_display_name(&prep.ws_root, &prep.canonical_root),
         sbom_report: acc.sbom_report,
         loaded_baseline,
+        active_rules,
     })
 }
 
@@ -481,7 +532,23 @@ impl McpBackend for UirapiaMcpEngine {
         git_history: bool,
         max_commits: Option<usize>,
     ) -> Result<Vec<Finding>, String> {
+        self.scan_with_custom_rules(path, diff_ref, git_history, max_commits, None)
+    }
+
+    fn scan_with_custom_rules(
+        &self,
+        path: &str,
+        diff_ref: Option<&str>,
+        git_history: bool,
+        max_commits: Option<usize>,
+        rules_dir: Option<&str>,
+    ) -> Result<Vec<Finding>, String> {
         let canonical = self.resolve_confined_path(path)?;
+        let custom_rule_paths = rules_dir
+            .map(|dir| self.resolve_confined_path(dir))
+            .transpose()?
+            .into_iter()
+            .collect();
         let inv = ScanInvocation {
             target: canonical,
             fail_on_override: None,
@@ -491,6 +558,7 @@ impl McpBackend for UirapiaMcpEngine {
             collect_sbom: false,
             git_history,
             max_commits,
+            custom_rule_paths,
         };
         execute_scan(&inv)
             .map(|report| report.findings)
@@ -581,6 +649,9 @@ impl McpBackend for UirapiaMcpEngine {
     }
 
     fn rules(&self) -> Vec<RuleMetadata> {
-        all_builtin_rules()
+        UirapiaConfig::load_from_root(&self.allowed_root)
+            .ok()
+            .and_then(|cfg| resolve_custom_rules(Some(&self.allowed_root), Some(&cfg), &[]).ok())
+            .map_or_else(all_builtin_rules, |(_, merged)| merged)
     }
 }

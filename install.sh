@@ -8,7 +8,7 @@
 #
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/fike/uirapia/main/install.sh | sh
-#   curl -fsSL https://raw.githubusercontent.com/fike/uirapia/main/install.sh | sh -s -- --version v0.1.0 --dir /usr/local/bin
+#   curl -fsSL https://raw.githubusercontent.com/fike/uirapia/main/install.sh | sh -s -- --version v0.2.0 --dir /usr/local/bin
 #   sh install.sh --uninstall
 
 set -eu

@@ -6,28 +6,29 @@ This reference tracks every published release of **Uirapia**, pre-built cross-pl
 
 ## 1. Published Versions
 
-| Version | Release Date | Status | Built-in Rules | Distribution Channels | Checksums |
+| Version | Release Date | Status | Built-in Rules | Distribution Channels | Checksums & Signatures |
 | :--- | :--- | :--- | ---: | :--- | :--- |
-| **[`v0.1.0`](https://github.com/fike/uirapia/releases/tag/v0.1.0)** | `2026-12-06` | **Latest Stable** | `39` (`27` SAST, `4` Secrets, `1` SCA, `7` IaC/MCP) | [GitHub Releases](https://github.com/fike/uirapia/releases/tag/v0.1.0) · [`crates.io`](https://crates.io/crates/uirapia) · `install.sh` | [`SHA256SUMS.txt`](https://github.com/fike/uirapia/releases/download/v0.1.0/SHA256SUMS.txt) |
+| **[`v0.2.0`](https://github.com/fike/uirapia/releases/tag/v0.2.0)** | `2026-12-11` | **Latest Stable** | `52` (`27` SAST + YAML packs, `4` Secrets, `1` SCA, `20` IaC/Cloud/OCI/MCP) | [GitHub Releases](https://github.com/fike/uirapia/releases/tag/v0.2.0) · [`crates.io`](https://crates.io/crates/uirapia) · `install.sh` | [`SHA256SUMS.txt`](https://github.com/fike/uirapia/releases/download/v0.2.0/SHA256SUMS.txt) · [`Sigstore`](https://github.com/fike/uirapia/releases/download/v0.2.0/SHA256SUMS.txt.sigstore.json) |
+| **[`v0.1.0`](https://github.com/fike/uirapia/releases/tag/v0.1.0)** | `2026-12-06` | Published | `39` (`27` SAST, `4` Secrets, `1` SCA, `7` IaC/MCP) | [GitHub Releases](https://github.com/fike/uirapia/releases/tag/v0.1.0) · [`crates.io`](https://crates.io/crates/uirapia) · `install.sh` | [`SHA256SUMS.txt`](https://github.com/fike/uirapia/releases/download/v0.1.0/SHA256SUMS.txt) |
 
-## 2. Pre-Built Archives (`v0.1.0`)
+## 2. Pre-Built Archives (`v0.2.0`)
 
 Every tagged release builds 6 reproducible target archives and publishes a combined `SHA256SUMS.txt` manifest via [`.github/workflows/release.yml`](https://github.com/fike/uirapia/blob/main/.github/workflows/release.yml):
 
 | Platform | Architecture | Rust Target Triple | Archive |
 | :--- | :--- | :--- | :--- |
-| **Linux** | `x86_64` (`AMD64`) | `x86_64-unknown-linux-gnu` | [`uirapia-v0.1.0-x86_64-unknown-linux-gnu.tar.gz`](https://github.com/fike/uirapia/releases/download/v0.1.0/uirapia-v0.1.0-x86_64-unknown-linux-gnu.tar.gz) |
-| **Linux** | `ARM64` (`AArch64`) | `aarch64-unknown-linux-gnu` | [`uirapia-v0.1.0-aarch64-unknown-linux-gnu.tar.gz`](https://github.com/fike/uirapia/releases/download/v0.1.0/uirapia-v0.1.0-aarch64-unknown-linux-gnu.tar.gz) |
-| **macOS** | `ARM64` (`Apple Silicon`) | `aarch64-apple-darwin` | [`uirapia-v0.1.0-aarch64-apple-darwin.tar.gz`](https://github.com/fike/uirapia/releases/download/v0.1.0/uirapia-v0.1.0-aarch64-apple-darwin.tar.gz) |
-| **macOS** | `x86_64` (`Intel`) | `x86_64-apple-darwin` | [`uirapia-v0.1.0-x86_64-apple-darwin.tar.gz`](https://github.com/fike/uirapia/releases/download/v0.1.0/uirapia-v0.1.0-x86_64-apple-darwin.tar.gz) |
-| **Windows** | `x86_64` (`AMD64`) | `x86_64-pc-windows-msvc` | [`uirapia-v0.1.0-x86_64-pc-windows-msvc.zip`](https://github.com/fike/uirapia/releases/download/v0.1.0/uirapia-v0.1.0-x86_64-pc-windows-msvc.zip) |
-| **Windows** | `ARM64` (`AArch64`) | `aarch64-pc-windows-msvc` | [`uirapia-v0.1.0-aarch64-pc-windows-msvc.zip`](https://github.com/fike/uirapia/releases/download/v0.1.0/uirapia-v0.1.0-aarch64-pc-windows-msvc.zip) |
+| **Linux** | `x86_64` (`AMD64`) | `x86_64-unknown-linux-gnu` | [`uirapia-v0.2.0-x86_64-unknown-linux-gnu.tar.gz`](https://github.com/fike/uirapia/releases/download/v0.2.0/uirapia-v0.2.0-x86_64-unknown-linux-gnu.tar.gz) |
+| **Linux** | `ARM64` (`AArch64`) | `aarch64-unknown-linux-gnu` | [`uirapia-v0.2.0-aarch64-unknown-linux-gnu.tar.gz`](https://github.com/fike/uirapia/releases/download/v0.2.0/uirapia-v0.2.0-aarch64-unknown-linux-gnu.tar.gz) |
+| **macOS** | `ARM64` (`Apple Silicon`) | `aarch64-apple-darwin` | [`uirapia-v0.2.0-aarch64-apple-darwin.tar.gz`](https://github.com/fike/uirapia/releases/download/v0.2.0/uirapia-v0.2.0-aarch64-apple-darwin.tar.gz) |
+| **macOS** | `x86_64` (`Intel`) | `x86_64-apple-darwin` | [`uirapia-v0.2.0-x86_64-apple-darwin.tar.gz`](https://github.com/fike/uirapia/releases/download/v0.2.0/uirapia-v0.2.0-x86_64-apple-darwin.tar.gz) |
+| **Windows** | `x86_64` (`AMD64`) | `x86_64-pc-windows-msvc` | [`uirapia-v0.2.0-x86_64-pc-windows-msvc.zip`](https://github.com/fike/uirapia/releases/download/v0.2.0/uirapia-v0.2.0-x86_64-pc-windows-msvc.zip) |
+| **Windows** | `ARM64` (`AArch64`) | `aarch64-pc-windows-msvc` | [`uirapia-v0.2.0-aarch64-pc-windows-msvc.zip`](https://github.com/fike/uirapia/releases/download/v0.2.0/uirapia-v0.2.0-aarch64-pc-windows-msvc.zip) |
 
-Verify any downloaded archive against [`SHA256SUMS.txt`](https://github.com/fike/uirapia/releases/download/v0.1.0/SHA256SUMS.txt) before installing:
+Verify any downloaded archive against [`SHA256SUMS.txt`](https://github.com/fike/uirapia/releases/download/v0.2.0/SHA256SUMS.txt) before installing:
 
 ```bash
-curl -fsSLO https://github.com/fike/uirapia/releases/download/v0.1.0/uirapia-v0.1.0-x86_64-unknown-linux-gnu.tar.gz
-curl -fsSLO https://github.com/fike/uirapia/releases/download/v0.1.0/SHA256SUMS.txt
+curl -fsSLO https://github.com/fike/uirapia/releases/download/v0.2.0/uirapia-v0.2.0-x86_64-unknown-linux-gnu.tar.gz
+curl -fsSLO https://github.com/fike/uirapia/releases/download/v0.2.0/SHA256SUMS.txt
 sha256sum --check --ignore-missing SHA256SUMS.txt
 ```
 
@@ -53,7 +54,7 @@ cosign verify-blob \
 
 ```bash
 # Stage into a package root using standard POSIX variables
-DESTDIR=/tmp/pkgroot PREFIX=/usr/local sh install.sh --version v0.1.0
+DESTDIR=/tmp/pkgroot PREFIX=/usr/local sh install.sh --version v0.2.0
 
 # Remove installed binary cleanly
 sh install.sh --uninstall
@@ -61,8 +62,13 @@ sh install.sh --uninstall
 
 ## 3. Release Notes
 
-### Unreleased (`main` since `v0.1.0`)
+### Unreleased (`main` since `v0.2.0`)
 
+- _No unreleased changes yet._
+
+### `v0.2.0` (`2026-12-11`) — Cloud IaC, Streaming OCI, SBOM/OpenVEX, Custom YAML Rules & Supply-Chain Hardening
+
+- **Automated 7-Gate Pre-Release Readiness Check (`#51`):** Added `cargo xtask release-check [--tag vX.Y.Z]` enforcing MSRV/version parity (`Cargo.toml`, `README.md`, `fuzz/Cargo.toml`), `docs/` navigation parity, `< 20 MiB` release binary budget (`19.20 MiB`), live rule catalog & `testdata/corpus` (`45 TP / 0 FP`) parity, `mdBook`/site assembly + defensive JS hygiene, `fuzz/` Clippy + SemVer progression, and `cargo xtask verify`.
 - **OpenSSF Best Practices & Silver Readiness (`#49`, `Refs #21`):** Added 12-month+ roadmap ([`ROADMAP.md`](https://github.com/fike/uirapia/blob/main/ROADMAP.md) & [Project Roadmap](../explanation/roadmap.md)), formal [Security Assurance Case](../security/assurance-case.md), coding/testing/regression policies ([`CONTRIBUTING.md`](https://github.com/fike/uirapia/blob/main/CONTRIBUTING.md)), CVE & researcher credit workflow ([`SECURITY.md`](https://github.com/fike/uirapia/blob/main/SECURITY.md)), `< 7`-day access continuity safeguards ([`GOVERNANCE.md`](https://github.com/fike/uirapia/blob/main/GOVERNANCE.md)), POSIX `PREFIX`/`DESTDIR` + `--uninstall` support in `install.sh`, Cosign/SLSA signature verification docs, and `>= 80%` `cargo-llvm-cov` CI statement coverage gate.
 - **Live `FIRST.org` EPSS + `CISA KEV` Enrichment & `pnpm` / `Yarn` Lockfile Parsers (`ADR 0012`, `#19`):** Extended `uirapia advisories sync` over `rustls` with opt-in `FIRST.org` EPSS (`epss` + `epss_percentile`) batch queries and `CISA KEV` catalog tagging (`--epss-url`, `--kev-url`, `--no-enrich`), propagated `epss_percentile` through `Finding`, `SbomVulnerability`, SARIF 2.1.0, and CycloneDX 1.6, and added bounded `pnpm-lock.yaml` (`v5.4`–`v9`) and `yarn.lock` (`Classic v1` & `Berry v2`–`v4`) parsers (`12` -> `14` lockfile/manifest formats).
 - **Declarative YAML Custom SAST Rule Packs (`ADR 0011`, `#18`):** Added zero-dependency declarative `.yaml`/`.yml` custom `Tree-sitter` S-expression rule packs (`--rules <PATH>` and workspace-confined `[rules].dirs` in `uirapia.toml`) sharing the single-pass `O(F + R)` CST across all 11 SAST grammars, exposed in `uirapia rules`, SARIF 2.1.0 `driver.rules`, `uirapia mcp` (`rules_dir`), and `uirapia lsp`.

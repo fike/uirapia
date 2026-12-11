@@ -182,7 +182,7 @@ fn build_http_agent() -> Agent {
     Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(30)))
         .timeout_connect(Some(Duration::from_secs(15)))
-        .user_agent("uirapia/0.1.0")
+        .user_agent(concat!("uirapia/", env!("CARGO_PKG_VERSION")))
         .build()
         .into()
 }

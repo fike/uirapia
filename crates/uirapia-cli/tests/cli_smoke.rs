@@ -28,7 +28,10 @@ fn cli_help_and_version_respect_stream_separation_and_exit_codes() {
     assert!(version.is_ok());
     if let Ok(out) = version {
         assert!(out.status.success());
-        assert!(String::from_utf8_lossy(&out.stdout).starts_with("uirapia 0.1.0"));
+        assert!(
+            String::from_utf8_lossy(&out.stdout)
+                .starts_with(concat!("uirapia ", env!("CARGO_PKG_VERSION")))
+        );
         assert_eq!(out.stderr.len(), 0);
     }
 

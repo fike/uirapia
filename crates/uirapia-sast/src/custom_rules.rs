@@ -702,10 +702,10 @@ impl CustomRuleSet {
             let mut matches = cursor.matches(&rule.query, root, src_bytes);
             while let Some(m) = matches.next() {
                 let capture = m
-                    .captures
+                    .captures()
                     .iter()
                     .find(|cap| cap.index == rule.anchor_capture_idx)
-                    .or_else(|| m.captures.first());
+                    .or_else(|| m.captures().first());
                 let Some(cap) = capture else {
                     continue;
                 };

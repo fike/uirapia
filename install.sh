@@ -3,25 +3,37 @@
 #
 # Uirapia standalone binary installer (Linux & macOS, x86_64 & ARM64).
 # Downloads the official GitHub Release archive, verifies SHA256SUMS.txt,
-# and installs `uirapia` without requiring Rust or Docker.
+# honors standard POSIX PREFIX and DESTDIR staging conventions, and installs
+# or uninstalls `uirapia` without requiring Rust or Docker.
 #
 # Usage:
 #   curl -fsSL https://raw.githubusercontent.com/fike/uirapia/main/install.sh | sh
 #   curl -fsSL https://raw.githubusercontent.com/fike/uirapia/main/install.sh | sh -s -- --version v0.1.0 --dir /usr/local/bin
+#   sh install.sh --uninstall
 
 set -eu
 
 REPO="${UIRAPIA_REPO:-fike/uirapia}"
 VERSION="${UIRAPIA_VERSION:-latest}"
-INSTALL_DIR="${UIRAPIA_INSTALL_DIR:-$HOME/.local/bin}"
+PREFIX="${PREFIX:-$HOME/.local}"
+INSTALL_DIR="${UIRAPIA_INSTALL_DIR:-${PREFIX%/}/bin}"
+UNINSTALL=0
 
 usage() {
   cat <<'EOF'
-Usage: install.sh [--version <vX.Y.Z|latest>] [--dir <install-dir>]
+Usage: install.sh [--version <vX.Y.Z|latest>] [--dir <install-dir>] [--uninstall]
+
+Options:
+  -v, --version <TAG>  Release tag to install (default: latest)
+  -d, --dir <DIR>      Destination binary directory (overrides PREFIX/bin)
+  -u, --uninstall      Remove installed `uirapia` binary cleanly and exit
+  -h, --help           Show this help message
 
 Environment variables:
-  UIRAPIA_VERSION      Release tag to install (e.g., v0.1.0; default: latest)
-  UIRAPIA_INSTALL_DIR  Destination directory (default: $HOME/.local/bin)
+  PREFIX               Base install prefix (default: $HOME/.local; uses $PREFIX/bin)
+  DESTDIR              Optional staging root prepended during installation/removal
+  UIRAPIA_VERSION      Release tag to install (default: latest)
+  UIRAPIA_INSTALL_DIR  Explicit binary destination directory (overrides PREFIX/bin)
 EOF
 }
 
@@ -37,6 +49,10 @@ while [ "$#" -gt 0 ]; do
       INSTALL_DIR="$2"
       shift 2
       ;;
+    -u|--uninstall)
+      UNINSTALL=1
+      shift
+      ;;
     -h|--help)
       usage
       exit 0
@@ -48,6 +64,23 @@ while [ "$#" -gt 0 ]; do
       ;;
   esac
 done
+
+if [ -n "${DESTDIR:-}" ]; then
+  TARGET_BIN_DIR="${DESTDIR%/}/${INSTALL_DIR#/}"
+else
+  TARGET_BIN_DIR="$INSTALL_DIR"
+fi
+
+if [ "$UNINSTALL" -eq 1 ]; then
+  TARGET_BIN="${TARGET_BIN_DIR}/uirapia"
+  if [ -e "$TARGET_BIN" ] || [ -L "$TARGET_BIN" ]; then
+    rm -f "$TARGET_BIN"
+    echo "==> Uninstalled ${TARGET_BIN}"
+  else
+    echo "Note: uirapia binary not found at ${TARGET_BIN}" >&2
+  fi
+  exit 0
+fi
 
 need_cmd() {
   if ! command -v "$1" >/dev/null 2>&1; then
@@ -149,17 +182,20 @@ fi
 echo "==> Verified SHA-256: ${ACTUAL_SHA}"
 
 tar -xzf "${TMP_DIR}/${ARCHIVE}" -C "$TMP_DIR"
-mkdir -p "$INSTALL_DIR"
-cp "${TMP_DIR}/${STAGE_NAME}/uirapia" "${INSTALL_DIR}/uirapia"
-chmod 755 "${INSTALL_DIR}/uirapia"
+mkdir -p "$TARGET_BIN_DIR"
+cp "${TMP_DIR}/${STAGE_NAME}/uirapia" "${TARGET_BIN_DIR}/uirapia"
+chmod 755 "${TARGET_BIN_DIR}/uirapia"
 
-echo "==> Installed $("${INSTALL_DIR}/uirapia" --version) to ${INSTALL_DIR}/uirapia"
+INSTALLED_LABEL="$("${TARGET_BIN_DIR}/uirapia" --version 2>/dev/null || echo "uirapia ${VERSION}")"
+echo "==> Installed ${INSTALLED_LABEL} to ${TARGET_BIN_DIR}/uirapia"
 
-case ":${PATH:-}:" in
-  *":${INSTALL_DIR}:"*) ;;
-  *)
-    echo ""
-    echo "Note: '${INSTALL_DIR}' is not in your PATH. Add it with:"
-    echo "  export PATH=\"${INSTALL_DIR}:\$PATH\""
-    ;;
-esac
+if [ -z "${DESTDIR:-}" ]; then
+  case ":${PATH:-}:" in
+    *":${INSTALL_DIR}:"*) ;;
+    *)
+      echo ""
+      echo "Note: '${INSTALL_DIR}' is not in your PATH. Add it with:"
+      echo "  export PATH=\"${INSTALL_DIR}:\$PATH\""
+      ;;
+  esac
+fi

@@ -2,6 +2,9 @@
 
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 
+[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/17996/badge)](https://www.bestpractices.dev/projects/17996)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/fike/uirapia/badge)](https://scorecard.dev/viewer/?uri=github.com/fike/uirapia)
+
 **Uirapia** *(pronounced `/ˌwɪr.əˈpiː.ə/` — **"wee-ruh-PEE-uh"**)* is an open-source, zero-Docker, single-binary **Application Security (AppSec) engine** written in **Rust 2024** under the **Apache License 2.0**—engineered from the ground up for **sub-second Developer Experience** and **AI Code Agents**.
 
 - **Website:** [https://fike.github.io/uirapia/](https://fike.github.io/uirapia/)
@@ -78,8 +81,25 @@ Key highlights from the [full benchmark & comparison study](./docs/explanation/b
 # Install latest release to ~/.local/bin
 curl -fsSL https://raw.githubusercontent.com/fike/uirapia/main/install.sh | sh
 
-# Or pin a specific version & directory (recommended for CI/CD)
+# Or pin a specific version & directory (honors PREFIX and DESTDIR staging)
 curl -fsSL https://raw.githubusercontent.com/fike/uirapia/main/install.sh | sh -s -- --version v0.1.0 --dir /usr/local/bin
+
+# Cleanly uninstall the binary installed by install.sh
+curl -fsSL https://raw.githubusercontent.com/fike/uirapia/main/install.sh | sh -s -- --uninstall
+```
+
+**Verify Release Signatures & SLSA Build Provenance (Sigstore Cosign + GitHub Attestations):**
+
+```bash
+# Verify GitHub SLSA Build Provenance attestation for SHA256SUMS.txt
+gh attestation verify SHA256SUMS.txt --repo fike/uirapia
+
+# Or verify the keyless Sigstore Cosign bundle directly (for v0.2.0+ tagged releases)
+cosign verify-blob \
+  --bundle SHA256SUMS.txt.sigstore.json \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity-regexp 'https://github\.com/fike/uirapia/\.github/workflows/release\.yml@refs/tags/v.*' \
+  SHA256SUMS.txt
 ```
 
 **Direct Binary Download (`curl` + `sha256sum` + `tar`, no wrapper script):**
@@ -97,8 +117,8 @@ sudo install -m 755 uirapia-v0.1.0-x86_64-unknown-linux-gnu/uirapia /usr/local/b
 **Cargo (`crates.io`) or Build from Source (Rust `1.85+`):**
 
 ```bash
-# Install from crates.io
-cargo install uirapia
+# Install from crates.io (or `cargo uninstall uirapia` to remove cleanly)
+cargo install uirapia --locked
 
 # Or build & verify from a local clone
 cargo xtask verify

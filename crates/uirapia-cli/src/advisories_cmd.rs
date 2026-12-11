@@ -390,3 +390,79 @@ fn cmd_advisories_sync(args: &[String]) -> Result<ExitCode, CliError> {
 
     Ok(ExitCode::SUCCESS)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_sync_args_handles_all_options_and_rejects_malformed_inputs() {
+        let args: Vec<String> = [
+            "--image",
+            "app.tar.zst",
+            "--output",
+            "-",
+            "--api-url",
+            "https://api.osv.dev/v1",
+            "--epss-url",
+            "https://api.first.org/data/v1/epss",
+            "--kev-url",
+            "https://www.cisa.gov/kev.json",
+            "--no-enrich",
+            "repo",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let parsed = parse_sync_args(&args);
+        assert!(parsed.is_ok());
+        if let Ok(ok) = parsed {
+            assert_eq!(ok.image, Some(PathBuf::from("app.tar.zst")));
+            assert_eq!(ok.output.as_deref(), Some("-"));
+            assert!(ok.no_enrich);
+            assert_eq!(ok.target, PathBuf::from("repo"));
+        }
+
+        for bad in [
+            vec!["--image"],
+            vec!["--output"],
+            vec!["--api-url"],
+            vec!["--epss-url"],
+            vec!["--kev-url"],
+            vec!["--bogus"],
+            vec!["a", "b"],
+        ] {
+            let owned: Vec<String> = bad.into_iter().map(String::from).collect();
+            assert!(parse_sync_args(&owned).is_err());
+        }
+    }
+
+    #[test]
+    fn parse_status_args_handles_formats_and_errors() {
+        let json_args: Vec<String> = ["--advisory-db", "adv.json", "--format", "json", "ws"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let ok = parse_status_args(&json_args);
+        assert!(ok.is_ok());
+        if let Ok(st) = ok {
+            assert_eq!(st.advisory_db, Some(PathBuf::from("adv.json")));
+            assert!(st.json_mode);
+            assert_eq!(st.target, PathBuf::from("ws"));
+        }
+
+        let text_args: Vec<String> = ["--format", "text"].into_iter().map(String::from).collect();
+        assert!(parse_status_args(&text_args).is_ok_and(|s| !s.json_mode));
+
+        for bad in [
+            vec!["--advisory-db"],
+            vec!["--format"],
+            vec!["--format", "yaml"],
+            vec!["--unknown"],
+            vec!["a", "b"],
+        ] {
+            let owned: Vec<String> = bad.into_iter().map(String::from).collect();
+            assert!(parse_status_args(&owned).is_err());
+        }
+    }
+}

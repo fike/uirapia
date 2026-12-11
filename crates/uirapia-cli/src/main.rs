@@ -511,3 +511,124 @@ fn main() -> ExitCode {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use uirapia_core::{Confidence, CweId, EngineKind, SourcePosition};
+
+    use super::*;
+
+    #[test]
+    fn output_format_parse_covers_all_variants_and_errors() {
+        assert_eq!(OutputFormat::parse("text").ok(), Some(OutputFormat::Text));
+        assert_eq!(OutputFormat::parse("json").ok(), Some(OutputFormat::Json));
+        assert_eq!(OutputFormat::parse("sarif").ok(), Some(OutputFormat::Sarif));
+        assert_eq!(
+            OutputFormat::parse("cyclonedx").ok(),
+            Some(OutputFormat::CycloneDx)
+        );
+        assert_eq!(
+            OutputFormat::parse("cdx").ok(),
+            Some(OutputFormat::CycloneDx)
+        );
+        assert_eq!(
+            OutputFormat::parse("openvex").ok(),
+            Some(OutputFormat::OpenVex)
+        );
+        assert_eq!(OutputFormat::parse("vex").ok(), Some(OutputFormat::OpenVex));
+        assert!(OutputFormat::parse("xml").is_err());
+    }
+
+    #[test]
+    fn parse_scan_args_validates_all_flags_and_rejects_invalid_inputs() {
+        let ok_args: Vec<String> = [
+            "--format",
+            "cyclonedx",
+            "--fail-on",
+            "medium",
+            "--diff",
+            "origin/main",
+            "--git-history",
+            "--max-commits",
+            "250",
+            "--baseline",
+            ".uirapia-baseline.json",
+            "--advisory-db",
+            ".uirapia-advisories.json",
+            "--rules",
+            "rules/custom.yaml",
+            "src",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let res = parse_scan_args(&ok_args);
+        assert!(res.is_ok());
+        if let Ok((inv, fmt)) = res {
+            assert_eq!(fmt, OutputFormat::CycloneDx);
+            assert!(inv.collect_sbom);
+            assert!(inv.git_history);
+            assert_eq!(inv.fail_on_override, Some(Severity::Medium));
+            assert_eq!(inv.diff_ref.as_deref(), Some("origin/main"));
+            assert_eq!(inv.max_commits, Some(250));
+            assert_eq!(inv.target, PathBuf::from("src"));
+            assert_eq!(inv.custom_rule_paths.len(), 1);
+        }
+
+        for bad in [
+            vec!["--format"],
+            vec!["--fail-on"],
+            vec!["--fail-on", "extreme"],
+            vec!["--diff"],
+            vec!["--max-commits"],
+            vec!["--max-commits", "abc"],
+            vec!["--baseline"],
+            vec!["--advisory-db"],
+            vec!["--rules"],
+            vec!["--unknown-flag"],
+            vec!["one", "two"],
+        ] {
+            let owned: Vec<String> = bad.into_iter().map(String::from).collect();
+            assert!(parse_scan_args(&owned).is_err());
+        }
+    }
+
+    #[test]
+    fn severity_badge_and_text_report_render_plain_and_ansi_cleanly() {
+        for sev in [
+            Severity::Critical,
+            Severity::High,
+            Severity::Medium,
+            Severity::Low,
+            Severity::Info,
+        ] {
+            assert!(format_severity_badge(sev, false).starts_with('['));
+            assert!(format_severity_badge(sev, true).contains("\x1b[0m"));
+        }
+
+        let sample = Finding {
+            rule_id: "UIRAPIA-TEST-001".to_string(),
+            engine: EngineKind::Sast,
+            severity: Severity::High,
+            confidence: Confidence::High,
+            cwe: CweId::new(78),
+            owasp: None,
+            message: "Unsafe command".to_string(),
+            remediation: None,
+            path: PathBuf::from("src/app.py"),
+            start: SourcePosition::from_1_based(12, 4),
+            end_line: None,
+            snippet: Some("os.system(cmd)".to_string()),
+            fingerprint: "a".repeat(64),
+            reachable: Some(true),
+            epss: None,
+            epss_percentile: None,
+            kev: None,
+        };
+        let mut buf = Vec::new();
+        assert!(write_text_report(&[sample], &mut buf, false).is_ok());
+        let txt = String::from_utf8_lossy(&buf);
+        assert!(txt.contains("[HIGH] UIRAPIA-TEST-001 (CWE-78) src/app.py:12:4"));
+        assert!(txt.contains("    | os.system(cmd)"));
+    }
+}

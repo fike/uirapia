@@ -1247,3 +1247,38 @@ fn cli_advisories_sync_enriches_epss_percentile_and_kev_for_pnpm_and_yarn() {
         String::from_utf8_lossy(scan_sarif.as_ref().map_or(&[][..], |o| o.stdout.as_slice()));
     assert!(sarif_txt.contains("\"epss_percentile\": 0.9912"));
 }
+
+#[cfg(unix)]
+#[test]
+fn cli_installer_supports_prefix_destdir_and_uninstall() {
+    let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let script_path = manifest_dir.join("../../install.sh");
+
+    let help_out = Command::new("sh").arg(&script_path).arg("--help").output();
+    assert!(help_out.is_ok_and(|o| {
+        let txt = String::from_utf8_lossy(&o.stdout);
+        o.status.success()
+            && txt.contains("--uninstall")
+            && txt.contains("DESTDIR")
+            && txt.contains("PREFIX")
+    }));
+
+    let Ok(destdir) = tempfile::tempdir() else {
+        return;
+    };
+    let bin_dir = destdir.path().join("usr/local/bin");
+    assert!(fs::create_dir_all(&bin_dir).is_ok());
+    let staged_bin = bin_dir.join("uirapia");
+    assert!(fs::write(&staged_bin, b"dummy").is_ok());
+    assert!(staged_bin.exists());
+
+    let uninstall_out = Command::new("sh")
+        .arg(&script_path)
+        .arg("--uninstall")
+        .env("DESTDIR", destdir.path())
+        .env("PREFIX", "/usr/local")
+        .env_remove("UIRAPIA_INSTALL_DIR")
+        .output();
+    assert!(uninstall_out.is_ok_and(|o| o.status.success()));
+    assert!(!staged_bin.exists());
+}

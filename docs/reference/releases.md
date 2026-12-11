@@ -31,6 +31,34 @@ curl -fsSLO https://github.com/fike/uirapia/releases/download/v0.1.0/SHA256SUMS.
 sha256sum --check --ignore-missing SHA256SUMS.txt
 ```
 
+### Cryptographic Signature & SLSA Build Provenance Verification (`v0.2.0+`)
+
+Releases signed by [`.github/workflows/release.yml`](https://github.com/fike/uirapia/blob/main/.github/workflows/release.yml) publish both keyless **Sigstore Cosign** bundles (`SHA256SUMS.txt.sigstore.json`) and GitHub **SLSA Build Provenance** attestations (`actions/attest-build-provenance`) without storing long-lived signing keys:
+
+```bash
+# Verify SLSA provenance attestation via GitHub CLI
+gh attestation verify SHA256SUMS.txt --repo fike/uirapia
+
+# Verify keyless Sigstore Cosign signature independently
+cosign verify-blob \
+  --bundle SHA256SUMS.txt.sigstore.json \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  --certificate-identity-regexp 'https://github\.com/fike/uirapia/\.github/workflows/release\.yml@refs/tags/v.*' \
+  SHA256SUMS.txt
+```
+
+### POSIX `PREFIX` / `DESTDIR` Installation & Clean Uninstallation
+
+`install.sh` honors standard `PREFIX` (default `$HOME/.local`), `DESTDIR` staging, and `--uninstall`:
+
+```bash
+# Stage into a package root using standard POSIX variables
+DESTDIR=/tmp/pkgroot PREFIX=/usr/local sh install.sh --version v0.1.0
+
+# Remove installed binary cleanly
+sh install.sh --uninstall
+```
+
 ## 3. Release Notes
 
 ### Unreleased (`main` since `v0.1.0`)

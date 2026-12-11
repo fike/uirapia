@@ -14,4 +14,4 @@ license: Apache-2.0
 2. Run `cargo xtask verify` (which runs `cargo deny check` when available, SPDX header checks, Clippy `-D warnings`, and workspace tests).
 3. For library crate API edits on published versions, check SemVer compatibility (`cargo semver-checks` when installed) and prefer `pub(crate)` visibility by default.
 4. Update `NOTICE` whenever incorporating third-party Apache-2.0 test fixtures or notices.
-5. Before cutting any release tag, complete the Pre-Release Readiness Checklist in `docs/reference/releases.md` and pass `cargo xtask release-check --tag vX.Y.Z` (or `cargo xtask release-check` on pre-release `main`).
+5. Before cutting any release tag, complete the Pre-Release Readiness Checklist in `docs/reference/releases.md` and pass `cargo xtask release-check --tag vX.Y.Z` (which enforces `fuzz/Cargo.toml` compilation + MSRV parity, SemVer progression, and invokes `cargo semver-checks` & `cargo +nightly fuzz` smoke passes when installed).

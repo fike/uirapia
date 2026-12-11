@@ -15,37 +15,45 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Result<(), String> {
 
     let _ = writeln!(
         io::stdout(),
-        "xtask release-check: [1/6] Cargo.toml & version/MSRV parity"
+        "xtask release-check: [1/7] Cargo.toml & version/MSRV parity"
     );
-    check_cargo_and_version_parity(root, expected_tag.as_deref())?;
+    let (pkg_version, rust_version) =
+        check_cargo_and_version_parity(root, expected_tag.as_deref())?;
 
     let _ = writeln!(
         io::stdout(),
-        "xtask release-check: [2/6] docs/ navigation & link parity"
+        "xtask release-check: [2/7] docs/ navigation & link parity"
     );
     check_docs_navigation(root)?;
 
     let _ = writeln!(
         io::stdout(),
-        "xtask release-check: [3/6] building release binary & checking < 20 MiB budget"
+        "xtask release-check: [3/7] building release binary & checking < 20 MiB budget"
     );
     let bin_path = build_and_check_release_binary(root)?;
 
     let _ = writeln!(
         io::stdout(),
-        "xtask release-check: [4/6] rule catalog parity, self-scan & corpus 0-FP gate"
+        "xtask release-check: [4/7] rule catalog parity, self-scan & corpus 0-FP gate"
     );
     check_rules_and_corpus_parity(root, &bin_path)?;
 
     let _ = writeln!(
         io::stdout(),
-        "xtask release-check: [5/6] static site + mdBook build & defensive JS audit"
+        "xtask release-check: [5/7] static site + mdBook build & defensive JS audit"
     );
     check_site_and_defensive_js(root)?;
 
     let _ = writeln!(
         io::stdout(),
-        "xtask release-check: [6/6] running `cargo xtask verify`"
+        "xtask release-check: [6/7] fuzz harness & SemVer compatibility"
+    );
+    check_fuzz_harness(root, &rust_version)?;
+    check_semver_compatibility(root, &pkg_version, expected_tag.as_deref())?;
+
+    let _ = writeln!(
+        io::stdout(),
+        "xtask release-check: [7/7] running `cargo xtask verify`"
     );
     crate::verify(root)?;
 
@@ -90,12 +98,12 @@ fn validate_semver_tag(tag: &str) -> Result<String, String> {
     Ok(tag.to_string())
 }
 
-fn extract_workspace_package_value(cargo_toml: &str, key: &str) -> Option<String> {
+fn extract_section_value(toml_text: &str, section_header: &str, key: &str) -> Option<String> {
     let mut in_section = false;
-    for raw_line in cargo_toml.lines() {
+    for raw_line in toml_text.lines() {
         let line = raw_line.trim();
         if line.starts_with('[') {
-            in_section = line == "[workspace.package]";
+            in_section = line == section_header;
             continue;
         }
         if !in_section || line.is_empty() || line.starts_with('#') {
@@ -142,11 +150,14 @@ fn read_text(path: &Path) -> Result<String, String> {
     fs::read_to_string(path).map_err(|err| format!("failed reading {}: {err}", path.display()))
 }
 
-fn check_cargo_and_version_parity(root: &Path, expected_tag: Option<&str>) -> Result<(), String> {
+fn check_cargo_and_version_parity(
+    root: &Path,
+    expected_tag: Option<&str>,
+) -> Result<(String, String), String> {
     let cargo_toml = read_text(&root.join("Cargo.toml"))?;
-    let pkg_version = extract_workspace_package_value(&cargo_toml, "version")
+    let pkg_version = extract_section_value(&cargo_toml, "[workspace.package]", "version")
         .ok_or_else(|| "Cargo.toml missing `[workspace.package].version`".to_string())?;
-    let rust_version = extract_workspace_package_value(&cargo_toml, "rust-version")
+    let rust_version = extract_section_value(&cargo_toml, "[workspace.package]", "rust-version")
         .ok_or_else(|| "Cargo.toml missing `[workspace.package].rust-version`".to_string())?;
 
     let readme = read_text(&root.join("README.md"))?;
@@ -200,7 +211,7 @@ fn check_cargo_and_version_parity(root: &Path, expected_tag: Option<&str>) -> Re
             }
         }
     }
-    Ok(())
+    Ok((pkg_version, rust_version))
 }
 
 fn collect_relative_markdown_files(
@@ -446,11 +457,211 @@ fn check_site_and_defensive_js(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn extract_fuzz_bin_targets(fuzz_toml: &str) -> Vec<String> {
+    let mut targets = Vec::new();
+    let mut in_bin = false;
+    for raw_line in fuzz_toml.lines() {
+        let line = raw_line.trim();
+        if line.starts_with('[') {
+            in_bin = line == "[[bin]]";
+            continue;
+        }
+        if !in_bin || line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some((lhs, rhs)) = line.split_once('=')
+            && lhs.trim() == "name"
+        {
+            let name = rhs.trim().trim_matches('"').trim_matches('\'');
+            if !name.is_empty() {
+                targets.push(name.to_string());
+            }
+        }
+    }
+    targets
+}
+
+fn command_succeeds(root: &Path, program: &str, args: &[&str]) -> bool {
+    Command::new(program)
+        .args(args)
+        .current_dir(root)
+        .output()
+        .is_ok_and(|out| out.status.success())
+}
+
+fn check_fuzz_harness(root: &Path, expected_msrv: &str) -> Result<(), String> {
+    let fuzz_toml = read_text(&root.join("fuzz/Cargo.toml"))?;
+    let fuzz_msrv = extract_section_value(&fuzz_toml, "[package]", "rust-version")
+        .ok_or_else(|| "fuzz/Cargo.toml missing `[package].rust-version`".to_string())?;
+    if fuzz_msrv != expected_msrv {
+        return Err(format!(
+            "fuzz/Cargo.toml `rust-version` is `{fuzz_msrv}`, expected `{expected_msrv}`"
+        ));
+    }
+
+    let targets = extract_fuzz_bin_targets(&fuzz_toml);
+    if targets.len() < 4 {
+        return Err(format!(
+            "fuzz/Cargo.toml defines only {} fuzz target(s); expected at least 4",
+            targets.len()
+        ));
+    }
+
+    crate::run_cmd(
+        root,
+        "cargo",
+        &[
+            "clippy",
+            "--manifest-path",
+            "fuzz/Cargo.toml",
+            "--bins",
+            "--",
+            "-D",
+            "warnings",
+        ],
+    )?;
+
+    if command_succeeds(root, "cargo", &["fuzz", "--version"])
+        && command_succeeds(root, "rustup", &["run", "nightly", "rustc", "--version"])
+    {
+        for target in &targets {
+            crate::run_cmd(
+                root,
+                "cargo",
+                &[
+                    "+nightly",
+                    "fuzz",
+                    "run",
+                    target,
+                    "--",
+                    "-runs=1000",
+                    "-max_total_time=3",
+                ],
+            )?;
+        }
+    } else {
+        let _ = writeln!(
+            io::stdout(),
+            "xtask release-check: note: cargo-fuzz + nightly toolchain not installed locally; verified all {} fuzz targets pass `cargo clippy --manifest-path fuzz/Cargo.toml --bins -- -D warnings`. For deep libFuzzer runs, execute `cargo +nightly fuzz run <target> -- -max_total_time=30`.",
+            targets.len()
+        );
+    }
+    Ok(())
+}
+
+fn extract_released_versions(changelog: &str) -> Vec<String> {
+    let mut versions = Vec::new();
+    for raw_line in changelog.lines() {
+        let line = raw_line.trim();
+        if let Some(rest) = line.strip_prefix("## [")
+            && let Some((ver, _)) = rest.split_once(']')
+        {
+            let trimmed = ver.trim();
+            if !trimmed.is_empty() && !trimmed.eq_ignore_ascii_case("unreleased") {
+                versions.push(trimmed.to_string());
+            }
+        }
+    }
+    versions
+}
+
+fn parse_semver_triple(version: &str) -> Result<(u64, u64, u64), String> {
+    let core = version
+        .strip_prefix('v')
+        .unwrap_or(version)
+        .split('-')
+        .next()
+        .unwrap_or("");
+    let parts: Vec<&str> = core.split('.').collect();
+    let [maj, min, pat] = parts.as_slice() else {
+        return Err(format!("invalid SemVer version `{version}`"));
+    };
+    let major = maj
+        .parse::<u64>()
+        .map_err(|_| format!("invalid SemVer major `{maj}` in `{version}`"))?;
+    let minor = min
+        .parse::<u64>()
+        .map_err(|_| format!("invalid SemVer minor `{min}` in `{version}`"))?;
+    let patch = pat
+        .parse::<u64>()
+        .map_err(|_| format!("invalid SemVer patch `{pat}` in `{version}`"))?;
+    Ok((major, minor, patch))
+}
+
+fn check_semver_compatibility(
+    root: &Path,
+    pkg_version: &str,
+    expected_tag: Option<&str>,
+) -> Result<(), String> {
+    let changelog = read_text(&root.join("CHANGELOG.md"))?;
+    let released_versions = extract_released_versions(&changelog);
+    let latest_released = released_versions.first().cloned();
+
+    if let Some(tag) = expected_tag {
+        let tag_ver = tag.strip_prefix('v').unwrap_or(tag);
+        if let Some(prev) = released_versions.iter().find(|v| v.as_str() != tag_ver) {
+            let new_tuple = parse_semver_triple(tag_ver)?;
+            let prev_tuple = parse_semver_triple(prev)?;
+            if new_tuple <= prev_tuple {
+                return Err(format!(
+                    "release tag `{tag}` ({tag_ver}) must be strictly greater than previous release `{prev}` in CHANGELOG.md"
+                ));
+            }
+        }
+    }
+
+    if command_succeeds(root, "cargo", &["semver-checks", "--version"]) {
+        if expected_tag.is_some() || Some(pkg_version) != latest_released.as_deref() {
+            crate::run_cmd(
+                root,
+                "cargo",
+                &[
+                    "semver-checks",
+                    "check-release",
+                    "--workspace",
+                    "--exclude",
+                    "xtask",
+                ],
+            )?;
+        } else {
+            let status = Command::new("cargo")
+                .args([
+                    "semver-checks",
+                    "check-release",
+                    "--workspace",
+                    "--exclude",
+                    "xtask",
+                ])
+                .current_dir(root)
+                .status()
+                .map_err(|err| format!("failed spawning `cargo semver-checks`: {err}"))?;
+            if status.success() {
+                let _ = writeln!(
+                    io::stdout(),
+                    "xtask release-check: SemVer check: public API is patch-compatible with v{pkg_version}."
+                );
+            } else {
+                let _ = writeln!(
+                    io::stdout(),
+                    "xtask release-check: SemVer note: breaking public API changes detected since v{pkg_version}; next release tag MUST bump minor/major version (e.g. v0.2.0)."
+                );
+            }
+        }
+    } else {
+        let _ = writeln!(
+            io::stdout(),
+            "xtask release-check: note: `cargo-semver-checks` not installed locally; install via `cargo install cargo-semver-checks --locked` to run automated SemVer public API checks."
+        );
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
-        extract_json_string_fields, extract_markdown_targets, extract_workspace_internal_versions,
-        extract_workspace_package_value, parse_release_tag_arg,
+        extract_fuzz_bin_targets, extract_json_string_fields, extract_markdown_targets,
+        extract_released_versions, extract_section_value, extract_workspace_internal_versions,
+        parse_release_tag_arg, parse_semver_triple,
     };
 
     #[test]
@@ -477,17 +688,50 @@ uirapia-core = { path = "crates/uirapia-core", version = "0.2.0" }
 serde = "1.0.230"
 "#;
         assert_eq!(
-            extract_workspace_package_value(sample, "version").as_deref(),
+            extract_section_value(sample, "[workspace.package]", "version").as_deref(),
             Some("0.2.0")
         );
         assert_eq!(
-            extract_workspace_package_value(sample, "rust-version").as_deref(),
+            extract_section_value(sample, "[workspace.package]", "rust-version").as_deref(),
             Some("1.90")
         );
         assert_eq!(
             extract_workspace_internal_versions(sample),
             vec![("uirapia-core".to_string(), "0.2.0".to_string())]
         );
+    }
+
+    #[test]
+    fn extracts_fuzz_targets_and_checks_semver_progression() -> Result<(), String> {
+        let fuzz_toml = r#"
+[package]
+name = "uirapia-fuzz"
+rust-version = "1.90"
+
+[[bin]]
+name = "fuzz_core_text_and_paths"
+path = "fuzz_targets/fuzz_core_text_and_paths.rs"
+
+[[bin]]
+name = "fuzz_iac_and_oci"
+path = "fuzz_targets/fuzz_iac_and_oci.rs"
+"#;
+        assert_eq!(
+            extract_fuzz_bin_targets(fuzz_toml),
+            vec![
+                "fuzz_core_text_and_paths".to_string(),
+                "fuzz_iac_and_oci".to_string(),
+            ]
+        );
+
+        let changelog = "## [Unreleased]\n\n## [0.2.0] - 2026-12-12\n\n## [0.1.0] - 2026-12-06\n";
+        assert_eq!(
+            extract_released_versions(changelog),
+            vec!["0.2.0".to_string(), "0.1.0".to_string()]
+        );
+        assert!(parse_semver_triple("0.2.0")? > parse_semver_triple("0.1.0")?);
+        assert!(parse_semver_triple("0.1.0")? <= parse_semver_triple("0.1.0")?);
+        Ok(())
     }
 
     #[test]

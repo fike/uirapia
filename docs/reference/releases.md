@@ -95,12 +95,14 @@ sh install.sh --uninstall
 Run this repeatable four-phase gate before cutting every release tag (`vX.Y.Z`):
 
 1. **Automated Pre-Release Parity Gate:**
-   - Pre-release on `main`: run `cargo xtask release-check` to enforce `Cargo.toml` MSRV parity with `README.md`, zero broken or unindexed pages between `docs/README.md` and `docs/SUMMARY.md`, release binary size (`< 20 MiB`), live `uirapia rules --format json` catalog parity with `docs/reference/rules.md` and `site/index.html`, self-scan (`uirapia scan . --fail-on high`), `testdata/corpus` (`0` false positives), `cargo xtask build-site` + defensive JS audit, and full `cargo xtask verify`.
+   - Pre-release on `main`: run `cargo xtask release-check` to enforce `Cargo.toml` MSRV parity with `README.md` and `fuzz/Cargo.toml`, zero broken or unindexed pages between `docs/README.md` and `docs/SUMMARY.md`, release binary size (`< 20 MiB`), live `uirapia rules --format json` catalog parity with `docs/reference/rules.md` and `site/index.html`, self-scan (`uirapia scan . --fail-on high`), `testdata/corpus` (`0` false positives), `cargo xtask build-site` + defensive JS audit, `cargo clippy --manifest-path fuzz/Cargo.toml --bins -- -D warnings` + `cargo +nightly fuzz` smoke runs (when installed), `cargo semver-checks` (when installed) + SemVer monotonic progression, and full `cargo xtask verify`.
    - On the release-cut branch: run `cargo xtask release-check --tag vX.Y.Z` to verify `Cargo.toml`, `CHANGELOG.md`, `docs/reference/releases.md`, and `site/{index.html,404.html}` all match `vX.Y.Z`.
-2. **Coverage & Supply-Chain Audit:**
+2. **Coverage, SemVer Compatibility & Supply-Chain Audit:**
    - Verify `cargo llvm-cov --workspace --exclude xtask --summary-only --fail-under-lines 80`.
+   - Run `cargo semver-checks check-release --workspace --exclude xtask` to verify public library crate API compatibility against the previous release (`0.Y.0` bump required for breaking changes in `0.x`; `X.0.0` post-`1.0`).
    - Verify `cargo deny check` passes without copyleft or unreviewed advisories and zero open high/critical alerts remain in GitHub Code Scanning or Dependabot.
-3. **End-to-End, Stress & Mega-Repository Qualification:**
+3. **Fuzzing, End-to-End, Stress & Mega-Repository Qualification:**
+   - Verify isolated fuzz targets (`cargo clippy --manifest-path fuzz/Cargo.toml --bins -- -D warnings`), run bounded `libFuzzer` smoke campaigns (`cargo +nightly fuzz run <target> -- -max_total_time=30` across `fuzz_core_text_and_paths`, `fuzz_sarif_vex_sbom`, `fuzz_lockfiles_and_tar`, and `fuzz_iac_and_oci`), and run `PROPTEST_CASES=2000 cargo test --workspace` with zero panics, OOMs, or timeouts.
    - Smoke-test CLI commands (`scan`, `image`, `sbom`, `advisories sync|status`, `plugin`, `rules`, `merge`, `init --agents`), `uirapia mcp` (all 9 tools), and `uirapia lsp`.
    - Validate paired `testdata/corpus` precision (`100%`, `0` false positives on `safe.*`) and Mega-Repository scale checks (`PostgreSQL`, `Kubernetes`, `Linux Kernel`, holding `Max RSS < 350 MiB` and binary `< 20 MiB`).
 4. **Version Cut & Signed Tag Publication:**

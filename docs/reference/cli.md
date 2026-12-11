@@ -12,7 +12,7 @@
 | `uirapia advisories sync [PATH\|--image TAR]` | Query `OSV.dev` for workspace lockfiles or OCI container image packages and export `.uirapia-advisories.json` (auto-loaded offline by `scan`, `image`, and `sbom`). |
 | `uirapia advisories status [PATH] [--advisory-db <FILE>] [--format text\|json]` | Inspect offline built-in + cached advisory telemetry (`KEV`/`EPSS`, lockfiles, cache age, `sync_recommended`) without network calls; exits `2` on corrupt cache JSON. |
 | `uirapia plugin <list\|trust\|verify\|remove\|run>` | Manage and execute `SHA-256`-verified external subprocess plugins (`uirapia-<name>`) isolated from scanned repositories (`ADR 0009`). |
-| `uirapia rules [--format text\|json]` | List all 52 built-in rules with engine, severity, and CWE metadata. |
+| `uirapia rules [--format text\|json] [--rules <PATH>]` | List all 52 built-in rules plus any workspace or `--rules` declarative YAML custom rules. |
 | `uirapia merge <SARIF...>` | Deduplicate and consolidate multiple OASIS SARIF 2.1.0 reports into one run. |
 | `uirapia mcp` | Start the JSON-RPC 2.0 Model Context Protocol (`2024-11-05`) server over `stdio` (9 tools including `uirapia_triage_vex` and `uirapia_advisories_status`). |
 | `uirapia lsp` | Start the JSON-RPC 2.0 Language Server Protocol (`Content-Length` stdio) server. |
@@ -34,6 +34,7 @@
 - `--max-commits <N>`: Maximum commits inspected by `--git-history` (default `500`; `0` inspects full commit history).
 - `--baseline <FILE>`: Suppress findings via `.uirapia-baseline.json` or an `OpenVEX v0.2.0` JSON-LD document.
 - `--advisory-db <FILE>`: Load a custom offline OSV advisory JSON database.
+- `--rules <PATH>`: Load declarative YAML `Tree-sitter` custom SAST rule manifests from a `.yaml`/`.yml` file or directory (repeatable; runs on the shared single-pass CST alongside `[rules].dirs`).
 
 ## Container Image Flags (`uirapia image <ARCHIVE>`)
 
@@ -56,7 +57,40 @@ fail_on = "high"
 max_file_bytes = 4194304
 max_history_commits = 500
 exclude = ["testdata/corpus"]
+
+[rules]
+dirs = ["rules/custom"]
 ```
+
+## Declarative YAML Custom SAST Rules (`ADR 0011`)
+
+Custom `.yaml` / `.yml` rules reuse the single-pass `Tree-sitter` CST in `uirapia-sast` without external YAML DOM or `OPA/Rego` runtimes. Multi-document (`---`) manifests are supported, and captures resolve in order `@finding` -> `@sink` / `@vuln` -> first non-`_` capture:
+
+```yaml
+# SPDX-License-Identifier: Apache-2.0
+id: ORG-PY-001
+license: Apache-2.0
+engine: sast
+languages: [python]
+severity: high
+confidence: high
+cwe: CWE-327
+owasp: "A02:2021"
+message: "Banned legacy `hashlib.md5()` helper invoked."
+remediation: "Replace with `hashlib.sha256()`."
+prefilters:
+  - hashlib.md5
+query: |
+  (call
+    function: (attribute
+      object: (identifier) @mod
+      attribute: (identifier) @fn) @finding
+    (#eq? @mod "hashlib")
+    (#eq? @fn "md5"))
+```
+
+- **Supported `languages`:** `python`, `javascript` (`js`, `jsx`), `typescript` (`ts`, `tsx`), `go`, `rust`, `java`, `php`, `c`, `cpp`, `ruby`.
+- **Guardrails:** `[rules].dirs` must remain confined inside the workspace root with no symlink traversal; malformed YAML, unknown keys, anchors/aliases, built-in ID collisions, or invalid `Tree-sitter` S-expressions fail loudly with exit code `2`.
 
 ## Stream & Environment Discipline
 

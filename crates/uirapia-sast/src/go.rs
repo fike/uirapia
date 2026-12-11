@@ -10,8 +10,9 @@ use uirapia_core::{Confidence, Finding, RuleMetadata, ScannedFile, Severity};
 
 use crate::common::{
     MAX_AST_DEPTH, RuleSpec, build_prefilter, make_finding, node_text, prefilter_matches,
-    with_parsed_tree,
+    scan_with_optional_custom,
 };
+use crate::custom_rules::{CustomRuleSet, SastGrammar};
 
 static GO_PREFILTER: LazyLock<Option<AhoCorasick>> =
     LazyLock::new(|| build_prefilter(&["Command", "InsecureSkipVerify", "md5", "sha1"], false));
@@ -60,16 +61,19 @@ pub(crate) fn rules() -> Vec<RuleMetadata> {
     ]
 }
 
-pub(crate) fn scan(file: &ScannedFile) -> Vec<Finding> {
-    if !prefilter_matches(GO_PREFILTER.as_ref(), &file.content) {
-        return Vec::new();
-    }
+pub(crate) fn scan(file: &ScannedFile, custom: Option<&CustomRuleSet>) -> Vec<Finding> {
+    let run_builtin = prefilter_matches(GO_PREFILTER.as_ref(), &file.content);
     let language = Language::from(tree_sitter_go::LANGUAGE);
-    with_parsed_tree(file, &language, |root| {
-        let mut findings = Vec::new();
-        walk_go(root, file, &mut findings, 0);
-        findings
-    })
+    scan_with_optional_custom(
+        file,
+        &language,
+        SastGrammar::Go,
+        run_builtin,
+        custom,
+        |root, findings| {
+            walk_go(root, file, findings, 0);
+        },
+    )
 }
 
 fn walk_go(node: Node<'_>, file: &ScannedFile, findings: &mut Vec<Finding>, depth: usize) {

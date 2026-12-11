@@ -132,6 +132,7 @@ pub(crate) fn execute_image_scan(inv: &ImageScanInvocation) -> Result<ImageCmdRe
             workspace_name: report.image_name,
             sbom_report: report.sbom_report,
             loaded_baseline,
+            active_rules: crate::pipeline::all_builtin_rules(),
         },
         layers_scanned: report.layers_scanned,
         packages_inventoried,

@@ -5,7 +5,8 @@
 use tree_sitter::{Language, Node};
 use uirapia_core::{Confidence, Finding, RuleMetadata, ScannedFile, Severity};
 
-use crate::common::{MAX_AST_DEPTH, RuleSpec, make_finding, node_text, with_parsed_tree};
+use crate::common::{MAX_AST_DEPTH, RuleSpec, make_finding, node_text, scan_with_optional_custom};
+use crate::custom_rules::{CustomRuleSet, SastGrammar};
 
 const RS_001: RuleSpec = RuleSpec {
     id: "UIRAPIA-RS-001",
@@ -24,16 +25,19 @@ pub(crate) fn rules() -> Vec<RuleMetadata> {
     )]
 }
 
-pub(crate) fn scan(file: &ScannedFile) -> Vec<Finding> {
-    if !file.content.contains("Command") || !file.content.contains("\"-c\"") {
-        return Vec::new();
-    }
+pub(crate) fn scan(file: &ScannedFile, custom: Option<&CustomRuleSet>) -> Vec<Finding> {
+    let run_builtin = file.content.contains("Command") && file.content.contains("\"-c\"");
     let language = Language::from(tree_sitter_rust::LANGUAGE);
-    with_parsed_tree(file, &language, |root| {
-        let mut findings = Vec::new();
-        walk_rust(root, file, &mut findings, 0);
-        findings
-    })
+    scan_with_optional_custom(
+        file,
+        &language,
+        SastGrammar::Rust,
+        run_builtin,
+        custom,
+        |root, findings| {
+            walk_rust(root, file, findings, 0);
+        },
+    )
 }
 
 fn walk_rust(node: Node<'_>, file: &ScannedFile, findings: &mut Vec<Finding>, depth: usize) {

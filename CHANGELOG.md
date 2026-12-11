@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- **Declarative YAML Custom SAST Rule Packs (`ADR 0011`):** Added zero-dependency declarative `.yaml`/`.yml` custom `Tree-sitter` S-expression rule packs (`--rules <PATH>` and workspace-confined `[rules].dirs` in `uirapia.toml`) sharing Uirapia's single-pass `O(F + R)` CST across all 11 SAST grammars, exposed in `uirapia rules`, SARIF 2.1.0 `driver.rules`, `uirapia mcp` (`rules_dir`), and `uirapia lsp` (`#18`).
 - **OpenSSF Scorecard Automation & Isolated Fuzz Harness:** Added `site/.well-known/security.txt` (`RFC 9116`), `.github/dependabot.yml` (`cargo` + `fuzz` + `github-actions`), `.github/workflows/scorecard.yml` (public Scorecard publishing + SARIF Code Scanning upload), and an isolated `fuzz/` (`cargo-fuzz` / `libfuzzer_sys`) harness covering text/path decoding, SARIF/OpenVEX/CycloneDX JSON, lockfiles/streaming tar archives, and IaC/OCI configs (`#21`).
 - **Agentic MCP Triage & Advisory Telemetry (`ADR 0010`):** Added bounded `uirapia_triage_vex` (persisting baseline and OpenVEX v0.2.0 triage statements), `uirapia advisories status` CLI command, and `uirapia_advisories_status` MCP tool (`#16`).
 - **OSS Governance & Issue-First Templates:** Added [`GOVERNANCE.md`](./GOVERNANCE.md), structured GitHub Issue Forms (`.github/ISSUE_TEMPLATE/`), `.github/PULL_REQUEST_TEMPLATE.md`, `CONTRIBUTING.md` & `AGENTS.md` issue-first workflow guardrails, and milestone `v0.2.0` tracking (`#17`).

@@ -35,6 +35,6 @@ license: Apache-2.0
    ```bash
    cargo xtask build-site
    cargo xtask sync-agents --check
-   cargo xtask verify
-   cargo run --release -p uirapia -- scan .
+   cargo xtask release-check
    ```
+   *(When preparing a version-cut PR, pass `--tag vX.Y.Z` to `cargo xtask release-check`.)*

@@ -8,6 +8,8 @@ Uirapia is a single-binary, zero-Docker Application Security (AppSec) engine in 
 
 - **Full verification gate (run before completing any code/agent task):**
   `cargo xtask verify`
+- **Pre-release readiness & doc/binary/corpus parity gate:**
+  `cargo xtask release-check` (or `cargo xtask release-check --tag vX.Y.Z` when cutting a release)
 - **Sync multi-agent adapters after editing `.agents/`, `AGENTS.md`, or `integrations/agent-pack/`:**
   `cargo xtask sync-agents`
 - **Build static landing page (`site/`) and Diátaxis `mdBook` portal (`docs/` -> `.site-dist/docs`):**

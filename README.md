@@ -114,7 +114,7 @@ sudo install -m 755 uirapia-v0.1.0-x86_64-unknown-linux-gnu/uirapia /usr/local/b
 
 *(Pre-built archives for Linux, macOS, and Windows `AMD64`/`ARM64` are available on [GitHub Releases](https://github.com/fike/uirapia/releases).)*
 
-**Cargo (`crates.io`) or Build from Source (Rust `1.85+`):**
+**Cargo (`crates.io`) or Build from Source (Rust `1.90+`):**
 
 ```bash
 # Install from crates.io (or `cargo uninstall uirapia` to remove cleanly)

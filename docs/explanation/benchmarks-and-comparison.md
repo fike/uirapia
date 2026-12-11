@@ -60,18 +60,18 @@ To evaluate Uirapia against established open-source AppSec scanners under realis
 | **`horusec-examples`** (multi) | **60 ms** (**`13 MB`**) | **80 ms** (**`14 MB`**) | 658 ms (`190 MB`) | 386 ms (`90 MB`) | 844 ms (`670 MB`) | 515 ms (`151 MB`) |
 | **`testdata/corpus`** (ground-truth) | **3.5 ms** (**`12 MB`**) | — | 448 ms (`183 MB`) | 233 ms (`62 MB`) | 592 ms (`399 MB`) | 26 ms (`43 MB`) |
 
-### 3.1. Mega-Repository Scale & Historical Release Stress Test
+### 3.1. Mega-Repository Scale & Historical Release Stress Test (`main` / 52 Rules)
 
-Streaming single-pass scans keep resident memory bounded well below `350 MB` even on tens of thousands of files across both historical and current releases:
+Streaming single-pass scans keep resident memory bounded well below `350 MiB` even across tens of thousands of files on historical and current commits (3-run median measured on `main @ dd622eb` with 52 rules and 14 lockfile parsers):
 
 | Repository | Release / Commit | Files Scanned | Peak RAM (`RSS`) | Wall-Clock Time | Findings |
 | :--- | :--- | ---: | ---: | ---: | ---: |
-| **`PostgreSQL`** *(historical)* | `REL_12_0` | 5,496 | **119.3 MB** | **184 ms** | 2,297 |
-| **`PostgreSQL`** *(recent / HEAD)* | `REL_19_0` / `4e088f2` | 7,711 | **140.4 MB** | **259 ms** | 2,089 |
-| **`Kubernetes`** *(historical)* | `v1.22.0` | 15,564 | **210.8 MB** | **452 ms** | 175 |
-| **`Kubernetes`** *(recent / HEAD)* | `v1.37.4` / `471bc453` | 25,621 | **324.5 MB** | **484 ms** | 196 |
-| **`Linux Kernel`** *(historical)* | `v5.10` | 70,461 | **277.2 MB** | **1.96 s** | 4,044 |
-| **`Linux Kernel`** *(recent / HEAD)* | `v7.3` / `b83b037f9` | 97,111 | **337.4 MB** | **2.28 s** | 3,262 |
+| **`PostgreSQL`** *(historical)* | `REL_12_0` / `ad1f288` | 5,495 | **119.4 MiB** | **192.2 ms** | 2,300 |
+| **`PostgreSQL`** *(recent / HEAD)* | `REL_19_0` / `ae32e88` | 7,711 | **141.4 MiB** | **251.4 ms** | 2,091 |
+| **`Kubernetes`** *(historical)* | `v1.22.0` / `c2b5237c` | 15,563 | **246.3 MiB** | **415.0 ms** | 6,529 |
+| **`Kubernetes`** *(recent / HEAD)* | `HEAD` / `b63bb470` | 25,621 | **336.4 MiB** | **489.0 ms** | 12,215 |
+| **`Linux Kernel`** *(historical)* | `v5.10` / `2c85ebc57` | 70,461 | **259.0 MiB** | **1.80 s** | 4,047 |
+| **`Linux Kernel`** *(recent / HEAD)* | `HEAD` / `b3b75d4f1` | 97,111 | **333.8 MiB** | **2.17 s** | 3,265 |
 
 ### 3.2. Streaming OCI Container Image Benchmarks (`uirapia image`)
 Streaming real `docker save` archives directly without extracting blobs to disk holds peak memory under `13 MB` even on a `1.64 GB` multi-layer Debian Bookworm image:
@@ -99,6 +99,8 @@ Streaming real `docker save` archives directly without extracting blobs to disk 
 | **False Positives on `safe.*`** | **0** | 1 | **3** | 0 | 0 |
 | **Corpus Precision** | **100.0%** | 95.5% | 40.0% | N/A | N/A |
 
+*(On `main` with 52 built-in rules, the expanded `33`-file `testdata/corpus` achieves `45/45` true positives and `0` false positives — `100.0%` precision — in `< 6 ms` / `14.0 MB` Max RSS.)*
+
 ### 4.2. SCA Transitive Noise Reduction via Reachability
 On the five 2025 repositories containing dependency lockfiles (`nest`, `prometheus`, `uv`, `mastodon`, `spring-boot`), flat vulnerability scanners (`OSV-Scanner`: `2,123` alerts; `Trivy`: `891` alerts) treat every transitive dependency equally. Uirapia's `advisories sync` + `scan` pipeline identified `1,610` unique package-CVE matches and automatically partitioned them by workspace import reachability:
 
@@ -119,14 +121,14 @@ For example, in `mastodon v4.5.3`, critical 2026 advisories on `activestorage@8.
 
 ## 5. Honest Capability Matrix & Trade-Offs
 
-| Capability | Uirapia `v0.1.0` | OpenGrep / Semgrep | Trivy `v0.77` | OSV-Scanner `v2.7` | Horusec `v2.8` |
+| Capability | Uirapia (`v0.1.0` / `main`) | OpenGrep / Semgrep | Trivy `v0.77` | OSV-Scanner `v2.7` | Horusec `v2.8` |
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | **Permissive License (`Apache-2.0` / `MIT`)** | Yes (`Apache-2.0`) | No (`LGPL-2.1` / Commercial Pro) | Yes (`Apache-2.0`) | Yes (`Apache-2.0`) | Yes *(archived upstream)* |
-| **Compact Zero-Docker Single Binary** | **17.5 MiB** | 154 MiB + YAML repo | 169 MiB + 700 MB DB | 55.5 MiB | 21 MiB *(crippled without Docker)* |
-| **AST SAST Across 9 Languages** | Built-in | Built-in (`>2,000` YAML rules) | None | None | Partial regex without Docker |
-| **Source-Level SCA Reachability** | **Built-in (9 ecosystems)** | Commercial Semgrep Supply Chain only | None | Experimental / limited | None |
+| **Compact Zero-Docker Single Binary** | **17.5 MiB (`v0.1.0`) / 19.2 MiB (`main`, `< 20 MiB` gate)** | 154 MiB + YAML repo | 169 MiB + 700 MB DB | 55.5 MiB | 21 MiB *(crippled without Docker)* |
+| **AST SAST Across 9 Languages** | Built-in (`27` rules) + declarative YAML rule packs (`--rules`, `ADR 0011`, `main`) | Built-in (`>2,000` YAML rules) | None | None | Partial regex without Docker |
+| **Source-Level SCA Reachability** | **Built-in (9 ecosystems, 14 lockfile formats + live `OSV.dev` / `FIRST.org` EPSS / `CISA KEV`, `main`)** | Commercial Semgrep Supply Chain only | None | Experimental / limited | None |
 | **AI Agent (`mcp.json` / `SKILL.md`) Audit** | **Built-in (`MCP-001..003`)** | Not built-in | None | None | None |
-| **Embedded `MCP` + UTF-16 `LSP` Servers** | **Built-in** | Partial LSP | Separate plugin | None | None |
+| **Embedded `MCP` + UTF-16 `LSP` Servers** | **Built-in (`9` MCP tools + UTF-16 LSP)** | Partial LSP | Separate plugin | None | None |
 | **Cross-File / Inter-procedural Taint** | Intraprocedural (`v0.1`) | Commercial Semgrep Pro | N/A | N/A | None |
 | **OCI Container Image Inspection** | **Built-in static streaming (`.tar`/`.tar.gz`/`.tar.zst`, `main`)** | None | **Market leader** | Experimental | None |
 | **Live Cloud CSPM / Cluster Audit** | Isolated `SHA-256` subprocess plugin host (`uirapia plugin`, `ADR 0009`, `main`) | None | **Market leader** | None | None |

@@ -1,4 +1,4 @@
-# CLI & Protocol Reference (`uirapia` v0.1)
+# CLI & Protocol Reference
 
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 
@@ -40,6 +40,18 @@
 
 - `<ARCHIVE>`: Path to `.tar`, `.tar.gz`, or `.tar.zst` OCI / `docker save` archive (streamed zero-disk in memory).
 - Supports `--format <text|json|sarif|cyclonedx|openvex>`, `--fail-on <SEVERITY>`, `--baseline <FILE>`, `--advisory-db <FILE>`, and `--output <FILE>`.
+
+## Advisory Sync & Status Flags (`uirapia advisories`)
+
+- `uirapia advisories sync [PATH|--image <ARCHIVE>]`:
+  - `--api-url <URL>`: Override the `OSV.dev` batch query endpoint.
+  - `--epss-url <URL>`: Override the `FIRST.org` EPSS lookup endpoint (`epss` + `epss_percentile`).
+  - `--kev-url <URL>`: Override the `CISA KEV` Known Exploited Vulnerabilities JSON catalog endpoint.
+  - `--no-enrich`: Skip `FIRST.org` EPSS and `CISA KEV` enrichment queries (fetch `OSV.dev` advisories only).
+  - `--output <FILE>`: Destination cache path (default `.uirapia-advisories.json`).
+- `uirapia advisories status [PATH]`:
+  - `--advisory-db <FILE>`: Inspect a specific offline advisory cache JSON instead of `.uirapia-advisories.json`.
+  - `--format <text|json>`: Output human-readable summary or structured telemetry JSON (100% offline; exits `2` on corrupt cache JSON).
 
 ## Zero-Trust Plugin Commands (`uirapia plugin`)
 

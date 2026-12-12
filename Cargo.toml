@@ -16,7 +16,7 @@ members = [
 ]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.2.1"
 edition = "2024"
 rust-version = "1.90"
 license = "Apache-2.0"
@@ -47,14 +47,14 @@ must_use_candidate = "allow"
 missing_errors_doc = "allow"
 
 [workspace.dependencies]
-uirapia-core = { path = "crates/uirapia-core", version = "0.2.0" }
-uirapia-sast = { path = "crates/uirapia-sast", version = "0.2.0" }
-uirapia-secrets = { path = "crates/uirapia-secrets", version = "0.2.0" }
-uirapia-sca = { path = "crates/uirapia-sca", version = "0.2.0" }
-uirapia-iac = { path = "crates/uirapia-iac", version = "0.2.0" }
-uirapia-sarif = { path = "crates/uirapia-sarif", version = "0.2.0" }
-uirapia-lsp = { path = "crates/uirapia-lsp", version = "0.2.0" }
-uirapia-mcp = { path = "crates/uirapia-mcp", version = "0.2.0" }
+uirapia-core = { path = "crates/uirapia-core", version = "0.2.1" }
+uirapia-sast = { path = "crates/uirapia-sast", version = "0.2.1" }
+uirapia-secrets = { path = "crates/uirapia-secrets", version = "0.2.1" }
+uirapia-sca = { path = "crates/uirapia-sca", version = "0.2.1" }
+uirapia-iac = { path = "crates/uirapia-iac", version = "0.2.1" }
+uirapia-sarif = { path = "crates/uirapia-sarif", version = "0.2.1" }
+uirapia-lsp = { path = "crates/uirapia-lsp", version = "0.2.1" }
+uirapia-mcp = { path = "crates/uirapia-mcp", version = "0.2.1" }
 
 aho-corasick = "1.1"
 flate2 = "1.1"

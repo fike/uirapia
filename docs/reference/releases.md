@@ -8,45 +8,46 @@ This reference tracks every published release of **Uirapia**, pre-built cross-pl
 
 | Version | Release Date | Status | Built-in Rules | Distribution Channels | Checksums & Signatures |
 | :--- | :--- | :--- | ---: | :--- | :--- |
-| **[`v0.2.0`](https://github.com/fike/uirapia/releases/tag/v0.2.0)** | `2026-12-11` | **Latest Stable** | `52` (`27` SAST + YAML packs, `4` Secrets, `1` SCA, `20` IaC/Cloud/OCI/MCP) | [GitHub Releases](https://github.com/fike/uirapia/releases/tag/v0.2.0) · [`crates.io`](https://crates.io/crates/uirapia) · `install.sh` | [`SHA256SUMS.txt`](https://github.com/fike/uirapia/releases/download/v0.2.0/SHA256SUMS.txt) · [`Sigstore`](https://github.com/fike/uirapia/releases/download/v0.2.0/SHA256SUMS.txt.sigstore.json) |
+| **[`v0.2.1`](https://github.com/fike/uirapia/releases/tag/v0.2.1)** | `2026-12-12` | **Latest Stable** | `52` (`27` SAST + YAML packs, `4` Secrets, `1` SCA, `20` IaC/Cloud/OCI/MCP) | [GitHub Releases](https://github.com/fike/uirapia/releases/tag/v0.2.1) · [`crates.io`](https://crates.io/crates/uirapia) · `install.sh` | [`SHA256SUMS.txt`](https://github.com/fike/uirapia/releases/download/v0.2.1/SHA256SUMS.txt) · [`Sigstore`](https://github.com/fike/uirapia/releases/download/v0.2.1/SHA256SUMS.txt.sigstore.json) |
+| **[`v0.2.0`](https://github.com/fike/uirapia/releases/tag/v0.2.0)** | `2026-12-11` | Published | `52` (`27` SAST + YAML packs, `4` Secrets, `1` SCA, `20` IaC/Cloud/OCI/MCP) | [GitHub Releases](https://github.com/fike/uirapia/releases/tag/v0.2.0) · [`crates.io`](https://crates.io/crates/uirapia) · `install.sh` | [`SHA256SUMS.txt`](https://github.com/fike/uirapia/releases/download/v0.2.0/SHA256SUMS.txt) · [`Sigstore`](https://github.com/fike/uirapia/releases/download/v0.2.0/SHA256SUMS.txt.sigstore.json) |
 | **[`v0.1.0`](https://github.com/fike/uirapia/releases/tag/v0.1.0)** | `2026-12-06` | Published | `39` (`27` SAST, `4` Secrets, `1` SCA, `7` IaC/MCP) | [GitHub Releases](https://github.com/fike/uirapia/releases/tag/v0.1.0) · [`crates.io`](https://crates.io/crates/uirapia) · `install.sh` | [`SHA256SUMS.txt`](https://github.com/fike/uirapia/releases/download/v0.1.0/SHA256SUMS.txt) |
 
-## 2. Pre-Built Archives (`v0.2.0`)
+## 2. Pre-Built Archives (`v0.2.1`)
 
 Every tagged release builds 6 reproducible target archives and publishes a combined `SHA256SUMS.txt` manifest via [`.github/workflows/release.yml`](https://github.com/fike/uirapia/blob/main/.github/workflows/release.yml):
 
 | Platform | Architecture | Rust Target Triple | Archive |
 | :--- | :--- | :--- | :--- |
-| **Linux** | `x86_64` (`AMD64`) | `x86_64-unknown-linux-gnu` | [`uirapia-v0.2.0-x86_64-unknown-linux-gnu.tar.gz`](https://github.com/fike/uirapia/releases/download/v0.2.0/uirapia-v0.2.0-x86_64-unknown-linux-gnu.tar.gz) |
-| **Linux** | `ARM64` (`AArch64`) | `aarch64-unknown-linux-gnu` | [`uirapia-v0.2.0-aarch64-unknown-linux-gnu.tar.gz`](https://github.com/fike/uirapia/releases/download/v0.2.0/uirapia-v0.2.0-aarch64-unknown-linux-gnu.tar.gz) |
-| **macOS** | `ARM64` (`Apple Silicon`) | `aarch64-apple-darwin` | [`uirapia-v0.2.0-aarch64-apple-darwin.tar.gz`](https://github.com/fike/uirapia/releases/download/v0.2.0/uirapia-v0.2.0-aarch64-apple-darwin.tar.gz) |
-| **macOS** | `x86_64` (`Intel`) | `x86_64-apple-darwin` | [`uirapia-v0.2.0-x86_64-apple-darwin.tar.gz`](https://github.com/fike/uirapia/releases/download/v0.2.0/uirapia-v0.2.0-x86_64-apple-darwin.tar.gz) |
-| **Windows** | `x86_64` (`AMD64`) | `x86_64-pc-windows-msvc` | [`uirapia-v0.2.0-x86_64-pc-windows-msvc.zip`](https://github.com/fike/uirapia/releases/download/v0.2.0/uirapia-v0.2.0-x86_64-pc-windows-msvc.zip) |
-| **Windows** | `ARM64` (`AArch64`) | `aarch64-pc-windows-msvc` | [`uirapia-v0.2.0-aarch64-pc-windows-msvc.zip`](https://github.com/fike/uirapia/releases/download/v0.2.0/uirapia-v0.2.0-aarch64-pc-windows-msvc.zip) |
+| **Linux** | `x86_64` (`AMD64`) | `x86_64-unknown-linux-gnu` | [`uirapia-v0.2.1-x86_64-unknown-linux-gnu.tar.gz`](https://github.com/fike/uirapia/releases/download/v0.2.1/uirapia-v0.2.1-x86_64-unknown-linux-gnu.tar.gz) |
+| **Linux** | `ARM64` (`AArch64`) | `aarch64-unknown-linux-gnu` | [`uirapia-v0.2.1-aarch64-unknown-linux-gnu.tar.gz`](https://github.com/fike/uirapia/releases/download/v0.2.1/uirapia-v0.2.1-aarch64-unknown-linux-gnu.tar.gz) |
+| **macOS** | `ARM64` (`Apple Silicon`) | `aarch64-apple-darwin` | [`uirapia-v0.2.1-aarch64-apple-darwin.tar.gz`](https://github.com/fike/uirapia/releases/download/v0.2.1/uirapia-v0.2.1-aarch64-apple-darwin.tar.gz) |
+| **macOS** | `x86_64` (`Intel`) | `x86_64-apple-darwin` | [`uirapia-v0.2.1-x86_64-apple-darwin.tar.gz`](https://github.com/fike/uirapia/releases/download/v0.2.1/uirapia-v0.2.1-x86_64-apple-darwin.tar.gz) |
+| **Windows** | `x86_64` (`AMD64`) | `x86_64-pc-windows-msvc` | [`uirapia-v0.2.1-x86_64-pc-windows-msvc.zip`](https://github.com/fike/uirapia/releases/download/v0.2.1/uirapia-v0.2.1-x86_64-pc-windows-msvc.zip) |
+| **Windows** | `ARM64` (`AArch64`) | `aarch64-pc-windows-msvc` | [`uirapia-v0.2.1-aarch64-pc-windows-msvc.zip`](https://github.com/fike/uirapia/releases/download/v0.2.1/uirapia-v0.2.1-aarch64-pc-windows-msvc.zip) |
 
-Verify any downloaded archive against [`SHA256SUMS.txt`](https://github.com/fike/uirapia/releases/download/v0.2.0/SHA256SUMS.txt) before installing:
+Verify any downloaded archive against [`SHA256SUMS.txt`](https://github.com/fike/uirapia/releases/download/v0.2.1/SHA256SUMS.txt) before installing:
 
 ```bash
-curl -fsSLO https://github.com/fike/uirapia/releases/download/v0.2.0/uirapia-v0.2.0-x86_64-unknown-linux-gnu.tar.gz
-curl -fsSLO https://github.com/fike/uirapia/releases/download/v0.2.0/SHA256SUMS.txt
+curl -fsSLO https://github.com/fike/uirapia/releases/download/v0.2.1/uirapia-v0.2.1-x86_64-unknown-linux-gnu.tar.gz
+curl -fsSLO https://github.com/fike/uirapia/releases/download/v0.2.1/SHA256SUMS.txt
 sha256sum --check --ignore-missing SHA256SUMS.txt
-tar -xzf uirapia-v0.2.0-x86_64-unknown-linux-gnu.tar.gz
-sudo install -m 755 uirapia-v0.2.0-x86_64-unknown-linux-gnu/uirapia /usr/local/bin/uirapia
+tar -xzf uirapia-v0.2.1-x86_64-unknown-linux-gnu.tar.gz
+sudo install -m 755 uirapia-v0.2.1-x86_64-unknown-linux-gnu/uirapia /usr/local/bin/uirapia
 ```
 
 ### Cryptographic Signature & SLSA Build Provenance Verification (`v0.2.0+`)
 
 Releases signed by [`.github/workflows/release.yml`](https://github.com/fike/uirapia/blob/main/.github/workflows/release.yml) publish two independent keyless OIDC proofs (no long-lived signing keys; see [Artifact & Release Integrity](../explanation/appsec-concepts-and-glossary.md#33-keyless-sigstore-cosign-rekor-v2-and-slsa-build-provenance)):
 1. **GitHub SLSA Build Provenance (`actions/attest-build-provenance`):** Attests the **6 target release archives** (`.tar.gz` / `.zip`) listed inside `SHA256SUMS.txt`—pass the downloaded archive filename to `gh attestation verify`.
-2. **Sigstore Cosign Bundle (`SHA256SUMS.txt.sigstore.json`):** Signs `SHA256SUMS.txt` itself. For `v0.2.0` (signed via Sigstore **Rekor v2** with an RFC 3161 Timestamp Authority), pass `--use-signed-timestamps` (`cosign v2.4+` / `v3`). If a future release signs via Rekor v1 without a TSA timestamp, omit `--use-signed-timestamps`.
+2. **Sigstore Cosign Bundle (`SHA256SUMS.txt.sigstore.json`):** Signs `SHA256SUMS.txt` itself. For releases signed via Sigstore **Rekor v2** with an RFC 3161 Timestamp Authority (`v0.2.0+` failover), pass `--use-signed-timestamps` (`cosign v2.4+` / `v3`). If a release signs via Rekor v1 without a TSA timestamp, omit `--use-signed-timestamps`.
 
 ```bash
 # 1. Verify GitHub SLSA Build Provenance attestation for a downloaded release archive
-gh attestation verify uirapia-v0.2.0-x86_64-unknown-linux-gnu.tar.gz --repo fike/uirapia
+gh attestation verify uirapia-v0.2.1-x86_64-unknown-linux-gnu.tar.gz --repo fike/uirapia
 
-# 2. Verify keyless Sigstore Cosign bundle for SHA256SUMS.txt (v0.2.0 Rekor v2 + TSA bundle)
-curl -fsSLO https://github.com/fike/uirapia/releases/download/v0.2.0/SHA256SUMS.txt
-curl -fsSLO https://github.com/fike/uirapia/releases/download/v0.2.0/SHA256SUMS.txt.sigstore.json
+# 2. Verify keyless Sigstore Cosign bundle for SHA256SUMS.txt (pass --use-signed-timestamps for Rekor v2 + TSA bundles)
+curl -fsSLO https://github.com/fike/uirapia/releases/download/v0.2.1/SHA256SUMS.txt
+curl -fsSLO https://github.com/fike/uirapia/releases/download/v0.2.1/SHA256SUMS.txt.sigstore.json
 cosign verify-blob \
   --use-signed-timestamps \
   --bundle SHA256SUMS.txt.sigstore.json \
@@ -61,7 +62,7 @@ cosign verify-blob \
 
 ```bash
 # Stage into a package root using standard POSIX variables
-DESTDIR=/tmp/pkgroot PREFIX=/usr/local sh install.sh --version v0.2.0
+DESTDIR=/tmp/pkgroot PREFIX=/usr/local sh install.sh --version v0.2.1
 
 # Remove installed binary cleanly
 sh install.sh --uninstall
@@ -73,7 +74,7 @@ cargo uninstall uirapia
 
 ## 3. Release Notes
 
-### Unreleased (`main` since `v0.2.0`)
+### `v0.2.1` (`2026-12-12`) — Expanded AppSec Agent Pack, Diátaxis & Site Overhaul, and Rekor v2 Failover
 
 - **Site, `mdBook`, Accessibility, Doc Fidelity & Automated Frontend Gates (`#63`):** Fixed `mdBook` SVG lightbox (`#mdbook-content` + `.checkbox-label`), `62.5%` rem scaling and `--mono-font` (`JetBrains Mono`), nested `404.html` & `book.toml` `site-url`, zero-CDN local popover fallback, runnable-only workflow `Copy` targets, responsive chart/`.crate-grid`/single-row `.tablist`/table `<caption>` & ARIA fixes, `/`↔`/docs/` theme sync, `appsec-concepts-and-glossary.md` link & `quickstart.md` live CLI fidelity (with an executable CLI doc test), and hardened `cargo xtask release-check` frontend gates.
 - **Expanded AppSec Agent Pack & `init --agents` Subagent Support (`#61`):** Added `uirapia-supply-chain-sbom` and `uirapia-custom-rule-author` skills, upgraded all 4 existing skills and `uirapia-appsec-reviewer.md` to full `v0.2.0` MCP/CLI parity, updated `uirapia init --agents` to install all 6 skills plus `.agents/subagents/uirapia-appsec-reviewer.md`, and synchronized the internal `.agents/` contributor harness.

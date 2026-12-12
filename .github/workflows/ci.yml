@@ -1,10 +1,21 @@
 # SPDX-License-Identifier: Apache-2.0
+# Two-Plane Hybrid CI:
+#   1. Sumex Execution Plane (`.sumex/pipeline.ts`): speculative local/agent DAG waves,
+#      mutation testing, coverage, and local Scorecard snapshots.
+#   2. Thin GitHub-Hosted OIDC Plane (`.github/workflows/*.yml`): SHA-pinned workflows for
+#      CodeQL, OpenSSF Scorecard, SLSA/Cosign releases, crates.io publishing, Pages docs,
+#      and this PR/main verification + SARIF Code Scanning upload gate (preserving
+#      `CI-Tests: 10/10` and `SAST: 10/10` across all branches and fork PRs).
 name: CI
 
 on:
   pull_request:
   push:
     branches: [main]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -35,8 +46,8 @@ jobs:
         run: cargo xtask verify
       - name: Enforce >= 80% statement coverage (OpenSSF Silver)
         run: cargo llvm-cov --workspace --exclude xtask --summary-only --fail-under-lines 80
-      - name: Check fuzz harness targets compile
-        run: cargo check --manifest-path fuzz/Cargo.toml --bins
+      - name: Check fuzz harness targets compile without warnings
+        run: cargo clippy --manifest-path fuzz/Cargo.toml --bins -- -D warnings
       - name: Self-dogfooding AppSec scan (text + SARIF 2.1.0)
         run: |
           cargo run --release -p uirapia -- scan .

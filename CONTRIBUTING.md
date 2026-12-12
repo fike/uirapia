@@ -42,12 +42,18 @@ This checks:
 2. Strict compiler & Clippy lints (`cargo clippy --workspace --all-targets -- -D warnings`)
 3. Unit, integration, and corpus precision tests (`cargo test --workspace`)
 4. Multi-agent configuration parity (`cargo xtask sync-agents --check`)
-5. SPDX Apache-2.0 headers & `AGENTS.md` token/byte budget limits
+5. SPDX Apache-2.0 headers (`.rs`, `Cargo.toml`, and `.sumex/pipeline.ts`) & `AGENTS.md` token/byte budget limits
 6. Supply-chain & license policy verification (`cargo deny check` when `cargo-deny` is installed)
 
-For documentation navigation ([`docs/README.md`](./docs/README.md)) and release preparation, also run `cargo xtask release-check` (or `cargo xtask release-check --tag vX.Y.Z` on the release-cut branch) following the [Pre-Release Readiness Checklist](./docs/reference/releases.md#4-pre-release-readiness-checklist).
+For documentation navigation ([`docs/README.md`](./docs/README.md)) and release preparation, also run `cargo xtask release-check` (or `cargo xtask release-check --tag vX.Y.Z` on the release-cut branch) following the [Pre-Release Readiness Checklist](./docs/reference/releases.md#4-pre-release-readiness-checklist). To audit OpenSSF Scorecard checks against a clean local repository snapshot (requires Docker), run `cargo xtask scorecard-local`.
 
-## 6. Working with AI Code Agents
+## 6. Speculative Sumex CI & Two-Plane Hybrid OIDC Architecture
+
+Uirapia uses a **Two-Plane Hybrid CI/CD Architecture** (detailed in [AI Agents & CI Guide](./docs/how-to/ai-agents-and-ci.md#5-speculative-agentic-cicd-with-sumex-two-plane-hybrid-architecture)):
+- **Sumex Execution Plane ([`.sumex/pipeline.ts`](./.sumex/pipeline.ts)):** Runs Wave 1–3 (`pre_pr`), `release` (`cargo xtask release-check`), and `scheduled` (`cargo mutants`, `cargo xtask scorecard-local`) DAG stages deterministically via `sumex run --tui`, `sumex watch`, or Streamable HTTP MCP (`http://127.0.0.1:8080/mcp`). Every step must keep `// SPDX-License-Identifier: Apache-2.0`, explicit `inputs`, minimal `env_allowlist` (`["CARGO_TARGET_DIR"]`), shell-free `command: [...]` arrays (no `sh -c`), explicit `resources`, and `cache_policy: "disabled"` on `release` / `scheduled` stages.
+- **Thin GitHub-Hosted OIDC Attestation Plane ([`.github/workflows/`](./.github/workflows/)):** Preserves SHA-pinned GitHub Actions workflows for OpenSSF Scorecard (`scorecard.yml`), CodeQL (`codeql.yml`), SLSA + Sigstore Cosign releases (`release.yml`), `crates.io` packaging (`publish-crates.yml`), GitHub Pages deployment (`docs.yml`), and PR/main verification + SARIF upload (`ci.yml`) so all Scorecard checks stay at `10/10`.
+
+## 7. Working with AI Code Agents
 
 - Read [`AGENTS.md`](./AGENTS.md) for global repository constraints.
 - Canonical subagents live in [`.agents/subagents/`](./.agents/subagents/) and canonical skills in [`.agents/skills/`](./.agents/skills/).

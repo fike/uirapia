@@ -12,8 +12,11 @@
 //!   binary size (`< 20 MiB`), corpus (`0` FP), `mdBook`/site, and `verify` readiness.
 //! - `cargo xtask build-site [--out <dir>]`: Assembles static site assets (`site/`) and compiles
 //!   canonical `docs/` via `mdbook` into `.site-dist/` (or `--out <dir>`).
+//! - `cargo xtask scorecard-local`: Runs a local `OpenSSF` Scorecard container audit over a clean
+//!   workspace snapshot and enforces target supply-chain check scores.
 
 mod release_check;
+mod scorecard;
 
 use std::env;
 use std::fs;
@@ -451,9 +454,26 @@ fn sync_cli_embedded_skills(
     Ok(())
 }
 
+fn should_check_spdx(path: &Path) -> bool {
+    path.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+        n == "Cargo.toml"
+            || Path::new(n)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("rs") || ext.eq_ignore_ascii_case("ts"))
+    })
+}
+
 fn check_spdx_headers(root: &Path) -> Result<(), String> {
+    let sumex_pipeline = root.join(".sumex/pipeline.ts");
+    if !sumex_pipeline.is_file() {
+        return Err(format!(
+            "missing required Sumex pipeline definition {}",
+            sumex_pipeline.display()
+        ));
+    }
+
     let mut missing = Vec::new();
-    let mut stack = vec![root.join("crates"), root.join("xtask")];
+    let mut stack = vec![root.join("crates"), root.join("xtask"), root.join(".sumex")];
     while let Some(dir) = stack.pop() {
         let entries =
             fs::read_dir(&dir).map_err(|err| format!("failed reading {}: {err}", dir.display()))?;
@@ -464,13 +484,7 @@ fn check_spdx_headers(root: &Path) -> Result<(), String> {
                 stack.push(path);
                 continue;
             }
-            let check = path.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
-                n == "Cargo.toml"
-                    || std::path::Path::new(n)
-                        .extension()
-                        .is_some_and(|ext| ext.eq_ignore_ascii_case("rs"))
-            });
-            if check {
+            if should_check_spdx(&path) {
                 let text = fs::read_to_string(&path)
                     .map_err(|err| format!("failed reading {}: {err}", path.display()))?;
                 let first_lines: String = text.lines().take(5).collect::<Vec<_>>().join("\n");
@@ -754,8 +768,9 @@ fn main() -> ExitCode {
                 let out_dir = parse_out_dir(&root, &args)?;
                 build_site(&root, &out_dir)
             }
+            Some("scorecard-local") => scorecard::run(&root),
             _ => Err(
-                "usage: cargo xtask <sync-agents [--check] | verify | release-check [--tag vX.Y.Z] | build-site [--out <dir>]>"
+                "usage: cargo xtask <sync-agents [--check] | verify | release-check [--tag vX.Y.Z] | build-site [--out <dir>] | scorecard-local>"
                     .to_string(),
             ),
         }
@@ -767,5 +782,50 @@ fn main() -> ExitCode {
             let _ = writeln!(io::stderr(), "xtask error: {err}");
             ExitCode::FAILURE
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::check_spdx_headers;
+    use std::fs;
+    use std::path::PathBuf;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    struct Cleanup(PathBuf);
+    impl Drop for Cleanup {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn check_spdx_headers_covers_sumex_pipeline_ts() -> Result<(), String> {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let root =
+            std::env::temp_dir().join(format!("uirapia-xtask-spdx-{}-{nanos}", std::process::id()));
+        fs::create_dir_all(root.join("crates")).map_err(|e| e.to_string())?;
+        fs::create_dir_all(root.join("xtask")).map_err(|e| e.to_string())?;
+        let _cleanup = Cleanup(root.clone());
+
+        assert!(check_spdx_headers(&root).is_err());
+
+        fs::create_dir_all(root.join(".sumex")).map_err(|e| e.to_string())?;
+        let pipeline = root.join(".sumex/pipeline.ts");
+        fs::write(&pipeline, "export default {};\n").map_err(|e| e.to_string())?;
+        let missing_err = check_spdx_headers(&root)
+            .err()
+            .ok_or_else(|| "expected missing SPDX error".to_string())?;
+        assert!(missing_err.contains("pipeline.ts"));
+
+        fs::write(
+            &pipeline,
+            "// SPDX-License-Identifier: Apache-2.0\nexport default {};\n",
+        )
+        .map_err(|e| e.to_string())?;
+        check_spdx_headers(&root)?;
+        Ok(())
     }
 }

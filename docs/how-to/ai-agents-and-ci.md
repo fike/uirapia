@@ -198,3 +198,60 @@ jobs:
 ```
 
 To enforce org-specific custom YAML SAST rules or external `SHA-256`-pinned plugins alongside this pipeline, see [How-To: Custom YAML SAST Rules & Zero-Trust Plugins](./custom-rules-and-plugins.md).
+
+---
+
+## 5. Speculative Agentic CI/CD with Sumex (Two-Plane Hybrid Architecture)
+
+Uirapia itself adopts [**Sumex**](https://github.com/fike/sumex) (`fike/sumex`) as its speculative developer and AI-agent inner-loop engine in [`.sumex/pipeline.ts`](https://github.com/fike/uirapia/blob/main/.sumex/pipeline.ts) while retaining a **thin, SHA-pinned GitHub-hosted OIDC attestation plane** in [`.github/workflows/`](https://github.com/fike/uirapia/tree/main/.github/workflows).
+
+### 5.1. Two-Plane Hybrid OpenSSF Scorecard Architecture
+
+Deleting `.github/workflows/*.yml` outright would break OpenSSF Scorecard (`v5.7+`) checks that statically inspect workflow YAML or require ephemeral GitHub-hosted OIDC tokens. Splitting execution and attestation across two planes preserves `10/10` across every Scorecard check:
+
+| Scorecard Check | Pure Sumex (No `.github/workflows/`) | Two-Plane Hybrid (Sumex + Thin GitHub OIDC) |
+| :--- | :--- | :--- |
+| **`CI-Tests`** | `10/10` only when Check Runs are posted; `0/10` if local-only | **`10/10`** via `sumex-server` Outbound ETag Poller + GitHub App Checks API and PR/main [`ci.yml`](https://github.com/fike/uirapia/blob/main/.github/workflows/ci.yml) fallback |
+| **`Packaging`** | Drops `10/10 -> 0/-1` (collector reads workflow YAML) | **`10/10`** preserved via SHA-pinned [`publish-crates.yml`](https://github.com/fike/uirapia/blob/main/.github/workflows/publish-crates.yml) |
+| **`SAST`** | Drops `7-10/10 -> 0/10` without recognized check runs | **`10/10`** preserved via [`codeql.yml`](https://github.com/fike/uirapia/blob/main/.github/workflows/codeql.yml) + Uirapia SARIF upload |
+| **`Signed-Releases`** | `8/10` with attached `.sigstore.json` (no GitHub SLSA L3 OIDC) | **`10/10`** preserved via [`release.yml`](https://github.com/fike/uirapia/blob/main/.github/workflows/release.yml) (`actions/attest-build-provenance` + Cosign OIDC / Rekor v2) |
+| **`ossf/scorecard-action`** | Refuses `publish_results: true` off GitHub-hosted runners | Preserved via scheduled [`scorecard.yml`](https://github.com/fike/uirapia/blob/main/.github/workflows/scorecard.yml) (plus local `cargo xtask scorecard-local`) |
+| **`Token-Permissions` / `Dangerous-Workflow` / `Pinned-Dependencies`** | Workflow checks turn `N/A` (`-1`), shrinking denominator | **`10/10`** preserved on all remaining SHA-pinned workflows (including [`docs.yml`](https://github.com/fike/uirapia/blob/main/.github/workflows/docs.yml)) |
+
+### 5.2. Pipeline DAG Stages (`.sumex/pipeline.ts`)
+
+`.sumex/pipeline.ts` is evaluated deterministically inside Sumex's embedded `oxc` + `rquickjs` sandbox (zero Node.js runtime) and enforces strict AppSec hygiene: `// SPDX-License-Identifier: Apache-2.0` (verified by `cargo xtask verify`), explicit `inputs`, minimal `env_allowlist: ["CARGO_TARGET_DIR"]`, shell-free `command: [...]` arrays (zero `sh -c`), bounded `resources` (`vcpus`, `memory_mb`, `timeout_ms`) on every step, and `cache_policy: "disabled"` on `release` and `scheduled` stages:
+
+- **Wave 1 (`pre_pr`):** `sync-agents-check`, `fmt`, `check` (`ast_early_cutoff: { enabled: true, languages: ["rust"] }`, `distiller: "cargo"`), `fuzz-clippy`, and `deny` (`cargo deny check licenses advisories bans sources`).
+- **Wave 2 (`pre_pr`):** `clippy` (depends on `check`), `test-unit` (depends on `check`), and `test-integration` (depends on `test-unit`).
+- **Wave 3 (`pre_pr`):** `coverage` (`cargo llvm-cov --fail-under-lines 80`, depends on `test-unit`), `sast-uirapia` (`cargo run --release -p uirapia -- scan . --fail-on high`, depends on `check`), and `verify-site` (`cargo xtask build-site`, depends on `sync-agents-check`).
+- **Stage `release`:** `release-check` (`cargo xtask release-check`, depends on `test-integration`, `sast-uirapia`, `verify-site`, `cache_policy: "disabled"`).
+- **Stage `scheduled`:** `mutation-core` (`cargo mutants -p uirapia-core -p uirapia-sarif`, depends on `test-unit`) and `ossf-scorecard` (`cargo xtask scorecard-local` running the SHA-256-pinned `ghcr.io/ossf/scorecard` container over a clean repository snapshot).
+
+### 5.3. Sumex CLI, TUI, GitHub Checks Poller & Streamable HTTP MCP
+
+1. **Start the local Sumex Control Plane:**
+   ```bash
+   sumex-server --repo-root . --runner overlay --data-dir .sumex-data
+   ```
+   To enable outbound GitHub Checks API status reporting with **zero inbound webhook ports** (conditional `If-None-Match` ETag `304` polling), pass `--github-repo fike/uirapia`, `--github-app-id <GITHUB_APP_ID>`, `--github-app-private-key ~/.config/sumex/github-app.pem`, and `--github-poll-secs 15` (`--github-per-step-checks true`). Uirapia's `uirapia.sarif` report can also be uploaded directly via `POST /repos/{owner}/{repo}/code-scanning/sarifs`.
+
+2. **Run speculative waves via Sumex CLI / TUI:**
+   ```bash
+   # Speculative inner loop on uncommitted `git diff HEAD` (Wave 1-3 `pre_pr` stage)
+   sumex run --tui
+
+   # Continuous watch mode re-running affected DAG waves on edits
+   sumex watch
+
+   # Pre-release 7-gate check or scheduled mutation + Scorecard audit
+   sumex run --stage release --step release-check
+   sumex run --stage scheduled
+   sumex status <RUN_ID>
+   ```
+
+3. **Connect AI Coding Agents via Sumex Streamable HTTP MCP:**
+   Alongside Uirapia's offline `uirapia mcp` (`stdio`) server, `sumex-server` exposes Streamable HTTP MCP on `http://127.0.0.1:8080/mcp` (pass `Authorization: Bearer <SUMEX_AUTH_TOKEN>` when `--auth-token` is configured) with three tools:
+   - `submit_patch`: Evaluates `.sumex/pipeline.ts` over a virtual workspace (`repo_id`, `base_commit`, `unified_diff`, optional `extra_files`, `target_steps`, `stage`).
+   - `get_run_status`: Returns step verdicts, cache hits (`EXACT_CAS` / `AST_EARLY_CUTOFF`), and `PolicyEngine` evaluation for a `run_id`.
+   - `get_distilled_diagnostics`: Returns compact structured JSON compiler/test diagnostics (`step_id`, `max_diagnostics`).

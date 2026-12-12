@@ -343,6 +343,11 @@ fn check_docs_navigation(root: &Path) -> Result<(), String> {
     for (source_rel, content) in &all_docs {
         for target in extract_markdown_targets(content) {
             let resolved = resolve_docs_relative_target(source_rel, &target)?;
+            if source_rel != "SUMMARY.md" && resolved == Path::new("README.md") {
+                return Err(format!(
+                    "docs/{source_rel} links to `README.md` via `{target}` (breaks mdBook, which renders README.md as index.html)"
+                ));
+            }
             if !docs_dir.join(&resolved).is_file() {
                 return Err(format!(
                     "docs/{source_rel} links to missing documentation file `docs/{}` (from `{target}`)",
@@ -511,8 +516,77 @@ fn check_rules_and_corpus_parity(root: &Path, bin_path: &Path) -> Result<(), Str
     Ok(())
 }
 
+fn check_site_html_hygiene(
+    index_html: &str,
+    not_found_html: &str,
+    docs_not_found_html: &str,
+    book_css: &str,
+) -> Result<(), String> {
+    if !book_css.contains("--mono-font:") {
+        return Err(
+            "site/mdbook/theme/uirapia-book.css must override `--mono-font:` so JetBrains Mono wins over mdBook's `!important` default"
+                .to_string(),
+        );
+    }
+    if not_found_html.contains("href=\"./") || not_found_html.contains("src=\"./") {
+        return Err(
+            ".site-dist/404.html must use root-scoped `/uirapia/...` paths instead of dot-relative `./` paths that break on nested 404 routes"
+                .to_string(),
+        );
+    }
+    if !not_found_html.contains("class=\"skip-link\"")
+        || !not_found_html.contains("id=\"main-content\"")
+    {
+        return Err(
+            ".site-dist/404.html missing accessibility skip-link or `#main-content` landmark"
+                .to_string(),
+        );
+    }
+    if !docs_not_found_html.contains("<base href=\"/uirapia/docs/\">") {
+        return Err(
+            ".site-dist/docs/404.html missing `<base href=\"/uirapia/docs/\">` (set `site-url = \"/uirapia/docs/\"` in site/mdbook/book.toml)"
+                .to_string(),
+        );
+    }
+    let data_table_count = index_html.matches("<table class=\"data-table\">").count();
+    let caption_count = index_html.matches("<caption ").count();
+    if data_table_count != caption_count {
+        return Err(format!(
+            "site/index.html has {data_table_count} `.data-table` elements but {caption_count} `<caption>` elements"
+        ));
+    }
+    let mut rest = index_html;
+    while let Some((_, after_dialog)) = rest.split_once("<dialog") {
+        let Some((dialog_body, tail)) = after_dialog.split_once("</dialog>") else {
+            break;
+        };
+        if dialog_body.contains("<h1") {
+            return Err(
+                "site/index.html `<dialog>` contains a duplicate `<h1>` heading (use `<h2>`)"
+                    .to_string(),
+            );
+        }
+        rest = tail;
+    }
+    let mut code_rest = index_html;
+    while let Some((_, after_code)) = code_rest.split_once("<code id=\"code-") {
+        let Some((code_body, tail)) = after_code.split_once("</code>") else {
+            break;
+        };
+        if code_body.contains("code-ok") || code_body.contains("code-signal") {
+            return Err(
+                "site/index.html copyable `<code id=\"code-*\">` mixes sample terminal output (`.code-ok`/`.code-signal`) into runnable commands"
+                    .to_string(),
+            );
+        }
+        code_rest = tail;
+    }
+    Ok(())
+}
+
 fn check_site_and_defensive_js(root: &Path) -> Result<(), String> {
-    crate::build_site(root, &root.join(".site-dist"))?;
+    let dist_dir = root.join(".site-dist");
+    crate::build_site(root, &dist_dir)?;
 
     for rel_dir in ["site/scripts", "site/mdbook/theme"] {
         let dir = root.join(rel_dir);
@@ -528,16 +602,35 @@ fn check_site_and_defensive_js(root: &Path) -> Result<(), String> {
                 continue;
             }
             let src = read_text(&path)?;
-            for banned in [".innerHTML", ".outerHTML", "eval(", "new Function("] {
+            for banned in [
+                ".innerHTML",
+                ".outerHTML",
+                "eval(",
+                "new Function(",
+                "https://",
+                "http://",
+                "@latest",
+            ] {
                 if src.contains(banned) {
                     return Err(format!(
-                        "{} uses forbidden DOM/eval API `{banned}`",
+                        "{} uses forbidden DOM/eval/CDN token `{banned}`",
                         path.display()
                     ));
                 }
             }
         }
     }
+
+    let index_html = read_text(&dist_dir.join("index.html"))?;
+    let not_found_html = read_text(&dist_dir.join("404.html"))?;
+    let docs_not_found_html = read_text(&dist_dir.join("docs/404.html"))?;
+    let book_css = read_text(&root.join("site/mdbook/theme/uirapia-book.css"))?;
+    check_site_html_hygiene(
+        &index_html,
+        &not_found_html,
+        &docs_not_found_html,
+        &book_css,
+    )?;
     Ok(())
 }
 
@@ -743,10 +836,10 @@ fn check_semver_compatibility(
 #[cfg(test)]
 mod tests {
     use super::{
-        extract_fuzz_bin_targets, extract_json_string_fields, extract_markdown_targets,
-        extract_released_versions, extract_rules_md_table_ids, extract_section_value,
-        extract_workspace_internal_versions, parse_release_tag_arg, parse_semver_triple,
-        resolve_docs_relative_target,
+        check_site_html_hygiene, extract_fuzz_bin_targets, extract_json_string_fields,
+        extract_markdown_targets, extract_released_versions, extract_rules_md_table_ids,
+        extract_section_value, extract_workspace_internal_versions, parse_release_tag_arg,
+        parse_semver_triple, resolve_docs_relative_target,
     };
     use std::path::PathBuf;
 
@@ -853,6 +946,30 @@ path = "fuzz_targets/fuzz_iac_and_oci.rs"
         assert_eq!(
             extract_json_string_fields(json, "path"),
             vec!["testdata/corpus/python/unsafe.py".to_string()]
+        );
+
+        let good_index = r#"<table class="data-table"><caption id="c">Cap</caption></table><dialog><h2>Title</h2></dialog><code id="code-a">uirapia scan .</code>"#;
+        let good_404 = r##"<a class="skip-link" href="#main-content">Skip</a><link href="/uirapia/styles/main.css"><main id="main-content"></main>"##;
+        let good_docs_404 = r#"<head><base href="/uirapia/docs/"></head>"#;
+        let good_css = ":root { --mono-font: var(--uirapia-font-mono); }";
+        check_site_html_hygiene(good_index, good_404, good_docs_404, good_css)?;
+        assert!(
+            check_site_html_hygiene(
+                good_index,
+                r#"<link href="./styles/main.css">"#,
+                good_docs_404,
+                good_css
+            )
+            .is_err()
+        );
+        assert!(
+            check_site_html_hygiene(
+                r#"<code id="code-a"><span class="code-ok">fake</span></code>"#,
+                good_404,
+                good_docs_404,
+                good_css
+            )
+            .is_err()
         );
         Ok(())
     }

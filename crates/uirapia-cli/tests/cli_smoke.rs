@@ -1292,3 +1292,75 @@ fn cli_installer_supports_prefix_destdir_and_uninstall() {
     assert!(uninstall_out.is_ok_and(|o| o.status.success()));
     assert!(!staged_bin.exists());
 }
+
+#[test]
+fn cli_docs_quickstart_matches_live_init_and_text_output_format() {
+    let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+    let quickstart_path = manifest_dir.join("../../docs/tutorials/quickstart.md");
+    let quickstart_res = fs::read_to_string(&quickstart_path);
+    assert!(quickstart_res.is_ok());
+    let Ok(quickstart_md) = quickstart_res else {
+        return;
+    };
+
+    let tmp_res = TempDir::new();
+    assert!(tmp_res.is_ok());
+    let Ok(tmp) = tmp_res else {
+        return;
+    };
+    let init_out = Command::new(uirapia_bin())
+        .arg("init")
+        .arg(tmp.path())
+        .output();
+    assert!(init_out.is_ok_and(|o| o.status.success()));
+    let generated_res = fs::read_to_string(tmp.path().join("uirapia.toml"));
+    assert!(generated_res.is_ok());
+    let Ok(generated_toml) = generated_res else {
+        return;
+    };
+    for expected_line in [
+        "fail_on = \"high\"",
+        "max_file_bytes = 4194304",
+        "# dirs = [\"rules/custom\"]",
+    ] {
+        assert!(
+            generated_toml.contains(expected_line),
+            "live `uirapia init` missing `{expected_line}`"
+        );
+        assert!(
+            quickstart_md.contains(expected_line),
+            "docs/tutorials/quickstart.md out of sync with `uirapia init`: missing `{expected_line}`"
+        );
+    }
+
+    let sample_py = tmp.path().join("worker.py");
+    assert!(
+        fs::write(
+            &sample_py,
+            "import subprocess\ndef run(a):\n    subprocess.run(f\"tar -czf {a} .\", shell=True)\n"
+        )
+        .is_ok()
+    );
+    let scan_out = Command::new(uirapia_bin())
+        .arg("scan")
+        .arg(tmp.path())
+        .env("NO_COLOR", "1")
+        .output();
+    assert!(scan_out.is_ok());
+    if let Ok(out) = scan_out {
+        assert_eq!(out.status.code(), Some(1));
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stdout.contains("[HIGH] UIRAPIA-PY-001 (CWE-78)"),
+            "unexpected stdout format: {stdout}"
+        );
+        assert!(
+            stderr.contains("uirapia: scanned ") && stderr.contains("file(s) -> "),
+            "unexpected stderr summary format: {stderr}"
+        );
+        assert!(quickstart_md.contains("[HIGH] UIRAPIA-PY-001 (CWE-78)"));
+        assert!(quickstart_md.contains("uirapia: scanned "));
+        assert!(quickstart_md.contains("file(s) -> "));
+    }
+}

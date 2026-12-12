@@ -152,7 +152,8 @@ The palette pairs warm mineral neutrals and cool deep-slate dark neutrals with h
 - **Carbon Ink** (`#101915`) / **Mineral Chalk** (`#eef1ea`): Primary text ink (`--ink`), dark primary-button hover fill, and high-contrast tooltip background (inverted to `--bg` text).
 - **Graphite Slate** (`#394841`) / **Sage-Ash** (`#a2b3aa`): Secondary body copy, section leads, channel descriptions, uppercase table column headers, and code comments (`--ink-muted`).
 - **Calibration Hairline Light** (`#c5cbbd`) / **Calibration Hairline Dark** (`#25332e`): Standard `1px` internal divider and section boundary (`--rule`) separating rows, header bars, and secondary buttons.
-- **Instrument Bezel Light** (`#16231d`) / **Instrument Bezel Dark** (`#cfd6c8`): High-contrast `1px` outer framing stroke (`--rule-strong`) around major instrument enclosures (`.calibration-plate`, `.install-console`, `.tabs`, `.table-wrapper`, `.bench-strip`, `.crate-grid`, `.close-band`, `.site-menu`).
+- **Interactive Control Border Light** (`#6a7870`) / **Interactive Control Border Dark** (`#687971`): `>= 3:1` WCAG 1.4.11 non-text contrast border (`--control-border`) for resting utility buttons (`.menu-button`, `.theme-toggle`, `.copy-button`, `.chart-zoom-btn`).
+- **Instrument Bezel Light** (`#16231d`) / **Instrument Bezel Dark** (`#cfd6c8`): High-contrast `1px` outer framing stroke (`--rule-strong`) around major instrument enclosures (`.calibration-plate`, `.install-console`, `.tabs`, `.table-wrapper`, `.chart-plate`, `.chart-zoom-dialog`, `.crate-grid`, `.close-band`, `.site-menu`).
 
 ### Named Rules
 **The Signal Scarcity Rule.** Primary Emerald-Jade marks verified telemetry, active tab indicators, links, and at most one primary button per action cluster; Signal Vermilion appears strictly on threshold breaches, alert examples, and failure states—never as decorative ornament.
@@ -183,7 +184,7 @@ The page uses a single centered calibration column (`min(76rem, 100% - 2.5rem)`)
 - **Sticky Header:** `4rem` minimum height with single-row flexbox alignment (`1.5rem` gap) and `nowrap` children. A `ResizeObserver` switches `.site-header` between inline navigation (`.is-wide`) and a native `[popover="auto"]` menu anchored below `.menu-button`.
 - **Asymmetric Hero Grid:** Two-column grid (`minmax(0, 1.25fr) minmax(0, 0.9fr)` with `clamp(1.5rem, 3.5vw, 2.75rem)` gap) placing thesis, tolerance pills, install console, and CTAs opposite the single-pass calibration plate; collapses to one column below `58rem`.
 - **Workflow Bench Split:** Inside `.panel-inner`, prose/facts (`0.9fr`) sit beside terminal code (`1.1fr`) with `1.75rem` gap and `1.5rem` padding; collapses to one column below `52rem` (`1.15rem` padding).
-- **Collapsed-Hairline Cell Grids:** `.bench-strip` (`minmax(14rem, 1fr)`) and `.crate-grid` (`minmax(19.5rem, 1fr)`) form zero-gap `auto-fit` matrices by applying `--rule-strong` borders on the container's top/left edges and each cell's right/bottom edges.
+- **Collapsed-Hairline Cell Grids & Benchmark Charts:** `.crate-grid` (`minmax(min(19.5rem, 100%), 1fr)`) forms a zero-gap `auto-fit` matrix with `--rule-strong` borders; `.bench-charts-grid` pairs interactive `.chart-plate` figures collapsing below `68rem`, each opening a native `<dialog closedby="any">` lightbox (`.chart-zoom-dialog`).
 - **Container-Driven Table Reflow:** `.table-wrapper` sets `container-type: inline-size`; below `42rem` container width, `.data-table` hides `thead` and turns each `<tr>` into a stacked block card whose cells render uppercase monospace `attr(data-label)` headers above each value.
 
 ## Elevation & Depth
@@ -216,7 +217,7 @@ Components behave like physical calibration hardware: flat matte plates, mechani
 - **Background:** `--surface` container body paired with `--surface-alt` header/footer bars (`0.4rem–0.75rem` vertical padding) and `--bg` inset code blocks (`.panel-code`).
 - **Shadow Strategy:** None (`0` shadows; tonal stepping + `1px` rules only).
 - **Border:** `1px solid var(--rule-strong)` perimeter with `1px solid var(--rule)` internal row/header dividers.
-- **Internal Padding:** `0.75rem 1rem` inside `.calibration-plate` rows, `0.65rem 0.85rem` inside `.install-row`, `1.15rem` inside `.crate-cell`, `1rem 1.15rem` inside `.bench-cell`, and `clamp(1.5rem, 3vw, 2.25rem)` inside `.close-band`.
+- **Internal Padding:** `0.75rem 1rem` inside `.calibration-plate` rows, `0.65rem 0.85rem` inside `.install-row`, `1.15rem` inside `.crate-cell`, `0.85rem 1rem` inside `.chart-list`, and `clamp(1.5rem, 3vw, 2.25rem)` inside `.close-band`.
 
 ### Navigation
 - **Style, typography, default/hover/active states, mobile treatment:** Sticky `.site-header` (`--bg`, `1px solid --rule` bottom border) housing the `Bricolage Grotesque` `800`-weight `.site-logo` (`1.2rem`), `.logo-version` pill, `.site-nav`, and `#theme-toggle`. When links fit horizontally (`.is-wide`), `.site-menu` sits inline (`0.45rem 0.75rem` links, `1px solid transparent` shifting to `--rule` on hover). When space narrows, `#site-menu` becomes a `[popover="auto"]` panel (`min(82dvw, 20rem)`, `--surface`, `1px solid --rule-strong`) anchored below `.menu-button`. In `mdBook`, `.uirapia-home-link` bridges back to `/` using a `1px solid --sidebar-spacer` monospace pill.

@@ -86,6 +86,8 @@
   --ink-muted-dark: #a2b3aa;
   --rule-light: #c5cbbd;
   --rule-dark: #25332e;
+  --control-border-light: #6a7870;
+  --control-border-dark: #687971;
   --rule-strong-light: #16231d;
   --rule-strong-dark: #cfd6c8;
   --emerald-light: #086646;
@@ -112,6 +114,7 @@
   --ink: var(--ink-light);
   --ink-muted: var(--ink-muted-light);
   --rule: var(--rule-light);
+  --control-border: var(--control-border-light);
   --rule-strong: var(--rule-strong-light);
   --emerald: var(--emerald-light);
   --emerald-ink: var(--emerald-ink-light);
@@ -129,6 +132,7 @@
     --ink: var(--ink-dark);
     --ink-muted: var(--ink-muted-dark);
     --rule: var(--rule-dark);
+    --control-border: var(--control-border-dark);
     --rule-strong: var(--rule-strong-dark);
     --emerald: var(--emerald-dark);
     --emerald-ink: var(--emerald-ink-dark);
@@ -147,6 +151,7 @@
     --ink: light-dark(var(--ink-light), var(--ink-dark));
     --ink-muted: light-dark(var(--ink-muted-light), var(--ink-muted-dark));
     --rule: light-dark(var(--rule-light), var(--rule-dark));
+    --control-border: light-dark(var(--control-border-light), var(--control-border-dark));
     --rule-strong: light-dark(var(--rule-strong-light), var(--rule-strong-dark));
     --emerald: light-dark(var(--emerald-light), var(--emerald-dark));
     --emerald-ink: light-dark(var(--emerald-ink-light), var(--emerald-ink-dark));
@@ -164,6 +169,46 @@
 
   &:has(> head > meta[name="color-scheme"][content="light"]) {
     color-scheme: light;
+  }
+
+  @supports not (color: light-dark(white, black)) {
+    &:has(> head > meta[name="color-scheme"][content="dark"]) {
+      --bg: var(--bg-dark);
+      --surface: var(--surface-dark);
+      --surface-alt: var(--surface-alt-dark);
+      --ink: var(--ink-dark);
+      --ink-muted: var(--ink-muted-dark);
+      --rule: var(--rule-dark);
+      --control-border: var(--control-border-dark);
+      --rule-strong: var(--rule-strong-dark);
+      --emerald: var(--emerald-dark);
+      --emerald-ink: var(--emerald-ink-dark);
+      --emerald-tint: var(--emerald-tint-dark);
+      --signal: var(--signal-dark);
+      --signal-tint: var(--signal-tint-dark);
+      --scroll-track: var(--scroll-track-dark);
+      --scroll-thumb: var(--scroll-thumb-dark);
+      --backdrop: var(--backdrop-dark);
+    }
+
+    &:has(> head > meta[name="color-scheme"][content="light"]) {
+      --bg: var(--bg-light);
+      --surface: var(--surface-light);
+      --surface-alt: var(--surface-alt-light);
+      --ink: var(--ink-light);
+      --ink-muted: var(--ink-muted-light);
+      --rule: var(--rule-light);
+      --control-border: var(--control-border-light);
+      --rule-strong: var(--rule-strong-light);
+      --emerald: var(--emerald-light);
+      --emerald-ink: var(--emerald-ink-light);
+      --emerald-tint: var(--emerald-tint-light);
+      --signal: var(--signal-light);
+      --signal-tint: var(--signal-tint-light);
+      --scroll-track: var(--scroll-track-light);
+      --scroll-thumb: var(--scroll-thumb-light);
+      --backdrop: var(--backdrop-light);
+    }
   }
 
   accent-color: var(--emerald);
@@ -224,6 +269,14 @@ kbd,
 .mono {
   font-family: var(--font-mono);
   font-variant-numeric: tabular-nums;
+}
+
+:not(pre) > code {
+  font-size: 0.875em;
+  padding: 0.08em 0.32em;
+  background: var(--surface-alt);
+  border: 1px solid var(--rule);
+  color: var(--ink);
 }
 
 .tabular {
@@ -338,10 +391,10 @@ kbd,
   align-items: center;
   justify-content: center;
   gap: 0.45rem;
-  min-block-size: 2.5rem;
-  min-inline-size: 2.5rem;
+  min-block-size: 2.75rem;
+  min-inline-size: 2.75rem;
   padding: 0.45rem 0.8rem;
-  border: 1px solid var(--rule);
+  border: 1px solid var(--control-border);
   background: var(--surface);
   color: var(--ink);
   font-family: var(--font-body);
@@ -417,6 +470,11 @@ kbd,
 
 .site-header.is-wide .site-menu a:hover {
   border-color: var(--rule);
+}
+
+.site-header.is-wide .site-menu a[aria-current="location"] {
+  border-block-end: 2px solid var(--emerald);
+  color: var(--ink);
 }
 
 .site-header.is-wide .site-menu::backdrop {
@@ -544,11 +602,25 @@ kbd,
 
 .install-console-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 0.75rem;
+  gap: 0.35rem 0.75rem;
   padding: 0.4rem 0.85rem;
   border-block-end: 1px solid var(--rule);
+  background: var(--surface-alt);
+  font-family: var(--font-mono);
+  font-size: 0.74rem;
+  color: var(--ink-muted);
+}
+
+.install-console-foot {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.4rem 1rem;
+  padding: 0.45rem 0.85rem;
+  border-block-start: 1px solid var(--rule);
   background: var(--surface-alt);
   font-family: var(--font-mono);
   font-size: 0.74rem;
@@ -673,6 +745,12 @@ kbd,
   font-weight: 600;
 }
 
+.plate-status-signal {
+  border-color: var(--signal);
+  background: var(--signal-tint);
+  color: var(--signal);
+}
+
 .plate-schematic {
   padding: 1rem 1rem 0.75rem;
   border-block-end: 1px solid var(--rule);
@@ -740,8 +818,10 @@ kbd,
   color: var(--ink-muted);
 }
 
-.plate-footer strong {
+.plate-footer strong,
+.num strong {
   color: var(--ink);
+  font-weight: 600;
 }
 
 /* Copy Button Component (Invoker Commands + Live Region) */
@@ -757,16 +837,24 @@ kbd,
   align-items: center;
   justify-content: center;
   gap: 0.35rem;
-  min-inline-size: 2rem;
-  min-block-size: 2rem;
-  padding: 0.3rem 0.65rem;
-  border: 1px solid var(--rule);
+  min-inline-size: 2.25rem;
+  min-block-size: 2.25rem;
+  padding: 0.35rem 0.7rem;
+  border: 1px solid var(--control-border);
   background: var(--bg);
   color: var(--ink);
   font-family: var(--font-mono);
   font-size: 0.75rem;
   font-weight: 500;
   cursor: pointer;
+}
+
+@media (pointer: coarse) {
+  .copy-button,
+  .chart-zoom-btn {
+    min-inline-size: 2.75rem;
+    min-block-size: 2.75rem;
+  }
 }
 
 .copy-button:hover {
@@ -825,6 +913,10 @@ kbd,
   border-block-end: 1px solid var(--rule);
 }
 
+.dossier-section[id] {
+  scroll-margin-block-start: 4.5rem;
+}
+
 .section-header {
   max-inline-size: 64ch;
   margin-block-end: 2rem;
@@ -862,6 +954,7 @@ kbd,
   --fade-dir: right;
   --fade-start-pos: 0;
   --fade-end-pos: 100%;
+  scroll-padding-inline: var(--fade-size);
   mask:
     linear-gradient(black, black) no-clip subtract,
     linear-gradient(to var(--fade-dir), black, transparent) var(--fade-start-pos) 0 / var(--fade-start) 100% no-repeat no-clip,
@@ -869,6 +962,14 @@ kbd,
   animation: reveal-fade-start linear both, hide-fade-end linear both;
   animation-timeline: scroll(self inline);
   animation-range: 0 var(--fade-size), calc(100% - var(--fade-size)) 100%;
+}
+
+.tablist[data-fade-start] {
+  --fade-start: var(--fade-size);
+}
+
+.tablist[data-fade-end] {
+  --fade-end: var(--fade-size);
 }
 
 .tablist::-webkit-scrollbar {
@@ -920,24 +1021,9 @@ kbd,
 }
 
 @media (width < 44rem) {
-  .tablist {
-    display: grid;
-    grid-template-columns: repeat(2, minmax(0, 1fr));
-    overflow: visible;
-    mask: none;
-    animation: none;
-    border-block-end: 0;
-  }
-
   .tablist button {
-    white-space: normal;
-    text-align: start;
-    padding: 0.75rem 0.9rem;
-    border-block-end: 1px solid var(--rule);
-  }
-
-  .tablist button:nth-child(even) {
-    border-inline-end: 0;
+    padding: 0.85rem 1rem;
+    min-block-size: 2.75rem;
   }
 }
 
@@ -997,6 +1083,11 @@ kbd,
   color: var(--emerald);
 }
 
+.panel-guide-link {
+  margin: 0.9rem 0 0;
+  font-size: 0.88rem;
+}
+
 .panel-code {
   border: 1px solid var(--rule);
   background: var(--bg);
@@ -1024,6 +1115,13 @@ kbd,
   color: var(--ink);
 }
 
+.panel-code-output {
+  border-block-start: 1px dashed var(--rule);
+  background: var(--surface);
+  padding: 0.75rem 1rem !important;
+  font-size: 0.78rem !important;
+}
+
 .code-comment {
   color: var(--ink-muted);
 }
@@ -1042,6 +1140,7 @@ kbd,
 .table-wrapper {
   overflow: auto;
   max-inline-size: 100%;
+  max-block-size: min(42rem, 78dvh);
   padding: 0.75rem;
   border: 1px solid var(--rule-strong);
   background: var(--surface);
@@ -1049,6 +1148,7 @@ kbd,
 }
 
 .table-caption {
+  caption-side: top;
   padding: 0.85rem 1rem;
   text-align: start;
   font-family: var(--font-mono);
@@ -1170,6 +1270,7 @@ kbd,
 
   .data-table tbody td.num {
     text-align: start;
+    white-space: normal;
   }
 
   .data-table tbody td::before {
@@ -1199,7 +1300,7 @@ kbd,
   margin-block-end: 0;
 }
 
-@media (width < 56rem) {
+@media (width < 68rem) {
   .bench-charts-grid {
     grid-template-columns: 1fr;
   }
@@ -1260,7 +1361,7 @@ kbd,
 
 .chart-row {
   display: grid;
-  grid-template-columns: 12.5rem minmax(0, 1fr) 7.5rem;
+  grid-template-columns: minmax(9.5rem, 12rem) minmax(5rem, 1fr) minmax(8rem, auto);
   align-items: center;
   gap: 0.75rem;
 }
@@ -1277,7 +1378,18 @@ kbd,
     gap: 0.35rem 0.75rem;
   }
 
+  .chart-row-label {
+    grid-row: 1;
+    grid-column: 1;
+  }
+
+  .chart-row-val {
+    grid-row: 1;
+    grid-column: 2;
+  }
+
   .chart-track {
+    grid-row: 2;
     grid-column: 1 / -1;
   }
 }
@@ -1341,10 +1453,10 @@ kbd,
   align-items: center;
   justify-content: center;
   gap: 0.35rem;
-  min-inline-size: 2rem;
-  min-block-size: 2rem;
-  padding: 0.3rem 0.65rem;
-  border: 1px solid var(--rule);
+  min-inline-size: 2.25rem;
+  min-block-size: 2.25rem;
+  padding: 0.35rem 0.7rem;
+  border: 1px solid var(--control-border);
   background: var(--bg);
   color: var(--ink);
   font-family: var(--font-mono);
@@ -1428,9 +1540,9 @@ dialog::backdrop {
 .chart-zoom-title {
   margin: 0;
   font-family: var(--font-mono);
-  font-size: 0.85rem;
+  font-size: 1.2rem;
   font-weight: 600;
-  letter-spacing: 0.03em;
+  letter-spacing: 0.02em;
   color: var(--ink);
 }
 
@@ -1473,7 +1585,7 @@ dialog::backdrop {
 }
 
 .chart-zoom-stage .chart-row {
-  grid-template-columns: 14.5rem minmax(0, 1fr) 10rem;
+  grid-template-columns: minmax(12rem, 15rem) minmax(8rem, 1fr) minmax(10rem, auto);
   gap: 1rem;
 }
 
@@ -1501,7 +1613,7 @@ dialog::backdrop {
 }
 
 .chart-zoom-stage[data-magnified="true"] .chart-row {
-  grid-template-columns: 16.5rem minmax(0, 1fr) 11rem;
+  grid-template-columns: minmax(14rem, 17rem) minmax(10rem, 1fr) minmax(11.5rem, auto);
   gap: 1.25rem;
 }
 
@@ -1524,7 +1636,18 @@ dialog::backdrop {
     gap: 0.4rem 0.75rem;
   }
 
+  .chart-zoom-stage[data-magnified="true"] .chart-row-label {
+    grid-row: 1;
+    grid-column: 1;
+  }
+
+  .chart-zoom-stage[data-magnified="true"] .chart-row-val {
+    grid-row: 1;
+    grid-column: 2;
+  }
+
   .chart-zoom-stage[data-magnified="true"] .chart-track {
+    grid-row: 2;
     grid-column: 1 / -1;
   }
 }
@@ -1539,7 +1662,18 @@ dialog::backdrop {
     gap: 0.35rem 0.75rem;
   }
 
+  .chart-zoom-stage:not([data-magnified="true"]) .chart-row-label {
+    grid-row: 1;
+    grid-column: 1;
+  }
+
+  .chart-zoom-stage:not([data-magnified="true"]) .chart-row-val {
+    grid-row: 1;
+    grid-column: 2;
+  }
+
   .chart-zoom-stage:not([data-magnified="true"]) .chart-track {
+    grid-row: 2;
     grid-column: 1 / -1;
   }
 }
@@ -1547,7 +1681,7 @@ dialog::backdrop {
 /* Architecture Pipeline Strip */
 .crate-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(19.5rem, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(19.5rem, 100%), 1fr));
   border-block-start: 1px solid var(--rule-strong);
   border-inline-start: 1px solid var(--rule-strong);
   background: var(--surface);

@@ -11,6 +11,7 @@ build-dir = "../../.site-dist/docs"
 create-missing = false
 
 [output.html]
+site-url = "/uirapia/docs/"
 git-repository-url = "https://github.com/fike/uirapia"
 edit-url-template = "https://github.com/fike/uirapia/edit/main/docs/{path}"
 additional-css = ["theme/uirapia-book.css"]

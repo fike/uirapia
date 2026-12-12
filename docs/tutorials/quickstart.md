@@ -38,7 +38,7 @@ fail_on = "high"
 max_file_bytes = 4194304
 
 # [rules]
-# dirs = [".uirapia/rules"]
+# dirs = ["rules/custom"]
 ```
 
 You can optionally add `exclude = ["testdata/corpus"]` or `max_history_commits = 500` under `[scan]` as your workflow grows (see [CLI & Configuration Reference](../reference/cli.md#configuration-uirapiatoml)).
@@ -56,24 +56,19 @@ uirapia scan .
 Findings write to `stdout`, while the scan summary writes to `stderr` so you can pipe structured output cleanly:
 
 ```text
-HIGH [UIRAPIA-PY-001] app/worker.py:42:12 (CWE-78)
-  subprocess.run invoked with shell=True on dynamic input
-  snippet: subprocess.run(f"tar -czf {archive} .", shell=True)
-  remediation: Pass an explicit argument list (`shell=False`) instead of a shell string.
+[HIGH] UIRAPIA-PY-001 (CWE-78) app/worker.py:42:12 — `subprocess.run` invoked with `shell=True` on dynamic command input.
+    | subprocess.run(f"tar -czf {archive} .", shell=True)
+[CRITICAL] UIRAPIA-SEC-001 (CWE-798) config/dev.env:3:1 — Hardcoded AWS access key detected.
+    | AWS_ACCESS_KEY_ID=AKIA************MPLE
+[CRITICAL] UIRAPIA-SCA-001 (CWE-502) requirements.txt:12:1 — Vulnerable dependency `PyYAML@5.3.1` (CVE-2020-14343 [CISA KEV]; upgrade to >= `5.4`; reachable: imported in workspace sources)
+    | PyYAML==5.3.1
 
-CRITICAL [UIRAPIA-SEC-001] config/dev.env:3:1 (CWE-798)
-  Hardcoded AWS access key detected
-  snippet: AWS_ACCESS_KEY_ID=AKIA************MPLE
-
-HIGH [UIRAPIA-SCA-001] requirements.txt:12:1 (CWE-1395) [reachable: true | KEV | EPSS: 0.89]
-  PyYAML 5.3.1 is affected by CVE-2020-14343 (fixed in >= 5.4)
-
-uirapia: scanned 128 files in 14 ms | 3 findings (1 critical, 2 high) | exit 1 (fail_on=high)
+uirapia: scanned 128 file(s) -> 3 finding(s) (3 >= high, 0 suppressed)
 ```
 
 Notice three built-in AppSec safeguards right away:
 1. **Redacted snippets:** Secrets are masked (`AKIA************MPLE`) before reaching your terminal, CI logs, or AI agent context.
-2. **Workspace Import Reachability:** `PyYAML` is marked `reachable: true` because your Python files actually `import yaml`. Transitive packages never imported in your workspace are marked `reachable: false` (`Confidence::Low`).
+2. **Workspace Import Reachability:** `PyYAML` is flagged as `reachable: imported in workspace sources` (`high` confidence) because your Python files actually `import yaml`. Transitive packages never imported in your workspace are downgraded to `low` confidence (`reachable: false` in JSON/SARIF).
 3. **Deterministic exit codes:** `0` (clean / below `--fail-on`), `1` (finding met or exceeded `--fail-on`), `2` (invalid CLI flag, config, or rule), `3` (internal I/O/engine error).
 
 To scan only files changed on your current branch:

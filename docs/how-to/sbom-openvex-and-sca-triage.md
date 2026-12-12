@@ -50,7 +50,7 @@ Apply this deterministic AppSec triage ladder:
 | :--- | :--- | :--- |
 | **P0 — Immediate** | `reachable: true` **AND** (`kev: true` **OR** `epss >= 0.10`) | Upgrade immediately to `fixed_version` and verify with `uirapia scan .`. |
 | **P1 — Scheduled Fix** | `reachable: true` (standard CVE, `kev: false`, `epss < 0.10`) | Schedule upgrade in the current sprint; inspect affected call sites. |
-| **P2 — Low Noise / VEX** | `reachable: false` (transitive dependency never imported in workspace) | Downgraded to `Confidence::Low`; verify no dynamic/reflective load, then record an `OpenVEX` `not_affected` statement (`vulnerable_code_not_in_execute_path`) or upgrade opportunistically. |
+| **P2 — Low Noise / VEX** | `reachable: false` (transitive dependency never imported in workspace) | Downgraded to `low` confidence; verify no dynamic/reflective load, then record an `OpenVEX` `not_affected` statement (`vulnerable_code_not_in_execute_path`) or upgrade opportunistically. |
 
 ---
 

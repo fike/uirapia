@@ -21,7 +21,7 @@ Follow [`GOVERNANCE.md`](./GOVERNANCE.md) and [`ROADMAP.md`](./ROADMAP.md) for p
 
 - **Rust (`crates/`, `xtask/`, `fuzz/`):** Follow the official [Rust Style Guide](https://doc.rust-lang.org/nightly/style-guide/) and [Rust API Guidelines](https://rust-lang.github.io/api-guidelines/). Style and safety rules are enforced automatically on every PR via `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets -- -D warnings`, together with compiler-enforced `#![forbid(unsafe_code)]` and `deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)`.
 - **POSIX Shell (`install.sh`):** Follow strict POSIX `sh` (`set -eu`) conventions without bashisms or unquoted variable expansions.
-- **Static Web (`site/`):** Maintain semantic HTML, keyboard/screen-reader accessibility, and defensive DOM-only JavaScript (forbidding `.innerHTML`, `.outerHTML`, `eval()`, and `new Function()`).
+- **Static Web & `mdBook` (`site/`):** Maintain semantic HTML (`<caption>` inside data tables, `<h2>` inside `<dialog>`, runnable-only `Copy` targets, root-scoped `/uirapia/...` paths in `404.html`), keyboard/screen-reader accessibility, zero-CDN defensive DOM-only JavaScript (forbidding `.innerHTML`, `.outerHTML`, `eval()`, `new Function()`, and external `http(s)://` / `@latest` imports), and `PRODUCT.md`/`DESIGN.md` parity. Landing-page binary claims stay aligned with the latest published release tag (cut a patch/minor tag when new CLI capabilities change published artifacts).
 
 ## 4. Mandatory Automated Testing & Coverage Policy
 

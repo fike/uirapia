@@ -3,8 +3,10 @@
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 
 Uirapia stays under `20 MiB` and 100% offline in core while supporting **two distinct extensibility paths**:
-1. **Declarative YAML Custom SAST Rules (`ADR 0011`):** Add org-specific `Tree-sitter` code checks that run in-process on Uirapia's shared single-pass CST with zero extra runtime overhead.
-2. **Zero-Trust Subprocess Plugins (`ADR 0009`):** Integrate heavy or networked external auditors (such as Cloud CSPM or live Kubernetes cluster probes) behind a `SHA-256`-pinned, symlink-free subprocess boundary.
+1. **Declarative YAML Custom SAST Rules ([ADR 0011](../adr/0011-declarative-yaml-custom-sast-rules.md)):** Add org-specific `Tree-sitter` code checks that run in-process on Uirapia's shared single-pass **Concrete Syntax Tree (`CST`)** with zero extra runtime overhead.
+2. **Zero-Trust Subprocess Plugins ([ADR 0009](../adr/0009-zero-trust-subprocess-plugin-dispatcher.md)):** Integrate heavy or networked external auditors (such as Cloud CSPM or live Kubernetes cluster probes) behind a `SHA-256`-pinned, symlink-free subprocess boundary.
+
+> **New to Uirapia's `SHA-256`-pinned plugin boundary?** Read [Zero-Trust Subprocess Plugins](../explanation/appsec-concepts-and-glossary.md#32-zero-trust-subprocess-plugins-uirapia-plugin).
 
 ---
 

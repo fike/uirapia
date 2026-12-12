@@ -62,7 +62,7 @@ To evaluate Uirapia against established open-source AppSec scanners under realis
 
 ### 3.1. Mega-Repository Scale & Historical Release Stress Test (`v0.2.0` / 52 Rules)
 
-Streaming single-pass scans keep resident memory bounded well below `350 MiB` even across tens of thousands of files on historical and current commits (3-run median measured on `v0.2.0` with 52 rules and 14 lockfile parsers):
+Streaming single-pass scans keep resident memory bounded well below `350 MiB` even across tens of thousands of files on historical and current commits (3-run median measured on `v0.2.0` with 52 rules and 15 lockfile/manifest formats):
 
 | Repository | Release / Commit | Files Scanned | Peak RAM (`RSS`) | Wall-Clock Time | Findings |
 | :--- | :--- | ---: | ---: | ---: | ---: |

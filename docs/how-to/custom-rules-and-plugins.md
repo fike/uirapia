@@ -1,0 +1,110 @@
+# How-To: Custom YAML SAST Rules & Zero-Trust Subprocess Plugins
+
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
+Uirapia stays under `20 MiB` and 100% offline in core while supporting **two distinct extensibility paths**:
+1. **Declarative YAML Custom SAST Rules (`ADR 0011`):** Add org-specific `Tree-sitter` code checks that run in-process on Uirapia's shared single-pass CST with zero extra runtime overhead.
+2. **Zero-Trust Subprocess Plugins (`ADR 0009`):** Integrate heavy or networked external auditors (such as Cloud CSPM or live Kubernetes cluster probes) behind a `SHA-256`-pinned, symlink-free subprocess boundary.
+
+---
+
+## 1. Authoring & Running Declarative YAML Custom SAST Rules
+
+Commit custom `.yaml` / `.yml` rule manifests inside your repository (for example, `.uirapia/rules/org-crypto.yaml`). Multi-document (`---`) files are supported.
+
+### 1.1. Write a Custom Rule Manifest
+
+```yaml
+# SPDX-License-Identifier: Apache-2.0
+id: ORG-PY-001
+license: Apache-2.0
+engine: sast
+languages: [python]
+severity: high
+confidence: high
+cwe: CWE-327
+owasp: "A02:2021"
+message: "Banned legacy `hashlib.md5()` helper invoked."
+remediation: "Replace with `hashlib.sha256()` or `hashlib.blake2b()`."
+references:
+  - https://cwe.mitre.org/data/definitions/327.html
+prefilters:
+  - hashlib.md5
+query: |
+  (call
+    function: (attribute
+      object: (identifier) @mod
+      attribute: (identifier) @fn) @finding
+    (#eq? @mod "hashlib")
+    (#eq? @fn "md5"))
+```
+
+Key authoring rules:
+- **Rule IDs:** Use an organization prefix (e.g., `ORG-PY-001`). Colliding with built-in `UIRAPIA-*` IDs or duplicating IDs fails loudly with exit code `2`.
+- **`languages`:** Accepts `python` (`py`), `javascript` (`js`, `jsx`), `typescript` (compiles against **both** `.ts` and `.tsx`), `ts` (`.ts` only), `tsx` (`.tsx` only), `go` (`golang`), `rust` (`rs`), `java`, `php`, `c`, `cpp` (`c++`, `cxx`), and `ruby` (`rb`).
+- **`prefilters` (optional, recommended):** Literal substrings checked before executing the `Tree-sitter` query so non-matching files skip query evaluation completely.
+- **Capture precedence:** Findings anchor on `@finding` -> `@sink` / `@vuln` -> first non-`_` capture.
+- **Security limits:** Files `<= 256 KiB`, queries `<= 32 KiB`, max `512` custom rules, max directory depth `8`, YAML anchors/aliases (`&`/`*`) rejected, and `QueryCursor` capped at `1024` matches per file.
+
+### 1.2. Enable via `uirapia.toml` or `--rules`
+
+For team-wide enforcement, configure `[rules].dirs` in `uirapia.toml` (accepts both directories and individual `.yaml`/`.yml` files confined inside the workspace root with zero symlinks):
+
+```toml
+[rules]
+dirs = [".uirapia/rules"]
+```
+
+Or load an ad-hoc pack from the CLI (`--rules` is repeatable and allows paths outside the workspace root while still rejecting symlinks):
+
+```bash
+# Verify the custom rule compiles and registers cleanly
+uirapia rules --rules .uirapia/rules
+
+# Run a scan with the custom pack
+uirapia scan . --rules .uirapia/rules --fail-on high
+```
+
+Once listed in `[rules].dirs`, custom rules automatically participate in `uirapia scan` (including `--format sarif` `driver.rules`), `uirapia rules`, `uirapia lsp`, and `uirapia mcp` (`uirapia_list_rules`, `uirapia_explain_rule`, and `uirapia_scan` with optional confined `rules_dir`).
+
+---
+
+## 2. Managing Zero-Trust External Subprocess Plugins (`uirapia plugin`)
+
+External plugins follow the `uirapia-<name>` naming convention and live strictly in the operator's trusted plugin directory (`~/.uirapia/plugins/` by default, overridable via `--plugin-dir <DIR>` or `UIRAPIA_PLUGIN_DIR`, which rejects relative `.` / `./` paths with exit `2`). Uirapia **never** loads plugins from a scanned repository.
+
+### 2.1. Register (`trust`) and Verify (`verify` / `list`) a Plugin
+
+```bash
+# Copy a verified plugin binary into ~/.uirapia/plugins/ and pin its SHA-256 in plugins.toml
+uirapia plugin trust ./bin/uirapia-aws-cspm \
+  --name aws-cspm \
+  --version 0.4.0 \
+  --description "Read-only AWS IAM & S3 posture auditor"
+
+# List registered plugins and check their pinned SHA-256 digests (100% offline)
+uirapia plugin list
+uirapia plugin list --format json
+
+# Re-verify every pinned plugin (exits 0 if all digests match without symlinks, 1 on mismatch)
+uirapia plugin verify
+uirapia plugin verify aws-cspm
+```
+
+### 2.2. Run a Verified Plugin (`uirapia plugin run`)
+
+Before spawning the subprocess, Uirapia re-verifies the binary's `SHA-256` digest against `plugins.toml` (exiting `2` on any mismatch or symlink), caps `stdout` (`32 MiB`) and `stderr` (`64 KiB`), enforces a timeout (`--timeout-secs`, default `120`s), ingests `SARIF 2.1.0` or Uirapia `Finding` JSON, and runs cross-engine secret/ANSI/BiDi scrubbing:
+
+```bash
+# Execute the verified plugin and pass plugin-specific flags after `--`
+uirapia plugin run aws-cspm \
+  --format sarif \
+  --fail-on high \
+  --timeout-secs 90 \
+  -- --region us-east-1 > aws-cspm.sarif
+
+# Remove a plugin entry and executable when no longer needed
+uirapia plugin remove aws-cspm
+```
+
+Over `uirapia mcp`, AI coding agents can call `uirapia_list_plugins` and `uirapia_run_plugin` on already-trusted plugins, while `trust` and `remove` remain strictly CLI-only so an untrusted repository can never escalate privileges.

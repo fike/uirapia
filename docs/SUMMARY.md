@@ -6,20 +6,24 @@
 
 # Tutorials
 
-- [Quickstart: First Scan, OSV Sync & Baseline](tutorials/quickstart.md)
+- [Quickstart: First Scan, Advisory Sync & Suppression](tutorials/quickstart.md)
 
 # How-To Guides
 
 - [AI Code Agents (MCP, Skills), LSP & CI/CD](how-to/ai-agents-and-ci.md)
+- [SBOM (CycloneDX 1.6), OpenVEX & SCA Triage](how-to/sbom-openvex-and-sca-triage.md)
+- [Containers (OCI), Git History & Cloud IaC](how-to/containers-git-history-and-iac.md)
+- [Custom YAML SAST Rules & Zero-Trust Plugins](how-to/custom-rules-and-plugins.md)
 
 # Reference
 
-- [CLI Subcommands, Flags & uirapia.toml](reference/cli.md)
+- [CLI Subcommands, Flags, uirapia.toml & MCP/LSP](reference/cli.md)
 - [Built-in Detection Rules Catalog (52 Rules)](reference/rules.md)
 - [Releases, Binaries & Changelog](reference/releases.md)
 
 # Explanation & Security
 
+- [Modern AppSec Concepts & Glossary](explanation/appsec-concepts-and-glossary.md)
 - [Motivation & Single-Pass Architecture](explanation/motivation-and-architecture.md)
 - [Empirical Benchmarks & Competitor Comparison](explanation/benchmarks-and-comparison.md)
 - [Project Roadmap & Maintenance Policy](explanation/roadmap.md)

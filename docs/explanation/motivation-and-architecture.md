@@ -17,7 +17,25 @@ That audit surfaced four systemic architectural failure modes that still plague 
 
 ---
 
-## 2. Core Design Principles
+## 2. Core Design Principles & Workspace Architecture
+
+```text
+uirapia/
+├── crates/
+│   ├── uirapia-core/      # Single-pass walker, UTF-8/UTF-16 LineIndex, BiDi/ANSI sanitizer, OpenVEX baseline
+│   ├── uirapia-sast/      # Tree-sitter AST engine (11 grammars, 27 built-in rules + YAML custom rule packs)
+│   ├── uirapia-secrets/   # Aho-Corasick SIMD prefilter, Shannon entropy, cross-engine scrubber, .git history
+│   ├── uirapia-sca/       # 15 lockfile parsers, OSV/EPSS/KEV sync, import reachability, streaming OCI tarballs
+│   ├── uirapia-iac/       # Kubernetes/Helm, Terraform/OpenTofu, OCI config, MCP/SKILL.md, GHA, Dockerfiles
+│   ├── uirapia-sarif/     # OASIS SARIF 2.1.0, CycloneDX 1.6 SBOM, OpenVEX v0.2.0, and deduplicator
+│   ├── uirapia-mcp/       # Confined JSON-RPC 2.0 MCP server (9 tools) with <untrusted_code_snippet> fencing
+│   ├── uirapia-lsp/       # UTF-16 JSON-RPC 2.0 LSP server for editors and IDEs
+│   └── uirapia-cli/       # Single-binary CLI entry point (scan, image, sbom, advisories, plugin, rules, merge, mcp, lsp, init)
+├── integrations/agent-pack/ # Distributable Apache-2.0 AppSec skills & read-only reviewer subagent
+├── rules/                 # Built-in Apache-2.0 rule descriptors (CWE & OWASP mapped)
+├── testdata/corpus/       # Paired unsafe/safe ground-truth fixtures across all engines
+└── xtask/                 # Multi-agent adapter projection, site build, verify & release-check gates
+```
 
 ### 2.1. Zero-Docker Single-Pass Execution (`uirapia-core`)
 Every `uirapia scan` performs **exactly one parallel filesystem traversal**:
@@ -26,7 +44,7 @@ Every `uirapia scan` performs **exactly one parallel filesystem traversal**:
 - `rayon` dispatches `ScannedFile` slices across all CPU cores, running `uirapia-sast`, `uirapia-secrets`, and `uirapia-iac` in memory before `uirapia-sca` correlates lockfiles against collected workspace imports.
 
 ### 2.2. Structural AST Analysis Over Regex (`uirapia-sast`)
-Instead of fragile regular expressions, Uirapia embeds native **Tree-sitter** parsers across **9 language ecosystems**:
+Instead of fragile regular expressions, Uirapia embeds **11 native Tree-sitter grammars** across **9 language ecosystems** (grouped into 8 SAST modules):
 - **Python** (`tree-sitter-python`)
 - **JavaScript, TypeScript & TSX** (`tree-sitter-javascript`, `tree-sitter-typescript`)
 - **Go** (`tree-sitter-go`)
@@ -39,20 +57,32 @@ Instead of fragile regular expressions, Uirapia embeds native **Tree-sitter** pa
 Because rules inspect typed CST/AST nodes and intraprocedural variable scopes:
 - Commented-out code and static string literals never trigger injection rules.
 - Safe idioms—such as Python parameterized `cursor.execute(sql, (param,))`, Ruby multi-argument `system("ping", "-c", "1", host)` or `json_escape(x).html_safe`, PHP `escapeshellarg()`, and C `if { free(p); } else { use(p); }`—are structurally recognized and excluded.
-- Pathological generated files are bounded by `MAX_AST_DEPTH` (`192`), guaranteeing deterministic linear-time traversal without stack overflows.
+- Pathological generated files are bounded by `MAX_AST_DEPTH` (`256`), guaranteeing deterministic linear-time traversal without stack overflows.
 
 ### 2.3. SIMD Prefiltered Secrets + Cross-Engine Scrubbing (`uirapia-secrets`)
 - Known token prefixes (cloud keys, VCS tokens, payment keys, Slack/AI tokens, PEM private keys with validated base64 bodies) are prefiltered in a single SIMD pass via `aho-corasick` before confirmation regexes run.
 - Generic credential assignments combine identifier heuristics (excluding `SCREAMING_SNAKE_CASE` enum constants, env-var interpolations `${VAR}`, and URLs) with **Shannon entropy** thresholds.
 - **Cross-engine secret scrubbing:** Every code snippet emitted by SAST, SCA, or IaC is passed through `uirapia_secrets::scrub_secrets` before reaching `text`, `json`, `sarif`, `lsp`, or `mcp` outputs—ensuring an injection finding on a line containing a live API key never leaks that secret into CI logs or LLM context windows.
 
-### 2.4. Source-Level Reachable SCA & Opt-In OSV Sync (`uirapia-sca`)
-- Exact-line parsers extract locked versions from **14 manifest/lockfile formats**: `Cargo.lock`, `poetry.lock`, `uv.lock`, `requirements*.txt`, `package-lock.json`, `pnpm-lock.yaml` (v5.4–v9), `yarn.lock` (Classic v1 & Berry v2–v4), `go.mod`, `pom.xml`, `build.gradle`, `build.gradle.kts`, `composer.lock`, `conanfile.txt`, `vcpkg.json`, and `Gemfile.lock`.
+### 2.4. Workspace Import Reachability & Opt-In Advisory Sync (`uirapia-sca`)
+- Exact-line parsers extract locked versions from **15 manifest/lockfile formats**: `Cargo.lock`, `poetry.lock`, `uv.lock`, `requirements*.txt`, `package-lock.json`, `pnpm-lock.yaml` (v5.4–v9), `yarn.lock` (Classic v1 & Berry v2–v4), `go.mod`, `pom.xml`, `build.gradle`, `build.gradle.kts`, `composer.lock`, `conanfile.txt`, `vcpkg.json`, and `Gemfile.lock`.
 - `uirapia scan` runs **100% offline** by default against Uirapia's built-in curated catalog (`OSV`, `EPSS`, `CISA KEV`) plus `.uirapia-advisories.json` when present.
-- `uirapia advisories sync` queries `OSV.dev` (`/v1/querybatch` + parallel `/v1/vulns/{id}` over `rustls`), enriches matched CVEs with `FIRST.org` `EPSS` (probability + `epss_percentile`) and the `CISA KEV` JSON feed, and exports updated `.uirapia-advisories.json` bundles (taking precedence over static built-in records for matched CVEs).
+- `uirapia advisories sync` queries `OSV.dev` (`/v1/querybatch` + parallel `/v1/vulns/{id}` over `rustls`), enriches matched CVEs with `FIRST.org` `EPSS` (*Exploit Prediction Scoring System* — probability + `epss_percentile`) and the `CISA KEV` (*Known Exploited Vulnerabilities*) JSON feed, and exports updated `.uirapia-advisories.json` bundles (taking precedence over static built-in records for matched CVEs during scans).
 - Workspace import graphs (`use`, `import`, `require`, `#include`, framework base classes) classify each vulnerable dependency as `reachable: true` (`Confidence::High`) or `reachable: false` (`Confidence::Low`), cutting transitive alert noise by **~72.5%** on large real-world repositories.
 
 ### 2.5. Agentic Security & Defensive Output Hygiene (`uirapia-iac`, `uirapia-mcp`, `uirapia-lsp`)
 - Audits AI Code Agent configurations (`mcp.json` / `.vscode/mcp.json`) for unpinned remote execution (`npx -y pkg@latest`), shell command wrappers, and hardcoded `env` secrets (`UIRAPIA-MCP-001..002`).
 - Audits `SKILL.md` and `AGENTS.md` files for hidden HTML comment prompt-injection overrides, covert remote script execution, and invisible Unicode **Trojan-Source BiDi** control characters (`UIRAPIA-MCP-003`).
-- Strips ANSI terminal escapes (`CWE-150`) and Unicode BiDi overrides from all snippets, and wraps code returned by `uirapia mcp` in explicit untrusted-data boundary tags so malicious repository comments cannot hijack calling LLMs.
+- Strips ANSI terminal escapes (`CWE-150`) and Unicode BiDi overrides from all snippets, and wraps code returned by `uirapia mcp` in explicit `<untrusted_code_snippet>` boundary tags so malicious repository comments cannot hijack calling LLMs.
+
+### 2.6. Zero-Allocation Cloud IaC & Streaming OCI Inspection ([ADR 0005](../adr/0005-zero-alloc-k8s-helm-terraform-iac.md), [ADR 0008](../adr/0008-streaming-oci-container-image-inspection.md))
+- Kubernetes/Helm (`UIRAPIA-K8S-001..005`) and Terraform/OpenTofu (`UIRAPIA-TF-001..005`) run on SIMD-prefiltered, bounded-stack zero-DOM state machines (`MAX_YAML_DEPTH = 32`, `MAX_HCL_DEPTH = 64`), avoiding heavy YAML AST or `OPA/Rego` VMs.
+- `uirapia image` streams `.tar`, `.tar.gz`, and `.tar.zst` OCI archives (`flate2` + pure-Rust `ruzstd`) strictly in memory with zero disk extraction, folding `.wh.*` overlay whiteouts to reconstruct OS (`apk`/`dpkg`) and container lockfile inventories while retaining multi-layer deleted-secret detection (`12.6 MB` Max RSS on a `1.64 GB` `node:24-bookworm` tarball).
+
+### 2.7. Streaming Git History & Native SBOM/OpenVEX ([ADR 0006](../adr/0006-native-cyclonedx-sbom-and-openvex.md), [ADR 0007](../adr/0007-streaming-git-history-secret-scanning.md))
+- `--git-history` streams `git log -p -U0` directly through bounded buffers (`64 KiB` lines / `256 KiB` hunks with 1-line overlap) and hardened Git flags (`-c core.fsmonitor=false -c diff.external= --no-ext-diff --no-textconv --`), avoiding temporary worktrees and shell interpolation.
+- `uirapia-sarif` emits native `CycloneDX 1.6` SBOMs (with a fast lockfile-only path when `--with-vex` is omitted) and bidirectional `OpenVEX v0.2.0` JSON-LD triage documents with zero extra dependencies.
+
+### 2.8. Extensibility Without Bloat: YAML CST Rules & Zero-Trust Plugins ([ADR 0009](../adr/0009-zero-trust-subprocess-plugin-dispatcher.md), [ADR 0011](../adr/0011-declarative-yaml-custom-sast-rules.md))
+- Declarative YAML custom SAST rules (`--rules`, `[rules].dirs`) compile into native `Tree-sitter` queries executed on the **exact same single-pass CST** already built for built-in rules, protected by prefilters, `QueryCursor::set_match_limit(1024)`, and workspace/symlink confinement.
+- Heavy or networked external auditors (such as Cloud CSPM or live cluster probes) stay out of core as `uirapia-<name>` subprocesses pinned by `SHA-256` inside `~/.uirapia/plugins/plugins.toml`—keeping the core binary `< 20 MiB` (`19.20 MiB` in `v0.2.0`) while preventing hostile repositories from planting executables.

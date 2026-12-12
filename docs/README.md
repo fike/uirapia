@@ -2,25 +2,29 @@
 
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 
-Documentation in Uirapia follows the four **Diátaxis** quadrants so contributors, security engineers, and AI Code Agents always find information in a predictable place:
+Documentation in Uirapia follows the four **Diátaxis** quadrants so contributors, AppSec engineers, and AI Code Agents always find information in a predictable place:
 
 ## 1. Tutorials (`docs/tutorials/`)
-- **[Quickstart: First Scan, Live OSV Sync & Baseline Suppression](./tutorials/quickstart.md)** — End-to-end walkthrough from building `uirapia` to triaging findings.
+- **[Quickstart: First Scan, Live Advisory Sync & Suppression](./tutorials/quickstart.md)** — Guided 10-minute hands-on walkthrough from installing `uirapia` to reading scan output, syncing `OSV.dev` + `EPSS` + `CISA KEV`, and suppressing a reviewed finding.
 
 ## 2. How-To Guides (`docs/how-to/`)
-- **[Integrating with AI Code Agents (`MCP`, `Skills`), Editors (`LSP`), and GitHub Actions](./how-to/ai-agents-and-ci.md)** — Goal-oriented setup recipes for Antigravity, Claude Code, Cursor, GitHub Copilot, VS Code/Neovim, and SARIF CI pipelines.
+- **[Integrating AI Code Agents (`MCP`, `Skills`), Editors (`LSP`), and CI/CD](./how-to/ai-agents-and-ci.md)** — Setup recipes and enterprise trust boundaries for Antigravity, Claude Code, Cursor, GitHub Copilot, OpenCode, Neovim/VS Code, and SHA-pinned GitHub Actions SARIF pipelines.
+- **[SBOM Generation (`CycloneDX 1.6`), `OpenVEX v0.2.0` & SCA Triage](./how-to/sbom-openvex-and-sca-triage.md)** — Live `OSV.dev` / `EPSS` / `CISA KEV` sync, reachability triage ladder, fast vs. `--with-vex` SBOMs, and choosing between `.uirapia-baseline.json` and `OpenVEX v0.2.0`.
+- **[Containers (`uirapia image`), Git History Secrets & Cloud IaC](./how-to/containers-git-history-and-iac.md)** — Zero-Docker OCI tarball scanning, streaming `.git` commit history secret sweeps, and Kubernetes/Helm & Terraform/OpenTofu auditing.
+- **[Custom YAML SAST Rules & Zero-Trust Subprocess Plugins](./how-to/custom-rules-and-plugins.md)** — Authoring declarative `Tree-sitter` YAML rule packs (`--rules`, `[rules].dirs`) and pinning/running `SHA-256`-verified external plugins (`uirapia plugin`).
 
 ## 3. Reference (`docs/reference/`)
-- **[CLI Subcommands, Flags, Exit Codes & `uirapia.toml`](./reference/cli.md)** — Exact command specification and stream discipline.
-- **[Built-in Detection Rules Catalog (52 Rules)](./reference/rules.md)** — Complete table of SAST, Secrets, Reachable SCA, and Cloud/IaC/Container/Agentic rules with `CWE` and severity mappings.
-- **[Releases, Pre-Built Binaries & Changelog](./reference/releases.md)** — Published versions, 6-target binary checksums, and release notes history.
+- **[CLI Subcommands, Flags, `uirapia.toml` & MCP/LSP Reference](./reference/cli.md)** — Exact command specification, exit codes, environment variables, custom YAML rule schema, and all 9 MCP tool input schemas.
+- **[Built-in Detection Rules Catalog (52 Rules)](./reference/rules.md)** — Complete table of SAST (`27`), Secrets (`4`), Reachable SCA (`1`), and Cloud/IaC/Container/Agentic (`20`) rules with `CWE` and severity mappings.
+- **[Releases, Pre-Built Binaries & Changelog](./reference/releases.md)** — Published versions, 6-target binary checksums, SLSA Build Provenance & Sigstore Cosign verification, and release notes history.
 
 ## 4. Explanation, Security & ADRs (`docs/explanation/`, `docs/security/`, `docs/adr/`)
-- **[Motivation & Single-Pass Engine Architecture](./explanation/motivation-and-architecture.md)** — Why Uirapia was created, lessons from legacy orchestrators, and how AST + SIMD + Reachable SCA work together.
-- **[Empirical Benchmarks & Competitor Comparison](./explanation/benchmarks-and-comparison.md)** — Reproducible latency, memory (`RSS`), binary size, and precision benchmarks across 40,409 files of 2025 open-source releases vs. OpenGrep/Semgrep, Trivy, OSV-Scanner, Gitleaks, and Horusec.
+- **[Modern AppSec Concepts & Glossary in Uirapia](./explanation/appsec-concepts-and-glossary.md)** — Conceptual bridge for traditional AppSec practitioners covering `MCP`, `SKILL.md`, Tool Poisoning & snippet fencing, Workspace Import Reachability + `EPSS` + `CISA KEV`, `CycloneDX`/`OpenVEX`, Zero-Docker OCI, Zero-Trust Plugins, SLSA/Sigstore Rekor v2, and the `v0.3.0` standards glossary.
+- **[Motivation & Single-Pass Engine Architecture](./explanation/motivation-and-architecture.md)** — Why Uirapia was created, lessons from legacy orchestrators, and how single-pass SAST, Secrets, Reachable SCA, IaC/OCI streaming, YAML rules, and `SHA-256` plugins fit together.
+- **[Empirical Benchmarks & Competitor Comparison](./explanation/benchmarks-and-comparison.md)** — Reproducible latency, memory (`RSS`), binary size, and precision benchmarks across `37,683` files of 8 flagship 2025 open-source releases (plus mega-repo stress tests up to `97,111` files) vs. OpenGrep/Semgrep, Trivy, OSV-Scanner, Gitleaks, and Horusec.
 - **[Project Roadmap & Maintenance Policy (`2026–2027`)](./explanation/roadmap.md)** — 12-month+ feature milestones, explicit non-goals, supported versions, and upgrade paths.
 - **[Security Assurance Case & Requirements](./security/assurance-case.md)** — Security expectations, trust boundaries, secure design principles, and input-validation guarantees.
-- **[STRIDE Threat Model & Defensive Controls](./security/threat-model.md)** — Security invariants protecting Uirapia against malicious repositories and prompt injection.
+- **[STRIDE Threat Model & Defensive Controls](./security/threat-model.md)** — Security invariants protecting Uirapia against malicious repositories, archives, and prompt injection.
 - **Architecture Decision Records (`docs/adr/`):**
   - **[ADR 0001: Single-Binary Rust Architecture and Multi-Agent Engineering Harness](./adr/0001-architecture-and-agentic-workflow.md)**
   - **[ADR 0002: MVP v0.1 Detection Engines, Protocols, and Vetted Dependencies](./adr/0002-mvp-v0-1-engine-and-protocols.md)**

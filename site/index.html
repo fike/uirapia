@@ -112,7 +112,7 @@
               </span>
             </div>
             <div class="install-row">
-              <pre><code id="cmd-install-cargo">cargo install uirapia</code></pre>
+              <pre><code id="cmd-install-cargo">cargo install uirapia --locked</code></pre>
               <span class="copy">
                 <button type="button" class="copy-button" command="--copy" commandfor="cmd-install-cargo" aria-label="Copy cargo install command">
                   <svg class="icon-copy" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
@@ -165,9 +165,9 @@
               <path d="M336 24h26M336 60h26M336 96h26M336 132h26M362 24v108M362 78h28" stroke="currentColor" stroke-width="1.4" fill="none"/>
 
               <rect x="390" y="28" width="122" height="100" fill="none" stroke="var(--emerald)" stroke-width="1.8"/>
-              <text x="451" y="56" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600" fill="var(--emerald)">SARIF 2.1.0</text>
+              <text x="451" y="56" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600" fill="var(--emerald)">SARIF · CycloneDX</text>
               <text x="451" y="76" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.5" fill="currentColor">MCP · LSP · CLI</text>
-              <text x="451" y="96" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10" fill="currentColor" opacity="0.75">OpenVEX baseline</text>
+              <text x="451" y="96" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10" fill="currentColor" opacity="0.75">OpenVEX v0.2.0</text>
               <text x="451" y="114" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10" fill="var(--signal)">0/1/2/3 exits</text>
             </svg>
           </div>
@@ -186,7 +186,7 @@
             <li class="channel-item">
               <span class="channel-name">Import-Reachable OSV.dev SCA</span>
               <span class="channel-meta">Correlates lockfiles with workspace imports, FIRST.org EPSS, and CISA KEV</span>
-              <span class="channel-badge">1 RULE · 14 FMT</span>
+              <span class="channel-badge">1 RULE · 15 FMT</span>
             </li>
             <li class="channel-item">
               <span class="channel-name">Cloud IaC, OCI Image &amp; Agentic MCP</span>
@@ -215,7 +215,7 @@
             <button type="button" role="tab" id="tab-offline" aria-selected="true" focusgroupstart>Offline &amp; Diff Scan</button>
             <button type="button" role="tab" id="tab-agents" aria-selected="false">AI Agent MCP &amp; Skills</button>
             <button type="button" role="tab" id="tab-osv" aria-selected="false">Live OSV Reachability</button>
-            <button type="button" role="tab" id="tab-sarif" aria-selected="false">SARIF 2.1.0 &amp; OpenVEX</button>
+            <button type="button" role="tab" id="tab-sarif" aria-selected="false">SBOM, OpenVEX &amp; OCI</button>
           </div>
 
           <div role="tabpanel" id="panel-offline" aria-labelledby="tab-offline" tabindex="0">
@@ -303,7 +303,7 @@ uirapia lsp
             <div class="panel-inner">
               <div class="panel-copy">
                 <h3>Cut 72.5% of transitive SCA noise using import reachability</h3>
-                <p>Sync live vulnerability batches from <code>OSV.dev</code> over <code>rustls</code> into <code>.uirapia-advisories.json</code>, then scan offline. Uirapia cross-checks advisories against actual workspace imports across 9 ecosystems.</p>
+                <p>Sync live vulnerability batches from <code>OSV.dev</code> enriched with <code>FIRST.org</code> EPSS (probability &amp; percentile) and <code>CISA KEV</code> over <code>rustls</code> into <code>.uirapia-advisories.json</code>, then scan offline across 9 ecosystems.</p>
                 <ul class="panel-facts">
                   <li><span>5-repo synced OSV test</span><strong>1,610 alerts triaged</strong></li>
                   <li><span><code>reachable: true</code></span><strong>443 high-confidence hits</strong></li>
@@ -328,13 +328,13 @@ uirapia lsp
                     <span class="tip" role="status"></span>
                   </span>
                 </div>
-                <pre><code id="code-osv"><span class="code-comment"># Batch-query OSV.dev into .uirapia-advisories.json</span>
+                <pre><code id="code-osv"><span class="code-comment"># Batch-query OSV.dev + FIRST.org EPSS + CISA KEV into .uirapia-advisories.json</span>
 uirapia advisories sync .
 
-<span class="code-comment"># Offline scan evaluates lockfiles + import reachability</span>
+<span class="code-comment"># Offline scan evaluates lockfiles + Workspace Import Reachability</span>
 uirapia scan . --format json
 
-<span class="code-ok">{ "rule_id": "UIRAPIA-SCA-001", "reachable": true, "confidence": "high" }</span></code></pre>
+<span class="code-ok">{ "rule_id": "UIRAPIA-SCA-001", "reachable": true, "kev": true, "epss": 0.89 }</span></code></pre>
               </div>
             </div>
           </div>
@@ -342,20 +342,20 @@ uirapia scan . --format json
           <div role="tabpanel" id="panel-sarif" aria-labelledby="tab-sarif" hidden="until-found">
             <div class="panel-inner">
               <div class="panel-copy">
-                <h3>OASIS SARIF 2.1.0 deduplication &amp; OpenVEX baselines</h3>
-                <p>Emit standards-compliant SARIF 2.1.0 for GitHub Code Scanning, merge multiple scanner reports by stable <code>SHA-256</code> fingerprint, and suppress reviewed risks cleanly in <code>.uirapia-baseline.json</code>.</p>
+                <h3>SARIF 2.1.0, CycloneDX 1.6 SBOM, OpenVEX v0.2.0 &amp; OCI images</h3>
+                <p>Emit standards-compliant SARIF 2.1.0, native <code>CycloneDX 1.6</code> SBOMs, and bidirectional <code>OpenVEX v0.2.0</code> triage documents—plus stream <code>docker save</code> container tarballs in RAM with zero Docker daemon.</p>
                 <ul class="panel-facts">
-                  <li><span>Fingerprints</span><strong><code>uirapia/v1</code> SHA-256 partialFingerprints</strong></li>
+                  <li><span><code>CycloneDX 1.6</code></span><strong><code>uirapia sbom . --with-vex</code></strong></li>
+                  <li><span><code>OpenVEX v0.2.0</code></span><strong>Bidirectional <code>--format openvex</code> &amp; <code>--baseline</code></strong></li>
+                  <li><span>Zero-Docker OCI</span><strong><code>uirapia image alpine.tar.zst</code></strong></li>
                   <li><span>Multi-report merge</span><strong><code>uirapia merge a.sarif b.sarif</code></strong></li>
-                  <li><span>Baseline format</span><strong>OpenVEX-style status &amp; justification</strong></li>
-                  <li><span>Rule catalog API</span><strong><code>uirapia rules --format json</code></strong></li>
                 </ul>
               </div>
               <div class="panel-code">
                 <div class="panel-code-head">
-                  <span>SARIF 2.1.0 &amp; BASELINE SUPPRESSION</span>
+                  <span>SARIF · CYCLONEDX · OPENVEX · OCI</span>
                   <span class="copy">
-                    <button type="button" class="copy-button" command="--copy" commandfor="code-sarif" aria-label="Copy SARIF and merge commands">
+                    <button type="button" class="copy-button" command="--copy" commandfor="code-sarif" aria-label="Copy SBOM, OpenVEX, and OCI commands">
                       <svg class="icon-copy" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
                         <rect x="9" y="9" width="13" height="13" rx="1"/>
                         <path d="M5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1"/>
@@ -368,10 +368,12 @@ uirapia scan . --format json
                     <span class="tip" role="status"></span>
                   </span>
                 </div>
-                <pre><code id="code-sarif"><span class="code-comment"># Export OASIS SARIF 2.1.0 (auto-loads .uirapia-baseline.json)</span>
-uirapia scan . --format sarif &gt; results.sarif
+                <pre><code id="code-sarif"><span class="code-comment"># Emit CycloneDX 1.6 SBOM + reachability-backed OpenVEX v0.2.0</span>
+uirapia sbom . --with-vex --output bom-vex.cdx.json
+uirapia scan . --format openvex &gt; triage.openvex.json
 
-<span class="code-comment"># Deduplicate and combine reports across tools</span>
+<span class="code-comment"># Stream OCI container tarball without Docker + merge SARIF reports</span>
+uirapia image alpine.tar.zst --fail-on high
 uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
               </div>
             </div>
@@ -384,7 +386,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
       <div class="container">
         <div class="section-header">
           <h2 id="benchmarks-heading">Empirical benchmarks across 37,683 production files</h2>
-          <p>Measured head-to-head via <code>/usr/bin/time -v</code> on Linux <code>x86_64</code> (<code>AMD Ryzen AI Max+ 395</code>, 32 threads) over eight 2025 flagship releases: <code>django 6.0</code>, <code>nestjs v11.1.11</code>, <code>prometheus v3.8.1</code>, <code>uv 0.9.21</code>, <code>spring-boot v4.0.1</code>, <code>laravel v12.44.0</code>, <code>curl 8.17.0</code>, and <code>mastodon v4.5.3</code>.</p>
+          <p>Six-scanner head-to-head baseline recorded on <code>v0.1.0</code> via <code>/usr/bin/time -v</code> on Linux <code>x86_64</code> (<code>AMD Ryzen AI Max+ 395</code>, 32 threads) over eight 2025 flagship releases (<code>django 6.0</code>, <code>nestjs v11.1.11</code>, <code>prometheus v3.8.1</code>, <code>uv 0.9.21</code>, <code>spring-boot v4.0.1</code>, <code>laravel v12.44.0</code>, <code>curl 8.17.0</code>, <code>mastodon v4.5.3</code>); mega-repository scaling below runs <code>v0.2.0</code> (<code>52</code> rules, <code>19.20 MiB</code> binary).</p>
         </div>
 
         <div class="bench-charts-grid" aria-label="Aggregate throughput and memory charts">
@@ -861,7 +863,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
             <tbody>
               <tr>
                 <th scope="row">Python</th>
-                <td data-label="AST / Rule Coverage">Command &amp; SQLi, <code>pickle</code>/<code>yaml.load</code>/<code>eval</code>, weak crypto/TLS (<code>PY-001..004</code>)</td>
+                <td data-label="AST / Rule Coverage"><code>subprocess</code> <code>shell=True</code>, SQLi, <code>pickle</code>/<code>yaml.load</code>/<code>eval</code> (<code>PY-001..003</code>)</td>
                 <td data-label="SCA Lockfiles &amp; Manifests"><code>requirements*.txt</code>, <code>poetry.lock</code>, <code>uv.lock</code></td>
                 <td data-label="Import Reachability"><code>import</code> / <code>from ... import</code> (e.g. <code>yaml</code> &rarr; <code>PyYAML</code>)</td>
               </tr>
@@ -879,13 +881,13 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
               </tr>
               <tr>
                 <th scope="row">Rust</th>
-                <td data-label="AST / Rule Coverage">Shell <code>Command::new</code>, <code>unsafe</code> audit, TLS bypass (<code>RS-001..002</code>)</td>
+                <td data-label="AST / Rule Coverage">Dynamic shell <code>Command::new("sh" | "bash")</code> (<code>RS-001</code>)</td>
                 <td data-label="SCA Lockfiles &amp; Manifests"><code>Cargo.lock</code></td>
                 <td data-label="Import Reachability"><code>use</code>, <code>extern crate</code>, <code>crate_name::</code></td>
               </tr>
               <tr>
                 <th scope="row">Java</th>
-                <td data-label="AST / Rule Coverage"><code>Runtime.exec</code>, JDBC/JPA SQLi, XXE/TLS/SHA-1, <code>ObjectInputStream</code> (<code>JAVA-001..004</code>)</td>
+                <td data-label="AST / Rule Coverage"><code>Runtime.exec</code>, JDBC/JPA SQLi, TLS bypass &amp; weak crypto, <code>ObjectInputStream</code> (<code>JAVA-001..004</code>)</td>
                 <td data-label="SCA Lockfiles &amp; Manifests"><code>pom.xml</code> (<code>${prop}</code> aware), <code>build.gradle</code>, <code>.kts</code></td>
                 <td data-label="Import Reachability"><code>import</code> (<code>log4j</code>, <code>snakeyaml</code>, <code>jackson</code>, <code>spring</code>)</td>
               </tr>
@@ -947,7 +949,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
           </article>
           <article class="crate-cell">
             <h3>uirapia-sca</h3>
-            <p>14 lockfile/manifest parsers, batch <code>OSV.dev</code> + <code>FIRST.org</code> EPSS/KEV sync over <code>rustls</code>, and import reachability.</p>
+            <p>15 lockfile/manifest parsers, batch <code>OSV.dev</code> + <code>FIRST.org</code> EPSS/KEV sync over <code>rustls</code>, streaming OCI tarballs, and import reachability.</p>
           </article>
           <article class="crate-cell">
             <h3>uirapia-iac</h3>
@@ -990,7 +992,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
             <ul class="channel-list">
               <li class="channel-item">
                 <span class="channel-name">Four Engines + Custom YAML Rules</span>
-                <span class="channel-meta">27 Tree-sitter SAST rules + <code>--rules</code> YAML packs, 4 Secrets rules + <code>--git-history</code>, 14-format Reachable SCA + live <code>FIRST.org</code> EPSS/<code>CISA KEV</code>, and 20 Cloud IaC/OCI/MCP rules</span>
+                <span class="channel-meta">27 Tree-sitter SAST rules + <code>--rules</code> YAML packs, 4 Secrets rules + <code>--git-history</code>, 15-format Reachable SCA + live <code>FIRST.org</code> EPSS/<code>CISA KEV</code>, and 20 Cloud IaC/OCI/MCP rules</span>
                 <span class="channel-badge">52 RULES</span>
               </li>
               <li class="channel-item">
@@ -1083,6 +1085,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
           </div>
           <div class="hero-actions">
             <a class="btn-primary" href="./docs/">Open Documentation Hub</a>
+            <a class="btn-secondary" href="./docs/explanation/appsec-concepts-and-glossary.html">AppSec Concepts &amp; Glossary</a>
             <a class="btn-secondary" href="./docs/how-to/ai-agents-and-ci.html">AI Agents &amp; CI Guide</a>
           </div>
         </div>
@@ -1110,6 +1113,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
       <p>Uirapia — Portmanteau of <em>Uirapuru</em> &amp; <em>Harpia</em>. Open-source under <a href="https://github.com/fike/uirapia/blob/main/LICENSE">Apache License 2.0</a>.</p>
       <ul class="footer-links">
         <li><a href="./docs/">Docs</a></li>
+        <li><a href="./docs/explanation/appsec-concepts-and-glossary.html">AppSec Glossary</a></li>
         <li><a href="./docs/reference/releases.html">Releases</a></li>
         <li><a href="https://github.com/fike/uirapia/blob/main/CHANGELOG.md">Changelog</a></li>
         <li><a href="./docs/reference/cli.html">CLI Reference</a></li>

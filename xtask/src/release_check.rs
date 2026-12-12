@@ -242,27 +242,75 @@ fn collect_relative_markdown_files(
 
 fn extract_markdown_targets(markdown: &str) -> Vec<String> {
     let mut targets = Vec::new();
-    let mut rest = markdown;
-    while let Some((_, after_open)) = rest.split_once("](") {
-        let Some((target, after_close)) = after_open.split_once(')') else {
-            break;
-        };
-        let trimmed = target.trim();
-        let path_only = trimmed.split('#').next().unwrap_or("");
-        if !path_only.is_empty()
-            && !path_only.starts_with("http://")
-            && !path_only.starts_with("https://")
-            && !path_only.starts_with("../")
-            && path_only
-                .rsplit('.')
-                .next()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
-        {
-            targets.push(path_only.trim_start_matches("./").to_string());
+    let mut in_fence = false;
+    for line in markdown.lines() {
+        let trimmed_line = line.trim_start();
+        if trimmed_line.starts_with("```") || trimmed_line.starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
         }
-        rest = after_close;
+        if in_fence {
+            continue;
+        }
+        let mut rest = line;
+        while let Some((_, after_open)) = rest.split_once("](") {
+            let Some((target, after_close)) = after_open.split_once(')') else {
+                break;
+            };
+            let trimmed = target.trim();
+            let path_only = trimmed.split('#').next().unwrap_or("");
+            if !path_only.is_empty()
+                && !path_only.starts_with("http://")
+                && !path_only.starts_with("https://")
+                && !path_only.starts_with("mailto:")
+                && path_only
+                    .rsplit('.')
+                    .next()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+            {
+                targets.push(path_only.to_string());
+            }
+            rest = after_close;
+        }
     }
     targets
+}
+
+fn resolve_docs_relative_target(source_rel: &str, target: &str) -> Result<PathBuf, String> {
+    if target.starts_with('/') {
+        return Err(format!(
+            "docs/{source_rel} uses absolute path `{target}` instead of a docs-relative link"
+        ));
+    }
+    let mut parts: Vec<&str> = Path::new(source_rel)
+        .parent()
+        .map(|parent| {
+            parent
+                .iter()
+                .filter_map(|os| os.to_str())
+                .filter(|seg| !seg.is_empty() && *seg != ".")
+                .collect()
+        })
+        .unwrap_or_default();
+
+    for segment in target.split('/') {
+        match segment {
+            "" | "." => {}
+            ".." => {
+                if parts.pop().is_none() {
+                    return Err(format!(
+                        "docs/{source_rel} links outside `docs/` via `{target}` (breaks mdBook; use a full repository URL)"
+                    ));
+                }
+            }
+            normal => parts.push(normal),
+        }
+    }
+    let mut resolved = PathBuf::new();
+    for seg in parts {
+        resolved.push(seg);
+    }
+    Ok(resolved)
 }
 
 fn check_docs_navigation(root: &Path) -> Result<(), String> {
@@ -283,11 +331,22 @@ fn check_docs_navigation(root: &Path) -> Result<(), String> {
         }
     }
 
-    for (index_name, content) in [("docs/README.md", &readme), ("docs/SUMMARY.md", &summary)] {
+    let mut all_docs: Vec<(String, String)> = vec![
+        ("README.md".to_string(), readme),
+        ("SUMMARY.md".to_string(), summary),
+    ];
+    for page in &pages {
+        let content = read_text(&docs_dir.join(page))?;
+        all_docs.push((page.clone(), content));
+    }
+
+    for (source_rel, content) in &all_docs {
         for target in extract_markdown_targets(content) {
-            if !docs_dir.join(&target).is_file() {
+            let resolved = resolve_docs_relative_target(source_rel, &target)?;
+            if !docs_dir.join(&resolved).is_file() {
                 return Err(format!(
-                    "{index_name} links to missing documentation file `docs/{target}`"
+                    "docs/{source_rel} links to missing documentation file `docs/{}` (from `{target}`)",
+                    resolved.display()
                 ));
             }
         }
@@ -337,6 +396,23 @@ fn extract_json_string_fields(json: &str, key: &str) -> Vec<String> {
     values
 }
 
+fn extract_rules_md_table_ids(rules_md: &str) -> BTreeSet<String> {
+    let mut ids = BTreeSet::new();
+    for raw_line in rules_md.lines() {
+        let line = raw_line.trim();
+        if let Some(after_pipe) = line.strip_prefix("| `UIRAPIA-")
+            && let Some((suffix, _)) = after_pipe.split_once('`')
+            && !suffix.is_empty()
+            && suffix
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'-')
+        {
+            ids.insert(format!("UIRAPIA-{suffix}"));
+        }
+    }
+    ids
+}
+
 fn check_rules_and_corpus_parity(root: &Path, bin_path: &Path) -> Result<(), String> {
     let rules_out = Command::new(bin_path)
         .args(["rules", "--format", "json"])
@@ -360,10 +436,18 @@ fn check_rules_and_corpus_parity(root: &Path, bin_path: &Path) -> Result<(), Str
     }
 
     let rules_md = read_text(&root.join("docs/reference/rules.md"))?;
+    let documented_ids = extract_rules_md_table_ids(&rules_md);
     for id in &rule_ids {
-        if !rules_md.contains(id) {
+        if !documented_ids.contains(id) {
             return Err(format!(
-                "built-in rule `{id}` is missing from docs/reference/rules.md"
+                "built-in rule `{id}` is missing from docs/reference/rules.md tables"
+            ));
+        }
+    }
+    for doc_id in &documented_ids {
+        if !rule_ids.contains(doc_id) {
+            return Err(format!(
+                "phantom rule `{doc_id}` in docs/reference/rules.md does not exist in live `uirapia rules --format json`"
             ));
         }
     }
@@ -660,9 +744,11 @@ fn check_semver_compatibility(
 mod tests {
     use super::{
         extract_fuzz_bin_targets, extract_json_string_fields, extract_markdown_targets,
-        extract_released_versions, extract_section_value, extract_workspace_internal_versions,
-        parse_release_tag_arg, parse_semver_triple,
+        extract_released_versions, extract_rules_md_table_ids, extract_section_value,
+        extract_workspace_internal_versions, parse_release_tag_arg, parse_semver_triple,
+        resolve_docs_relative_target,
     };
+    use std::path::PathBuf;
 
     #[test]
     fn parses_valid_and_missing_tag_args() -> Result<(), String> {
@@ -735,12 +821,29 @@ path = "fuzz_targets/fuzz_iac_and_oci.rs"
     }
 
     #[test]
-    fn extracts_relative_markdown_targets_and_json_fields() {
-        let md = "- [CLI](reference/cli.md#flags)\n- [External](https://example.com/a.md)\n- [Parent](../CHANGELOG.md)\n";
+    fn extracts_relative_markdown_targets_and_json_fields() -> Result<(), String> {
+        let md = "- [CLI](reference/cli.md#flags)\n- [External](https://example.com/a.md)\n- [Parent](../reference/rules.md)\n```md\n[Ignored](missing.md)\n```\n";
         assert_eq!(
             extract_markdown_targets(md),
-            vec!["reference/cli.md".to_string()]
+            vec![
+                "reference/cli.md".to_string(),
+                "../reference/rules.md".to_string(),
+            ]
         );
+        assert_eq!(
+            resolve_docs_relative_target("explanation/roadmap.md", "../reference/releases.md")?,
+            PathBuf::from("reference/releases.md")
+        );
+        assert!(
+            resolve_docs_relative_target("explanation/roadmap.md", "../../SECURITY.md").is_err()
+        );
+
+        let rules_md =
+            "| `UIRAPIA-PY-001` | Python | `high` |\n| `UIRAPIA-SCA-001` | All | `high` |\n";
+        let table_ids = extract_rules_md_table_ids(rules_md);
+        assert!(table_ids.contains("UIRAPIA-PY-001"));
+        assert!(table_ids.contains("UIRAPIA-SCA-001"));
+        assert_eq!(table_ids.len(), 2);
 
         let json = r#"[{"id": "UIRAPIA-PY-001", "path": "testdata/corpus/python/unsafe.py"}]"#;
         assert_eq!(
@@ -751,5 +854,6 @@ path = "fuzz_targets/fuzz_iac_and_oci.rs"
             extract_json_string_fields(json, "path"),
             vec!["testdata/corpus/python/unsafe.py".to_string()]
         );
+        Ok(())
     }
 }

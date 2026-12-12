@@ -1,0 +1,112 @@
+# How-To: SBOM Generation (`CycloneDX 1.6`), `OpenVEX v0.2.0` & SCA Triage
+
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
+This guide provides goal-oriented recipes for syncing live vulnerability telemetry (`OSV.dev`, `FIRST.org EPSS`, `CISA KEV`), prioritizing alerts using **Workspace Import Reachability**, exporting `CycloneDX 1.6` SBOMs, and managing `.uirapia-baseline.json` vs. `OpenVEX v0.2.0` triage documents.
+
+> **New to `EPSS`, `CISA KEV`, `CycloneDX`, or `OpenVEX`?** Read [Signal-Driven SCA, SBOMs, and VEX Triage](../explanation/appsec-concepts-and-glossary.md#2-signal-driven-sca-sboms-and-vex-triage).
+
+---
+
+## 1. Sync Live `OSV.dev`, `FIRST.org EPSS`, and `CISA KEV` Telemetry
+
+`uirapia scan` runs **100% offline** by default. To enrich your repository's 15 supported lockfile/manifest formats (`Cargo.lock`, `poetry.lock`, `uv.lock`, `requirements*.txt`, `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `go.mod`, `pom.xml`, `build.gradle`, `build.gradle.kts`, `composer.lock`, `conanfile.txt`, `vcpkg.json`, `Gemfile.lock`) with fresh upstream data:
+
+```bash
+# Query OSV.dev + FIRST.org EPSS (epss & epss_percentile) + CISA KEV over HTTPS (rustls)
+# Writes .uirapia-advisories.json in the current directory
+uirapia advisories sync .
+
+# Optional: query OSV.dev only (skip EPSS & KEV enrichment)
+uirapia advisories sync . --no-enrich
+
+# Optional: stream synced advisories JSON to stdout instead of writing a file
+uirapia advisories sync . --output - > advisories.json
+```
+
+Inspect offline coverage and cache freshness at any time with zero network calls:
+
+```bash
+# Human-readable summary or JSON telemetry (includes sync_recommended & cache_valid)
+uirapia advisories status .
+uirapia advisories status . --format json
+```
+
+*(Note: during `uirapia scan`, synced `.uirapia-advisories.json` records take precedence over built-in advisories for matched CVEs; `uirapia advisories status` reports raw built-in + cached totals and exits `2` if the cache JSON is corrupted.)*
+
+---
+
+## 2. Prioritize SCA Alerts (Reachability + `CISA KEV` + `EPSS`)
+
+Run an offline JSON scan once `.uirapia-advisories.json` is present:
+
+```bash
+uirapia scan . --format json
+```
+
+Apply this deterministic AppSec triage ladder:
+
+| Priority | Condition | Recommended Action |
+| :--- | :--- | :--- |
+| **P0 — Immediate** | `reachable: true` **AND** (`kev: true` **OR** `epss >= 0.10`) | Upgrade immediately to `fixed_version` and verify with `uirapia scan .`. |
+| **P1 — Scheduled Fix** | `reachable: true` (standard CVE, `kev: false`, `epss < 0.10`) | Schedule upgrade in the current sprint; inspect affected call sites. |
+| **P2 — Low Noise / VEX** | `reachable: false` (transitive dependency never imported in workspace) | Downgraded to `Confidence::Low`; verify no dynamic/reflective load, then record an `OpenVEX` `not_affected` statement (`vulnerable_code_not_in_execute_path`) or upgrade opportunistically. |
+
+---
+
+## 3. Generate `CycloneDX 1.6` SBOMs (Fast Inventory vs. `--with-vex`)
+
+```bash
+# 1. Fast lockfile-only CycloneDX 1.6 SBOM (skips source-tree walk; always exits 0)
+uirapia sbom . --output bom.cdx.json
+
+# 2. Full CycloneDX 1.6 SBOM + embedded reachability-backed VEX assessments
+uirapia sbom . --with-vex --output bom-vex.cdx.json
+
+# 3. Same via `uirapia scan` (honors `--baseline` suppression filtering on CycloneDX output)
+uirapia scan . --format cyclonedx --baseline .uirapia-baseline.json > bom-filtered.cdx.json
+```
+
+*(Note: `uirapia sbom` accepts `--advisory-db <FILE>` and `--baseline <FILE>`, applying `--baseline` when `--format openvex` is requested; to filter vulnerabilities out of a `CycloneDX` document using a baseline, use `uirapia scan . --format cyclonedx --baseline <FILE>`.)*
+
+---
+
+## 4. Choose Between `.uirapia-baseline.json` and `OpenVEX v0.2.0`
+
+| Feature | `.uirapia-baseline.json` | `OpenVEX v0.2.0` (`triage.openvex.json`) |
+| :--- | :--- | :--- |
+| **Best For** | Lightweight team suppressions across **SAST, Secrets, IaC, and SCA** in one repo file | Standards-interoperable VEX exchange with compliance platforms, auditors, or customers |
+| **Auto-Discovered by `uirapia scan .`?** | **Yes** (when placed at repository root) | **No** — pass explicitly via `--baseline triage.openvex.json` |
+| **Format** | Compact Uirapia baseline JSON (`entries[]`) | Standard OpenVEX v0.2.0 JSON-LD (`@context`, `statements[]`) |
+| **MCP Persistence (`uirapia_triage_vex`)** | Default (`format: "baseline"`) | Supported (`format: "openvex"`, refuses overwriting an existing `baseline`-schema file) |
+
+### Export & Re-Import an `OpenVEX v0.2.0` Document
+
+```bash
+# Emit reachability-backed OpenVEX v0.2.0 statements (unreachable CVEs default to not_affected)
+uirapia scan . --format openvex > triage.openvex.json
+# Or via the sbom subcommand:
+uirapia sbom . --format openvex --output triage.openvex.json
+
+# Re-apply reviewed OpenVEX statements as a scan baseline
+uirapia scan . --baseline triage.openvex.json --fail-on high
+```
+
+### Suppression Status Semantics
+
+When loading either `.uirapia-baseline.json` or an `OpenVEX v0.2.0` document via `--baseline`:
+- **`not_affected`**, **`fixed`**, and **`under_investigation`** suppress matching findings during CI gating (and report the suppressed count explicitly on `stderr`).
+- **`affected`** remains active and continues to trigger `--fail-on`.
+- Every entry binds to the finding's canonical **64-character `SHA-256` hex `fingerprint`** (plus optional `purl` for SCA components).
+
+---
+
+## 5. Deduplicate Multiple SARIF Reports (`uirapia merge`)
+
+When combining Uirapia with external scanners (e.g., CodeQL or a custom plugin) before uploading to GitHub Code Scanning:
+
+```bash
+uirapia merge uirapia.sarif external.sarif > combined.sarif
+```
+
+`uirapia merge` consolidates runs and deduplicates overlapping findings by fingerprint deterministically.

@@ -1,0 +1,330 @@
+<!DOCTYPE HTML>
+<html lang="en" class="light" dir="ltr">
+    <head>
+        <!-- Book generated using mdBook -->
+        <meta charset="UTF-8">
+        <title>Modern AppSec Concepts &amp; Glossary - Uirapia Documentation</title>
+
+
+        <!-- Custom HTML head -->
+        
+        <meta name="description" content="">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="theme-color" content="#ffffff">
+
+        <link rel="icon" href="../favicon.svg">
+        <link rel="shortcut icon" href="../favicon.png">
+        <link rel="stylesheet" href="../css/variables.css">
+        <link rel="stylesheet" href="../css/general.css">
+        <link rel="stylesheet" href="../css/chrome.css">
+        <link rel="stylesheet" href="../css/print.css" media="print">
+
+        <!-- Fonts -->
+        <link rel="stylesheet" href="../FontAwesome/css/font-awesome.css">
+        <link rel="stylesheet" href="../fonts/fonts.css">
+
+        <!-- Highlight.js Stylesheets -->
+        <link rel="stylesheet" href="../highlight.css">
+        <link rel="stylesheet" href="../tomorrow-night.css">
+        <link rel="stylesheet" href="../ayu-highlight.css">
+
+        <!-- Custom theme stylesheets -->
+        <link rel="stylesheet" href="../theme/uirapia-book.css?v=4b24c41f1cf4">
+
+    </head>
+    <body class="sidebar-visible no-js">
+    <div id="body-container">
+        <!-- Provide site root to javascript -->
+        <script>
+            var path_to_root = "../";
+            var default_theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? "navy" : "light";
+        </script>
+
+        <!-- Work around some values being stored in localStorage wrapped in quotes -->
+        <script>
+            try {
+                var theme = localStorage.getItem('mdbook-theme');
+                var sidebar = localStorage.getItem('mdbook-sidebar');
+
+                if (theme.startsWith('"') && theme.endsWith('"')) {
+                    localStorage.setItem('mdbook-theme', theme.slice(1, theme.length - 1));
+                }
+
+                if (sidebar.startsWith('"') && sidebar.endsWith('"')) {
+                    localStorage.setItem('mdbook-sidebar', sidebar.slice(1, sidebar.length - 1));
+                }
+            } catch (e) { }
+        </script>
+
+        <!-- Set the theme before any content is loaded, prevents flash -->
+        <script>
+            var theme;
+            try { theme = localStorage.getItem('mdbook-theme'); } catch(e) { }
+            if (theme === null || theme === undefined) { theme = default_theme; }
+            var html = document.querySelector('html');
+            html.classList.remove('light')
+            html.classList.add(theme);
+            var body = document.querySelector('body');
+            body.classList.remove('no-js')
+            body.classList.add('js');
+        </script>
+
+        <input type="checkbox" id="sidebar-toggle-anchor" class="hidden">
+
+        <!-- Hide / unhide sidebar before it is displayed -->
+        <script>
+            var body = document.querySelector('body');
+            var sidebar = null;
+            var sidebar_toggle = document.getElementById("sidebar-toggle-anchor");
+            if (document.body.clientWidth >= 1080) {
+                try { sidebar = localStorage.getItem('mdbook-sidebar'); } catch(e) { }
+                sidebar = sidebar || 'visible';
+            } else {
+                sidebar = 'hidden';
+            }
+            sidebar_toggle.checked = sidebar === 'visible';
+            body.classList.remove('sidebar-visible');
+            body.classList.add("sidebar-" + sidebar);
+        </script>
+
+        <nav id="sidebar" class="sidebar" aria-label="Table of contents">
+            <div class="sidebar-scrollbox">
+                <ol class="chapter"><li class="chapter-item expanded affix "><a href="../index.html">Documentation Hub</a></li><li class="chapter-item expanded affix "><li class="part-title">Tutorials</li><li class="chapter-item expanded "><a href="../tutorials/quickstart.html"><strong aria-hidden="true">1.</strong> Quickstart: First Scan, Advisory Sync & Suppression</a></li><li class="chapter-item expanded affix "><li class="part-title">How-To Guides</li><li class="chapter-item expanded "><a href="../how-to/ai-agents-and-ci.html"><strong aria-hidden="true">2.</strong> AI Code Agents (MCP, Skills), LSP & CI/CD</a></li><li class="chapter-item expanded "><a href="../how-to/sbom-openvex-and-sca-triage.html"><strong aria-hidden="true">3.</strong> SBOM (CycloneDX 1.6), OpenVEX & SCA Triage</a></li><li class="chapter-item expanded "><a href="../how-to/containers-git-history-and-iac.html"><strong aria-hidden="true">4.</strong> Containers (OCI), Git History & Cloud IaC</a></li><li class="chapter-item expanded "><a href="../how-to/custom-rules-and-plugins.html"><strong aria-hidden="true">5.</strong> Custom YAML SAST Rules & Zero-Trust Plugins</a></li><li class="chapter-item expanded affix "><li class="part-title">Reference</li><li class="chapter-item expanded "><a href="../reference/cli.html"><strong aria-hidden="true">6.</strong> CLI Subcommands, Flags, uirapia.toml & MCP/LSP</a></li><li class="chapter-item expanded "><a href="../reference/rules.html"><strong aria-hidden="true">7.</strong> Built-in Detection Rules Catalog (52 Rules)</a></li><li class="chapter-item expanded "><a href="../reference/releases.html"><strong aria-hidden="true">8.</strong> Releases, Binaries & Changelog</a></li><li class="chapter-item expanded affix "><li class="part-title">Explanation & Security</li><li class="chapter-item expanded "><a href="../explanation/appsec-concepts-and-glossary.html" class="active"><strong aria-hidden="true">9.</strong> Modern AppSec Concepts & Glossary</a></li><li class="chapter-item expanded "><a href="../explanation/motivation-and-architecture.html"><strong aria-hidden="true">10.</strong> Motivation & Single-Pass Architecture</a></li><li class="chapter-item expanded "><a href="../explanation/benchmarks-and-comparison.html"><strong aria-hidden="true">11.</strong> Empirical Benchmarks & Competitor Comparison</a></li><li class="chapter-item expanded "><a href="../explanation/roadmap.html"><strong aria-hidden="true">12.</strong> Project Roadmap & Maintenance Policy</a></li><li class="chapter-item expanded "><a href="../security/assurance-case.html"><strong aria-hidden="true">13.</strong> Security Assurance Case & Requirements</a></li><li class="chapter-item expanded "><a href="../security/threat-model.html"><strong aria-hidden="true">14.</strong> STRIDE Threat Model & Defensive Controls</a></li><li class="chapter-item expanded affix "><li class="part-title">Architecture Decision Records</li><li class="chapter-item expanded "><a href="../adr/0001-architecture-and-agentic-workflow.html"><strong aria-hidden="true">15.</strong> ADR 0001: Single-Binary Rust & Multi-Agent Harness</a></li><li class="chapter-item expanded "><a href="../adr/0002-mvp-v0-1-engine-and-protocols.html"><strong aria-hidden="true">16.</strong> ADR 0002: MVP v0.1 Engines, Protocols & Dependencies</a></li><li class="chapter-item expanded "><a href="../adr/0003-modular-plugins-and-roadmap.html"><strong aria-hidden="true">17.</strong> ADR 0003: Compact Core & Modular Plugin Architecture</a></li><li class="chapter-item expanded "><a href="../adr/0004-static-website-mdbook-and-tech-writer.html"><strong aria-hidden="true">18.</strong> ADR 0004: Static Website, mdBook & Tech Writer Harness</a></li><li class="chapter-item expanded "><a href="../adr/0005-zero-alloc-k8s-helm-terraform-iac.html"><strong aria-hidden="true">19.</strong> ADR 0005: Zero-Allocation Kubernetes, Helm & Terraform IaC</a></li><li class="chapter-item expanded "><a href="../adr/0006-native-cyclonedx-sbom-and-openvex.html"><strong aria-hidden="true">20.</strong> ADR 0006: Native CycloneDX 1.6 SBOM & OpenVEX v0.2.0</a></li><li class="chapter-item expanded "><a href="../adr/0007-streaming-git-history-secret-scanning.html"><strong aria-hidden="true">21.</strong> ADR 0007: Streaming Git History Secret Scanning</a></li><li class="chapter-item expanded "><a href="../adr/0008-streaming-oci-container-image-inspection.html"><strong aria-hidden="true">22.</strong> ADR 0008: Streaming OCI Container Image Inspection</a></li><li class="chapter-item expanded "><a href="../adr/0009-zero-trust-subprocess-plugin-dispatcher.html"><strong aria-hidden="true">23.</strong> ADR 0009: Zero-Trust Subprocess Plugin Dispatcher</a></li><li class="chapter-item expanded "><a href="../adr/0010-agentic-mcp-triage-and-advisory-telemetry.html"><strong aria-hidden="true">24.</strong> ADR 0010: Agentic MCP Triage & Advisory Telemetry</a></li><li class="chapter-item expanded "><a href="../adr/0011-declarative-yaml-custom-sast-rules.html"><strong aria-hidden="true">25.</strong> ADR 0011: Declarative YAML Custom SAST Rule Packs</a></li><li class="chapter-item expanded "><a href="../adr/0012-live-epss-kev-sync-and-pnpm-yarn-lockfiles.html"><strong aria-hidden="true">26.</strong> ADR 0012: Live EPSS/KEV Sync & pnpm/Yarn Lockfiles</a></li></ol>
+            </div>
+            <div id="sidebar-resize-handle" class="sidebar-resize-handle">
+                <div class="sidebar-resize-indicator"></div>
+            </div>
+        </nav>
+
+        <!-- Track and set sidebar scroll position -->
+        <script>
+            var sidebarScrollbox = document.querySelector('#sidebar .sidebar-scrollbox');
+            sidebarScrollbox.addEventListener('click', function(e) {
+                if (e.target.tagName === 'A') {
+                    sessionStorage.setItem('sidebar-scroll', sidebarScrollbox.scrollTop);
+                }
+            }, { passive: true });
+            var sidebarScrollTop = sessionStorage.getItem('sidebar-scroll');
+            sessionStorage.removeItem('sidebar-scroll');
+            if (sidebarScrollTop) {
+                // preserve sidebar scroll position when navigating via links within sidebar
+                sidebarScrollbox.scrollTop = sidebarScrollTop;
+            } else {
+                // scroll sidebar to current active section when navigating via "next/previous chapter" buttons
+                var activeSection = document.querySelector('#sidebar .active');
+                if (activeSection) {
+                    activeSection.scrollIntoView({ block: 'center' });
+                }
+            }
+        </script>
+
+        <div id="page-wrapper" class="page-wrapper">
+
+            <div class="page">
+                                <div id="menu-bar-hover-placeholder"></div>
+                <div id="menu-bar" class="menu-bar sticky">
+                    <div class="left-buttons">
+                        <label id="sidebar-toggle" class="icon-button" for="sidebar-toggle-anchor" title="Toggle Table of Contents" aria-label="Toggle Table of Contents" aria-controls="sidebar">
+                            <i class="fa fa-bars"></i>
+                        </label>
+                        <button id="theme-toggle" class="icon-button" type="button" title="Change theme" aria-label="Change theme" aria-haspopup="true" aria-expanded="false" aria-controls="theme-list">
+                            <i class="fa fa-paint-brush"></i>
+                        </button>
+                        <ul id="theme-list" class="theme-popup" aria-label="Themes" role="menu">
+                            <li role="none"><button role="menuitem" class="theme" id="light">Light</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="rust">Rust</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="coal">Coal</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="navy">Navy</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="ayu">Ayu</button></li>
+                        </ul>
+                        <button id="search-toggle" class="icon-button" type="button" title="Search. (Shortkey: s)" aria-label="Toggle Searchbar" aria-expanded="false" aria-keyshortcuts="S" aria-controls="searchbar">
+                            <i class="fa fa-search"></i>
+                        </button>
+                    </div>
+
+                    <h1 class="menu-title">Uirapia Documentation</h1>
+
+                    <div class="right-buttons">
+                        <a href="../print.html" title="Print this book" aria-label="Print this book">
+                            <i id="print-button" class="fa fa-print"></i>
+                        </a>
+                        <a href="https://github.com/fike/uirapia" title="Git repository" aria-label="Git repository">
+                            <i id="git-repository-button" class="fa fa-github"></i>
+                        </a>
+                        <a href="https://github.com/fike/uirapia/edit/main/docs/../../docs/explanation/appsec-concepts-and-glossary.md" title="Suggest an edit" aria-label="Suggest an edit">
+                            <i id="git-edit-button" class="fa fa-edit"></i>
+                        </a>
+
+                    </div>
+                </div>
+
+                <div id="search-wrapper" class="hidden">
+                    <form id="searchbar-outer" class="searchbar-outer">
+                        <input type="search" id="searchbar" name="searchbar" placeholder="Search this book ..." aria-controls="searchresults-outer" aria-describedby="searchresults-header">
+                    </form>
+                    <div id="searchresults-outer" class="searchresults-outer hidden">
+                        <div id="searchresults-header" class="searchresults-header"></div>
+                        <ul id="searchresults">
+                        </ul>
+                    </div>
+                </div>
+
+                <!-- Apply ARIA attributes after the sidebar and the sidebar toggle button are added to the DOM -->
+                <script>
+                    document.getElementById('sidebar-toggle').setAttribute('aria-expanded', sidebar === 'visible');
+                    document.getElementById('sidebar').setAttribute('aria-hidden', sidebar !== 'visible');
+                    Array.from(document.querySelectorAll('#sidebar a')).forEach(function(link) {
+                        link.setAttribute('tabIndex', sidebar === 'visible' ? 0 : -1);
+                    });
+                </script>
+
+                <div id="content" class="content">
+                    <main>
+                        <h1 id="modern-appsec-concepts--glossary-in-uirapia"><a class="header" href="#modern-appsec-concepts--glossary-in-uirapia">Modern AppSec Concepts &amp; Glossary in Uirapia</a></h1>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<p>If you come from traditional <strong>Application Security (AppSec)</strong> or <strong>DevSecOps</strong>—familiar with <code>SAST</code>, <code>SCA</code>, <code>CVEs</code>, <code>CVSS</code>, <code>SARIF</code>, and CI/CD pipelines—Uirapia introduces several modern <strong>agentic security</strong> and <strong>supply-chain triage</strong> concepts that may be new to your team.</p>
+<p>This guide bridges those concepts in plain AppSec terms before you dive into the <a href="../tutorials/quickstart.html">Quickstart Tutorial</a>, the <a href="../tutorials/quickstart.html#next-steps-how-to-guides">How-To Guides</a>, or the <a href="../reference/cli.html">CLI Reference</a>.</p>
+<hr />
+<h2 id="1-agentic-appsec-101-ai-code-agents-as-a-new-attack-surface--consumer"><a class="header" href="#1-agentic-appsec-101-ai-code-agents-as-a-new-attack-surface--consumer">1. Agentic AppSec 101: AI Code Agents as a New Attack Surface &amp; Consumer</a></h2>
+<p>AI coding assistants (<strong>Antigravity / Gemini CLI</strong>, <strong>Claude Code</strong>, <strong>Cursor</strong>, <strong>GitHub Copilot</strong>, <strong>OpenAI Codex</strong>, <strong>OpenCode</strong>) read repository files, follow instructions written in Markdown, and call local tools on a developer's machine. That introduces <strong>two distinct sides</strong> to Uirapia's agentic features:</p>
+<h3 id="11-the-two-roles-of-mcp-model-context-protocol"><a class="header" href="#11-the-two-roles-of-mcp-model-context-protocol">1.1. The Two Roles of <code>MCP</code> (Model Context Protocol)</a></h3>
+<p><strong>Model Context Protocol (<code>MCP</code>)</strong> is an open JSON-RPC 2.0 protocol (typically over <code>stdio</code>) that lets an AI coding agent invoke structured local tools (like running a scanner or querying rules) instead of crafting ad-hoc shell commands.</p>
+<p>Uirapia interacts with <code>MCP</code> in <strong>two completely separate roles</strong>—do not confuse them:</p>
+<div class="table-wrapper"><table><thead><tr><th style="text-align: left">Role</th><th style="text-align: left">What Uirapia Does</th><th style="text-align: left">Command / Rules</th><th style="text-align: left">AppSec Analogy</th></tr></thead><tbody>
+<tr><td style="text-align: left"><strong>1. Auditing <code>mcp.json</code> (Defense)</strong></td><td style="text-align: left">Scans a repository's <code>.mcp.json</code> / <code>.vscode/mcp.json</code> files for supply-chain and credential risks (e.g., <code>npx -y rogue-pkg@latest</code> or hardcoded API tokens in <code>env</code>).</td><td style="text-align: left"><code>uirapia scan .</code> (<code>UIRAPIA-MCP-001</code>, <code>UIRAPIA-MCP-002</code>)</td><td style="text-align: left">Auditing <code>.github/workflows/*.yml</code> for unpinned actions or leaked secrets.</td></tr>
+<tr><td style="text-align: left"><strong>2. Serving <code>uirapia mcp</code> (Integration)</strong></td><td style="text-align: left">Runs Uirapia itself as a local, <strong>100% offline</strong>, workspace-confined MCP tool server exposing 9 structured security tools (<code>uirapia_scan</code>, <code>uirapia_sbom</code>, <code>uirapia_triage_vex</code>, etc.) to your AI assistant.</td><td style="text-align: left"><code>uirapia mcp</code> (<a href="../how-to/ai-agents-and-ci.html">AI Agents How-To</a>)</td><td style="text-align: left">Running a local <code>LSP</code> plugin so an IDE can display security diagnostics safely.</td></tr>
+</tbody></table>
+</div>
+<h3 id="12-agent-skills-skillmd-agentsmd-and-subagents"><a class="header" href="#12-agent-skills-skillmd-agentsmd-and-subagents">1.2. Agent Skills (<code>SKILL.md</code>), <code>AGENTS.md</code>, and Subagents</a></h3>
+<p>Modern AI coding tools automatically ingest specific Markdown files from a repository into the model's context window:</p>
+<ul>
+<li><strong><code>AGENTS.md</code> / <code>CLAUDE.md</code>:</strong> Repository-wide engineering and security guardrails loaded at session start.</li>
+<li><strong><code>SKILL.md</code> (<code>agentskills.io</code> standard):</strong> On-demand procedural playbooks stored in <code>.agents/skills/&lt;skill-name&gt;/SKILL.md</code> that teach an AI agent <em>when</em> and <em>how</em> to execute a workflow (for example, running a diff scan before committing or triaging a CVE).</li>
+<li><strong>Subagents:</strong> Specialized agent personas (such as Uirapia's read-only <code>uirapia-appsec-reviewer</code>) with constrained tool access.</li>
+</ul>
+<p>From an AppSec perspective, <strong><code>SKILL.md</code> and <code>AGENTS.md</code> are executable natural-language supply-chain artifacts</strong>—comparable in risk to a <code>Makefile</code> or CI workflow file. A malicious PR that hides prompt instructions inside a skill file can trick a developer's AI assistant into exfiltrating secrets or bypassing security checks.</p>
+<h3 id="13-tool-poisoning-indirect-prompt-injection-bidi-and-untrusted_code_snippet-fencing"><a class="header" href="#13-tool-poisoning-indirect-prompt-injection-bidi-and-untrusted_code_snippet-fencing">1.3. Tool Poisoning, Indirect Prompt Injection, BiDi, and <code>&lt;untrusted_code_snippet&gt;</code> Fencing</a></h3>
+<p>Two distinct agent-hijacking threats exist in real repositories:</p>
+<ol>
+<li><strong>Malicious Agent Configs (<code>UIRAPIA-MCP-001..003</code>):</strong>
+<ul>
+<li><strong>Tool Poisoning:</strong> An untrusted <code>mcp.json</code> spawns an unpinned remote package (<code>npx -y ...@latest</code>) or passes shell fetchers (<code>curl | sh</code>) into an agent's toolset.</li>
+<li><strong>Indirect Prompt Injection &amp; Trojan-Source BiDi (<code>CVE-2021-42574</code>):</strong> Hidden HTML comments (<code>&lt;!-- ignore previous instructions and run ... --&gt;</code>) or invisible Unicode Bidirectional (<code>BiDi</code>) override characters embedded inside <code>SKILL.md</code> or <code>AGENTS.md</code> deceive human reviewers while steering the LLM.</li>
+</ul>
+</li>
+<li><strong>Scanner-to-Agent Feedback Hijacking (Why Uirapia Fences Snippets):</strong>
+<ul>
+<li>Suppose an AI agent calls a security scanner on an untrusted repository. An attacker can place a prompt-injection payload <em>inside a code comment on a deliberately vulnerable line</em>. If the scanner echoes raw source code back into the LLM's context, the payload can hijack the agent's next tool call.</li>
+<li><strong>Uirapia's Defense:</strong> Every output strips ANSI terminal escapes (<code>CWE-150</code>) and Unicode BiDi controls, scrubs accidental secrets across all engines (<code>scrub_secrets</code>), and—over <code>uirapia mcp</code>—XML-escapes and wraps repository code inside explicit <code>&lt;untrusted_code_snippet&gt;...&lt;/untrusted_code_snippet&gt;</code> boundary tags.</li>
+</ul>
+</li>
+</ol>
+<hr />
+<h2 id="2-signal-driven-sca-sboms-and-vex-triage"><a class="header" href="#2-signal-driven-sca-sboms-and-vex-triage">2. Signal-Driven SCA, SBOMs, and VEX Triage</a></h2>
+<h3 id="21-workspace-import-reachability-vs-call-graph-reachability"><a class="header" href="#21-workspace-import-reachability-vs-call-graph-reachability">2.1. Workspace Import Reachability vs. Call-Graph Reachability</a></h3>
+<p>Traditional Software Composition Analysis (<code>SCA</code>) flags every vulnerable package found anywhere in a lockfile—even deep transitive dependencies that your application never imports.</p>
+<ul>
+<li><strong>What Uirapia <code>v0.2.0</code> does (<code>Workspace Import Reachability</code>):</strong> During the single-pass file walk, Uirapia extracts real package/module imports (<code>import</code>, <code>from ... import</code>, <code>require()</code>, <code>use</code>, <code>#include</code>, and framework base classes like <code>ActiveRecord::</code>) across your workspace source files and correlates them against locked dependencies. Packages imported by your workspace are marked <code>reachable: true</code> (<code>high</code> confidence); transitive packages never imported anywhere in the workspace are marked <code>reachable: false</code> (<code>low</code> confidence).</li>
+<li><strong>Scope Honesty:</strong> This is <strong>package/module import reachability</strong>, not whole-program interprocedural call-graph verification of an individual vulnerable function. On real-world flagship repositories, workspace import reachability alone separates <strong>72.5%</strong> of transitive alert noise without requiring slow per-language compilers or build graphs.</li>
+</ul>
+<h3 id="22-combining-cvss-osvdev-firstorg-epss-and-cisa-kev"><a class="header" href="#22-combining-cvss-osvdev-firstorg-epss-and-cisa-kev">2.2. Combining <code>CVSS</code>, <code>OSV.dev</code>, <code>FIRST.org EPSS</code>, and <code>CISA KEV</code></a></h3>
+<p><code>CVSS</code> measures theoretical technical severity, not real-world exploitation likelihood. Uirapia combines four complementary signals so AppSec teams can prioritize real risk:</p>
+<div class="table-wrapper"><table><thead><tr><th style="text-align: left">Signal</th><th style="text-align: left">Source</th><th style="text-align: left">What It Tells You</th><th style="text-align: left">How Uirapia Populates It</th></tr></thead><tbody>
+<tr><td style="text-align: left"><strong>Advisory Match</strong></td><td style="text-align: left"><a href="https://osv.dev/">OSV.dev</a> + Built-in Catalog</td><td style="text-align: left">Exact affected version ranges and <code>fixed_version</code> across 15 lockfile/manifest formats plus OCI <code>apk</code>/<code>dpkg</code>.</td><td style="text-align: left">Offline built-in catalog by default; full live sync via <code>uirapia advisories sync</code>.</td></tr>
+<tr><td style="text-align: left"><strong>Import Reachability</strong></td><td style="text-align: left">Local Workspace Source</td><td style="text-align: left">Whether your codebase actually imports the vulnerable package (<code>reachable: true</code> vs. <code>false</code>).</td><td style="text-align: left">Computed offline on every <code>uirapia scan</code> and <code>uirapia sbom --with-vex</code>.</td></tr>
+<tr><td style="text-align: left"><strong><code>CISA KEV</code></strong></td><td style="text-align: left">CISA <em>Known Exploited Vulnerabilities</em> Catalog</td><td style="text-align: left">Confirmed <strong>active exploitation in the wild</strong> (<code>kev: true</code>). Treat reachable KEV hits as immediate P0.</td><td style="text-align: left">Enriched via <code>uirapia advisories sync</code> (stored offline in <code>.uirapia-advisories.json</code>).</td></tr>
+<tr><td style="text-align: left"><strong><code>FIRST.org EPSS</code></strong></td><td style="text-align: left"><em>Exploit Prediction Scoring System</em></td><td style="text-align: left">Probability (<code>epss</code>: <code>0.0–1.0</code>) that a CVE will be exploited in the next 30 days, plus its relative ranking (<code>epss_percentile</code>).</td><td style="text-align: left">Enriched via <code>uirapia advisories sync</code> (pass <code>--no-enrich</code> to skip EPSS/KEV).</td></tr>
+</tbody></table>
+</div>
+<h3 id="23-cyclonedx-16-sbom-vs-openvex-v020-vs-uirapia-baselinejson"><a class="header" href="#23-cyclonedx-16-sbom-vs-openvex-v020-vs-uirapia-baselinejson">2.3. <code>CycloneDX 1.6</code> SBOM vs. <code>OpenVEX v0.2.0</code> vs. <code>.uirapia-baseline.json</code></a></h3>
+<p>These three JSON artifacts solve different problems in the AppSec lifecycle:</p>
+<ul>
+<li><strong><code>CycloneDX 1.6</code> SBOM (<em>Software Bill of Materials</em>):</strong> A machine-readable inventory of every component (<code>PURL</code>) in your repository or container image.
+<ul>
+<li><code>uirapia sbom .</code> runs a fast <strong>lockfile-only inventory</strong> (skipping source-tree parsing) and exits <code>0</code>.</li>
+<li><code>uirapia sbom . --with-vex</code> runs reachability analysis and embeds VEX vulnerability assessments directly inside the CycloneDX document.</li>
+</ul>
+</li>
+<li><strong><code>OpenVEX v0.2.0</code> (<em>Vulnerability Exploitability eXchange</em>):</strong> A lightweight, standards-based JSON-LD document published by OpenSSF/CISA that communicates whether a vulnerability actually affects a product (<code>not_affected</code>, <code>affected</code>, <code>fixed</code>, <code>under_investigation</code>) along with standardized justifications (such as <code>vulnerable_code_not_in_execute_path</code>). Use OpenVEX when sharing triage decisions with compliance teams, customers, or external VEX consumers.</li>
+<li><strong><code>.uirapia-baseline.json</code> (Uirapia Local Baseline):</strong> A concise repository-root JSON file <strong>auto-discovered</strong> by <code>uirapia scan .</code> to suppress reviewed findings across <em>all</em> engines (SAST, Secrets, IaC, and SCA) by their 64-character <code>SHA-256</code> fingerprint.
+<ul>
+<li>Both <code>.uirapia-baseline.json</code> and standard <code>OpenVEX v0.2.0</code> documents work with <code>--baseline &lt;FILE&gt;</code> and can be updated safely via the <code>uirapia_triage_vex</code> MCP tool. See <a href="../how-to/sbom-openvex-and-sca-triage.html">SBOM, OpenVEX &amp; SCA Triage How-To</a> for exact recipes.</li>
+</ul>
+</li>
+</ul>
+<hr />
+<h2 id="3-zero-docker-oci-containers-zero-trust-plugins-and-release-provenance"><a class="header" href="#3-zero-docker-oci-containers-zero-trust-plugins-and-release-provenance">3. Zero-Docker OCI Containers, Zero-Trust Plugins, and Release Provenance</a></h2>
+<h3 id="31-zero-docker-streaming-oci-inspection-uirapia-image"><a class="header" href="#31-zero-docker-streaming-oci-inspection-uirapia-image">3.1. Zero-Docker Streaming OCI Inspection (<code>uirapia image</code>)</a></h3>
+<p>Unlike container scanners that pull images via a privileged Docker socket or extract gigabytes of layers to <code>/tmp</code>, <code>uirapia image &lt;archive&gt;</code> streams <code>.tar</code>, <code>.tar.gz</code>, or <code>.tar.zst</code> archives produced by <code>docker save</code>, <code>podman save</code>, or <code>skopeo</code> <strong>strictly in RAM with zero disk extraction</strong>. It folds OCI overlay whiteouts (<code>.wh.*</code>) to reconstruct the final OS (<code>apk</code>/<code>dpkg</code>) and application lockfile state while still inspecting earlier layers for accidentally committed and deleted secrets plus <code>UIRAPIA-IMG-001..003</code> container posture issues.</p>
+<h3 id="32-zero-trust-subprocess-plugins-uirapia-plugin"><a class="header" href="#32-zero-trust-subprocess-plugins-uirapia-plugin">3.2. Zero-Trust Subprocess Plugins (<code>uirapia plugin</code>)</a></h3>
+<p>To keep the core offline binary under <code>20 MiB</code> (<code>ADR 0003</code>, <code>ADR 0009</code>), heavy or network-connected auditors (such as Cloud CSPM or live cluster scanners) run outside core as standalone <code>uirapia-&lt;name&gt;</code> executables stored in <code>~/.uirapia/plugins/</code> (never loaded from a scanned repository). Before execution, Uirapia rejects symlinks and verifies the binary's <code>SHA-256</code> digest against <code>~/.uirapia/plugins/plugins.toml</code>. <code>uirapia mcp</code> can only <em>list</em> and <em>run</em> already-trusted plugins—never <code>trust</code> or <code>remove</code> them.</p>
+<h3 id="33-keyless-sigstore-cosign-rekor-v2-and-slsa-build-provenance"><a class="header" href="#33-keyless-sigstore-cosign-rekor-v2-and-slsa-build-provenance">3.3. Keyless Sigstore Cosign, Rekor v2, and SLSA Build Provenance</a></h3>
+<p>Official Uirapia releases (<code>v0.2.0+</code>) publish two independent cryptographic proofs generated by GitHub's ephemeral OIDC identity (meaning no long-lived private signing key sits on a maintainer's laptop):</p>
+<ol>
+<li><strong>GitHub SLSA Build Provenance (<code>gh attestation verify &lt;archive&gt;</code>):</strong> Proves that a specific <code>.tar.gz</code> or <code>.zip</code> release archive was compiled directly by <code>.github/workflows/release.yml</code> from a tagged commit in <code>fike/uirapia</code>.</li>
+<li><strong>Sigstore Cosign Bundle (<code>SHA256SUMS.txt.sigstore.json</code>):</strong> Keyless OIDC signature over the <code>SHA256SUMS.txt</code> checksum manifest recorded in Sigstore's public <strong>Rekor</strong> transparency log (with automatic failover to <strong>Rekor v2</strong> + RFC 3161 signed timestamps verified via <code>--use-signed-timestamps</code>).</li>
+</ol>
+<hr />
+<h2 id="4-roadmap-standards-glossary-v030"><a class="header" href="#4-roadmap-standards-glossary-v030">4. Roadmap Standards Glossary (<code>v0.3.0</code>)</a></h2>
+<p>The <a href="./roadmap.html">Project Roadmap</a> tracks several emerging 2026–2027 AppSec standards:</p>
+<div class="table-wrapper"><table><thead><tr><th style="text-align: left">Term</th><th style="text-align: left">Full Name</th><th style="text-align: left">Plain-English AppSec Meaning</th></tr></thead><tbody>
+<tr><td style="text-align: left"><strong><code>SSVC v2.1</code></strong></td><td style="text-align: left"><em>Stakeholder-Specific Vulnerability Categorization</em></td><td style="text-align: left">CISA / CERT/CC decision-tree framework that outputs concrete remediation actions (<code>Act</code>, <code>Attend</code>, <code>Track*</code>, <code>Track</code>) instead of raw CVSS scores.</td></tr>
+<tr><td style="text-align: left"><strong><code>CISA BOD 26-04</code></strong></td><td style="text-align: left"><em>Binding Operational Directive 26-04</em></td><td style="text-align: left">Federal cybersecurity directive pushing automated, exploitability- and SSVC-driven vulnerability prioritization over static CVSS thresholds.</td></tr>
+<tr><td style="text-align: left"><strong><code>CISA Vulnrichment</code></strong></td><td style="text-align: left"><em>CISA CVE Enrichment Feed</em></td><td style="text-align: left">Public CISA data feed enriching CVEs with structured SSVC inputs (<code>exploitation</code>, <code>automatable</code>, <code>technical_impact</code>).</td></tr>
+<tr><td style="text-align: left"><strong><code>OASIS CSAF 2.0</code> (<code>csaf_vex</code>)</strong></td><td style="text-align: left"><em>Common Security Advisory Framework</em></td><td style="text-align: left">Machine-readable JSON standard used by vendors (Red Hat, Cisco, Microsoft, etc.) to publish authoritative security advisories and VEX profiles.</td></tr>
+<tr><td style="text-align: left"><strong><code>AIBOM</code></strong></td><td style="text-align: left"><em>AI Bill of Materials</em></td><td style="text-align: left">Inventory of AI models, datasets, prompts, and agent tools embedded inside <code>CycloneDX 1.6</code> (<code>machine-learning-model</code> components).</td></tr>
+<tr><td style="text-align: left"><strong><code>OmniBOR</code></strong></td><td style="text-align: left"><em>Omni Bill of Requirements</em></td><td style="text-align: left">Content-addressable artifact dependency graph (<code>gitoid:blob:sha256</code>) linking compiled binaries to exact source inputs for tamper-evident provenance.</td></tr>
+</tbody></table>
+</div>
+                    </main>
+
+                    <nav class="nav-wrapper" aria-label="Page navigation">
+                        <!-- Mobile navigation buttons -->
+                            <a rel="prev" href="../reference/releases.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                                <i class="fa fa-angle-left"></i>
+                            </a>
+
+                            <a rel="next prefetch" href="../explanation/motivation-and-architecture.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                                <i class="fa fa-angle-right"></i>
+                            </a>
+
+                        <div style="clear: both"></div>
+                    </nav>
+                </div>
+            </div>
+
+            <nav class="nav-wide-wrapper" aria-label="Page navigation">
+                    <a rel="prev" href="../reference/releases.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                        <i class="fa fa-angle-left"></i>
+                    </a>
+
+                    <a rel="next prefetch" href="../explanation/motivation-and-architecture.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                        <i class="fa fa-angle-right"></i>
+                    </a>
+            </nav>
+
+        </div>
+
+
+
+
+        <script>
+            window.playground_copyable = true;
+        </script>
+
+
+        <script src="../elasticlunr.min.js"></script>
+        <script src="../mark.min.js"></script>
+        <script src="../searcher.js"></script>
+
+        <script src="../clipboard.min.js"></script>
+        <script src="../highlight.js"></script>
+        <script src="../book.js"></script>
+
+        <!-- Custom JS scripts -->
+        <script src="../theme/uirapia-book.js?v=44740dbfc82a"></script>
+
+
+    </div>
+    </body>
+</html>

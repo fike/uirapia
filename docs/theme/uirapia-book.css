@@ -58,12 +58,15 @@
   --uirapia-font-display: "Bricolage Grotesque", ui-sans-serif, system-ui, sans-serif;
   --uirapia-font-body: "Work Sans", ui-sans-serif, system-ui, sans-serif;
   --uirapia-font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  /* Override mdBook's --mono-font (applied with !important in mdBook general.css) */
+  --mono-font: var(--uirapia-font-mono);
 }
 
 html.light,
 html.rust {
   color-scheme: light;
   --uirapia-rule-strong: #16231d;
+  --uirapia-control-border: #6a7870;
   --uirapia-backdrop: rgb(16 25 21 / 0.74);
   --uirapia-code-bg: #e6e8df;
   --bg: #f2f3ed;
@@ -79,14 +82,14 @@ html.rust {
   --links: #086646;
   --inline-code-color: #086646;
   --theme-popup-bg: #fafbf7;
-  --theme-popup-border: #c5cbbd;
+  --theme-popup-border: #16231d;
   --theme-hover: #ddeee7;
   --quote-bg: #fafbf7;
   --quote-border: #086646;
   --table-border-color: #c5cbbd;
   --table-header-bg: #e6e8df;
   --table-alternate-bg: #fafbf7;
-  --searchbar-border-color: #c5cbbd;
+  --searchbar-border-color: #6a7870;
   --searchbar-bg: #fafbf7;
   --searchbar-fg: #101915;
   --searchbar-shadow-color: transparent;
@@ -101,13 +104,14 @@ html.navy,
 html.ayu {
   color-scheme: dark;
   --uirapia-rule-strong: #cfd6c8;
+  --uirapia-control-border: #687971;
   --uirapia-backdrop: rgb(6 10 9 / 0.82);
   --uirapia-code-bg: #1a2421;
   --bg: #0b0f0e;
   --fg: #eef1ea;
   --sidebar-bg: #131a18;
   --sidebar-fg: #eef1ea;
-  --sidebar-non-existant: #6d7f76;
+  --sidebar-non-existant: #83978d;
   --sidebar-active: #3cd89f;
   --sidebar-spacer: #25332e;
   --scrollbar: #5f756b;
@@ -116,14 +120,14 @@ html.ayu {
   --links: #3cd89f;
   --inline-code-color: #3cd89f;
   --theme-popup-bg: #131a18;
-  --theme-popup-border: #25332e;
+  --theme-popup-border: #cfd6c8;
   --theme-hover: #112b21;
   --quote-bg: #131a18;
   --quote-border: #3cd89f;
   --table-border-color: #25332e;
   --table-header-bg: #1a2421;
   --table-alternate-bg: #131a18;
-  --searchbar-border-color: #25332e;
+  --searchbar-border-color: #687971;
   --searchbar-bg: #131a18;
   --searchbar-fg: #eef1ea;
   --searchbar-shadow-color: transparent;
@@ -131,6 +135,27 @@ html.ayu {
   --searchresults-border-color: #25332e;
   --searchresults-li-bg: #131a18;
   --search-mark-bg: #112b21;
+}
+
+/* Hide redundant mdBook themes aliased identically to Light / Coal */
+#theme-list li:has(#rust),
+#theme-list li:has(#navy),
+#theme-list li:has(#ayu),
+#rust,
+#navy,
+#ayu {
+  display: none;
+}
+
+/* Preserve 0px square corners and flat elevation across mdBook chrome */
+#searchbar,
+.theme-popup,
+pre > code,
+pre > .buttons button,
+.nav-chapters,
+blockquote {
+  border-radius: 0 !important;
+  box-shadow: none !important;
 }
 
 body {
@@ -158,20 +183,25 @@ td code,
 th code {
   background-color: var(--uirapia-code-bg);
   color: var(--inline-code-color);
+  border-radius: 0;
 }
 
+/* Note: mdBook sets `:root { font-size: 62.5%; }`, so 1rem = 10px here */
 .uirapia-home-link {
   display: inline-flex;
   align-items: center;
-  padding: 0.25rem 0.65rem;
-  margin-inline-end: 0.45rem;
-  border: 1px solid var(--sidebar-spacer);
+  gap: 0.45ch;
+  min-block-size: 3.6rem;
+  padding: 0.4rem 0.9rem;
+  margin-inline-end: 0.6rem;
+  border: 1px solid var(--uirapia-control-border);
   font-family: var(--uirapia-font-mono);
-  font-size: 0.78rem;
+  font-size: 1.25rem;
   font-weight: 600;
   color: var(--links);
   text-decoration: none;
   vertical-align: middle;
+  white-space: nowrap;
 }
 
 .uirapia-home-link:hover {
@@ -179,9 +209,26 @@ th code {
   border-color: var(--links);
 }
 
+.uirapia-home-link:focus-visible {
+  outline: 2px solid var(--links);
+  outline-offset: 2px;
+}
+
+@media (max-width: 640px) {
+  .uirapia-home-full {
+    display: none;
+  }
+}
+
+@media (pointer: coarse) {
+  .uirapia-home-link {
+    min-block-size: 4.4rem;
+  }
+}
+
 /* Click-to-zoom SVG Chart Lightbox (Native <dialog>) */
 .uirapia-chart-figure {
-  margin: 1.5rem 0;
+  margin: 2.4rem 0;
   border: 1px solid var(--uirapia-rule-strong);
   background: var(--theme-popup-bg);
 }
@@ -217,12 +264,12 @@ th code {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 0.5rem 1rem;
-  padding: 0.55rem 0.85rem;
+  gap: 0.8rem 1.6rem;
+  padding: 0.9rem 1.35rem;
   border-block-start: 1px solid var(--sidebar-spacer);
   background: var(--sidebar-bg);
   font-family: var(--uirapia-font-mono);
-  font-size: 0.78rem;
+  font-size: 1.25rem;
   color: var(--icons);
 }
 
@@ -242,8 +289,8 @@ th code {
 }
 
 .uirapia-zoom-dialog {
-  inline-size: min(95dvw, 76rem);
-  max-inline-size: 76rem;
+  inline-size: min(95dvw, 112rem);
+  max-inline-size: 112rem;
   max-block-size: 92dvh;
   margin: auto;
   padding: 0;
@@ -262,8 +309,8 @@ th code {
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 0.65rem 1rem;
-  padding: 0.75rem 1rem;
+  gap: 1rem 1.6rem;
+  padding: 1.2rem 1.6rem;
   border-block-end: 1px solid var(--sidebar-spacer);
   background: var(--sidebar-bg);
 }
@@ -271,7 +318,7 @@ th code {
 .uirapia-zoom-title {
   margin: 0;
   font-family: var(--uirapia-font-mono);
-  font-size: 0.85rem;
+  font-size: 1.4rem;
   font-weight: 600;
   color: var(--fg);
 }
@@ -280,7 +327,7 @@ th code {
   display: inline-flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 0.5rem;
+  gap: 0.8rem;
   margin-inline-start: auto;
 }
 
@@ -292,14 +339,14 @@ th code {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-inline-size: 2rem;
-  min-block-size: 2rem;
-  padding: 0.3rem 0.65rem;
-  border: 1px solid var(--sidebar-spacer);
+  min-inline-size: 4.4rem;
+  min-block-size: 4.4rem;
+  padding: 0.5rem 1.1rem;
+  border: 1px solid var(--uirapia-control-border);
   background: var(--bg);
   color: var(--fg);
   font-family: var(--uirapia-font-mono);
-  font-size: 0.78rem;
+  font-size: 1.25rem;
   font-weight: 600;
   text-decoration: none;
   cursor: pointer;
@@ -324,7 +371,7 @@ th code {
 .uirapia-zoom-stage {
   overflow: auto;
   flex: 1 1 auto;
-  padding: 1rem;
+  padding: 1.6rem;
   background: var(--bg);
   cursor: zoom-in;
 }
@@ -348,7 +395,8 @@ th code {
 @media (forced-colors: active) {
   .uirapia-chart-figure,
   .uirapia-zoom-dialog,
-  .uirapia-zoom-btn {
+  .uirapia-zoom-btn,
+  .uirapia-home-link {
     border-color: ButtonText;
   }
 }

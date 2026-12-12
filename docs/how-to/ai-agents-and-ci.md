@@ -22,11 +22,14 @@ AI coding assistants (Antigravity / Gemini CLI, Claude Code, Cursor, GitHub Copi
 uirapia init --agents
 ```
 
-Core workflows installed into `.agents/skills/`:
-- **`uirapia-scan-guard`:** Runs `uirapia_scan` (or `uirapia scan . --diff <GIT_REF>`) before commits/PRs and blocks newly introduced high/critical vulnerabilities.
+Core workflows installed into `.agents/skills/` and `.agents/subagents/`:
+- **`uirapia-scan-guard`:** Runs `uirapia_scan` (or `uirapia scan . --diff <GIT_REF> --git-history`) before commits/PRs and blocks newly introduced high/critical vulnerabilities.
 - **`uirapia-smart-triage`:** Prioritizes findings using Workspace Import Reachability (`reachable: true`), `FIRST.org EPSS` (`epss` + `epss_percentile`), and `CISA KEV`, and records audited suppressions via `uirapia_triage_vex`.
-- **`uirapia-safe-remediate`:** Guides structural fixes (parameterized queries, multi-arg process execution, SemVer lockfile upgrades) verified by re-running `uirapia_scan`.
-- **`uirapia-audit-agentic-config`:** Audits `.mcp.json`, `.vscode/mcp.json`, `SKILL.md`, `AGENTS.md`, GitHub Actions, and Dockerfiles for unpinned execution, leaked tokens, and indirect prompt injection / BiDi overrides (`UIRAPIA-MCP-001..003`).
+- **`uirapia-safe-remediate`:** Guides structural fixes grounded in `uirapia_explain_rule` (parameterized queries, multi-arg process execution, SemVer lockfile upgrades, IaC hardening) verified by re-running `uirapia_scan`.
+- **`uirapia-audit-agentic-config`:** Audits `.mcp.json`, `.vscode/mcp.json`, `SKILL.md`, `AGENTS.md`, GitHub Actions, Dockerfiles, Kubernetes/Helm, and Terraform/OpenTofu configs (`UIRAPIA-MCP-001..003`, `GHA-*`, `DOCKER-*`, `K8S-*`, `TF-*`).
+- **`uirapia-supply-chain-sbom`:** Emits `CycloneDX 1.6` SBOMs (`uirapia_sbom`), exports/applies `OpenVEX v0.2.0`, and inspects zero-Docker OCI container archives (`uirapia_image_scan` / `uirapia image`, `UIRAPIA-IMG-001..003`).
+- **`uirapia-custom-rule-author`:** Authors and validates organization declarative YAML `Tree-sitter` custom SAST rule packs (`ORG-*`, `--rules`, `[rules].dirs`).
+- **`.agents/subagents/uirapia-appsec-reviewer.md`:** Read-only AppSec code-review subagent persona for pull requests and local diffs.
 
 ---
 

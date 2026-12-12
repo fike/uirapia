@@ -262,7 +262,7 @@ uirapia scan . --diff origin/main --git-history --fail-on high
             <div class="panel-inner">
               <div class="panel-copy">
                 <h3>Defend AI Code Agents and run AppSec inside MCP &amp; LSP</h3>
-                <p>Run <code>uirapia init --agents</code> to scaffold <code>uirapia.toml</code> and install the 4 Apache-2.0 AppSec skills. Uirapia also audits <code>mcp.json</code>, <code>SKILL.md</code>, and <code>AGENTS.md</code> for unpinned execution and prompt injection.</p>
+                <p>Run <code>uirapia init --agents</code> to scaffold <code>uirapia.toml</code> and install the 6 Apache-2.0 AppSec skills plus read-only reviewer subagent. Uirapia also audits <code>mcp.json</code>, <code>SKILL.md</code>, and <code>AGENTS.md</code> for unpinned execution and prompt injection.</p>
                 <ul class="panel-facts">
                   <li><span><code>UIRAPIA-MCP-001</code></span><strong>Unpinned <code>@latest</code> / shell fetcher</strong></li>
                   <li><span><code>UIRAPIA-MCP-002</code></span><strong>Hardcoded secrets in MCP <code>env</code></strong></li>
@@ -287,7 +287,7 @@ uirapia scan . --diff origin/main --git-history --fail-on high
                     <span class="tip" role="status"></span>
                   </span>
                 </div>
-                <pre><code id="code-agents"><span class="code-comment"># Install uirapia.toml + 4 Apache-2.0 AppSec skills (.agents/skills/)</span>
+                <pre><code id="code-agents"><span class="code-comment"># Install uirapia.toml + 6 Apache-2.0 AppSec skills &amp; reviewer subagent</span>
 uirapia init --agents
 
 <span class="code-comment"># Start JSON-RPC 2.0 MCP server (2024-11-05) or UTF-16 LSP server</span>

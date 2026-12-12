@@ -155,6 +155,8 @@ fn cli_init_with_agents_installs_config_and_scans_cleanly_without_self_poisoning
         "uirapia-smart-triage",
         "uirapia-safe-remediate",
         "uirapia-audit-agentic-config",
+        "uirapia-supply-chain-sbom",
+        "uirapia-custom-rule-author",
     ] {
         assert!(
             dir.path()
@@ -164,6 +166,11 @@ fn cli_init_with_agents_installs_config_and_scans_cleanly_without_self_poisoning
                 .is_file()
         );
     }
+    assert!(
+        dir.path()
+            .join(".agents/subagents/uirapia-appsec-reviewer.md")
+            .is_file()
+    );
 
     // Regression (B1): scanning an initialized agent-pack workspace must exit 0 with 0 findings!
     let scan_out = Command::new(uirapia_bin())

@@ -82,9 +82,12 @@ fn get_field<'a>(pairs: &'a [(String, String)], key: &str) -> Option<&'a str> {
 }
 
 fn load_subagents(root: &Path) -> Result<Vec<SubagentSpec>, String> {
-    let dir = root.join(".agents/subagents");
+    load_subagents_from(&root.join(".agents/subagents"))
+}
+
+fn load_subagents_from(dir: &Path) -> Result<Vec<SubagentSpec>, String> {
     let entries =
-        fs::read_dir(&dir).map_err(|err| format!("failed to read {}: {err}", dir.display()))?;
+        fs::read_dir(dir).map_err(|err| format!("failed to read {}: {err}", dir.display()))?;
 
     let mut files = Vec::new();
     for entry in entries {
@@ -312,6 +315,7 @@ fn sync_agents(root: &Path, check_only: bool) -> Result<(), String> {
     validate_agents_md_budgets(root)?;
     let internal_skills = validate_skills_dir(&root.join(".agents/skills"))?;
     let pack_skills = validate_skills_dir(&root.join("integrations/agent-pack/skills"))?;
+    let pack_subagents = load_subagents_from(&root.join("integrations/agent-pack/subagents"))?;
     let subagents = load_subagents(root)?;
 
     let mut drift = Vec::new();
@@ -401,8 +405,9 @@ fn sync_agents(root: &Path, check_only: bool) -> Result<(), String> {
     };
     let _ = writeln!(
         io::stdout(),
-        "xtask: {mode} {} subagents, {internal_skills} internal skills, and {pack_skills} distributable AppSec skills.",
-        subagents.len()
+        "xtask: {mode} {} subagents, {internal_skills} internal skills, {pack_skills} distributable AppSec skills, and {} distributable subagent(s).",
+        subagents.len(),
+        pack_subagents.len()
     );
     Ok(())
 }
@@ -417,6 +422,8 @@ fn sync_cli_embedded_skills(
         "uirapia-smart-triage",
         "uirapia-safe-remediate",
         "uirapia-audit-agentic-config",
+        "uirapia-supply-chain-sbom",
+        "uirapia-custom-rule-author",
     ] {
         let src = root
             .join("integrations/agent-pack/skills")
@@ -430,6 +437,17 @@ fn sync_cli_embedded_skills(
             .join("SKILL.md");
         ensure_file(&dest, &body, check_only, drift)?;
     }
+
+    let subagent = "uirapia-appsec-reviewer.md";
+    let src = root
+        .join("integrations/agent-pack/subagents")
+        .join(subagent);
+    let body = fs::read_to_string(&src)
+        .map_err(|err| format!("failed reading {}: {err}", src.display()))?;
+    let dest = root
+        .join("crates/uirapia-cli/assets/agent-pack/subagents")
+        .join(subagent);
+    ensure_file(&dest, &body, check_only, drift)?;
     Ok(())
 }
 

@@ -247,6 +247,21 @@ pub struct Finding {
     pub kev: Option<bool>,
 }
 
+/// Sorts security findings deterministically severity-first (`Critical` down to `Info`), then by
+/// path, 1-based source position, rule ID, message, and fingerprint.
+pub fn sort_findings_deterministic(findings: &mut [Finding]) {
+    findings.sort_by(|a, b| {
+        b.severity
+            .cmp(&a.severity)
+            .then_with(|| a.path.cmp(&b.path))
+            .then_with(|| a.start.line.cmp(&b.start.line))
+            .then_with(|| a.start.column.cmp(&b.start.column))
+            .then_with(|| a.rule_id.cmp(&b.rule_id))
+            .then_with(|| a.message.cmp(&b.message))
+            .then_with(|| a.fingerprint.cmp(&b.fingerprint))
+    });
+}
+
 /// Lazy line-offset table materialized on first position or snippet lookup (`u32` offsets).
 #[derive(Debug, Clone)]
 pub struct LineIndex {

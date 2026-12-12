@@ -4,7 +4,7 @@
 //! boundary wrapping for `uirapia-mcp`.
 
 use serde_json::{Map, Value, json};
-use uirapia_core::{Finding, sanitize_snippet};
+use uirapia_core::{Finding, sanitize_snippet, sort_findings_deterministic};
 
 use crate::McpBackend;
 
@@ -76,7 +76,9 @@ fn scan_and_rule_tools() -> Vec<Value> {
                 "diff": { "type": "string", "description": "Optional Git revision for `--diff` incremental scanning." },
                 "git_history": { "type": "boolean", "description": "Stream `.git` commit history diffs to detect secrets committed in past revisions." },
                 "max_commits": { "type": "integer", "description": "Maximum commits to inspect when `git_history` is true (default 500; 0 scans full history)." },
-                "rules_dir": { "type": "string", "description": "Optional workspace-confined directory or file containing declarative YAML SAST rules." }
+                "rules_dir": { "type": "string", "description": "Optional workspace-confined directory or file containing declarative YAML SAST rules." },
+                "max_findings": { "type": "integer", "description": "Optional maximum number of severity-sorted findings to return (omit for all findings; 0 returns summary metadata only)." },
+                "offset": { "type": "integer", "description": "Optional 0-based offset into severity-sorted findings for pagination (defaults to 0)." }
             }),
             &[],
         ),
@@ -187,6 +189,25 @@ fn call_result(text: &str, is_error: bool) -> Value {
     })
 }
 
+fn optional_usize_arg(
+    args: Option<&Map<String, Value>>,
+    key: &str,
+) -> Result<Option<usize>, Value> {
+    match args.and_then(|a| a.get(key)) {
+        None | Some(Value::Null) => Ok(None),
+        Some(v) => v
+            .as_u64()
+            .and_then(|raw| usize::try_from(raw).ok())
+            .map(Some)
+            .ok_or_else(|| {
+                call_result(
+                    &format!("Invalid params: `{key}` must be a non-negative integer"),
+                    true,
+                )
+            }),
+    }
+}
+
 fn handle_scan<B: McpBackend>(backend: &B, args: Option<&Map<String, Value>>) -> Value {
     let path = args
         .and_then(|a| a.get("path"))
@@ -201,17 +222,17 @@ fn handle_scan<B: McpBackend>(backend: &B, args: Option<&Map<String, Value>>) ->
         .and_then(|a| a.get("git_history"))
         .and_then(Value::as_bool)
         .unwrap_or(false);
-    let max_commits = match args.and_then(|a| a.get("max_commits")) {
-        None | Some(Value::Null) => None,
-        Some(v) => {
-            let Some(n) = v.as_u64().and_then(|raw| usize::try_from(raw).ok()) else {
-                return call_result(
-                    "Invalid params: `max_commits` must be a non-negative integer",
-                    true,
-                );
-            };
-            Some(n)
-        }
+    let max_commits = match optional_usize_arg(args, "max_commits") {
+        Ok(val) => val,
+        Err(err_resp) => return err_resp,
+    };
+    let max_findings = match optional_usize_arg(args, "max_findings") {
+        Ok(val) => val,
+        Err(err_resp) => return err_resp,
+    };
+    let offset = match optional_usize_arg(args, "offset") {
+        Ok(val) => val.unwrap_or(0),
+        Err(err_resp) => return err_resp,
     };
 
     let rules_dir = args
@@ -221,11 +242,19 @@ fn handle_scan<B: McpBackend>(backend: &B, args: Option<&Map<String, Value>>) ->
         .filter(|s| !s.is_empty());
 
     match backend.scan_with_custom_rules(path, diff, git_history, max_commits, rules_dir) {
-        Ok(findings) => {
-            let fenced: Vec<Finding> = findings.into_iter().map(fence_finding).collect();
+        Ok(mut findings) => {
+            sort_findings_deterministic(&mut findings);
+            let total_findings = findings.len();
+            let window = findings
+                .into_iter()
+                .skip(offset)
+                .take(max_findings.unwrap_or(usize::MAX));
+            let fenced: Vec<Finding> = window.map(fence_finding).collect();
+            let truncated = offset.saturating_add(fenced.len()) < total_findings;
             let payload = json!({
                 "system_note": SNIPPET_BOUNDARY_NOTE,
-                "total_findings": fenced.len(),
+                "total_findings": total_findings,
+                "truncated": truncated,
                 "findings": fenced
             });
             let serialized = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());

@@ -131,7 +131,7 @@ In the `--print-logs` output, confirm `message="mcp connected" server=uirapia to
 
 ## 3. Configure Real-Time Editor Diagnostics (`LSP`)
 
-`uirapia lsp` implements the Language Server Protocol over `Content-Length` framed `stdio` with accurate UTF-16 code-unit columns (`textDocument/didOpen`, `didChange`, `didSave`).
+`uirapia lsp` implements the Language Server Protocol over `Content-Length` framed `stdio` with accurate UTF-16 code-unit columns (`textDocument/didOpen`, `textDocument/didChange`, `textDocument/didClose`; `textDocument/didSave` handling is tracked in [#67](https://github.com/fike/uirapia/issues/67)).
 
 Example Neovim (`vim.lsp.start`) setup:
 

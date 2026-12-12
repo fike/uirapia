@@ -32,7 +32,7 @@ uirapia advisories status .
 uirapia advisories status . --format json
 ```
 
-*(Note: during `uirapia scan`, synced `.uirapia-advisories.json` records take precedence over built-in advisories for matched CVEs; `uirapia advisories status` reports raw built-in + cached totals and exits `2` if the cache JSON is corrupted.)*
+*(Note: `uirapia advisories sync` queries `OSV.dev` for `cargo`, `npm`, `pypi`, `go`, `maven`, `packagist`, and `rubygems` lockfiles plus container `Alpine`/`Debian` OS packages (`--image`), while workspace C/C++ lockfiles (`conanfile.txt`, `vcpkg.json`) use built-in or custom `--advisory-db` advisories. During `uirapia scan`, synced `.uirapia-advisories.json` records take precedence over built-in advisories for matched CVEs; `uirapia advisories status` reports raw built-in + cached totals and exits `2` if the cache JSON is corrupted.)*
 
 ---
 

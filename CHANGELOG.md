@@ -9,6 +9,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- **Documentation Factual Parity (`#68`):** Clarified `uirapia-secrets` (`AhoCorasick` SIMD prefiltering + bounded `regex` DFA + Shannon entropy, no `tree-sitter` dependency) and `uirapia-sca` lexical workspace import reachability in `AGENTS.md` (and synced adapters) plus `crates/uirapia-secrets/Cargo.toml`, aligned `uirapia lsp` capability wording (`didOpen`, `didChange`, `didClose`; `textDocument/didSave` tracked in `#67`) in `docs/reference/cli.md` and `docs/how-to/ai-agents-and-ci.md`, and documented `OSV.dev` ecosystem coverage vs. C/C++ built-in/custom advisories in `docs/reference/cli.md` and `docs/how-to/sbom-openvex-and-sca-triage.md`.
+
 ## [0.2.1] - 2026-12-12
 
 ### Added

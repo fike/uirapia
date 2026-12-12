@@ -60,6 +60,7 @@
   - `--kev-url <URL>`: Override the `CISA KEV` Known Exploited Vulnerabilities JSON catalog endpoint.
   - `--no-enrich`: Skip `FIRST.org` EPSS and `CISA KEV` enrichment queries (fetch `OSV.dev` advisories only).
   - `--output|-o <FILE|->`: Destination cache path (default `.uirapia-advisories.json`; pass `-` to stream JSON to `stdout`).
+  - **Supported `OSV.dev` ecosystems:** Queries `OSV.dev` for `cargo`, `npm`, `pypi`, `go`, `maven`, `packagist`, and `rubygems` workspace lockfiles plus container `Alpine` (`apk`) and `Debian` (`deb`) packages (`--image`), while workspace C/C++ lockfiles (`conanfile.txt`, `vcpkg.json`) use built-in or custom `--advisory-db` advisories.
 - `uirapia advisories status [PATH]`:
   - `--advisory-db <FILE>`: Inspect a specific offline advisory cache JSON instead of `.uirapia-advisories.json`.
   - `--format|-f <text|json>`: Output human-readable summary or structured telemetry JSON (100% offline; exits `2` on corrupt cache JSON).
@@ -144,7 +145,7 @@ query: |
 
 `uirapia lsp` speaks JSON-RPC 2.0 over `Content-Length`-framed `stdio` with UTF-16 code-unit columns:
 - Lifecycle: `initialize`, `initialized`, `shutdown`, `exit`
-- Document synchronization & diagnostics: `textDocument/didOpen`, `textDocument/didChange`, `textDocument/didSave`, `textDocument/didClose` -> publishes `textDocument/publishDiagnostics`
+- Document synchronization & diagnostics: `textDocument/didOpen`, `textDocument/didChange`, `textDocument/didClose` -> publishes `textDocument/publishDiagnostics` (`textDocument/didSave` handling is tracked in [#67](https://github.com/fike/uirapia/issues/67))
 
 ## Stream & Environment Discipline
 

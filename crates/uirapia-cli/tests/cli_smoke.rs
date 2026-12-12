@@ -1364,3 +1364,238 @@ fn cli_docs_quickstart_matches_live_init_and_text_output_format() {
         assert!(quickstart_md.contains("file(s) -> "));
     }
 }
+
+fn encode_lsp_frame(msg: &serde_json::Value) -> Vec<u8> {
+    let body = serde_json::to_vec(msg).unwrap_or_default();
+    let mut out = format!("Content-Length: {}\r\n\r\n", body.len()).into_bytes();
+    out.extend_from_slice(&body);
+    out
+}
+
+fn decode_lsp_frames(mut raw: &[u8]) -> Vec<serde_json::Value> {
+    let mut out = Vec::new();
+    while let Some(sep_idx) = raw.windows(4).position(|w| w == b"\r\n\r\n") {
+        let header = String::from_utf8_lossy(raw.get(..sep_idx).unwrap_or(&[]));
+        let len = header
+            .lines()
+            .find_map(|line| {
+                let (k, v) = line.split_once(':')?;
+                k.trim()
+                    .eq_ignore_ascii_case("content-length")
+                    .then(|| v.trim().parse::<usize>().ok())
+                    .flatten()
+            })
+            .unwrap_or(0);
+        let body_start = sep_idx + 4;
+        let Some(body) = raw.get(body_start..body_start + len) else {
+            break;
+        };
+        if let Ok(val) = serde_json::from_slice::<serde_json::Value>(body) {
+            out.push(val);
+        }
+        raw = raw.get(body_start + len..).unwrap_or(&[]);
+    }
+    out
+}
+
+#[test]
+fn cli_lsp_didsave_handles_confined_disk_read_and_cached_custom_rules() {
+    use std::io::Write as _;
+    use std::process::Stdio;
+
+    let Some(dir) = setup_custom_rule_fixture() else {
+        return;
+    };
+    let root = dir.path();
+    let app_py = root.join("app.py");
+    let root_uri = format!("file://{}", root.to_string_lossy().replace('\\', "/"));
+    let app_uri = format!("file://{}", app_py.to_string_lossy().replace('\\', "/"));
+    let extra_uri = format!(
+        "file://{}/unsaved.py",
+        root.to_string_lossy().replace('\\', "/")
+    );
+
+    let frames = [
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "rootUri": root_uri, "capabilities": {} }
+        }),
+        serde_json::json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }),
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didSave",
+            "params": { "textDocument": { "uri": app_uri } }
+        }),
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didOpen",
+            "params": {
+                "textDocument": {
+                    "uri": extra_uri,
+                    "languageId": "python",
+                    "version": 1,
+                    "text": "x = 1\n"
+                }
+            }
+        }),
+        serde_json::json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didSave",
+            "params": {
+                "textDocument": { "uri": extra_uri },
+                "text": "🦀 = acme_weak_hash(b\"abc\")\n"
+            }
+        }),
+        serde_json::json!({ "jsonrpc": "2.0", "id": 2, "method": "shutdown" }),
+        serde_json::json!({ "jsonrpc": "2.0", "method": "exit" }),
+    ];
+
+    let Ok(mut child) = Command::new(uirapia_bin())
+        .arg("lsp")
+        .current_dir(root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+    else {
+        return;
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        for frame in &frames {
+            let _ = stdin.write_all(&encode_lsp_frame(frame));
+        }
+    }
+    let Ok(out) = child.wait_with_output() else {
+        return;
+    };
+    assert!(out.status.success());
+
+    let responses = decode_lsp_frames(&out.stdout);
+    // [0] initialize, [1] didSave disk (ACME-PY-001), [2] didOpen clean, [3] didSave text (UTF-16), [4] shutdown
+    assert_eq!(responses.len(), 5);
+    assert_eq!(
+        responses
+            .get(1)
+            .and_then(|v| v.pointer("/params/diagnostics/0/code"))
+            .and_then(serde_json::Value::as_str),
+        Some("ACME-PY-001")
+    );
+    // "🦀 = " -> '🦀' (2 UTF-16 units) + ' ' + '=' + ' ' = 5
+    assert_eq!(
+        responses
+            .get(3)
+            .and_then(|v| v.pointer("/params/diagnostics/0/range/start/character")),
+        Some(&serde_json::json!(5))
+    );
+}
+
+#[test]
+fn cli_mcp_uirapia_scan_paginates_severity_first_with_truncation_metadata() {
+    use std::io::Write as _;
+    use std::process::Stdio;
+
+    let Ok(dir) = TempDir::new() else {
+        return;
+    };
+    let root = dir.path();
+    let rules_dir = root.join("rules");
+    assert!(fs::create_dir_all(&rules_dir).is_ok());
+    let custom_rules = "\
+# SPDX-License-Identifier: Apache-2.0
+id: ACME-CRIT-001
+license: Apache-2.0
+engine: sast
+languages: [python]
+severity: critical
+confidence: high
+cwe: CWE-94
+message: \"Banned crit_sink()\"
+remediation: \"Remove crit_sink()\"
+query: |
+  (call function: (identifier) @finding (#eq? @finding \"crit_sink\"))
+---
+id: ACME-LOW-001
+license: Apache-2.0
+engine: sast
+languages: [python]
+severity: low
+confidence: high
+cwe: CWE-477
+message: \"Deprecated low_sink()\"
+remediation: \"Remove low_sink()\"
+query: |
+  (call function: (identifier) @finding (#eq? @finding \"low_sink\"))
+";
+    assert!(fs::write(rules_dir.join("multi.yaml"), custom_rules).is_ok());
+    assert!(fs::write(root.join("uirapia.toml"), "[rules]\ndirs = [\"rules\"]\n").is_ok());
+    assert!(
+        fs::write(
+            root.join("app.py"),
+            "import subprocess\nlow_sink()\nsubprocess.run(user_cmd, shell=True)\ncrit_sink()\n"
+        )
+        .is_ok()
+    );
+
+    let Ok(mut child) = Command::new(uirapia_bin())
+        .arg("mcp")
+        .current_dir(root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+    else {
+        return;
+    };
+    let reqs = concat!(
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n",
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"uirapia_scan\",\"arguments\":{\"path\":\".\",\"max_findings\":1,\"offset\":0}}}\n",
+        "{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{\"name\":\"uirapia_scan\",\"arguments\":{\"path\":\".\",\"max_findings\":2,\"offset\":1}}}\n"
+    );
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(reqs.as_bytes());
+    }
+    let Ok(out) = child.wait_with_output() else {
+        return;
+    };
+    assert!(out.status.success());
+
+    let stdout_str = String::from_utf8_lossy(&out.stdout);
+    let lines: Vec<&str> = stdout_str.lines().collect();
+    assert_eq!(lines.len(), 3);
+
+    let parse_inner = |line: &str| -> serde_json::Value {
+        let outer: serde_json::Value =
+            serde_json::from_str(line).unwrap_or(serde_json::Value::Null);
+        let text = outer
+            .pointer("/result/content/0/text")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("{}");
+        serde_json::from_str(text).unwrap_or(serde_json::Value::Null)
+    };
+
+    let page1 = parse_inner(lines.get(1).copied().unwrap_or(""));
+    assert_eq!(page1.get("total_findings"), Some(&serde_json::json!(3)));
+    assert_eq!(page1.get("truncated"), Some(&serde_json::json!(true)));
+    assert_eq!(
+        page1
+            .pointer("/findings/0/rule_id")
+            .and_then(serde_json::Value::as_str),
+        Some("ACME-CRIT-001")
+    );
+
+    let page2 = parse_inner(lines.get(2).copied().unwrap_or(""));
+    assert_eq!(page2.get("total_findings"), Some(&serde_json::json!(3)));
+    assert_eq!(page2.get("truncated"), Some(&serde_json::json!(false)));
+    assert_eq!(
+        page2
+            .pointer("/findings/0/rule_id")
+            .and_then(serde_json::Value::as_str),
+        Some("UIRAPIA-PY-001")
+    );
+    assert_eq!(
+        page2
+            .pointer("/findings/1/rule_id")
+            .and_then(serde_json::Value::as_str),
+        Some("ACME-LOW-001")
+    );
+}

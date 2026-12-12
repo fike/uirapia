@@ -16,7 +16,7 @@
 | `uirapia merge <SARIF...>` | Deduplicate and consolidate multiple OASIS SARIF 2.1.0 reports into one run. |
 | `uirapia mcp` | Start the JSON-RPC 2.0 Model Context Protocol (`2024-11-05`) server over `stdio` ([9 tools](#mcp-protocol-tools-uirapia-mcp); see [MCP Setup Guide](../how-to/ai-agents-and-ci.md#2-configure-the-model-context-protocol-mcp-server)). |
 | `uirapia lsp` | Start the JSON-RPC 2.0 Language Server Protocol (`Content-Length` stdio) server ([LSP Methods](#lsp-protocol-methods-uirapia-lsp)). |
-| `uirapia init [PATH] [--agents]` | Generate starter `uirapia.toml` and (with `--agents`) install the Apache-2.0 AppSec skills pack. |
+| `uirapia init [PATH] [--agents]` | Generate starter `uirapia.toml` and (with `--agents`) install the 6 Apache-2.0 AppSec skills (`.agents/skills/`) and read-only reviewer subagent (`.agents/subagents/uirapia-appsec-reviewer.md`). |
 | `uirapia version` (`-V`, `--version`) | Print `uirapia` version and exit `0`. |
 | `uirapia help` (`-h`, `--help`) | Print CLI usage help and exit `0`. |
 

@@ -48,7 +48,7 @@ COMMANDS:
     merge <SARIF...>          Deduplicate and merge multiple SARIF 2.1.0 reports
     mcp                       Start Model Context Protocol (MCP) JSON-RPC server over stdio
     lsp                       Start Language Server Protocol (LSP) server over stdio
-    init [PATH] [--agents]    Create uirapia.toml and optionally install AI Agent Skills pack
+    init [PATH] [--agents]    Create uirapia.toml and optionally install AppSec Agent Skills & reviewer subagent
     version                   Print version information
     help                      Print this help message
 

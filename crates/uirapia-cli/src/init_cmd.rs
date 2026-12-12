@@ -35,9 +35,23 @@ const EMBEDDED_SKILLS: &[(&str, &str)] = &[
         "uirapia-audit-agentic-config",
         include_str!("../assets/agent-pack/uirapia-audit-agentic-config/SKILL.md"),
     ),
+    (
+        "uirapia-supply-chain-sbom",
+        include_str!("../assets/agent-pack/uirapia-supply-chain-sbom/SKILL.md"),
+    ),
+    (
+        "uirapia-custom-rule-author",
+        include_str!("../assets/agent-pack/uirapia-custom-rule-author/SKILL.md"),
+    ),
 ];
 
-/// Initializes `uirapia.toml` and (when `install_agents` is true) installs `.agents/skills/*`.
+const EMBEDDED_SUBAGENTS: &[(&str, &str)] = &[(
+    "uirapia-appsec-reviewer.md",
+    include_str!("../assets/agent-pack/subagents/uirapia-appsec-reviewer.md"),
+)];
+
+/// Initializes `uirapia.toml` and (when `install_agents` is true) installs `.agents/skills/*`
+/// and `.agents/subagents/*`.
 pub(crate) fn run_init(target_dir: &Path, install_agents: bool) -> Result<Vec<String>, String> {
     if !target_dir.exists() {
         fs::create_dir_all(target_dir)
@@ -61,6 +75,16 @@ pub(crate) fn run_init(target_dir: &Path, install_agents: bool) -> Result<Vec<St
             fs::write(&skill_file, skill_body)
                 .map_err(|err| format!("failed writing {}: {err}", skill_file.display()))?;
             created.push(skill_file.display().to_string());
+        }
+
+        let subagents_dir = target_dir.join(".agents/subagents");
+        fs::create_dir_all(&subagents_dir)
+            .map_err(|err| format!("failed creating {}: {err}", subagents_dir.display()))?;
+        for (subagent_file_name, subagent_body) in EMBEDDED_SUBAGENTS {
+            let subagent_file = subagents_dir.join(subagent_file_name);
+            fs::write(&subagent_file, subagent_body)
+                .map_err(|err| format!("failed writing {}: {err}", subagent_file.display()))?;
+            created.push(subagent_file.display().to_string());
         }
     }
 

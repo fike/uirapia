@@ -24,14 +24,14 @@ Uirapia is a single-binary, zero-Docker Application Security (AppSec) engine in 
 ## 2. Workspace Architecture & Boundaries
 
 - `crates/uirapia-core`: Shared domain types (`Finding`, `Severity`, `Confidence`, `CweId`, `SourcePosition`), safe binary inspection, fingerprints. Zero heavy I/O dependencies.
-- `crates/uirapia-sast`: Tree-sitter CST/AST pattern matching and intraprocedural taint tracking.
+- `crates/uirapia-sast`: Tree-sitter CST/AST pattern matching, intraprocedural taint tracking, and declarative YAML custom rule packs (`--rules`, `[rules].dirs`, `ADR 0011`).
 - `crates/uirapia-secrets`: SIMD regex + Shannon entropy + AST context + native `.git` history inspection.
-- `crates/uirapia-sca`: Lockfile parsers, OSV.dev + EPSS/KEV enrichment, AST reachability.
-- `crates/uirapia-iac`: Dockerfile, Kubernetes, Terraform, GitHub Actions, and AI/MCP configuration auditing.
-- `crates/uirapia-sarif`: SARIF 2.1.0, CycloneDX, and OpenVEX emission/deduplication.
-- `crates/uirapia-lsp` & `crates/uirapia-mcp`: Editor LSP server and AI Agent MCP server.
-- `crates/uirapia-cli`: Single binary entry point (`uirapia`).
-- `xtask`: Deterministic workspace automation (`sync-agents`, `verify`, `build-site`).
+- `crates/uirapia-sca`: 15 lockfile parsers, OSV.dev + EPSS/KEV enrichment, AST reachability, and streaming OCI container image inspection (`uirapia image`, `ADR 0008`).
+- `crates/uirapia-iac`: Dockerfile, Kubernetes/Helm, Terraform/OpenTofu, OCI image posture, GitHub Actions, and AI/MCP configuration auditing.
+- `crates/uirapia-sarif`: SARIF 2.1.0, CycloneDX 1.6 SBOM, and OpenVEX v0.2.0 emission/deduplication.
+- `crates/uirapia-lsp` & `crates/uirapia-mcp`: Editor LSP server and AI Agent MCP server (9 tools).
+- `crates/uirapia-cli`: Single binary entry point (`uirapia`, including zero-trust `SHA-256` plugin dispatcher `uirapia plugin`, `ADR 0009`).
+- `xtask`: Deterministic workspace automation (`sync-agents`, `verify`, `release-check`, `build-site`).
 - `site/` & `docs/SUMMARY.md`: Zero-dependency static website (`/`) and custom-themed `mdBook` configuration reading `docs/` (`/docs/`).
 - `rules/` & `testdata/corpus/`: Apache-2.0 detection rules paired with `safe`/`unsafe` fixtures and ground-truth manifests.
 - `integrations/agent-pack/`: Distributable Apache-2.0 AppSec skills for end-user repositories.

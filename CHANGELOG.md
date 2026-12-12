@@ -9,6 +9,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.1] - 2026-12-12
+
 ### Added
 - **Expanded AppSec Agent Pack & `init --agents` Subagent Support:** Added two new distributable Apache-2.0 AppSec skills (`uirapia-supply-chain-sbom` for `CycloneDX 1.6` SBOM, `OpenVEX v0.2.0`, zero-Docker OCI inspection, and K8s/Terraform posture; `uirapia-custom-rule-author` for `ADR 0011` declarative YAML SAST rule packs), upgraded all 4 existing skills and `uirapia-appsec-reviewer.md` to full `v0.2.0` MCP/CLI parity, expanded `integrations/agent-pack/README.md` with AppSec onboarding, updated `uirapia init --agents` to install all 6 skills plus `.agents/subagents/uirapia-appsec-reviewer.md`, and synchronized the internal `.agents/` contributor harness (`#61`).
 - **AppSec Conceptual Bridge & Expanded Diátaxis Documentation:** Added [`docs/explanation/appsec-concepts-and-glossary.md`](./docs/explanation/appsec-concepts-and-glossary.md) bridging traditional AppSec engineers to `MCP`, `SKILL.md`/Tool Poisoning/`<untrusted_code_snippet>` fencing, Workspace Import Reachability + `EPSS` + `CISA KEV`, `CycloneDX 1.6` vs. `OpenVEX v0.2.0` vs. `.uirapia-baseline.json`, zero-Docker OCI inspection, `SHA-256` subprocess plugins, SLSA/Sigstore Rekor v2, and the `v0.3.0` standards glossary; split `docs/how-to/` into 4 task-oriented guides (`ai-agents-and-ci.md`, `sbom-openvex-and-sca-triage.md`, `containers-git-history-and-iac.md`, `custom-rules-and-plugins.md`), refocused `docs/tutorials/quickstart.md` with annotated output and valid 64-hex fingerprints, and slimmed `README.md` into a concise landing page (`#59`).
@@ -62,6 +64,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Native Standards & Agent Protocols:** OASIS SARIF 2.1.0 output and fingerprint-deduplicating `uirapia merge` (`uirapia-sarif`), confined `uirapia mcp` JSON-RPC 2.0 stdio server (`2024-11-05`), UTF-16 `uirapia lsp` editor diagnostics server, and `uirapia init --agents` installing 4 distributable Apache-2.0 AppSec skills.
 - **Multi-Platform Release Matrix:** Pre-built release archives with `SHA256SUMS.txt` across 6 targets (`x86_64` and `ARM64` for Linux, macOS, and Windows) alongside `crates.io` publication.
 
-[Unreleased]: https://github.com/fike/uirapia/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/fike/uirapia/compare/v0.2.1...HEAD
+[0.2.1]: https://github.com/fike/uirapia/compare/v0.2.0...v0.2.1
 [0.2.0]: https://github.com/fike/uirapia/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/fike/uirapia/releases/tag/v0.1.0

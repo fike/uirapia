@@ -2,7 +2,7 @@
 
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 
-This reference tracks every published release of **Uirapia**, pre-built cross-platform binaries with `SHA-256` verification, and release notes synchronized with [`CHANGELOG.md`](https://github.com/fike/uirapia/blob/main/CHANGELOG.md).
+This reference tracks every published release of **Uirapia**, pre-built cross-platform binaries with `SHA-256` verification, cryptographic attestations, and release notes synchronized with [`CHANGELOG.md`](https://github.com/fike/uirapia/blob/main/CHANGELOG.md).
 
 ## 1. Published Versions
 
@@ -30,17 +30,23 @@ Verify any downloaded archive against [`SHA256SUMS.txt`](https://github.com/fike
 curl -fsSLO https://github.com/fike/uirapia/releases/download/v0.2.0/uirapia-v0.2.0-x86_64-unknown-linux-gnu.tar.gz
 curl -fsSLO https://github.com/fike/uirapia/releases/download/v0.2.0/SHA256SUMS.txt
 sha256sum --check --ignore-missing SHA256SUMS.txt
+tar -xzf uirapia-v0.2.0-x86_64-unknown-linux-gnu.tar.gz
+sudo install -m 755 uirapia-v0.2.0-x86_64-unknown-linux-gnu/uirapia /usr/local/bin/uirapia
 ```
 
 ### Cryptographic Signature & SLSA Build Provenance Verification (`v0.2.0+`)
 
-Releases signed by [`.github/workflows/release.yml`](https://github.com/fike/uirapia/blob/main/.github/workflows/release.yml) publish both keyless **Sigstore Cosign** bundles (`SHA256SUMS.txt.sigstore.json`) and GitHub **SLSA Build Provenance** attestations (`actions/attest-build-provenance`) without storing long-lived signing keys:
+Releases signed by [`.github/workflows/release.yml`](https://github.com/fike/uirapia/blob/main/.github/workflows/release.yml) publish two independent keyless OIDC proofs (no long-lived signing keys; see [Artifact & Release Integrity](../explanation/appsec-concepts-and-glossary.md#33-keyless-sigstore-cosign-rekor-v2-and-slsa-build-provenance)):
+1. **GitHub SLSA Build Provenance (`actions/attest-build-provenance`):** Attests the **6 target release archives** (`.tar.gz` / `.zip`) listed inside `SHA256SUMS.txt`—pass the downloaded archive filename to `gh attestation verify`.
+2. **Sigstore Cosign Bundle (`SHA256SUMS.txt.sigstore.json`):** Signs `SHA256SUMS.txt` itself. For `v0.2.0` (signed via Sigstore **Rekor v2** with an RFC 3161 Timestamp Authority), pass `--use-signed-timestamps` (`cosign v2.4+` / `v3`). If a future release signs via Rekor v1 without a TSA timestamp, omit `--use-signed-timestamps`.
 
 ```bash
-# Verify SLSA provenance attestation via GitHub CLI
-gh attestation verify SHA256SUMS.txt --repo fike/uirapia
+# 1. Verify GitHub SLSA Build Provenance attestation for a downloaded release archive
+gh attestation verify uirapia-v0.2.0-x86_64-unknown-linux-gnu.tar.gz --repo fike/uirapia
 
-# Verify keyless Sigstore Cosign signature independently
+# 2. Verify keyless Sigstore Cosign bundle for SHA256SUMS.txt (v0.2.0 Rekor v2 + TSA bundle)
+curl -fsSLO https://github.com/fike/uirapia/releases/download/v0.2.0/SHA256SUMS.txt
+curl -fsSLO https://github.com/fike/uirapia/releases/download/v0.2.0/SHA256SUMS.txt.sigstore.json
 cosign verify-blob \
   --use-signed-timestamps \
   --bundle SHA256SUMS.txt.sigstore.json \
@@ -49,9 +55,9 @@ cosign verify-blob \
   SHA256SUMS.txt
 ```
 
-### POSIX `PREFIX` / `DESTDIR` Installation & Clean Uninstallation
+### POSIX `PREFIX` / `DESTDIR` Installation, Cargo & Clean Uninstallation
 
-`install.sh` honors standard `PREFIX` (default `$HOME/.local`), `DESTDIR` staging, and `--uninstall`:
+`install.sh` honors standard `PREFIX` (default `$HOME/.local`), `DESTDIR` staging, `--version`, `--dir`, and `--uninstall`:
 
 ```bash
 # Stage into a package root using standard POSIX variables
@@ -59,31 +65,35 @@ DESTDIR=/tmp/pkgroot PREFIX=/usr/local sh install.sh --version v0.2.0
 
 # Remove installed binary cleanly
 sh install.sh --uninstall
+
+# Or install / uninstall from crates.io (Rust 1.90+)
+cargo install uirapia --locked
+cargo uninstall uirapia
 ```
 
 ## 3. Release Notes
 
 ### Unreleased (`main` since `v0.2.0`)
 
-- _No unreleased changes yet._
+- **AppSec Documentation Overhaul, Slim `README.md`, Factual Parity & Hardened `release-check` (`#59`):** Added [Modern AppSec Concepts & Glossary](../explanation/appsec-concepts-and-glossary.md) and 3 task-oriented How-To guides (`sbom-openvex-and-sca-triage.md`, `containers-git-history-and-iac.md`, `custom-rules-and-plugins.md`), refocused `quickstart.md`, slimmed `README.md`, synchronized factual references (`rules.md`, `cli.md`, `releases.md`, `SECURITY.md`, `threat-model.md`, `assurance-case.md`, `roadmap.md`, `site/index.html`), and hardened `cargo xtask release-check` with bidirectional rule-catalog equality and cross-doc relative link validation.
+- **Sigstore Rekor v2 Release Signing Failover (`#55`):** Hardened `.github/workflows/release.yml` to publish SLSA-attested release archives prior to bundle upload and automatically fail over `cosign sign-blob` to Sigstore's production Rekor v2 transparency log (`log2025-1.rekor.sigstore.dev`) and RFC 3161 Timestamp Authority when Rekor v1 (`rekor.sigstore.dev`) returns upstream HTTP 500 errors.
 
 ### `v0.2.0` (`2026-12-11`) — Cloud IaC, Streaming OCI, SBOM/OpenVEX, Custom YAML Rules & Supply-Chain Hardening
 
 - **Automated 7-Gate Pre-Release Readiness Check (`#51`):** Added `cargo xtask release-check [--tag vX.Y.Z]` enforcing MSRV/version parity (`Cargo.toml`, `README.md`, `fuzz/Cargo.toml`), `docs/` navigation parity, `< 20 MiB` release binary budget (`19.20 MiB`), live rule catalog & `testdata/corpus` (`45 TP / 0 FP`) parity, `mdBook`/site assembly + defensive JS hygiene, `fuzz/` Clippy + SemVer progression, and `cargo xtask verify`.
 - **OpenSSF Best Practices & Silver Readiness (`#49`, `Refs #21`):** Added 12-month+ roadmap ([`ROADMAP.md`](https://github.com/fike/uirapia/blob/main/ROADMAP.md) & [Project Roadmap](../explanation/roadmap.md)), formal [Security Assurance Case](../security/assurance-case.md), coding/testing/regression policies ([`CONTRIBUTING.md`](https://github.com/fike/uirapia/blob/main/CONTRIBUTING.md)), CVE & researcher credit workflow ([`SECURITY.md`](https://github.com/fike/uirapia/blob/main/SECURITY.md)), `< 7`-day access continuity safeguards ([`GOVERNANCE.md`](https://github.com/fike/uirapia/blob/main/GOVERNANCE.md)), POSIX `PREFIX`/`DESTDIR` + `--uninstall` support in `install.sh`, Cosign/SLSA signature verification docs, and `>= 80%` `cargo-llvm-cov` CI statement coverage gate.
-- **Live `FIRST.org` EPSS + `CISA KEV` Enrichment & `pnpm` / `Yarn` Lockfile Parsers (`ADR 0012`, `#19`):** Extended `uirapia advisories sync` over `rustls` with opt-in `FIRST.org` EPSS (`epss` + `epss_percentile`) batch queries and `CISA KEV` catalog tagging (`--epss-url`, `--kev-url`, `--no-enrich`), propagated `epss_percentile` through `Finding`, `SbomVulnerability`, SARIF 2.1.0, and CycloneDX 1.6, and added bounded `pnpm-lock.yaml` (`v5.4`–`v9`) and `yarn.lock` (`Classic v1` & `Berry v2`–`v4`) parsers (`12` -> `14` lockfile/manifest formats).
-- **Declarative YAML Custom SAST Rule Packs (`ADR 0011`, `#18`):** Added zero-dependency declarative `.yaml`/`.yml` custom `Tree-sitter` S-expression rule packs (`--rules <PATH>` and workspace-confined `[rules].dirs` in `uirapia.toml`) sharing the single-pass `O(F + R)` CST across all 11 SAST grammars, exposed in `uirapia rules`, SARIF 2.1.0 `driver.rules`, `uirapia mcp` (`rules_dir`), and `uirapia lsp`.
+- **Live `FIRST.org` EPSS + `CISA KEV` Enrichment & `pnpm` / `Yarn` Lockfile Parsers ([ADR 0012](../adr/0012-live-epss-kev-sync-and-pnpm-yarn-lockfiles.md), `#19`):** Extended `uirapia advisories sync` over `rustls` with opt-in `FIRST.org` EPSS (`epss` + `epss_percentile`) batch queries and `CISA KEV` catalog tagging (`--epss-url`, `--kev-url`, `--no-enrich`), propagated `epss_percentile` through `Finding`, `SbomVulnerability`, SARIF 2.1.0, and CycloneDX 1.6, and added bounded `pnpm-lock.yaml` (`v5.4`–`v9`) and `yarn.lock` (`Classic v1` & `Berry v2`–`v4`) parsers (`15` lockfile/manifest formats total).
+- **Declarative YAML Custom SAST Rule Packs ([ADR 0011](../adr/0011-declarative-yaml-custom-sast-rules.md), `#18`):** Added zero-dependency declarative `.yaml`/`.yml` custom `Tree-sitter` S-expression rule packs (`--rules <PATH>` and workspace-confined `[rules].dirs` in `uirapia.toml`) sharing the single-pass `O(F + R)` CST across all 11 SAST grammars, exposed in `uirapia rules`, SARIF 2.1.0 `driver.rules`, `uirapia mcp` (`rules_dir`), and `uirapia lsp`.
 - **OpenSSF Scorecard, CodeQL, Cosign/SLSA & Fuzz Hardening (`#21`):** Added SHA-pinned GitHub Actions across all workflows, [`.github/workflows/codeql.yml`](https://github.com/fike/uirapia/blob/main/.github/workflows/codeql.yml) (`actions`, `javascript-typescript`, `rust`), [`.github/workflows/scorecard.yml`](https://github.com/fike/uirapia/blob/main/.github/workflows/scorecard.yml), `site/.well-known/security.txt` (`RFC 9116`), `.github/dependabot.yml`, keyless Sigstore Cosign (`SHA256SUMS.txt.sigstore.json`) + GitHub SLSA Build Provenance attestations in `release.yml`, isolated `fuzz/` (`cargo-fuzz`) targets, and workspace `rust-version = "1.90"` (`tree-sitter 0.27`).
-
-- **Agentic MCP Triage & Advisory Telemetry (`ADR 0010`):** Added `uirapia_triage_vex` (workspace-confined, symlink-safe `.uirapia-baseline.json` and `OpenVEX v0.2.0` triage persistence bound to 64-hex AST fingerprints) and `uirapia_advisories_status` (offline SCA cache freshness, `CISA KEV` / `EPSS`, and lockfile telemetry) to `uirapia mcp` (`9` tools total), alongside `uirapia advisories status` CLI parity (`0` new crates in `Cargo.lock`).
-- **Zero-Trust Subprocess Plugin Dispatcher (`ADR 0009`):** Added `uirapia plugin list|trust|verify|remove|run` plus confined read/execute-only MCP tools (`uirapia_list_plugins`, `uirapia_run_plugin`) to run heavy external auditors (`uirapia-<name>`, e.g., Cloud CSPM / live cluster probes) from `~/.uirapia/plugins` with mandatory pre-spawn `SHA-256` pinning (`plugins.toml`), symlink rejection, `32 MiB` bounded `stdio`, timeout reaping, `SARIF 2.1.0` / `Finding` ingestion, and cross-engine secret/ANSI scrubbing (`0` new crates in `Cargo.lock`).
-- **Streaming OCI / Docker Container Image Inspection (`ADR 0008`):** Added zero-Docker, zero-disk-extraction `uirapia image <ARCHIVE>` (`.tar`, `.tar.gz`, `.tar.zst` via `flate2` + pure-Rust `ruzstd`), `uirapia sbom --image`, `uirapia advisories sync --image`, and `uirapia_image_scan` MCP tool — covering `apk` (`Alpine`/`Wolfi`) and `dpkg` (`Debian`/`Ubuntu`/Distroless) OS packages, multi-stage Python `.dist-info`/Node `node_modules`/12 lockfiles with OCI `.wh.` whiteout folding, multi-layer deleted secrets, and `UIRAPIA-IMG-001..003` config posture rules (`49` -> `52` built-in rules; `12.6 MB` Max RSS on a `1.64 GB` `node:24-bookworm` image) (`#13`).
-- **Streaming Git History Secret Scanning (`ADR 0007`):** Added zero-new-dependency bounded streaming `.git` history secret scanning (`--git-history`, `--max-commits <N>`, `max_history_commits`, and `uirapia_scan` MCP parameters) using hardened `git log -p -U0` streams (`64 KiB` line / `256 KiB` hunk bounds with 1-line overlap), safe path normalization, and `0`-commit repo support (`#12`).
-- **Native CycloneDX 1.6 SBOM & OpenVEX v0.2.0 (`ADR 0006`):** Added zero-dependency `CycloneDX 1.6` (`uirapia sbom`, `scan --format cyclonedx`) and bidirectional `OpenVEX v0.2.0` (`scan --format openvex`, `sbom --format openvex`, and `--baseline <openvex.json>`) plus `uirapia_sbom` MCP tool and `O(L)` lockfiles-only inventory fast path.
-- **Zero-Allocation Kubernetes, Helm & Terraform IaC Auditing (`ADR 0005`):** Added 10 built-in rules (`UIRAPIA-K8S-001..005` for Kubernetes/Helm YAML and `UIRAPIA-TF-001..005` for Terraform/OpenTofu `.tf` / `.tf.json` / `.tofu` / `.tofu.json`) powered by SIMD prefilters and bounded-stack zero-copy state machines — expanding built-in coverage from `39` to `49` rules.
+- **Agentic MCP Triage & Advisory Telemetry ([ADR 0010](../adr/0010-agentic-mcp-triage-and-advisory-telemetry.md)):** Added `uirapia_triage_vex` (workspace-confined, symlink-safe `.uirapia-baseline.json` and `OpenVEX v0.2.0` triage persistence bound to 64-hex AST fingerprints) and `uirapia_advisories_status` (offline SCA cache freshness, `CISA KEV` / `EPSS`, and lockfile telemetry) to `uirapia mcp` (`9` tools total), alongside `uirapia advisories status` CLI parity (`0` new crates in `Cargo.lock`).
+- **Zero-Trust Subprocess Plugin Dispatcher ([ADR 0009](../adr/0009-zero-trust-subprocess-plugin-dispatcher.md)):** Added `uirapia plugin list|trust|verify|remove|run` plus confined read/execute-only MCP tools (`uirapia_list_plugins`, `uirapia_run_plugin`) to run heavy external auditors (`uirapia-<name>`, e.g., Cloud CSPM / live cluster probes) from `~/.uirapia/plugins` with mandatory pre-spawn `SHA-256` pinning (`plugins.toml`), symlink rejection, `32 MiB` bounded `stdio`, timeout reaping, `SARIF 2.1.0` / `Finding` ingestion, and cross-engine secret/ANSI scrubbing (`0` new crates in `Cargo.lock`).
+- **Streaming OCI / Docker Container Image Inspection ([ADR 0008](../adr/0008-streaming-oci-container-image-inspection.md)):** Added zero-Docker, zero-disk-extraction `uirapia image <ARCHIVE>` (`.tar`, `.tar.gz`, `.tar.zst` via `flate2` + pure-Rust `ruzstd`), `uirapia sbom --image`, `uirapia advisories sync --image`, and `uirapia_image_scan` MCP tool — covering `apk` (`Alpine`/`Wolfi`) and `dpkg` (`Debian`/`Ubuntu`/Distroless) OS packages, multi-stage Python `.dist-info`/Node `node_modules`/15 supported lockfiles with OCI `.wh.` whiteout folding, multi-layer deleted secrets, and `UIRAPIA-IMG-001..003` config posture rules (`49` -> `52` built-in rules; `12.6 MB` Max RSS on a `1.64 GB` `node:24-bookworm` image) (`#13`).
+- **Streaming Git History Secret Scanning ([ADR 0007](../adr/0007-streaming-git-history-secret-scanning.md)):** Added zero-new-dependency bounded streaming `.git` history secret scanning (`--git-history`, `--max-commits <N>`, `max_history_commits`, and `uirapia_scan` MCP parameters) using hardened `git log -p -U0` streams (`64 KiB` line / `256 KiB` hunk bounds with 1-line overlap), safe path normalization, and `0`-commit repo support (`#12`).
+- **Native CycloneDX 1.6 SBOM & OpenVEX v0.2.0 ([ADR 0006](../adr/0006-native-cyclonedx-sbom-and-openvex.md)):** Added zero-dependency `CycloneDX 1.6` (`uirapia sbom`, `scan --format cyclonedx`) and bidirectional `OpenVEX v0.2.0` (`scan --format openvex`, `sbom --format openvex`, and `--baseline <openvex.json>`) plus `uirapia_sbom` MCP tool and lockfiles-only inventory fast path.
+- **Zero-Allocation Kubernetes, Helm & Terraform IaC Auditing ([ADR 0005](../adr/0005-zero-alloc-k8s-helm-terraform-iac.md)):** Added 10 built-in rules (`UIRAPIA-K8S-001..005` for Kubernetes/Helm YAML and `UIRAPIA-TF-001..005` for Terraform/OpenTofu `.tf` / `.tf.json` / `.tofu` / `.tofu.json`) powered by SIMD prefilters and bounded-stack zero-copy state machines — expanding built-in coverage from `39` to `49` rules.
 - **Phase 2 Memory & Latency Optimization:** Added lockfile-first SCA watch plans (`ActiveEcosystems`), exhaustive SAST `Aho-Corasick` prefilters, bounded `LargeAstLimiter` concurrency, and bounded secret DFA size (`Linux Kernel` `-84.6%` Max RSS / `-75.0%` wall time).
 - **POSIX Shell Installer (`install.sh`):** Added `install.sh` with `SHA256SUMS.txt` checksum verification, version pinning (`--version`), and custom install directory (`--dir`) (`#1`).
-- **GitHub Pages Website & `mdBook` Portal:** Launched the static landing page and zero-duplication Diátaxis `mdBook` documentation portal (`cargo xtask build-site`, ADR 0004) (`#2`, `#3`).
+- **GitHub Pages Website & `mdBook` Portal:** Launched the static landing page and zero-duplication Diátaxis `mdBook` documentation portal (`cargo xtask build-site`, [ADR 0004](../adr/0004-static-website-mdbook-and-tech-writer.md)) (`#2`, `#3`).
 - **Tech Writer Agent Harness:** Added `.agents/subagents/tech-writer.md` and `.agents/skills/tech-writer-docs/SKILL.md` (`#2`).
 - **OpenCode v2.0 Guide:** Added OpenCode v2.0 MCP setup, Code Mode permissions, and verification steps in [AI Agents & CI Guide](../how-to/ai-agents-and-ci.md).
 - **Security Dependency Update:** Upgraded `serde_json` to `>= 1.0.157` (`RUSTSEC-2026-0649`, `RUSTSEC-2026-0650`, `RUSTSEC-2026-0659`) (`#2`).
@@ -102,7 +112,7 @@ sh install.sh --uninstall
 Run this repeatable four-phase gate before cutting every release tag (`vX.Y.Z`):
 
 1. **Automated Pre-Release Parity Gate:**
-   - Pre-release on `main`: run `cargo xtask release-check` to enforce `Cargo.toml` MSRV parity with `README.md` and `fuzz/Cargo.toml`, zero broken or unindexed pages between `docs/README.md` and `docs/SUMMARY.md`, release binary size (`< 20 MiB`), live `uirapia rules --format json` catalog parity with `docs/reference/rules.md` and `site/index.html`, self-scan (`uirapia scan . --fail-on high`), `testdata/corpus` (`0` false positives), `cargo xtask build-site` + defensive JS audit, `cargo clippy --manifest-path fuzz/Cargo.toml --bins -- -D warnings` + `cargo +nightly fuzz` smoke runs (when installed), `cargo semver-checks` (when installed) + SemVer monotonic progression, and full `cargo xtask verify`.
+   - Pre-release on `main`: run `cargo xtask release-check` to enforce `Cargo.toml` MSRV parity with `README.md` and `fuzz/Cargo.toml`, zero broken or unindexed pages across `docs/README.md`, `docs/SUMMARY.md`, and all `docs/**/*.md` relative links, release binary size (`< 20 MiB`), bidirectional live `uirapia rules --format json` catalog parity with `docs/reference/rules.md` and `site/index.html`, self-scan (`uirapia scan . --fail-on high`), `testdata/corpus` (`0` false positives), `cargo xtask build-site` + defensive JS audit, `cargo clippy --manifest-path fuzz/Cargo.toml --bins -- -D warnings` + `cargo +nightly fuzz` smoke runs (when installed), `cargo semver-checks` (when installed) + SemVer monotonic progression, and full `cargo xtask verify`.
    - On the release-cut branch: run `cargo xtask release-check --tag vX.Y.Z` to verify `Cargo.toml`, `CHANGELOG.md`, `docs/reference/releases.md`, and `site/{index.html,404.html}` all match `vX.Y.Z`.
 2. **Coverage, SemVer Compatibility & Supply-Chain Audit:**
    - Verify `cargo llvm-cov --workspace --exclude xtask --summary-only --fail-under-lines 80`.

@@ -9,6 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **AppSec Conceptual Bridge & Expanded Diátaxis Documentation:** Added [`docs/explanation/appsec-concepts-and-glossary.md`](./docs/explanation/appsec-concepts-and-glossary.md) bridging traditional AppSec engineers to `MCP`, `SKILL.md`/Tool Poisoning/`<untrusted_code_snippet>` fencing, Workspace Import Reachability + `EPSS` + `CISA KEV`, `CycloneDX 1.6` vs. `OpenVEX v0.2.0` vs. `.uirapia-baseline.json`, zero-Docker OCI inspection, `SHA-256` subprocess plugins, SLSA/Sigstore Rekor v2, and the `v0.3.0` standards glossary; split `docs/how-to/` into 4 task-oriented guides (`ai-agents-and-ci.md`, `sbom-openvex-and-sca-triage.md`, `containers-git-history-and-iac.md`, `custom-rules-and-plugins.md`), refocused `docs/tutorials/quickstart.md` with annotated output and valid 64-hex fingerprints, and slimmed `README.md` into a concise landing page (`#59`).
+
+### Changed
+- **Documentation Factual Parity & Hardened `release-check`:** Fixed `gh attestation verify` release archive targets and Rekor v2 (`--use-signed-timestamps`) guidance, removed phantom `UIRAPIA-PY-004`/`UIRAPIA-RS-002` catalog rows and corrected `PY-001`/`JAVA-003` claims, documented all 9 MCP tool schemas and missing `sbom`/`plugin`/`UIRAPIA_PLUGIN_DIR`/YAML `references` options in `docs/reference/cli.md`, synchronized `SECURITY.md`, `threat-model.md`, `assurance-case.md`, `roadmap.md`/`ROADMAP.md` (`#57`, `#58`), and `site/index.html`, and hardened `cargo xtask release-check` to enforce bidirectional rule-ID equality and cross-doc relative link validation (`#59`).
+
 ### Fixed
 - **Sigstore Rekor v2 Release Signing Failover:** Hardened `.github/workflows/release.yml` to publish SLSA-attested release archives prior to bundle upload and automatically fail over `cosign sign-blob` to Sigstore's production Rekor v2 transparency log (`log2025-1.rekor.sigstore.dev`) and Timestamp Authority when Rekor v1 (`rekor.sigstore.dev`) returns upstream HTTP 500 errors (`#55`).
 

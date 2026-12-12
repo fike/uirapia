@@ -1,87 +1,118 @@
-# Quickstart Tutorial: First Scan, Live OSV Sync & Baseline Suppression
+# Quickstart Tutorial: Your First Scan, Live Advisory Sync & Suppression
 
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 
-This tutorial walks through building `uirapia` from source, scanning a repository offline, synchronizing live `OSV.dev` dependency advisories, and suppressing reviewed findings with an **OpenVEX**-style baseline.
+In 10 minutes, this hands-on tutorial walks you through installing `uirapia`, running your first **100% offline** scan, reading the output (including `reachable: true` vs. `false`), enriching results with live `OSV.dev` + `FIRST.org EPSS` + `CISA KEV` telemetry, and recording a reviewed suppression so CI exits `0`.
 
-## 1. Install `uirapia`
+> **New to MCP, Agent Skills, EPSS/KEV, or OpenVEX?** Read the 5-minute [Modern AppSec Concepts & Glossary](../explanation/appsec-concepts-and-glossary.md) alongside this tutorial.
+
+---
+
+## Step 1. Install `uirapia` and Verify the Binary
+
+Install the pre-built release binary for Linux or macOS (`x86_64` / `ARM64` — verifies `SHA256SUMS.txt` automatically):
 
 ```bash
-# Shell installer (Linux & macOS x86_64/ARM64 — verifies SHA256SUMS.txt):
 curl -fsSL https://raw.githubusercontent.com/fike/uirapia/main/install.sh | sh
-
-# Or from crates.io:
-cargo install uirapia
-
-# Or from a local checkout:
-cargo build --release -p uirapia
-./target/release/uirapia --version
+uirapia --version
 ```
 
-## 2. Initialize Project Configuration (`uirapia.toml`)
+*(Alternative channels—Cargo `cargo install uirapia --locked`, Windows `.zip` archives, source builds, and SLSA/Cosign signature verification—are documented in [Releases & Pre-Built Binaries](../reference/releases.md).)*
 
-Inside your target repository:
+---
+
+## Step 2. Initialize Project Configuration (`uirapia.toml`)
+
+Inside any repository you want to scan:
 
 ```bash
-# Creates uirapia.toml and (with --agents) installs the 4 Apache-2.0 AppSec skills
-uirapia init --agents
+# Creates uirapia.toml (add --agents to also install Apache-2.0 AppSec skills for AI coding agents)
+uirapia init
 ```
 
-`uirapia.toml` configures default thresholds and excluded paths:
+`uirapia init` generates a minimal starter `uirapia.toml`:
 
 ```toml
 [scan]
 fail_on = "high"
 max_file_bytes = 4194304
-max_history_commits = 500
-exclude = ["testdata/corpus"]
+
+# [rules]
+# dirs = [".uirapia/rules"]
 ```
 
-## 3. Run an Offline Scan
+You can optionally add `exclude = ["testdata/corpus"]` or `max_history_commits = 500` under `[scan]` as your workflow grows (see [CLI & Configuration Reference](../reference/cli.md#configuration-uirapiatoml)).
+
+---
+
+## Step 3. Run Your First Offline Scan
+
+Run `uirapia scan .`—it performs **zero network calls** and inspects SAST (`Tree-sitter`), Secrets, built-in Reachable SCA, and IaC/Agentic configs in a single parallel pass:
 
 ```bash
-# Human-readable terminal output (findings on stdout, summary on stderr)
 uirapia scan .
-
-# Incremental scan restricted to files modified relative to main
-uirapia scan . --diff origin/main
-
-# Stream Git commit history (last 500 commits by default) to catch deleted secrets
-uirapia scan . --git-history
-
-# Audit every commit inside a pull request range (`origin/main..HEAD`)
-uirapia scan . --diff origin/main --git-history --max-commits 0
 ```
 
-Exit codes are deterministic for CI/CD scripts:
-- `0`: No active findings at or above `--fail-on`
-- `1`: One or more findings met or exceeded `--fail-on`
-- `2`: Invalid CLI flag or configuration/input file
-- `3`: Unexpected internal I/O or engine error
+Findings write to `stdout`, while the scan summary writes to `stderr` so you can pipe structured output cleanly:
 
-## 4. Synchronize Live `OSV.dev`, `FIRST.org EPSS`, and `CISA KEV` Advisories (Optional)
+```text
+HIGH [UIRAPIA-PY-001] app/worker.py:42:12 (CWE-78)
+  subprocess.run invoked with shell=True on dynamic input
+  snippet: subprocess.run(f"tar -czf {archive} .", shell=True)
+  remediation: Pass an explicit argument list (`shell=False`) instead of a shell string.
 
-`uirapia scan` never makes network requests. When you want fresh vulnerability and exploitability telemetry (`epss`, `epss_percentile`, and `CISA KEV` flags) for your lockfiles (`Cargo.lock`, `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `requirements*.txt`, `poetry.lock`, `uv.lock`, `go.mod`, `pom.xml`, `build.gradle`, `composer.lock`, `conanfile.txt`, `vcpkg.json`, `Gemfile.lock`):
+CRITICAL [UIRAPIA-SEC-001] config/dev.env:3:1 (CWE-798)
+  Hardcoded AWS access key detected
+  snippet: AWS_ACCESS_KEY_ID=AKIA************MPLE
+
+HIGH [UIRAPIA-SCA-001] requirements.txt:12:1 (CWE-1395) [reachable: true | KEV | EPSS: 0.89]
+  PyYAML 5.3.1 is affected by CVE-2020-14343 (fixed in >= 5.4)
+
+uirapia: scanned 128 files in 14 ms | 3 findings (1 critical, 2 high) | exit 1 (fail_on=high)
+```
+
+Notice three built-in AppSec safeguards right away:
+1. **Redacted snippets:** Secrets are masked (`AKIA************MPLE`) before reaching your terminal, CI logs, or AI agent context.
+2. **Workspace Import Reachability:** `PyYAML` is marked `reachable: true` because your Python files actually `import yaml`. Transitive packages never imported in your workspace are marked `reachable: false` (`Confidence::Low`).
+3. **Deterministic exit codes:** `0` (clean / below `--fail-on`), `1` (finding met or exceeded `--fail-on`), `2` (invalid CLI flag, config, or rule), `3` (internal I/O/engine error).
+
+To scan only files changed on your current branch:
 
 ```bash
-# Queries OSV.dev + FIRST.org EPSS + CISA KEV over HTTPS and writes .uirapia-advisories.json
-# (Pass --no-enrich to query OSV.dev alone)
+uirapia scan . --diff origin/main --fail-on high
+```
+
+---
+
+## Step 4. Sync Live `OSV.dev`, `FIRST.org EPSS` & `CISA KEV` Telemetry (Optional)
+
+Because `uirapia scan` is offline by default, you opt in explicitly whenever you want fresh upstream vulnerability and exploitability data for your workspace lockfiles:
+
+```bash
+# Queries OSV.dev + FIRST.org EPSS (30-day exploit probability + percentile) + CISA KEV
+# and caches results locally in .uirapia-advisories.json (pass --no-enrich for OSV.dev only)
 uirapia advisories sync .
 
-# Subsequent offline scans automatically load .uirapia-advisories.json
-# and compute import reachability (`reachable: true` vs `false`)
+# Inspect cache coverage and freshness offline
+uirapia advisories status .
+
+# Re-run offline scan in JSON format to see fingerprints, reachable flags, epss, and kev
 uirapia scan . --format json
 ```
 
-## 5. Triage & Suppress False Positives or Accepted Risks (`--baseline`)
+Every finding in `--format json` includes a canonical **64-character `SHA-256` hex `fingerprint`**, which you will use in Step 5.
 
-Each finding carries a stable `SHA-256` fingerprint (`uirapia/v1` in SARIF `partialFingerprints`). Create `.uirapia-baseline.json` in the repository root (auto-discovered on every scan):
+---
+
+## Step 5. Suppress a Reviewed Finding and Re-Verify Exit Code `0`
+
+Suppose your security team reviews a finding (for example, a non-cryptographic `MD5` hash used only for cache sharding) and approves an exception. Grab its **64-hex `fingerprint`** from `uirapia scan . --format json` and record it in `.uirapia-baseline.json` at the repository root (auto-discovered on every scan):
 
 ```json
 {
   "entries": [
     {
-      "fingerprint": "0123456789abcdef0123456789abcdef",
+      "fingerprint": "a3f1c8e294b07d651234567890abcdef1234567890abcdef1234567890abcdef",
       "rule_id": "UIRAPIA-GO-003",
       "status": "not_affected",
       "justification": "MD5 is used exclusively for non-cryptographic metric shard routing."
@@ -90,33 +121,22 @@ Each finding carries a stable `SHA-256` fingerprint (`uirapia/v1` in SARIF `part
 }
 ```
 
-Re-running `uirapia scan .` suppresses matching fingerprints and reports the suppressed count on `stderr`.
-
-## 6. Generate CycloneDX 1.6 SBOMs & OpenVEX v0.2.0 Statements
-
-Emit an `O(L)` lockfile-only `CycloneDX 1.6` SBOM (`0` exit code), embed reachability-backed VEX triage (`--with-vex`), or export standard `OpenVEX v0.2.0` JSON-LD directly usable as `--baseline`:
+Re-run your scan:
 
 ```bash
-# Fast CycloneDX 1.6 software inventory (no vulnerability scan overhead)
-uirapia sbom . --output bom.cdx.json
-
-# CycloneDX 1.6 SBOM + reachable VEX analysis (`not_affected` vs `in_triage`)
-uirapia sbom . --with-vex --output bom-vex.cdx.json
-
-# Standard OpenVEX v0.2.0 JSON-LD document usable directly in `--baseline`
-uirapia scan . --format openvex > triage.openvex.json
-uirapia scan . --baseline triage.openvex.json
+uirapia scan . --fail-on high
 ```
 
-## 7. Inspect OCI / Docker Container Archives Without Docker (`uirapia image`)
+Uirapia matches the 64-hex fingerprint, suppresses that specific finding, reports the suppressed count on `stderr` (so exceptions are never silent), and exits `0` once no unsuppressed findings remain at or above `high`.
 
-Stream `.tar`, `.tar.gz`, or `.tar.zst` archives exported by `docker save` or `podman save` without a Docker daemon or disk extraction:
+> **Tip: `.uirapia-baseline.json` vs. `OpenVEX v0.2.0`:** Use `.uirapia-baseline.json` when you want lightweight, auto-discovered suppressions across SAST, Secrets, IaC, and SCA inside your repo. Use standard `OpenVEX v0.2.0` JSON-LD (`--format openvex` / `--baseline triage.openvex.json`) when exchanging triage statements with compliance tools or external stakeholders.
 
-```bash
-docker save alpine:3.20 | zstd -1 -o alpine.tar.zst
-uirapia image alpine.tar.zst --fail-on high
+---
 
-# Generate a combined OS + app CycloneDX 1.6 SBOM or sync live OSV.dev image advisories
-uirapia sbom --image alpine.tar.zst --format cyclonedx --with-vex --output alpine.cdx.json
-uirapia advisories sync --image alpine.tar.zst
-```
+## Next Steps (How-To Guides)
+
+Now that your first scan is running, pick the task guide you need next:
+- **[AI Code Agents (`MCP`, `Skills`), Editors (`LSP`), and CI/CD](../how-to/ai-agents-and-ci.md)** — Connect Claude Code, Cursor, Antigravity, Copilot, OpenCode, Neovim/VS Code, and GitHub Actions SARIF uploads.
+- **[SBOM Generation (`CycloneDX 1.6`), `OpenVEX v0.2.0` & SCA Triage](../how-to/sbom-openvex-and-sca-triage.md)** — Export SBOMs, prioritize with Reachability + EPSS + KEV, and manage OpenVEX baselines.
+- **[Containers (`uirapia image`), Git History Secrets & Cloud IaC](../how-to/containers-git-history-and-iac.md)** — Scan `docker save` / `podman save` archives without Docker, audit Kubernetes/Helm & Terraform, and sweep `.git` commit history.
+- **[Custom YAML SAST Rules & Zero-Trust Plugins](../how-to/custom-rules-and-plugins.md)** — Author org-specific `Tree-sitter` YAML rules and run `SHA-256`-pinned external plugins.

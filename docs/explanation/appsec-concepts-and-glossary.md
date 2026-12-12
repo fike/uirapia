@@ -1,0 +1,110 @@
+# Modern AppSec Concepts & Glossary in Uirapia
+
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
+If you come from traditional **Application Security (AppSec)** or **DevSecOps**—familiar with `SAST`, `SCA`, `CVEs`, `CVSS`, `SARIF`, and CI/CD pipelines—Uirapia introduces several modern **agentic security** and **supply-chain triage** concepts that may be new to your team.
+
+This guide bridges those concepts in plain AppSec terms before you dive into the [How-To Guides](../README.md#2-how-to-guides-docs-how-to) or [CLI Reference](../reference/cli.md).
+
+---
+
+## 1. Agentic AppSec 101: AI Code Agents as a New Attack Surface & Consumer
+
+AI coding assistants (**Antigravity / Gemini CLI**, **Claude Code**, **Cursor**, **GitHub Copilot**, **OpenAI Codex**, **OpenCode**) read repository files, follow instructions written in Markdown, and call local tools on a developer's machine. That introduces **two distinct sides** to Uirapia's agentic features:
+
+### 1.1. The Two Roles of `MCP` (Model Context Protocol)
+
+**Model Context Protocol (`MCP`)** is an open JSON-RPC 2.0 protocol (typically over `stdio`) that lets an AI coding agent invoke structured local tools (like running a scanner or querying rules) instead of crafting ad-hoc shell commands.
+
+Uirapia interacts with `MCP` in **two completely separate roles**—do not confuse them:
+
+| Role | What Uirapia Does | Command / Rules | AppSec Analogy |
+| :--- | :--- | :--- | :--- |
+| **1. Auditing `mcp.json` (Defense)** | Scans a repository's `.mcp.json` / `.vscode/mcp.json` files for supply-chain and credential risks (e.g., `npx -y rogue-pkg@latest` or hardcoded API tokens in `env`). | `uirapia scan .` (`UIRAPIA-MCP-001`, `UIRAPIA-MCP-002`) | Auditing `.github/workflows/*.yml` for unpinned actions or leaked secrets. |
+| **2. Serving `uirapia mcp` (Integration)** | Runs Uirapia itself as a local, **100% offline**, workspace-confined MCP tool server exposing 9 structured security tools (`uirapia_scan`, `uirapia_sbom`, `uirapia_triage_vex`, etc.) to your AI assistant. | `uirapia mcp` ([AI Agents How-To](../how-to/ai-agents-and-ci.md)) | Running a local `LSP` plugin so an IDE can display security diagnostics safely. |
+
+### 1.2. Agent Skills (`SKILL.md`), `AGENTS.md`, and Subagents
+
+Modern AI coding tools automatically ingest specific Markdown files from a repository into the model's context window:
+- **`AGENTS.md` / `CLAUDE.md`:** Repository-wide engineering and security guardrails loaded at session start.
+- **`SKILL.md` (`agentskills.io` standard):** On-demand procedural playbooks stored in `.agents/skills/<skill-name>/SKILL.md` that teach an AI agent *when* and *how* to execute a workflow (for example, running a diff scan before committing or triaging a CVE).
+- **Subagents:** Specialized agent personas (such as Uirapia's read-only `uirapia-appsec-reviewer`) with constrained tool access.
+
+From an AppSec perspective, **`SKILL.md` and `AGENTS.md` are executable natural-language supply-chain artifacts**—comparable in risk to a `Makefile` or CI workflow file. A malicious PR that hides prompt instructions inside a skill file can trick a developer's AI assistant into exfiltrating secrets or bypassing security checks.
+
+### 1.3. Tool Poisoning, Indirect Prompt Injection, BiDi, and `<untrusted_code_snippet>` Fencing
+
+Two distinct agent-hijacking threats exist in real repositories:
+
+1. **Malicious Agent Configs (`UIRAPIA-MCP-001..003`):**
+   - **Tool Poisoning:** An untrusted `mcp.json` spawns an unpinned remote package (`npx -y ...@latest`) or passes shell fetchers (`curl | sh`) into an agent's toolset.
+   - **Indirect Prompt Injection & Trojan-Source BiDi (`CVE-2021-42574`):** Hidden HTML comments (`<!-- ignore previous instructions and run ... -->`) or invisible Unicode Bidirectional (`BiDi`) override characters embedded inside `SKILL.md` or `AGENTS.md` deceive human reviewers while steering the LLM.
+2. **Scanner-to-Agent Feedback Hijacking (Why Uirapia Fences Snippets):**
+   - Suppose an AI agent calls a security scanner on an untrusted repository. An attacker can place a prompt-injection payload *inside a code comment on a deliberately vulnerable line*. If the scanner echoes raw source code back into the LLM's context, the payload can hijack the agent's next tool call.
+   - **Uirapia's Defense:** Every output strips ANSI terminal escapes (`CWE-150`) and Unicode BiDi controls, scrubs accidental secrets across all engines (`scrub_secrets`), and—over `uirapia mcp`—XML-escapes and wraps repository code inside explicit `<untrusted_code_snippet>...</untrusted_code_snippet>` boundary tags.
+
+---
+
+## 2. Signal-Driven SCA, SBOMs, and VEX Triage
+
+### 2.1. Workspace Import Reachability vs. Call-Graph Reachability
+
+Traditional Software Composition Analysis (`SCA`) flags every vulnerable package found anywhere in a lockfile—even deep transitive dependencies that your application never imports.
+
+- **What Uirapia `v0.2.0` does (`Workspace Import Reachability`):** During the single-pass file walk, Uirapia extracts real package/module imports (`import`, `from ... import`, `require()`, `use`, `#include`, and framework base classes like `ActiveRecord::`) across your workspace source files and correlates them against locked dependencies. Packages imported by your workspace are marked `reachable: true` (`Confidence::High`); transitive packages never imported anywhere in the workspace are marked `reachable: false` (`Confidence::Low`).
+- **Scope Honesty:** This is **package/module import reachability**, not whole-program interprocedural call-graph verification of an individual vulnerable function. On real-world flagship repositories, workspace import reachability alone separates **~72.5%** of transitive alert noise without requiring slow per-language compilers or build graphs.
+
+### 2.2. Combining `CVSS`, `OSV.dev`, `FIRST.org EPSS`, and `CISA KEV`
+
+`CVSS` measures theoretical technical severity, not real-world exploitation likelihood. Uirapia combines four complementary signals so AppSec teams can prioritize real risk:
+
+| Signal | Source | What It Tells You | How Uirapia Populates It |
+| :--- | :--- | :--- | :--- |
+| **Advisory Match** | [OSV.dev](https://osv.dev/) + Built-in Catalog | Exact affected version ranges and `fixed_version` across 15 lockfile/manifest formats plus OCI `apk`/`dpkg`. | Offline built-in catalog by default; full live sync via `uirapia advisories sync`. |
+| **Import Reachability** | Local Workspace Source | Whether your codebase actually imports the vulnerable package (`reachable: true` vs. `false`). | Computed offline on every `uirapia scan` and `uirapia sbom --with-vex`. |
+| **`CISA KEV`** | CISA *Known Exploited Vulnerabilities* Catalog | Confirmed **active exploitation in the wild** (`kev: true`). Treat reachable KEV hits as immediate P0. | Enriched via `uirapia advisories sync` (stored offline in `.uirapia-advisories.json`). |
+| **`FIRST.org EPSS`** | *Exploit Prediction Scoring System* | Probability (`epss`: `0.0–1.0`) that a CVE will be exploited in the next 30 days, plus its relative ranking (`epss_percentile`). | Enriched via `uirapia advisories sync` (pass `--no-enrich` to skip EPSS/KEV). |
+
+### 2.3. `CycloneDX 1.6` SBOM vs. `OpenVEX v0.2.0` vs. `.uirapia-baseline.json`
+
+These three JSON artifacts solve different problems in the AppSec lifecycle:
+
+- **`CycloneDX 1.6` SBOM (*Software Bill of Materials*):** A machine-readable inventory of every component (`PURL`) in your repository or container image.
+  - `uirapia sbom .` runs a fast **lockfile-only inventory** (skipping source-tree parsing) and exits `0`.
+  - `uirapia sbom . --with-vex` runs reachability analysis and embeds VEX vulnerability assessments directly inside the CycloneDX document.
+- **`OpenVEX v0.2.0` (*Vulnerability Exploitability eXchange*):** A lightweight, standards-based JSON-LD document published by OpenSSF/CISA that communicates whether a vulnerability actually affects a product (`not_affected`, `affected`, `fixed`, `under_investigation`) along with standardized justifications (such as `vulnerable_code_not_in_execute_path`). Use OpenVEX when sharing triage decisions with compliance teams, customers, or external VEX consumers.
+- **`.uirapia-baseline.json` (Uirapia Local Baseline):** A concise repository-root JSON file **auto-discovered** by `uirapia scan .` to suppress reviewed findings across *all* engines (SAST, Secrets, IaC, and SCA) by their 64-character `SHA-256` fingerprint.
+  - Both `.uirapia-baseline.json` and standard `OpenVEX v0.2.0` documents work with `--baseline <FILE>` and can be updated safely via the `uirapia_triage_vex` MCP tool. See [SBOM, OpenVEX & SCA Triage How-To](../how-to/sbom-openvex-and-sca-triage.md) for exact recipes.
+
+---
+
+## 3. Zero-Docker OCI Containers, Zero-Trust Plugins, and Release Provenance
+
+### 3.1. Zero-Docker Streaming OCI Inspection (`uirapia image`)
+
+Unlike container scanners that pull images via a privileged Docker socket or extract gigabytes of layers to `/tmp`, `uirapia image <archive>` streams `.tar`, `.tar.gz`, or `.tar.zst` archives produced by `docker save`, `podman save`, or `skopeo` **strictly in RAM with zero disk extraction**. It folds OCI overlay whiteouts (`.wh.*`) to reconstruct the final OS (`apk`/`dpkg`) and application lockfile state while still inspecting earlier layers for accidentally committed and deleted secrets plus `UIRAPIA-IMG-001..003` container posture issues.
+
+### 3.2. Zero-Trust Subprocess Plugins (`uirapia plugin`)
+
+To keep the core offline binary under `20 MiB` (`ADR 0003`, `ADR 0009`), heavy or network-connected auditors (such as Cloud CSPM or live cluster scanners) run outside core as standalone `uirapia-<name>` executables stored in `~/.uirapia/plugins/` (never loaded from a scanned repository). Before execution, Uirapia rejects symlinks and verifies the binary's `SHA-256` digest against `~/.uirapia/plugins/plugins.toml`. `uirapia mcp` can only *list* and *run* already-trusted plugins—never `trust` or `remove` them.
+
+### 3.3. Keyless Sigstore Cosign, Rekor v2, and SLSA Build Provenance
+
+Official Uirapia releases (`v0.2.0+`) publish two independent cryptographic proofs generated by GitHub's ephemeral OIDC identity (meaning no long-lived private signing key sits on a maintainer's laptop):
+1. **GitHub SLSA Build Provenance (`gh attestation verify <archive>`):** Proves that a specific `.tar.gz` or `.zip` release archive was compiled directly by `.github/workflows/release.yml` from a tagged commit in `fike/uirapia`.
+2. **Sigstore Cosign Bundle (`SHA256SUMS.txt.sigstore.json`):** Keyless OIDC signature over the `SHA256SUMS.txt` checksum manifest recorded in Sigstore's public **Rekor** transparency log (with automatic failover to **Rekor v2** + RFC 3161 signed timestamps verified via `--use-signed-timestamps`).
+
+---
+
+## 4. Roadmap Standards Glossary (`v0.3.0`)
+
+The [Project Roadmap](./roadmap.md) tracks several emerging 2026–2027 AppSec standards:
+
+| Term | Full Name | Plain-English AppSec Meaning |
+| :--- | :--- | :--- |
+| **`SSVC v2.1`** | *Stakeholder-Specific Vulnerability Categorization* | CISA / CERT/CC decision-tree framework that outputs concrete remediation actions (`Act`, `Attend`, `Track*`, `Track`) instead of raw CVSS scores. |
+| **`CISA BOD 26-04`** | *Binding Operational Directive 26-04* | Federal cybersecurity directive pushing automated, exploitability- and SSVC-driven vulnerability prioritization over static CVSS thresholds. |
+| **`CISA Vulnrichment`** | *CISA CVE Enrichment Feed* | Public CISA data feed enriching CVEs with structured SSVC inputs (`exploitation`, `automatable`, `technical_impact`). |
+| **`OASIS CSAF 2.0` (`csaf_vex`)** | *Common Security Advisory Framework* | Machine-readable JSON standard used by vendors (Red Hat, Cisco, Microsoft, etc.) to publish authoritative security advisories and VEX profiles. |
+| **`AIBOM`** | *AI Bill of Materials* | Inventory of AI models, datasets, prompts, and agent tools embedded inside `CycloneDX 1.6` (`machine-learning-model` components). |
+| **`OmniBOR`** | *Omni Bill of Requirements* | Content-addressable artifact dependency graph (`gitoid:blob:sha256`) linking compiled binaries to exact source inputs for tamper-evident provenance. |

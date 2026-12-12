@@ -2,16 +2,15 @@
 
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 
-Run `uirapia rules` (or `uirapia rules --format json`) to inspect all `52` built-in rules (`39` in `v0.1.0`, `10` Kubernetes/Helm/Terraform IaC rules in `ADR 0005`, and `3` OCI Container Image posture rules in `ADR 0008`).
+Run `uirapia rules` (or `uirapia rules --format json`) to inspect all `52` built-in rules (`39` in `v0.1.0`, `10` Kubernetes/Helm/Terraform IaC rules in [ADR 0005](../adr/0005-zero-alloc-k8s-helm-terraform-iac.md), and `3` OCI Container Image posture rules in [ADR 0008](../adr/0008-streaming-oci-container-image-inspection.md)). To add organization-specific `Tree-sitter` YAML SAST rules, see [Custom YAML SAST Rules & Zero-Trust Plugins](../how-to/custom-rules-and-plugins.md).
 
 ## 1. Structural SAST (`uirapia-sast` — 27 Rules)
 
 | Rule ID | Ecosystem | Default Severity | Primary CWE | Summary |
 | :--- | :--- | :--- | :--- | :--- |
-| `UIRAPIA-PY-001` | Python | `high` | `CWE-78` | `subprocess` / `os.system` invoked with shell execution on dynamic input. |
+| `UIRAPIA-PY-001` | Python | `high` | `CWE-78` | `subprocess.{call,run,Popen,check_output,check_call}` invoked with `shell=True` (`high` on dynamic input, `medium` on static commands). |
 | `UIRAPIA-PY-002` | Python | `high` | `CWE-89` | SQL query constructed dynamically inside `.execute()` / `.executemany()`. |
 | `UIRAPIA-PY-003` | Python | `high` | `CWE-95` / `CWE-502` | Unsafe code evaluation or deserialization (`eval`, `exec`, `pickle`, `yaml.load`). |
-| `UIRAPIA-PY-004` | Python | `medium` | `CWE-327` / `CWE-295` | Weak hash (`md5`/`sha1`) or disabled TLS verification (`verify=False`). |
 | `UIRAPIA-JS-001` | JS / TS / TSX | `high` | `CWE-95` | Dynamic code evaluation via `eval()` or `new Function()`. |
 | `UIRAPIA-JS-002` | JS / TS / TSX | `high` | `CWE-79` | Dynamic HTML assigned to `.innerHTML`, `outerHTML`, or `dangerouslySetInnerHTML`. |
 | `UIRAPIA-JS-003` | JS / TS / TSX | `high` | `CWE-78` | Shell command interpolated or concatenated in `child_process` `exec` / `execSync`. |
@@ -19,10 +18,9 @@ Run `uirapia rules` (or `uirapia rules --format json`) to inspect all `52` built
 | `UIRAPIA-GO-002` | Go | `high` | `CWE-295` | TLS certificate verification disabled via `InsecureSkipVerify: true`. |
 | `UIRAPIA-GO-003` | Go | `medium` | `CWE-327` | Use of broken cryptographic hash (`crypto/md5` or `crypto/sha1`). |
 | `UIRAPIA-RS-001` | Rust | `high` | `CWE-78` | `Command::new("sh" \| "bash")` chained with `-c` and a non-literal command string. |
-| `UIRAPIA-RS-002` | Rust | `medium` | `CWE-295` / `CWE-676` | TLS verification bypass (`danger_accept_invalid_certs`) or `unsafe` block audit. |
 | `UIRAPIA-JAVA-001` | Java | `high` | `CWE-78` | Dynamic OS command passed to `Runtime.exec()` or shell `ProcessBuilder`. |
 | `UIRAPIA-JAVA-002` | Java | `high` | `CWE-89` | JDBC / JPA SQL or JPQL query constructed via string concatenation or `String.format`. |
-| `UIRAPIA-JAVA-003` | Java | `high` | `CWE-295` / `CWE-611` | Permissive `X509TrustManager` / `NoopHostnameVerifier`, XXE, or weak `MD5`/`SHA-1`/`ECB`. |
+| `UIRAPIA-JAVA-003` | Java | `high` | `CWE-295` / `CWE-327` | Permissive `X509TrustManager` / `NoopHostnameVerifier` TLS bypass or weak `MD5`/`SHA-1`/`ECB` cryptography. |
 | `UIRAPIA-JAVA-004` | Java | `high` | `CWE-502` | Unsafe Java deserialization via `ObjectInputStream.readObject()` or `XMLDecoder`. |
 | `UIRAPIA-PHP-001` | PHP | `high` | `CWE-78` | Unescaped dynamic command passed to `exec`, `system`, `shell_exec`, `passthru`, or backticks. |
 | `UIRAPIA-PHP-002` | PHP | `high` | `CWE-89` | SQL query constructed via concatenation/interpolation in PDO, `mysqli`, or `DB::raw`. |
@@ -38,8 +36,6 @@ Run `uirapia rules` (or `uirapia rules --format json`) to inspect all `52` built
 | `UIRAPIA-RB-003` | Ruby / Rails | `high` | `CWE-94` / `CWE-502` | Dynamic `eval`/`send`/`constantize` or unsafe `Marshal.load` / `YAML.load`. |
 | `UIRAPIA-RB-004` | Ruby / Rails | `medium` | `CWE-79` / `CWE-352` | `.html_safe` / `raw()` on unescaped dynamic expressions or skipped Rails CSRF protection. |
 
-*(Note: `PY-004` and `RS-002` sub-checks emit under the 27 registered SAST rule descriptors returned by `uirapia rules`; see `rules/sast/*.yaml` for full metadata.)*
-
 ## 2. Contextual Secrets (`uirapia-secrets` — 4 Rules)
 
 | Rule ID | Default Severity | Primary CWE | Summary |
@@ -53,7 +49,7 @@ Run `uirapia rules` (or `uirapia rules --format json`) to inspect all `52` built
 
 | Rule ID | Default Severity | Primary CWE | Summary |
 | :--- | :--- | :--- | :--- |
-| `UIRAPIA-SCA-001` | Advisory-driven (`low`–`critical`) | `CWE-1395` (+ advisory `CWE`) | Locked dependency version is older than `fixed_version` in built-in or synced `OSV.dev` catalog, enriched with `reachable`, `epss`, `epss_percentile`, and `kev` across 14 lockfile/manifest formats plus `apk`/`dpkg` container databases. |
+| `UIRAPIA-SCA-001` | Advisory-driven (`low`–`critical`) | `CWE-1395` (+ advisory `CWE`) | Locked dependency version is older than `fixed_version` in built-in or synced `OSV.dev` catalog, enriched with `reachable`, `epss`, `epss_percentile`, and `kev` across 15 lockfile/manifest formats plus `apk`/`dpkg` container databases. |
 
 ## 4. IaC, CI/CD, Cloud & Agentic Security (`uirapia-iac` — 20 Rules)
 

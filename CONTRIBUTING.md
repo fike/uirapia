@@ -13,7 +13,7 @@ All contributions—whether authored by humans, AI Code Agents, or both—are li
 
 ## 2. Issue-First Workflow & ADRs / RFDs
 
-Follow [`GOVERNANCE.md`](./GOVERNANCE.md) for project-wide governance and issue tracking:
+Follow [`GOVERNANCE.md`](./GOVERNANCE.md) and [`ROADMAP.md`](./ROADMAP.md) for project-wide governance, milestones, and issue tracking:
 - **Start with an English GitHub Issue:** Open or claim an issue via [`.github/ISSUE_TEMPLATE/`](./.github/ISSUE_TEMPLATE/) before starting non-trivial work, and reference it in your PR (`Closes #<id>` or `Refs #<id>`). *(Never report suspected security vulnerabilities in public issues—follow [`SECURITY.md`](./SECURITY.md).)*
 - **ADRs for Design Decisions:** Non-trivial architectural changes, new workspace crates, public CLI/SARIF/MCP contract changes, or heavy dependencies require an **Architecture Decision Record** in [`docs/adr/`](./docs/adr/) before or alongside implementation. Agents can use the `write-adr-rfd` skill in [`.agents/skills/write-adr-rfd/SKILL.md`](./.agents/skills/write-adr-rfd/SKILL.md).
 
@@ -43,8 +43,9 @@ This checks:
 3. Unit, integration, and corpus precision tests (`cargo test --workspace`)
 4. Multi-agent configuration parity (`cargo xtask sync-agents --check`)
 5. SPDX Apache-2.0 headers & `AGENTS.md` token/byte budget limits
+6. Supply-chain & license policy verification (`cargo deny check` when `cargo-deny` is installed)
 
-For documentation synchronization and release preparation, also run `cargo xtask release-check` (or `cargo xtask release-check --tag vX.Y.Z` on the release-cut branch) following the [Pre-Release Readiness Checklist](./docs/reference/releases.md#4-pre-release-readiness-checklist).
+For documentation navigation ([`docs/README.md`](./docs/README.md)) and release preparation, also run `cargo xtask release-check` (or `cargo xtask release-check --tag vX.Y.Z` on the release-cut branch) following the [Pre-Release Readiness Checklist](./docs/reference/releases.md#4-pre-release-readiness-checklist).
 
 ## 6. Working with AI Code Agents
 

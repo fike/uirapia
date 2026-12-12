@@ -9,7 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- **Hybrid Agent-Native Sumex CI Pipeline (`.sumex/pipeline.ts`):** Added deterministic `@sumex/sdk` DAG configuration covering Wave 1–3 (`pre_pr` with Rust `ast_early_cutoff` and `cargo` distillation), `release` (`cargo xtask release-check`), and `scheduled` (`cargo mutants` on `uirapia-core`/`uirapia-sarif` plus `cargo xtask scorecard-local` container snapshot audit) without `sh -c` wrappers, with `env_allowlist: ["CARGO_TARGET_DIR"]`, bounded `resources` on every step, and `cache_policy: "disabled"` on `release`/`scheduled` stages (`#57`).
+- **Automated SPDX & Local Scorecard Enforcement (`xtask`):** Extended `cargo xtask verify` to enforce `SPDX-License-Identifier: Apache-2.0` on `.sumex/pipeline.ts` and added `cargo xtask scorecard-local` for clean-snapshot OpenSSF Scorecard validation (`#57`).
+
 ### Changed
+- **Two-Plane Hybrid OpenSSF CI & Documentation:** Documented Sumex CLI/TUI/Streamable HTTP MCP usage and the Two-Plane Hybrid OpenSSF Scorecard architecture across `docs/how-to/ai-agents-and-ci.md`, `CONTRIBUTING.md`, `ROADMAP.md`, and `docs/explanation/roadmap.md`, while preserving the SHA-pinned GitHub-hosted OIDC attestation plane (`scorecard.yml`, `codeql.yml`, `release.yml`, `publish-crates.yml`, `docs.yml`) and adding PR concurrency hygiene to `.github/workflows/ci.yml` (`#57`).
 - **Documentation Factual Parity (`#68`):** Clarified `uirapia-secrets` (`AhoCorasick` SIMD prefiltering + bounded `regex` DFA + Shannon entropy, no `tree-sitter` dependency) and `uirapia-sca` lexical workspace import reachability in `AGENTS.md` (and synced adapters) plus `crates/uirapia-secrets/Cargo.toml`, aligned `uirapia lsp` capability wording (`didOpen`, `didChange`, `didClose`; `textDocument/didSave` tracked in `#67`) in `docs/reference/cli.md` and `docs/how-to/ai-agents-and-ci.md`, and documented `OSV.dev` ecosystem coverage vs. C/C++ built-in/custom advisories in `docs/reference/cli.md` and `docs/how-to/sbom-openvex-and-sca-triage.md`.
 
 ## [0.2.1] - 2026-12-12

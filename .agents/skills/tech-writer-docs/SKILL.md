@@ -33,9 +33,13 @@ license: Apache-2.0
    - When cutting or documenting a release, update `CHANGELOG.md`, `docs/reference/releases.md`, and the `#releases` section and `.logo-version` badges in `site/index.html` and `site/404.html` together.
    - Verify no broken relative links (including `../` links inside `docs/`) exist across `docs/` or `site/`.
 
-5. **Enforce Web Accessibility & Defensive JS Hygiene:**
-   - Preserve `<meta name="color-scheme" content="light dark">`, `focusgroup` tab semantics, `@container` responsive tables, and declarative copy controls (`command="--copy"`).
-   - Never use `.innerHTML`, `.outerHTML`, `eval()`, or `new Function()` in `site/scripts/` or `site/mdbook/theme/`.
+5. **Enforce Web Accessibility, Modern Web Guidance & Visual Verification (`site/` & `site/mdbook/`):**
+   - Consult **Modern Web Guidance** before adding or modifying HTML/CSS/client JS components (`tabs`/`focusgroup`, `popover`, `<dialog>`, responsive `@container` tables, `light-dark()` toggles, copy buttons).
+   - Preserve `<meta name="color-scheme" content="light dark">`, single-row scrollable `focusgroup` tabs, semantic `<caption>` inside every `.data-table`, `<h2>` inside `<dialog>`, `@container` responsive tables, declarative copy controls (`command="--copy"` targeting runnable commands only, never sample output), root-scoped `/uirapia/...` paths in `site/404.html`, and `--mono-font` override in `site/mdbook/theme/uirapia-book.css`.
+   - Never use `.innerHTML`, `.outerHTML`, `eval()`, `new Function()`, external CDN URLs (`http://`/`https://`), or `@latest` in `site/scripts/` or `site/mdbook/theme/`.
+   - Keep `PRODUCT.md`, `DESIGN.md`, and `.impeccable/surfaces/site-index-html.md` synchronized whenever metrics, tabs, or UI components change.
+   - Follow **Tag-Driven Release Parity**: when adding features between releases, document them in `CHANGELOG.md` (`[Unreleased]`) and `docs/`, and cut a patch/minor release tag before deploying landing-page claims that require a newer published binary.
+   - When `impeccable` and Chromium are installed locally, run `impeccable detect --json` over `site/` and `.site-dist/docs/` and inspect `impeccable shot` renders across mobile (`390x844`), narrow desktop (`900x800`), and desktop (`1280x800`).
 
 6. **Build & Verify Before Finishing:**
    ```bash

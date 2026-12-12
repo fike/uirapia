@@ -4,7 +4,7 @@
 
 If you come from traditional **Application Security (AppSec)** or **DevSecOps**—familiar with `SAST`, `SCA`, `CVEs`, `CVSS`, `SARIF`, and CI/CD pipelines—Uirapia introduces several modern **agentic security** and **supply-chain triage** concepts that may be new to your team.
 
-This guide bridges those concepts in plain AppSec terms before you dive into the [How-To Guides](../README.md#2-how-to-guides-docs-how-to) or [CLI Reference](../reference/cli.md).
+This guide bridges those concepts in plain AppSec terms before you dive into the [Quickstart Tutorial](../tutorials/quickstart.md), the [How-To Guides](../tutorials/quickstart.md#next-steps-how-to-guides), or the [CLI Reference](../reference/cli.md).
 
 ---
 
@@ -51,8 +51,8 @@ Two distinct agent-hijacking threats exist in real repositories:
 
 Traditional Software Composition Analysis (`SCA`) flags every vulnerable package found anywhere in a lockfile—even deep transitive dependencies that your application never imports.
 
-- **What Uirapia `v0.2.0` does (`Workspace Import Reachability`):** During the single-pass file walk, Uirapia extracts real package/module imports (`import`, `from ... import`, `require()`, `use`, `#include`, and framework base classes like `ActiveRecord::`) across your workspace source files and correlates them against locked dependencies. Packages imported by your workspace are marked `reachable: true` (`Confidence::High`); transitive packages never imported anywhere in the workspace are marked `reachable: false` (`Confidence::Low`).
-- **Scope Honesty:** This is **package/module import reachability**, not whole-program interprocedural call-graph verification of an individual vulnerable function. On real-world flagship repositories, workspace import reachability alone separates **~72.5%** of transitive alert noise without requiring slow per-language compilers or build graphs.
+- **What Uirapia `v0.2.0` does (`Workspace Import Reachability`):** During the single-pass file walk, Uirapia extracts real package/module imports (`import`, `from ... import`, `require()`, `use`, `#include`, and framework base classes like `ActiveRecord::`) across your workspace source files and correlates them against locked dependencies. Packages imported by your workspace are marked `reachable: true` (`high` confidence); transitive packages never imported anywhere in the workspace are marked `reachable: false` (`low` confidence).
+- **Scope Honesty:** This is **package/module import reachability**, not whole-program interprocedural call-graph verification of an individual vulnerable function. On real-world flagship repositories, workspace import reachability alone separates **72.5%** of transitive alert noise without requiring slow per-language compilers or build graphs.
 
 ### 2.2. Combining `CVSS`, `OSV.dev`, `FIRST.org EPSS`, and `CISA KEV`
 

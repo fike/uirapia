@@ -655,12 +655,16 @@ fn build_site(root: &Path, out_dir: &Path) -> Result<(), String> {
     let main_js_hash = hash_asset_file(&site_dir.join("scripts/main.js"))?;
     let main_css_stamped = format!("./styles/main.css?v={main_css_hash}\"");
     let main_js_stamped = format!("./scripts/main.js?v={main_js_hash}\"");
+    let root_css_stamped = format!("/uirapia/styles/main.css?v={main_css_hash}\"");
+    let root_js_stamped = format!("/uirapia/scripts/main.js?v={main_js_hash}\"");
     for file_name in ["index.html", "404.html"] {
         stamp_html_file(
             &out_dir.join(file_name),
             &[
                 ("./styles/main.css\"", &main_css_stamped),
                 ("./scripts/main.js\"", &main_js_stamped),
+                ("/uirapia/styles/main.css\"", &root_css_stamped),
+                ("/uirapia/scripts/main.js\"", &root_js_stamped),
             ],
         )?;
     }

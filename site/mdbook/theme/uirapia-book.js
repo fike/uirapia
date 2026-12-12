@@ -2,6 +2,49 @@
 
 "use strict";
 
+(function syncLandingTheme() {
+  const html = document.documentElement;
+  const darkThemes = new Set(["coal", "navy", "ayu"]);
+
+  function applyMdbookTheme(theme) {
+    for (const cls of ["light", "rust", "coal", "navy", "ayu"]) {
+      html.classList.remove(cls);
+    }
+    html.classList.add(theme);
+    try {
+      localStorage.setItem("mdbook-theme", theme);
+    } catch {
+      // Ignore restricted storage contexts.
+    }
+  }
+
+  try {
+    const landingScheme = localStorage.getItem("color-scheme");
+    if (landingScheme === "light" || landingScheme === "dark") {
+      const target = landingScheme === "dark" ? "coal" : "light";
+      if (!html.classList.contains(target)) {
+        applyMdbookTheme(target);
+      }
+    }
+  } catch {
+    // Ignore restricted storage contexts.
+  }
+
+  const themeList = document.getElementById("theme-list");
+  if (themeList) {
+    themeList.addEventListener("click", (event) => {
+      const btn = event.target instanceof Element ? event.target.closest("button.theme") : null;
+      if (!btn || !btn.id) return;
+      const scheme = darkThemes.has(btn.id) ? "dark" : "light";
+      try {
+        localStorage.setItem("color-scheme", scheme);
+      } catch {
+        // Ignore restricted storage contexts.
+      }
+    });
+  }
+})();
+
 (function attachUirapiaHomeLink() {
   const rightButtons = document.querySelector(".right-buttons");
   if (!rightButtons) return;
@@ -10,13 +53,23 @@
   const link = document.createElement("a");
   link.className = "uirapia-home-link";
   link.href = `${rootPrefix}../`;
-  link.textContent = "← Uirapia Home";
+  link.setAttribute("aria-label", "Return to Uirapia landing page");
   link.setAttribute("title", "Return to Uirapia landing page");
+
+  const arrow = document.createTextNode("\u2190");
+  const full = document.createElement("span");
+  full.className = "uirapia-home-full";
+  full.textContent = "Uirapia";
+  const tail = document.createTextNode("Home");
+  link.append(arrow, full, tail);
   rightButtons.prepend(link);
 })();
 
 (function initDocChartZoom() {
-  const images = document.querySelectorAll('#content main img[src$=".svg"]');
+  const rawImages = document.querySelectorAll(
+    '#mdbook-content main img[src$=".svg"], #content main img[src$=".svg"]',
+  );
+  const images = Array.from(rawImages).filter((img) => !img.closest(".img-wrapper"));
   if (images.length === 0) return;
 
   const dialog = document.createElement("dialog");
@@ -27,7 +80,7 @@
   const header = document.createElement("div");
   header.className = "uirapia-zoom-header";
 
-  const titleEl = document.createElement("h1");
+  const titleEl = document.createElement("h2");
   titleEl.id = "uirapia-zoom-title";
   titleEl.className = "uirapia-zoom-title";
   titleEl.textContent = "Benchmark Chart";
@@ -129,11 +182,18 @@
 
     caption.append(capText, hint);
 
-    const parent = img.parentNode;
+    // Replace mdBook 0.5's <label class="checkbox-label"> wrapper cleanly to avoid nested interactive controls
+    const checkboxWrapper = img.closest("label.checkbox-label");
+    const anchorNode = checkboxWrapper || img;
+    const parent = anchorNode.parentNode;
     if (!parent) continue;
-    parent.insertBefore(figure, img);
+
+    parent.insertBefore(figure, anchorNode);
     trigger.append(img);
     figure.append(trigger, caption);
+    if (checkboxWrapper) {
+      checkboxWrapper.remove();
+    }
 
     trigger.addEventListener("click", () => openImage(img, trigger));
   }
@@ -164,6 +224,9 @@
     let pressedOutside = false;
     dialog.addEventListener("pointerdown", (event) => {
       pressedOutside = isOutside(event);
+    });
+    dialog.addEventListener("pointercancel", () => {
+      pressedOutside = false;
     });
     dialog.addEventListener("pointerup", (event) => {
       if (pressedOutside && isOutside(event)) {

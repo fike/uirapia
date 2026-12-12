@@ -4,6 +4,8 @@
 
 This guide covers scanning OCI/Docker container archives without a Docker daemon, auditing Kubernetes/Helm and Terraform/OpenTofu manifests, and sweeping `.git` commit history for deleted secrets.
 
+> **New to zero-Docker OCI tarball inspection or `.wh.*` whiteout folding?** Read [Zero-Docker Streaming OCI Inspection](../explanation/appsec-concepts-and-glossary.md#31-zero-docker-streaming-oci-inspection-uirapia-image).
+
 ---
 
 ## 1. Zero-Docker Container Image Inspection (`uirapia image`)

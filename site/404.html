@@ -14,15 +14,17 @@
     } catch {}
   </script>
   <title>404 — Route Not Found · Uirapia</title>
-  <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
-  <link rel="stylesheet" href="./styles/main.css">
-  <script type="module" src="./scripts/main.js"></script>
+  <link rel="icon" type="image/svg+xml" href="/uirapia/assets/favicon.svg">
+  <link rel="stylesheet" href="/uirapia/styles/main.css">
+  <script type="module" src="/uirapia/scripts/main.js"></script>
 </head>
 <body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+
   <header class="site-header">
     <div class="header-inner">
-      <a class="site-logo" href="./">
-        <img src="./assets/favicon.svg" alt="" width="28" height="28">
+      <a class="site-logo" href="/uirapia/">
+        <img src="/uirapia/assets/favicon.svg" alt="" width="28" height="28">
         <span>Uirapia</span>
         <span class="logo-version">v0.2.0</span>
       </a>
@@ -42,47 +44,59 @@
           </button>
 
           <ul id="site-menu" class="site-menu" popover="auto">
-            <li><a href="./">Home</a></li>
-            <li><a href="./docs/">Documentation</a></li>
+            <li><a href="/uirapia/">Home</a></li>
+            <li><a href="/uirapia/docs/">Documentation</a></li>
             <li><a href="https://github.com/fike/uirapia">GitHub</a></li>
           </ul>
         </nav>
 
-        <button id="theme-toggle" class="theme-toggle" type="button" aria-label="Switch color scheme">
-          <span class="icon-to-dark" aria-hidden="true">
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <button id="theme-toggle" class="theme-toggle" type="button">
+          <span class="icon-to-dark">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>
             </svg>
+            <span class="visually-hidden">Switch to dark color scheme</span>
           </span>
-          <span class="icon-to-light" aria-hidden="true">
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <span class="icon-to-light">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <circle cx="12" cy="12" r="4"/>
               <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
             </svg>
+            <span class="visually-hidden">Switch to light color scheme</span>
           </span>
-          <span class="visually-hidden">Toggle color scheme</span>
         </button>
       </div>
     </div>
   </header>
 
-  <main class="dossier-hero">
+  <main id="main-content" class="dossier-hero">
     <div class="container">
       <div class="calibration-plate">
         <div class="plate-header">
           <span class="plate-title">HTTP 404 · TARGET ROUTE NOT FOUND</span>
-          <span class="plate-status">EXIT 2 · USAGE</span>
+          <span class="plate-status plate-status-signal">EXIT 2 · USAGE</span>
         </div>
         <div class="not-found-body">
           <h1>Page not found in this calibration record.</h1>
           <p>The requested documentation route or asset path does not exist at this URL. Return to the landing bench or search the Di&aacute;taxis documentation index.</p>
           <div class="hero-actions">
-            <a class="btn-primary" href="./">Return to Uirapia Home</a>
-            <a class="btn-secondary" href="./docs/">Open Documentation Hub</a>
+            <a class="btn-primary" href="/uirapia/">Return to Uirapia Home</a>
+            <a class="btn-secondary" href="/uirapia/docs/">Open Documentation Hub</a>
           </div>
         </div>
       </div>
     </div>
   </main>
+
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <p>Uirapia — Open-source under <a href="https://github.com/fike/uirapia/blob/main/LICENSE">Apache License 2.0</a>.</p>
+      <ul class="footer-links">
+        <li><a href="/uirapia/">Home</a></li>
+        <li><a href="/uirapia/docs/">Docs</a></li>
+        <li><a href="https://github.com/fike/uirapia">GitHub</a></li>
+      </ul>
+    </div>
+  </footer>
 </body>
 </html>

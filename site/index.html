@@ -15,6 +15,10 @@
   </script>
   <title>Uirapia — Single-Binary Rust AppSec Engine for Developers &amp; AI Code Agents</title>
   <meta name="description" content="Uirapia is a single-binary, zero-Docker Application Security (AppSec) engine in Rust 2024 (Apache-2.0) uniting Tree-sitter SAST, SIMD Secrets, Reachable OSV SCA, and MCP/SKILL.md auditing in fast, low-memory scans.">
+  <link rel="canonical" href="https://fike.github.io/uirapia/">
+  <meta property="og:title" content="Uirapia — Single-Binary Rust AppSec Engine">
+  <meta property="og:description" content="Zero-Docker Application Security in one static Rust binary: Tree-sitter SAST, SIMD Secrets, Reachable SCA (EPSS/KEV), Cloud IaC, OCI images, and offline MCP/LSP.">
+  <meta property="og:type" content="website">
   <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
   <link rel="stylesheet" href="./styles/main.css">
   <script type="module" src="./scripts/main.js"></script>
@@ -56,19 +60,20 @@
           </ul>
         </nav>
 
-        <button id="theme-toggle" class="theme-toggle" type="button" aria-label="Switch color scheme">
-          <span class="icon-to-dark" aria-hidden="true">
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <button id="theme-toggle" class="theme-toggle" type="button">
+          <span class="icon-to-dark">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/>
             </svg>
+            <span class="visually-hidden">Switch to dark color scheme</span>
           </span>
-          <span class="icon-to-light" aria-hidden="true">
-            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <span class="icon-to-light">
+            <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
               <circle cx="12" cy="12" r="4"/>
               <path d="M12 2v2M12 20v2M4.93 4.93l1.41 1.41M17.66 17.66l1.41 1.41M2 12h2M20 12h2M6.34 17.66l-1.41 1.41M19.07 4.93l-1.41 1.41"/>
             </svg>
+            <span class="visually-hidden">Switch to light color scheme</span>
           </span>
-          <span class="visually-hidden">Toggle color scheme</span>
         </button>
       </div>
     </div>
@@ -92,7 +97,7 @@
 
           <div class="install-console" aria-label="Quick installation commands">
             <div class="install-console-head">
-              <span>INSTALL · LINUX / MACOS / CARGO · SHA-256 VERIFIED</span>
+              <span>INSTALL · LINUX / MACOS / WINDOWS · SHA-256 VERIFIED</span>
               <span>APACHE-2.0</span>
             </div>
             <div class="install-row">
@@ -127,6 +132,11 @@
                 <span class="tip" role="status"></span>
               </span>
             </div>
+            <div class="install-console-foot">
+              <a href="https://github.com/fike/uirapia/blob/main/install.sh">Inspect install.sh</a>
+              <a href="./docs/reference/releases.html#cryptographic-signature--slsa-build-provenance-verification-v020">Verify SLSA &amp; Cosign</a>
+              <a href="#releases">Windows .zip &amp; Checksums</a>
+            </div>
           </div>
 
           <div class="hero-actions">
@@ -143,32 +153,32 @@
           </div>
 
           <div class="plate-schematic">
-            <svg viewBox="0 0 520 156" role="img" aria-label="Diagram of single-pass parallel file reading fanning into SAST, Secrets, Reachable SCA, and IaC/MCP engines, then converging into SARIF, MCP, and LSP outputs">
-              <rect x="8" y="42" width="122" height="72" fill="none" stroke="currentColor" stroke-width="1.5"/>
-              <text x="69" y="72" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600" fill="currentColor">1× FILE READ</text>
-              <text x="69" y="91" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10" fill="currentColor" opacity="0.75">ignore + rayon</text>
+            <svg viewBox="0 0 520 160" role="img" aria-label="Diagram of single-pass parallel file reading fanning into SAST, Secrets, Reachable SCA, and IaC/MCP engines, then converging into SARIF, CycloneDX, OpenVEX, MCP, and LSP outputs">
+              <rect x="6" y="42" width="124" height="76" fill="none" stroke="currentColor" stroke-width="1.5"/>
+              <text x="68" y="73" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="12" font-weight="600" fill="currentColor">1× FILE READ</text>
+              <text x="68" y="94" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" fill="var(--ink-muted)">ignore + rayon</text>
 
-              <path d="M130 78h34M164 24v108M164 24h26M164 60h26M164 96h26M164 132h26" stroke="currentColor" stroke-width="1.4" fill="none"/>
+              <path d="M130 80h32M162 24v112M162 24h26M162 61h26M162 99h26M162 136h26" stroke="currentColor" stroke-width="1.4" fill="none"/>
 
-              <rect x="190" y="10" width="146" height="28" fill="none" stroke="currentColor" stroke-width="1.4"/>
-              <text x="263" y="28" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.5" fill="currentColor">Tree-sitter SAST (27)</text>
+              <rect x="188" y="9" width="150" height="30" fill="none" stroke="currentColor" stroke-width="1.4"/>
+              <text x="263" y="28" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" fill="currentColor">Tree-sitter SAST (27)</text>
 
-              <rect x="190" y="46" width="146" height="28" fill="none" stroke="currentColor" stroke-width="1.4"/>
-              <text x="263" y="64" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.5" fill="currentColor">SIMD Secrets (4)</text>
+              <rect x="188" y="46" width="150" height="30" fill="none" stroke="currentColor" stroke-width="1.4"/>
+              <text x="263" y="65" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" fill="currentColor">SIMD Secrets (4)</text>
 
-              <rect x="190" y="82" width="146" height="28" fill="none" stroke="currentColor" stroke-width="1.4"/>
-              <text x="263" y="100" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.5" fill="currentColor">Reachable SCA (1)</text>
+              <rect x="188" y="84" width="150" height="30" fill="none" stroke="currentColor" stroke-width="1.4"/>
+              <text x="263" y="103" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" fill="currentColor">Reachable SCA (1)</text>
 
-              <rect x="190" y="118" width="146" height="28" fill="none" stroke="currentColor" stroke-width="1.4"/>
-              <text x="263" y="136" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.5" fill="currentColor">IaC &amp; MCP Audit (20)</text>
+              <rect x="188" y="121" width="150" height="30" fill="none" stroke="currentColor" stroke-width="1.4"/>
+              <text x="263" y="140" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" fill="currentColor">IaC &amp; MCP Audit (20)</text>
 
-              <path d="M336 24h26M336 60h26M336 96h26M336 132h26M362 24v108M362 78h28" stroke="currentColor" stroke-width="1.4" fill="none"/>
+              <path d="M338 24h24M338 61h24M338 99h24M338 136h24M362 24v112M362 80h24" stroke="currentColor" stroke-width="1.4" fill="none"/>
 
-              <rect x="390" y="28" width="122" height="100" fill="none" stroke="var(--emerald)" stroke-width="1.8"/>
-              <text x="451" y="56" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" font-weight="600" fill="var(--emerald)">SARIF · CycloneDX</text>
-              <text x="451" y="76" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10.5" fill="currentColor">MCP · LSP · CLI</text>
-              <text x="451" y="96" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10" fill="currentColor" opacity="0.75">OpenVEX v0.2.0</text>
-              <text x="451" y="114" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="10" fill="var(--signal)">0/1/2/3 exits</text>
+              <rect x="386" y="26" width="128" height="108" fill="none" stroke="var(--emerald)" stroke-width="1.8"/>
+              <text x="450" y="54" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" font-weight="600" fill="var(--emerald)">SARIF · CycloneDX</text>
+              <text x="450" y="76" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" fill="currentColor">MCP · LSP · CLI</text>
+              <text x="450" y="98" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" fill="var(--ink-muted)">OpenVEX v0.2.0</text>
+              <text x="450" y="118" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" fill="var(--signal)">0/1/2/3 exits</text>
             </svg>
           </div>
 
@@ -207,15 +217,15 @@
       <div class="container">
         <div class="section-header">
           <h2 id="workflows-heading">Built for local edits, AI agent hooks, and SARIF gates</h2>
-          <p>Uirapia speaks native developer protocols out of the box—with deterministic exit codes, UTF-16 LSP diagnostics, confined MCP stdio tools, and OpenVEX baseline suppression.</p>
+          <p>Uirapia speaks native developer protocols out of the box—with deterministic exit codes, UTF-16 LSP diagnostics, confined MCP stdio tools, and OpenVEX baseline suppression. New to <code>MCP</code>, <code>EPSS</code>/<code>KEV</code>, or <code>OpenVEX</code>? Read the <a href="./docs/explanation/appsec-concepts-and-glossary.html">AppSec Concepts &amp; Glossary</a>.</p>
         </div>
 
         <div class="tabs">
           <div class="tablist" focusgroup="tablist nomemory" role="tablist" aria-label="Uirapia workflows">
-            <button type="button" role="tab" id="tab-offline" aria-selected="true" focusgroupstart>Offline &amp; Diff Scan</button>
-            <button type="button" role="tab" id="tab-agents" aria-selected="false">AI Agent MCP &amp; Skills</button>
-            <button type="button" role="tab" id="tab-osv" aria-selected="false">Live OSV Reachability</button>
-            <button type="button" role="tab" id="tab-sarif" aria-selected="false">SBOM, OpenVEX &amp; OCI</button>
+            <button type="button" role="tab" id="tab-offline" aria-controls="panel-offline" aria-selected="true" focusgroupstart>Offline &amp; Diff Scan</button>
+            <button type="button" role="tab" id="tab-agents" aria-controls="panel-agents" aria-selected="false" tabindex="-1">AI Agent MCP &amp; Skills</button>
+            <button type="button" role="tab" id="tab-osv" aria-controls="panel-osv" aria-selected="false" tabindex="-1">Live OSV Reachability</button>
+            <button type="button" role="tab" id="tab-sarif" aria-controls="panel-sarif" aria-selected="false" tabindex="-1">SBOM, OpenVEX &amp; OCI</button>
           </div>
 
           <div role="tabpanel" id="panel-offline" aria-labelledby="tab-offline" tabindex="0">
@@ -229,6 +239,7 @@
                   <li><span>Exit code <code>2</code> / <code>3</code></span><strong>CLI usage vs internal error</strong></li>
                   <li><span><code>NO_COLOR</code> &amp; <code>TERM=dumb</code></span><strong>Respected automatically</strong></li>
                 </ul>
+                <p class="panel-guide-link"><a href="./docs/how-to/containers-git-history-and-iac.html">Read Containers, Git History &amp; Cloud IaC Guide</a></p>
               </div>
               <div class="panel-code">
                 <div class="panel-code-head">
@@ -251,9 +262,8 @@
 uirapia scan .
 
 <span class="code-comment"># Incremental PR gate on files modified relative to main + history commits</span>
-uirapia scan . --diff origin/main --git-history --fail-on high
-
-<span class="code-ok">ok uirapia: scanned 4,149 files in 119 ms (0 active findings >= high)</span></code></pre>
+uirapia scan . --diff origin/main --git-history --fail-on high</code></pre>
+                <pre class="panel-code-output" aria-label="Sample terminal output"><code><span class="code-ok">uirapia: scanned 4,149 file(s) -&gt; 0 finding(s) (0 &gt;= high, 0 suppressed) [73 ms]</span></code></pre>
               </div>
             </div>
           </div>
@@ -269,6 +279,7 @@ uirapia scan . --diff origin/main --git-history --fail-on high
                   <li><span><code>UIRAPIA-MCP-003</code></span><strong>Prompt injection &amp; BiDi overrides</strong></li>
                   <li><span>Confined stdio server</span><strong><code>uirapia mcp</code> &amp; <code>uirapia lsp</code></strong></li>
                 </ul>
+                <p class="panel-guide-link"><a href="./docs/how-to/ai-agents-and-ci.html">Read AI Code Agents (MCP, Skills), LSP &amp; CI/CD Guide</a></p>
               </div>
               <div class="panel-code">
                 <div class="panel-code-head">
@@ -290,11 +301,9 @@ uirapia scan . --diff origin/main --git-history --fail-on high
                 <pre><code id="code-agents"><span class="code-comment"># Install uirapia.toml + 6 Apache-2.0 AppSec skills &amp; reviewer subagent</span>
 uirapia init --agents
 
-<span class="code-comment"># Start JSON-RPC 2.0 MCP server (2024-11-05) or UTF-16 LSP server</span>
-uirapia mcp
-uirapia lsp
-
-<span class="code-signal">! [UIRAPIA-MCP-003] SKILL.md:7 — Hidden HTML comment prompt override</span></code></pre>
+<span class="code-comment"># Point .mcp.json / .vscode/mcp.json at `uirapia mcp` (or editor LSP at `uirapia lsp`)</span>
+uirapia scan . --fail-on high</code></pre>
+                <pre class="panel-code-output" aria-label="Sample agentic finding"><code><span class="code-signal">[HIGH] UIRAPIA-MCP-003 (CWE-74) SKILL.md:7:1 — Hidden HTML comment prompt override</span></code></pre>
               </div>
             </div>
           </div>
@@ -310,6 +319,7 @@ uirapia lsp
                   <li><span><code>reachable: false</code></span><strong>1,167 unimported deps (-72.5%)</strong></li>
                   <li><span>Priority enrichment</span><strong>EPSS probability &amp; CISA KEV</strong></li>
                 </ul>
+                <p class="panel-guide-link"><a href="./docs/how-to/sbom-openvex-and-sca-triage.html">Read SBOM, OpenVEX &amp; SCA Triage Guide</a></p>
               </div>
               <div class="panel-code">
                 <div class="panel-code-head">
@@ -332,9 +342,8 @@ uirapia lsp
 uirapia advisories sync .
 
 <span class="code-comment"># Offline scan evaluates lockfiles + Workspace Import Reachability</span>
-uirapia scan . --format json
-
-<span class="code-ok">{ "rule_id": "UIRAPIA-SCA-001", "reachable": true, "kev": true, "epss": 0.89 }</span></code></pre>
+uirapia scan . --format json</code></pre>
+                <pre class="panel-code-output" aria-label="Sample JSON finding"><code><span class="code-ok">{ "rule_id": "UIRAPIA-SCA-001", "reachable": true, "kev": true, "epss": 0.89 }</span></code></pre>
               </div>
             </div>
           </div>
@@ -350,6 +359,7 @@ uirapia scan . --format json
                   <li><span>Zero-Docker OCI</span><strong><code>uirapia image alpine.tar.zst</code></strong></li>
                   <li><span>Multi-report merge</span><strong><code>uirapia merge a.sarif b.sarif</code></strong></li>
                 </ul>
+                <p class="panel-guide-link"><a href="./docs/how-to/sbom-openvex-and-sca-triage.html">SBOM &amp; OpenVEX Guide</a> · <a href="./docs/how-to/containers-git-history-and-iac.html">OCI Containers Guide</a></p>
               </div>
               <div class="panel-code">
                 <div class="panel-code-head">
@@ -552,9 +562,9 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
           </figure>
         </div>
 
-        <div tabindex="0" role="region" aria-labelledby="bench-caption" class="table-wrapper">
-          <div id="bench-caption" class="table-caption">Aggregate scanner comparison across 8 open-source 2025 repositories (37,683 files total)</div>
+        <div role="region" aria-labelledby="bench-caption" class="table-wrapper">
           <table class="data-table">
+            <caption id="bench-caption" class="table-caption">Aggregate scanner comparison across 8 open-source 2025 repositories (37,683 files total, v0.1.0 baseline)</caption>
             <thead>
               <tr>
                 <th scope="col">Scanner</th>
@@ -802,9 +812,9 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
           </figure>
         </div>
 
-        <div tabindex="0" role="region" aria-labelledby="mega-bench-caption" class="table-wrapper">
-          <div id="mega-bench-caption" class="table-caption">Mega-repository scale stress test (streaming single-pass engine, 32 threads)</div>
+        <div role="region" aria-labelledby="mega-bench-caption" class="table-wrapper">
           <table class="data-table">
+            <caption id="mega-bench-caption" class="table-caption">Mega-repository scale stress test (v0.2.0, 52 rules, streaming single-pass engine, 32 threads)</caption>
             <thead>
               <tr>
                 <th scope="col">Workload</th>
@@ -846,12 +856,12 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
       <div class="container">
         <div class="section-header">
           <h2 id="coverage-heading">Language, lockfile, cloud IaC, and agentic coverage (52 rules)</h2>
-          <p>Every built-in rule maps to CWE and OWASP categories and ships under Apache-2.0. Inspect the full rule catalog via <code>uirapia rules</code> or browse <a href="./docs/reference/rules.html">Rules Reference</a>.</p>
+          <p>Every built-in rule maps to CWE and OWASP categories and ships under Apache-2.0. Inspect the full catalog in <a href="./docs/reference/rules.html">Rules Reference</a> or add org checks via <a href="./docs/how-to/custom-rules-and-plugins.html">Custom YAML Rules &amp; Zero-Trust Plugins</a>.</p>
         </div>
 
-        <div tabindex="0" role="region" aria-labelledby="coverage-caption" class="table-wrapper">
-          <div id="coverage-caption" class="table-caption">Uirapia ecosystem coverage across Tree-sitter SAST, SCA lockfiles, import reachability, Secrets, and Cloud IaC / Container / MCP (52 built-in rules in <code>v0.2.0</code>)</div>
+        <div role="region" aria-labelledby="coverage-caption" class="table-wrapper">
           <table class="data-table">
+            <caption id="coverage-caption" class="table-caption">Uirapia ecosystem coverage across Tree-sitter SAST, SCA lockfiles, import reachability, Secrets, and Cloud IaC / Container / MCP (52 built-in rules in <code>v0.2.0</code>)</caption>
             <thead>
               <tr>
                 <th scope="col">Ecosystem</th>
@@ -931,7 +941,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
       <div class="container">
         <div class="section-header">
           <h2 id="architecture-heading">Modular Rust 2024 workspace with compiler-enforced safety</h2>
-          <p>Nine focused crates under <code>crates/</code> treat every scanned repository, lockfile, Git object, and MCP payload as hostile input—enforcing <code>#![forbid(unsafe_code)]</code> and forbidding <code>unwrap</code>, <code>expect</code>, and <code>panic!</code>.</p>
+          <p>Nine focused crates under <code>crates/</code> treat every scanned repository, lockfile, Git object, and MCP payload as hostile input—enforcing <code>#![forbid(unsafe_code)]</code> and forbidding <code>unwrap</code>, <code>expect</code>, and <code>panic!</code>. Read <a href="./docs/explanation/motivation-and-architecture.html">Motivation &amp; Single-Pass Architecture</a>.</p>
         </div>
 
         <div class="crate-grid">
@@ -1018,9 +1028,9 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
             </div>
           </article>
 
-          <div tabindex="0" role="region" aria-labelledby="releases-table-caption" class="table-wrapper">
-            <div id="releases-table-caption" class="table-caption">Pre-built v0.2.0 release archives (verified with SHA256SUMS.txt &amp; Sigstore Cosign)</div>
+          <div role="region" aria-labelledby="releases-table-caption" class="table-wrapper">
             <table class="data-table">
+              <caption id="releases-table-caption" class="table-caption">Pre-built v0.2.0 release archives (verified with SHA256SUMS.txt &amp; Sigstore Cosign)</caption>
               <thead>
                 <tr>
                   <th scope="col">Platform</th>
@@ -1094,7 +1104,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
     <dialog id="chart-zoom-dialog" class="chart-zoom-dialog" closedby="any" aria-labelledby="chart-zoom-title">
       <div class="chart-zoom-header">
         <div class="chart-zoom-heading">
-          <h1 id="chart-zoom-title" class="chart-zoom-title">BENCHMARK CHART</h1>
+          <h2 id="chart-zoom-title" class="chart-zoom-title">BENCHMARK CHART</h2>
           <span id="chart-zoom-status" class="plate-status"></span>
         </div>
         <div class="chart-zoom-controls">

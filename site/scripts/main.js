@@ -2,14 +2,52 @@
 
 "use strict";
 
-/* 1. Responsive Site Navigation (inline vs. native popover) */
+/* 1. Responsive Site Navigation (inline vs. native popover + local zero-CDN fallback) */
 function initSiteNav() {
   const header = document.querySelector(".site-header");
   const inner = header?.querySelector(".header-inner");
   const menu = document.getElementById("site-menu");
+  const menuBtn = header?.querySelector(".menu-button");
   if (!header || !inner || !menu) return;
 
+  const hasNativePopover = Object.hasOwn(HTMLElement.prototype, "popover");
   let lastMeasuredWidth = 0;
+
+  function isMenuOpen() {
+    if (hasNativePopover && typeof menu.matches === "function") {
+      try {
+        if (menu.matches(":popover-open")) return true;
+      } catch {
+        // Fallback below.
+      }
+    }
+    return menu.classList.contains(":popover-open");
+  }
+
+  function closeMenu() {
+    if (hasNativePopover && typeof menu.hidePopover === "function" && isMenuOpen()) {
+      try {
+        menu.hidePopover();
+      } catch {
+        // Ignore concurrent state transition.
+      }
+    }
+    menu.classList.remove(":popover-open");
+    if (menuBtn) menuBtn.setAttribute("aria-expanded", "false");
+  }
+
+  function openMenu() {
+    if (hasNativePopover && typeof menu.showPopover === "function") {
+      try {
+        menu.showPopover();
+      } catch {
+        // Ignore concurrent state transition.
+      }
+    } else {
+      menu.classList.add(":popover-open");
+    }
+    if (menuBtn) menuBtn.setAttribute("aria-expanded", "true");
+  }
 
   function syncLayout() {
     const isCurrentlyWide = header.classList.contains("is-wide");
@@ -18,7 +56,7 @@ function initSiteNav() {
       return;
     }
 
-    const wasOpen = !isCurrentlyWide && typeof menu.matches === "function" && menu.matches(":popover-open");
+    const wasOpen = !isCurrentlyWide && isMenuOpen();
 
     header.classList.add("is-measuring", "is-wide");
     const fits = inner.scrollWidth <= inner.clientWidth;
@@ -26,15 +64,13 @@ function initSiteNav() {
 
     if (fits) {
       menu.removeAttribute("popover");
+      menu.classList.remove(":popover-open");
+      if (menuBtn) menuBtn.setAttribute("aria-expanded", "false");
     } else {
       header.classList.remove("is-wide");
       menu.setAttribute("popover", "auto");
-      if (wasOpen && typeof menu.showPopover === "function") {
-        try {
-          menu.showPopover();
-        } catch {
-          // Ignore if top-layer state transitioned concurrently.
-        }
+      if (wasOpen) {
+        openMenu();
       }
     }
 
@@ -50,12 +86,73 @@ function initSiteNav() {
   }
   syncLayout();
 
-  if (!Object.hasOwn(HTMLElement.prototype, "popover")) {
-    import("https://unpkg.com/@oddbird/popover-polyfill@latest/dist/popover.min.js").catch(() => {});
+  /* Auto-close mobile popover after clicking an in-page #section link */
+  menu.addEventListener("click", (event) => {
+    const anchor = event.target instanceof Element ? event.target.closest('a[href^="#"]') : null;
+    if (anchor && !header.classList.contains("is-wide")) {
+      closeMenu();
+    }
+  });
+
+  if (hasNativePopover && menuBtn) {
+    menu.addEventListener("toggle", (event) => {
+      menuBtn.setAttribute("aria-expanded", String(event.newState === "open"));
+    });
+  }
+
+  /* Zero-CDN local fallback for pre-Popover browsers */
+  if (!hasNativePopover && menuBtn) {
+    menuBtn.setAttribute("aria-expanded", "false");
+    menuBtn.addEventListener("click", (event) => {
+      event.stopPropagation();
+      if (isMenuOpen()) closeMenu();
+      else openMenu();
+    });
+    document.addEventListener("click", (event) => {
+      if (!isMenuOpen()) return;
+      if (event.target instanceof Node && !menu.contains(event.target) && !menuBtn.contains(event.target)) {
+        closeMenu();
+      }
+    });
+    document.addEventListener("keydown", (event) => {
+      if (event.key === "Escape" && isMenuOpen()) {
+        closeMenu();
+        menuBtn.focus();
+      }
+    });
+  }
+
+  /* Active section indicator in wide header navigation */
+  const sectionLinks = Array.from(menu.querySelectorAll('a[href^="#"]'));
+  if (sectionLinks.length > 0 && typeof IntersectionObserver === "function") {
+    const sectionMap = new Map();
+    for (const link of sectionLinks) {
+      const id = link.getAttribute("href")?.slice(1);
+      const sec = id ? document.getElementById(id) : null;
+      if (sec) sectionMap.set(sec, link);
+    }
+    if (sectionMap.size > 0) {
+      const secObserver = new IntersectionObserver(
+        (entries) => {
+          for (const entry of entries) {
+            if (!entry.isIntersecting) continue;
+            const activeLink = sectionMap.get(entry.target);
+            for (const link of sectionLinks) {
+              if (link === activeLink) link.setAttribute("aria-current", "location");
+              else link.removeAttribute("aria-current");
+            }
+          }
+        },
+        { rootMargin: "-25% 0px -65% 0px", threshold: 0 },
+      );
+      for (const sec of sectionMap.keys()) {
+        secObserver.observe(sec);
+      }
+    }
   }
 }
 
-/* 2. Two-State Color Scheme Override (light / dark / system sync) */
+/* 2. Two-State Color Scheme Override (light / dark / system sync + mdBook sync) */
 function initThemeToggle() {
   const meta = document.querySelector('meta[name="color-scheme"]');
   const button = document.getElementById("theme-toggle");
@@ -72,10 +169,16 @@ function initThemeToggle() {
     return content === "light" || content === "dark" ? content : systemScheme();
   }
 
-  function syncButtonLabel() {
-    const next = renderedScheme() === "dark" ? "light" : "dark";
-    button.setAttribute("aria-label", `Switch to ${next} color scheme`);
-    button.setAttribute("aria-pressed", String(meta.getAttribute("content") === "dark"));
+  function syncMdbookStorage(scheme) {
+    try {
+      if (scheme === "light" || scheme === "dark") {
+        localStorage.setItem("mdbook-theme", scheme === "dark" ? "coal" : "light");
+      } else {
+        localStorage.removeItem("mdbook-theme");
+      }
+    } catch {
+      // Ignore storage errors in restricted contexts.
+    }
   }
 
   button.addEventListener("click", () => {
@@ -87,6 +190,7 @@ function initThemeToggle() {
         // Ignore storage errors in restricted contexts.
       }
       meta.setAttribute("content", "light dark");
+      syncMdbookStorage(target);
     } else {
       try {
         localStorage.setItem("color-scheme", target);
@@ -94,22 +198,18 @@ function initThemeToggle() {
         // Ignore storage errors in restricted contexts.
       }
       meta.setAttribute("content", target);
+      syncMdbookStorage(target);
     }
-    syncButtonLabel();
   });
 
   window.addEventListener("storage", (event) => {
     if (event.key !== "color-scheme") return;
     const val = event.newValue;
     meta.setAttribute("content", val === "light" || val === "dark" ? val : "light dark");
-    syncButtonLabel();
   });
-
-  media.addEventListener("change", syncButtonLabel);
-  syncButtonLabel();
 }
 
-/* 3. Workflow Tabs (selection follows focus + hidden="until-found") */
+/* 3. Workflow Tabs (selection follows focus + hidden="until-found" + scroll-fade fallback) */
 function initWorkflowTabs() {
   const tablist = document.querySelector('.tabs [role="tablist"], .tabs [focusgroup]');
   if (!tablist) return;
@@ -117,6 +217,14 @@ function initWorkflowTabs() {
   const tabs = Array.from(tablist.querySelectorAll('button[role="tab"]'));
   const panels = Array.from(document.querySelectorAll('.tabs [role="tabpanel"]'));
   if (tabs.length === 0 || panels.length === 0) return;
+
+  function scrollTabIntoView(tab) {
+    try {
+      tab.scrollIntoView({ block: "nearest", inline: "nearest", container: "nearest" });
+    } catch {
+      tab.scrollIntoView({ block: "nearest", inline: "nearest" });
+    }
+  }
 
   function selectTab(selectedTab, shouldFocus = false) {
     for (const tab of tabs) {
@@ -141,12 +249,18 @@ function initWorkflowTabs() {
 
     if (shouldFocus) {
       selectedTab.focus({ preventScroll: true });
-      selectedTab.scrollIntoView({ block: "nearest", inline: "nearest" });
+      scrollTabIntoView(selectedTab);
     }
   }
 
   for (const tab of tabs) {
     tab.addEventListener("click", () => selectTab(tab));
+    tab.addEventListener("focus", () => {
+      if (tab.getAttribute("aria-selected") !== "true") {
+        selectTab(tab);
+        scrollTabIntoView(tab);
+      }
+    });
     tab.addEventListener("keydown", (event) => {
       const idx = tabs.indexOf(tab);
       if (idx === -1) return;
@@ -170,23 +284,39 @@ function initWorkflowTabs() {
     });
   }
 
+  /* Scroll-fade edge fallback when CSS scroll() timeline is unsupported */
+  const supportsScrollTimeline =
+    typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("animation-timeline", "scroll()");
+  if (!supportsScrollTimeline) {
+    const syncFades = () => {
+      const maxScroll = Math.max(0, tablist.scrollWidth - tablist.clientWidth);
+      tablist.toggleAttribute("data-fade-start", tablist.scrollLeft > 4);
+      tablist.toggleAttribute("data-fade-end", maxScroll - tablist.scrollLeft > 4);
+    };
+    tablist.addEventListener("scroll", syncFades, { passive: true });
+    if (typeof ResizeObserver === "function") {
+      new ResizeObserver(syncFades).observe(tablist);
+    }
+    syncFades();
+  }
+
   const initialTab = tabs.find((t) => t.getAttribute("aria-selected") === "true") || tabs[0];
   selectTab(initialTab);
 }
 
-/* 4. Declarative Copy Buttons (Invoker Commands + Async Clipboard) */
+/* 4. Declarative Copy Buttons (Invoker Commands + Async Clipboard + Selection Recovery) */
 function initCopyButtons() {
   const timers = new WeakMap();
   let lastMessage = "";
 
-  function report(button, ok) {
+  function report(button, ok, customMessage) {
     const tip = button.nextElementSibling;
     if (!tip) return;
     clearTimeout(timers.get(button));
     button.removeAttribute("data-copied");
     button.removeAttribute("data-failed");
 
-    let message = ok ? "Copied" : "Copy failed";
+    let message = customMessage || (ok ? "Copied" : "Copy failed");
     if (message === lastMessage) {
       message += "\u00A0";
     }
@@ -205,8 +335,22 @@ function initCopyButtons() {
         button.removeAttribute("data-copied");
         button.removeAttribute("data-failed");
         tip.textContent = "";
-      }, 2000),
+      }, ok ? 2000 : 3500),
     );
+  }
+
+  function selectTargetText(target) {
+    try {
+      const selection = window.getSelection();
+      if (!selection) return false;
+      const range = document.createRange();
+      range.selectNodeContents(target);
+      selection.removeAllRanges();
+      selection.addRange(range);
+      return true;
+    } catch {
+      return false;
+    }
   }
 
   async function copyFromTarget(button, target) {
@@ -218,9 +362,10 @@ function initCopyButtons() {
 
     try {
       await navigator.clipboard.writeText(text);
-      report(button, true);
+      report(button, true, "Copied");
     } catch {
-      report(button, false);
+      const selected = selectTargetText(target);
+      report(button, false, selected ? "Selected — press Ctrl/Cmd+C" : "Copy unavailable");
     }
   }
 
@@ -246,7 +391,37 @@ function initCopyButtons() {
   }
 }
 
-/* 5. Benchmark Chart Zoom Lightbox (Native <dialog> + Cloned SVG Telemetry) */
+/* 5. Dynamic Scrollable Table Focusability (only keyboard-focusable when scrollable) */
+function initScrollableTables() {
+  const wrappers = Array.from(document.querySelectorAll(".table-wrapper"));
+  if (wrappers.length === 0) return;
+
+  function syncWrapper(wrapper) {
+    const scrollable =
+      wrapper.scrollWidth > wrapper.clientWidth + 1 || wrapper.scrollHeight > wrapper.clientHeight + 1;
+    if (scrollable) {
+      wrapper.setAttribute("tabindex", "0");
+    } else {
+      wrapper.removeAttribute("tabindex");
+    }
+  }
+
+  if (typeof ResizeObserver === "function") {
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        if (entry.target instanceof HTMLElement) syncWrapper(entry.target);
+      }
+    });
+    for (const w of wrappers) {
+      ro.observe(w);
+      syncWrapper(w);
+    }
+  } else {
+    for (const w of wrappers) syncWrapper(w);
+  }
+}
+
+/* 6. Benchmark Chart Zoom Lightbox (Native <dialog> + Cloned SVG Telemetry) */
 function initChartZoom() {
   const dialog = document.getElementById("chart-zoom-dialog");
   const titleEl = document.getElementById("chart-zoom-title");
@@ -347,6 +522,9 @@ function initChartZoom() {
     dialog.addEventListener("pointerdown", (event) => {
       pressedOutside = isOutside(event);
     });
+    dialog.addEventListener("pointercancel", () => {
+      pressedOutside = false;
+    });
     dialog.addEventListener("pointerup", (event) => {
       if (pressedOutside && isOutside(event)) {
         dialog.close();
@@ -360,4 +538,5 @@ initSiteNav();
 initThemeToggle();
 initWorkflowTabs();
 initCopyButtons();
+initScrollableTables();
 initChartZoom();

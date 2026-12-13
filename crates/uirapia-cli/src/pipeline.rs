@@ -3,16 +3,18 @@
 //! Single-pass multi-engine scan orchestration, cross-engine secret scrubbing, `uirapia.toml`
 //! policy resolution, and confined `MCP`/`LSP` backend glue.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::env;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
+use std::sync::{Mutex, OnceLock, PoisonError};
+use std::time::SystemTime;
 
 use rayon::prelude::*;
 use uirapia_core::{
     Baseline, DEFAULT_MAX_FILE_BYTES, Finding, LineIndex, RuleMetadata, SbomReport, ScannedFile,
     Severity, UirapiaConfig, WalkConfig, discover_workspace_candidates, discover_workspace_root,
-    load_scanned_file, normalize_rel_path,
+    load_scanned_file, normalize_rel_path, sort_findings_deterministic,
 };
 use uirapia_mcp::{McpBackend, TriageVexRequest};
 use uirapia_sarif::{
@@ -101,25 +103,276 @@ pub(crate) fn resolve_custom_rules(
     Ok((custom, active_rules))
 }
 
-/// Scans an in-memory document (used by `uirapia lsp` on `didOpen`/`didChange`).
-pub(crate) fn scan_in_memory_document(path: &Path, text: &str) -> Vec<Finding> {
-    let ws_root = discover_workspace_root(path);
-    let rel_path = normalize_rel_path(&ws_root, path).unwrap_or_else(|| PathBuf::from("document"));
-    let custom_rules = UirapiaConfig::load_from_root(&ws_root)
-        .ok()
-        .and_then(|cfg| resolve_custom_rules(Some(&ws_root), Some(&cfg), &[]).ok())
-        .map(|(set, _)| set);
-    let file = ScannedFile {
-        abs_path: path.to_path_buf(),
-        rel_path,
-        content: text.to_string(),
-        line_index: LineIndex::new(text),
+const MAX_CACHED_LSP_WORKSPACES: usize = 16;
+const MAX_WATCHED_RULE_DIR_DEPTH: usize = 8;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum EntryStamp {
+    Missing,
+    File {
+        len: u64,
+        modified: Option<SystemTime>,
+    },
+    Dir {
+        modified: Option<SystemTime>,
+    },
+    Other,
+}
+
+impl EntryStamp {
+    fn capture(path: &Path) -> Self {
+        let Ok(meta) = fs::symlink_metadata(path) else {
+            return Self::Missing;
+        };
+        let modified = meta.modified().ok();
+        if meta.file_type().is_symlink() {
+            Self::Other
+        } else if meta.is_file() {
+            Self::File {
+                len: meta.len(),
+                modified,
+            }
+        } else if meta.is_dir() {
+            Self::Dir { modified }
+        } else {
+            Self::Other
+        }
+    }
+}
+
+fn is_yaml_rule_file(path: &Path) -> bool {
+    path.extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("yaml") || ext.eq_ignore_ascii_case("yml"))
+}
+
+fn normalize_lexical_confined(canonical_root: &Path, raw: &str) -> Option<PathBuf> {
+    let candidate = Path::new(raw);
+    let joined = if candidate.is_absolute() {
+        candidate.to_path_buf()
+    } else {
+        canonical_root.join(candidate)
     };
-    let mut out = uirapia_sast::scan_file_with_custom(&file, custom_rules.as_ref());
-    out.extend(uirapia_secrets::scan_file(&file));
-    out.extend(uirapia_iac::scan_file(&file));
-    scrub_cross_engine_snippets(&mut out);
-    dedup_and_sort(out)
+    let mut normalized = PathBuf::new();
+    for comp in joined.components() {
+        match comp {
+            Component::ParentDir => {
+                if !normalized.pop() {
+                    return None;
+                }
+            }
+            Component::CurDir => {}
+            other => normalized.push(other),
+        }
+    }
+    normalized.starts_with(canonical_root).then_some(normalized)
+}
+
+fn collect_dir_rule_stamps(
+    canonical_root: &Path,
+    dir: &Path,
+    depth: usize,
+    out: &mut Vec<(PathBuf, EntryStamp)>,
+) {
+    if depth > MAX_WATCHED_RULE_DIR_DEPTH {
+        return;
+    }
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    let mut children: Vec<PathBuf> = entries.filter_map(Result::ok).map(|e| e.path()).collect();
+    children.sort();
+    for child in children {
+        let stamp = EntryStamp::capture(&child);
+        if matches!(stamp, EntryStamp::Other) {
+            out.push((child, stamp));
+            continue;
+        }
+        if matches!(stamp, EntryStamp::Dir { .. }) {
+            if fs::canonicalize(&child).is_ok_and(|real| real.starts_with(canonical_root)) {
+                out.push((child.clone(), stamp));
+                collect_dir_rule_stamps(canonical_root, &child, depth + 1, out);
+            }
+        } else if is_yaml_rule_file(&child) {
+            out.push((child, stamp));
+        }
+    }
+}
+
+fn collect_watched_rule_entries(
+    ws_root: &Path,
+    rule_dirs: &[String],
+) -> Vec<(PathBuf, EntryStamp)> {
+    let canonical_root = fs::canonicalize(ws_root).unwrap_or_else(|_| ws_root.to_path_buf());
+    let mut out = Vec::new();
+    for raw in rule_dirs {
+        let Some(confined) = normalize_lexical_confined(&canonical_root, raw) else {
+            continue;
+        };
+        let stamp = EntryStamp::capture(&confined);
+        out.push((confined.clone(), stamp.clone()));
+        if matches!(stamp, EntryStamp::Dir { .. })
+            && fs::canonicalize(&confined).is_ok_and(|real| real.starts_with(&canonical_root))
+        {
+            collect_dir_rule_stamps(&canonical_root, &confined, 0, &mut out);
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out.dedup_by(|a, b| a.0 == b.0);
+    out
+}
+
+#[derive(Debug, Clone)]
+struct CachedWorkspaceRules {
+    config_path: PathBuf,
+    config_stamp: EntryStamp,
+    config: Option<UirapiaConfig>,
+    custom_rules: Option<uirapia_sast::CustomRuleSet>,
+    watched_entries: Vec<(PathBuf, EntryStamp)>,
+}
+
+impl CachedWorkspaceRules {
+    fn load(ws_root: &Path) -> Self {
+        let config_path = ws_root.join("uirapia.toml");
+        let config_stamp = EntryStamp::capture(&config_path);
+        let config = UirapiaConfig::load_from_root(ws_root).ok();
+        let watched_entries = config
+            .as_ref()
+            .map(|cfg| collect_watched_rule_entries(ws_root, &cfg.rules.dirs))
+            .unwrap_or_default();
+        let custom_rules = config
+            .as_ref()
+            .and_then(|cfg| resolve_custom_rules(Some(ws_root), Some(cfg), &[]).ok())
+            .map(|(set, _)| set);
+        Self {
+            config_path,
+            config_stamp,
+            config,
+            custom_rules,
+            watched_entries,
+        }
+    }
+
+    fn is_fresh(&self) -> bool {
+        if EntryStamp::capture(&self.config_path) != self.config_stamp {
+            return false;
+        }
+        self.watched_entries
+            .iter()
+            .all(|(path, expected)| EntryStamp::capture(path) == *expected)
+    }
+}
+
+#[derive(Debug, Default)]
+struct LspRuleCacheState {
+    workspaces: HashMap<PathBuf, CachedWorkspaceRules>,
+    #[cfg(test)]
+    reloads: usize,
+    #[cfg(test)]
+    hits: usize,
+}
+
+/// Stateful document scanner for `uirapia lsp` that caches resolved `UirapiaConfig` and compiled
+/// [`uirapia_sast::CustomRuleSet`] instances per workspace until `uirapia.toml` or rule files change.
+#[derive(Debug, Default)]
+pub(crate) struct LspDocumentScanner {
+    cache: Mutex<LspRuleCacheState>,
+}
+
+impl LspDocumentScanner {
+    pub(crate) fn new() -> Self {
+        Self::default()
+    }
+
+    fn custom_rules_for_workspace(
+        &self,
+        ws_root: &Path,
+    ) -> (Option<UirapiaConfig>, Option<uirapia_sast::CustomRuleSet>) {
+        let cache_key = fs::canonicalize(ws_root).unwrap_or_else(|_| ws_root.to_path_buf());
+        let mut state = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(entry) = state.workspaces.get(&cache_key)
+            && entry.is_fresh()
+        {
+            let cached = (entry.config.clone(), entry.custom_rules.clone());
+            #[cfg(test)]
+            {
+                state.hits += 1;
+            }
+            return cached;
+        }
+        if state.workspaces.len() >= MAX_CACHED_LSP_WORKSPACES
+            && !state.workspaces.contains_key(&cache_key)
+        {
+            state.workspaces.clear();
+        }
+        let fresh = CachedWorkspaceRules::load(&cache_key);
+        let result = (fresh.config.clone(), fresh.custom_rules.clone());
+        state.workspaces.insert(cache_key, fresh);
+        #[cfg(test)]
+        {
+            state.reloads += 1;
+        }
+        result
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cache_stats(&self) -> (usize, usize) {
+        let state = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        (state.reloads, state.hits)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cached_config(&self, ws_root: &Path) -> Option<UirapiaConfig> {
+        let cache_key = fs::canonicalize(ws_root).unwrap_or_else(|_| ws_root.to_path_buf());
+        let state = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
+        state
+            .workspaces
+            .get(&cache_key)
+            .and_then(|entry| entry.config.clone())
+    }
+
+    pub(crate) fn scan_document(&self, path: &Path, text: &str) -> Vec<Finding> {
+        let ws_root = discover_lsp_workspace_root(path);
+        let rel_path = normalize_rel_path(&ws_root, path)
+            .or_else(|| {
+                fs::canonicalize(path)
+                    .ok()
+                    .and_then(|canon| normalize_rel_path(&ws_root, &canon))
+            })
+            .unwrap_or_else(|| PathBuf::from("document"));
+        let (_cfg, custom_rules) = self.custom_rules_for_workspace(&ws_root);
+        let file = ScannedFile {
+            abs_path: path.to_path_buf(),
+            rel_path,
+            content: text.to_string(),
+            line_index: LineIndex::new(text),
+        };
+        let mut out = uirapia_sast::scan_file_with_custom(&file, custom_rules.as_ref());
+        out.extend(uirapia_secrets::scan_file(&file));
+        out.extend(uirapia_iac::scan_file(&file));
+        scrub_cross_engine_snippets(&mut out);
+        dedup_and_sort(out)
+    }
+}
+
+fn discover_lsp_workspace_root(path: &Path) -> PathBuf {
+    if path.exists() {
+        return discover_workspace_root(path);
+    }
+    for ancestor in path.ancestors() {
+        if ancestor.exists() {
+            return discover_workspace_root(ancestor);
+        }
+    }
+    discover_workspace_root(path)
+}
+
+/// Scans an in-memory document (used by `uirapia lsp` on `didOpen`/`didChange`/`didSave`).
+pub(crate) fn scan_in_memory_document(path: &Path, text: &str) -> Vec<Finding> {
+    static GLOBAL_LSP_SCANNER: OnceLock<LspDocumentScanner> = OnceLock::new();
+    GLOBAL_LSP_SCANNER
+        .get_or_init(LspDocumentScanner::new)
+        .scan_document(path, text)
 }
 
 fn scrub_cross_engine_snippets(findings: &mut [Finding]) {
@@ -136,14 +389,7 @@ pub(crate) fn dedup_and_sort(findings: Vec<Finding>) -> Vec<Finding> {
         .into_iter()
         .filter(|f| seen.insert(f.fingerprint.clone()))
         .collect();
-    unique.sort_by(|a, b| {
-        b.severity
-            .cmp(&a.severity)
-            .then_with(|| a.path.cmp(&b.path))
-            .then_with(|| a.start.line.cmp(&b.start.line))
-            .then_with(|| a.start.column.cmp(&b.start.column))
-            .then_with(|| a.rule_id.cmp(&b.rule_id))
-    });
+    sort_findings_deterministic(&mut unique);
     unique
 }
 
@@ -653,5 +899,108 @@ impl McpBackend for UirapiaMcpEngine {
             .ok()
             .and_then(|cfg| resolve_custom_rules(Some(&self.allowed_root), Some(&cfg), &[]).ok())
             .map_or_else(all_builtin_rules, |(_, merged)| merged)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::time::{Duration, SystemTime};
+
+    use tempfile::TempDir;
+
+    use super::*;
+
+    fn write_custom_rule_file(path: &Path, id: &str, fn_name: &str) {
+        let yaml = format!(
+            "\
+# SPDX-License-Identifier: Apache-2.0
+id: {id}
+license: Apache-2.0
+engine: sast
+languages: [python]
+severity: high
+confidence: high
+cwe: CWE-327
+message: \"Banned `{fn_name}()` call\"
+remediation: \"Use sha256 instead.\"
+prefilters:
+  - {fn_name}
+query: |
+  (call
+    function: (identifier) @finding
+    (#eq? @finding \"{fn_name}\"))
+"
+        );
+        assert!(fs::write(path, yaml).is_ok());
+    }
+
+    #[test]
+    fn lsp_scanner_caches_config_and_custom_rules_and_invalidates_on_changes() {
+        let Ok(dir) = TempDir::new() else {
+            return;
+        };
+        let root = dir.path();
+        let rules_dir = root.join("rules");
+        let sub_dir = rules_dir.join("nested");
+        assert!(fs::create_dir_all(&sub_dir).is_ok());
+
+        let toml_path = root.join("uirapia.toml");
+        assert!(fs::write(&toml_path, "[rules]\ndirs = [\"rules\"]\n").is_ok());
+        let rule_path = rules_dir.join("acme.yaml");
+        write_custom_rule_file(&rule_path, "ACME-PY-001", "weak_fn_one");
+
+        let app_py = root.join("app.py");
+        let other_py = root.join("other.py");
+        assert!(fs::write(&app_py, "weak_fn_one()\n").is_ok());
+        assert!(fs::write(&other_py, "weak_fn_two()\n").is_ok());
+
+        let scanner = LspDocumentScanner::new();
+
+        // 1. Initial didOpen -> cache miss (1 reload, 0 hits)
+        let f1 = scanner.scan_document(&app_py, "weak_fn_one()\n");
+        assert!(f1.iter().any(|f| f.rule_id == "ACME-PY-001"));
+        assert_eq!(scanner.cache_stats(), (1, 0));
+
+        // 2. Repeated keystrokes (didChange / didSave) -> cache hit (1 reload, 2 hits)
+        let f2 = scanner.scan_document(&app_py, "x = 1\nweak_fn_one()\n");
+        assert!(f2.iter().any(|f| f.rule_id == "ACME-PY-001"));
+        let f3 = scanner.scan_document(&other_py, "weak_fn_one()\n");
+        assert!(f3.iter().any(|f| f.rule_id == "ACME-PY-001"));
+        assert_eq!(scanner.cache_stats(), (1, 2));
+
+        // 3. Modify existing custom rule file (both content and explicit mtime bump) -> invalidates
+        write_custom_rule_file(&rule_path, "ACME-PY-002", "weak_fn_two_extended");
+        if let Ok(file) = fs::OpenOptions::new().write(true).open(&rule_path) {
+            let _ = file.set_modified(SystemTime::now() + Duration::from_secs(2));
+        }
+        let f4 = scanner.scan_document(&other_py, "weak_fn_two_extended()\n");
+        assert!(f4.iter().any(|f| f.rule_id == "ACME-PY-002"));
+        assert!(!f4.iter().any(|f| f.rule_id == "ACME-PY-001"));
+        assert_eq!(scanner.cache_stats().0, 2);
+
+        // 4. Add a new rule file inside nested directory -> dir mtime changes -> invalidates
+        let nested_rule = sub_dir.join("extra.yml");
+        write_custom_rule_file(&nested_rule, "ACME-PY-003", "weak_fn_three");
+        if let Ok(d) = fs::File::open(&sub_dir) {
+            let _ = d.set_modified(SystemTime::now() + Duration::from_secs(4));
+        }
+        let f5 = scanner.scan_document(&app_py, "weak_fn_two_extended()\nweak_fn_three()\n");
+        assert!(f5.iter().any(|f| f.rule_id == "ACME-PY-002"));
+        assert!(f5.iter().any(|f| f.rule_id == "ACME-PY-003"));
+        assert_eq!(scanner.cache_stats().0, 3);
+
+        // 5. Modify uirapia.toml to disable custom rules -> invalidates
+        assert!(fs::write(&toml_path, "[scan]\nfail_on = \"medium\"\n").is_ok());
+        if let Ok(file) = fs::OpenOptions::new().write(true).open(&toml_path) {
+            let _ = file.set_modified(SystemTime::now() + Duration::from_secs(6));
+        }
+        let f6 = scanner.scan_document(&app_py, "weak_fn_two_extended()\nweak_fn_three()\n");
+        assert!(!f6.iter().any(|f| f.rule_id.starts_with("ACME-PY-")));
+        assert_eq!(scanner.cache_stats().0, 4);
+        assert_eq!(
+            scanner.cached_config(root).and_then(|c| c.scan.fail_on),
+            Some(Severity::Medium)
+        );
     }
 }

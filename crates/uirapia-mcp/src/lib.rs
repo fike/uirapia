@@ -459,4 +459,137 @@ mod tests {
             assert!(v.pointer("/error/message").is_some());
         }
     }
+
+    #[derive(Debug)]
+    struct PaginatedStubBackend;
+
+    impl McpBackend for PaginatedStubBackend {
+        fn scan(&self, _path: &str, _diff_ref: Option<&str>) -> Result<Vec<Finding>, String> {
+            let make = |id: &str, sev: Severity, file: &str, line: usize| Finding {
+                rule_id: id.to_string(),
+                engine: EngineKind::Sast,
+                severity: sev,
+                confidence: Confidence::High,
+                cwe: CweId::new(78),
+                owasp: None,
+                message: format!("Finding {id}"),
+                remediation: None,
+                path: PathBuf::from(file),
+                start: SourcePosition::from_1_based(line, 1),
+                end_line: None,
+                snippet: None,
+                fingerprint: compute_fingerprint(id, file, &line.to_string()),
+                reachable: None,
+                epss: None,
+                epss_percentile: None,
+                kev: None,
+            };
+            // Intentionally unsorted order.
+            Ok(vec![
+                make("R-LOW", Severity::Low, "d.py", 1),
+                make("R-CRIT-B", Severity::Critical, "b.py", 2),
+                make("R-MED", Severity::Medium, "c.py", 1),
+                make("R-HIGH", Severity::High, "a.py", 5),
+                make("R-CRIT-A", Severity::Critical, "a.py", 1),
+            ])
+        }
+
+        fn sbom(&self, _path: &str, _format: &str, _with_vex: bool) -> Result<String, String> {
+            Ok("{}".to_string())
+        }
+
+        fn rules(&self) -> Vec<RuleMetadata> {
+            Vec::new()
+        }
+    }
+
+    fn call_scan_json(args: &Value) -> Value {
+        let req = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "tools/call",
+            "params": { "name": "uirapia_scan", "arguments": args }
+        });
+        let resp =
+            process_line(&req.to_string(), &PaginatedStubBackend, "0.2.1").unwrap_or(Value::Null);
+        let is_err = resp
+            .pointer("/result/isError")
+            .and_then(Value::as_bool)
+            .unwrap_or(false);
+        if is_err {
+            return resp;
+        }
+        let text = resp
+            .pointer("/result/content/0/text")
+            .and_then(Value::as_str)
+            .unwrap_or("{}");
+        serde_json::from_str(text).unwrap_or(Value::Null)
+    }
+
+    fn extract_rule_ids(payload: &Value) -> Vec<&str> {
+        payload
+            .get("findings")
+            .and_then(Value::as_array)
+            .map(|arr| {
+                arr.iter()
+                    .filter_map(|f| f.get("rule_id").and_then(Value::as_str))
+                    .collect()
+            })
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn mcp_uirapia_scan_supports_pagination_severity_sorting_and_truncation_metadata() {
+        let list_req = r#"{"jsonrpc":"2.0","id":1,"method":"tools/list"}"#;
+        let list_resp =
+            process_line(list_req, &PaginatedStubBackend, "0.2.1").unwrap_or(Value::Null);
+        let tools_str = list_resp.to_string();
+        assert!(tools_str.contains("max_findings"));
+        assert!(tools_str.contains("offset"));
+
+        // 1. Omitted bounds -> backward-compatible full severity-sorted list, truncated: false.
+        let full = call_scan_json(&json!({ "path": "." }));
+        assert_eq!(full.get("total_findings"), Some(&json!(5)));
+        assert_eq!(full.get("truncated"), Some(&json!(false)));
+        assert_eq!(
+            extract_rule_ids(&full),
+            vec!["R-CRIT-A", "R-CRIT-B", "R-HIGH", "R-MED", "R-LOW"]
+        );
+
+        // 2. First page (max_findings: 2, offset: 0) -> 2 Criticals, truncated: true.
+        let p1 = call_scan_json(&json!({ "path": ".", "max_findings": 2, "offset": 0 }));
+        assert_eq!(p1.get("total_findings"), Some(&json!(5)));
+        assert_eq!(p1.get("truncated"), Some(&json!(true)));
+        assert_eq!(extract_rule_ids(&p1), vec!["R-CRIT-A", "R-CRIT-B"]);
+
+        // 3. Second page (max_findings: 2, offset: 2) -> High + Medium, truncated: true.
+        let p2 = call_scan_json(&json!({ "path": ".", "max_findings": 2, "offset": 2 }));
+        assert_eq!(p2.get("total_findings"), Some(&json!(5)));
+        assert_eq!(p2.get("truncated"), Some(&json!(true)));
+        assert_eq!(extract_rule_ids(&p2), vec!["R-HIGH", "R-MED"]);
+
+        // 4. Final partial page (max_findings: 2, offset: 4) -> Low, truncated: false.
+        let p3 = call_scan_json(&json!({ "path": ".", "max_findings": 2, "offset": 4 }));
+        assert_eq!(p3.get("total_findings"), Some(&json!(5)));
+        assert_eq!(p3.get("truncated"), Some(&json!(false)));
+        assert_eq!(extract_rule_ids(&p3), vec!["R-LOW"]);
+
+        // 5. Out-of-bounds offset -> empty findings, total_findings: 5, truncated: false.
+        let past_end = call_scan_json(&json!({ "path": ".", "max_findings": 2, "offset": 10 }));
+        assert_eq!(past_end.get("total_findings"), Some(&json!(5)));
+        assert_eq!(past_end.get("truncated"), Some(&json!(false)));
+        assert_eq!(extract_rule_ids(&past_end), Vec::<&str>::new());
+
+        // 6. Summary-only cap (max_findings: 0) -> empty findings, total_findings: 5, truncated: true.
+        let summary_only = call_scan_json(&json!({ "path": ".", "max_findings": 0 }));
+        assert_eq!(summary_only.get("total_findings"), Some(&json!(5)));
+        assert_eq!(summary_only.get("truncated"), Some(&json!(true)));
+        assert_eq!(extract_rule_ids(&summary_only), Vec::<&str>::new());
+
+        // 7. Invalid negative parameters return tool error.
+        let bad_max = call_scan_json(&json!({ "path": ".", "max_findings": -1 }));
+        assert_eq!(bad_max.pointer("/result/isError"), Some(&json!(true)));
+        let bad_offset = call_scan_json(&json!({ "path": ".", "offset": "abc" }));
+        assert_eq!(bad_offset.pointer("/result/isError"), Some(&json!(true)));
+    }
 }

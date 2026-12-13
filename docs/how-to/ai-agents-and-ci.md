@@ -40,7 +40,7 @@ Core workflows installed into `.agents/skills/` and `.agents/subagents/`:
 ### Exposed MCP Tools (`9` Tools)
 
 Full JSON input schemas live in [CLI & Protocol Reference](../reference/cli.md#mcp-protocol-tools-uirapia-mcp). Summary:
-- `uirapia_scan`: Scans a workspace-relative `path` (default `"."`) with optional `diff`, `git_history`, `max_commits`, and confined `rules_dir` parameters.
+- `uirapia_scan`: Scans a workspace-relative `path` (default `"."`) with optional `diff`, `git_history`, `max_commits`, confined `rules_dir`, `max_findings`, and `offset` pagination parameters (deterministic severity-first sorting, returning `total_findings` and `truncated` metadata).
 - `uirapia_image_scan`: Streams a workspace-confined OCI / `docker save` archive (`.tar`, `.tar.gz`, `.tar.zst`) without Docker and returns fenced OS/app SCA, multi-layer secret, and `UIRAPIA-IMG-001..003` findings.
 - `uirapia_sbom`: Emits a `CycloneDX 1.6` SBOM or `OpenVEX v0.2.0` triage document for a confined `path` (`format: "cyclonedx" | "openvex"`, `with_vex: bool`).
 - `uirapia_advisories_status`: Inspects offline SCA advisory coverage, `CISA KEV` / `EPSS` counts, workspace lockfiles, and `.uirapia-advisories.json` freshness (`sync_recommended`, `cache_valid`) for `path` / optional `advisory_db` with zero network calls.
@@ -131,7 +131,7 @@ In the `--print-logs` output, confirm `message="mcp connected" server=uirapia to
 
 ## 3. Configure Real-Time Editor Diagnostics (`LSP`)
 
-`uirapia lsp` implements the Language Server Protocol over `Content-Length` framed `stdio` with accurate UTF-16 code-unit columns (`textDocument/didOpen`, `textDocument/didChange`, `textDocument/didClose`; `textDocument/didSave` handling is tracked in [#67](https://github.com/fike/uirapia/issues/67)).
+`uirapia lsp` implements the Language Server Protocol over `Content-Length` framed `stdio` with accurate UTF-16 code-unit columns (`textDocument/didOpen`, `textDocument/didChange`, `textDocument/didSave`, `textDocument/didClose`) and caches resolved `uirapia.toml` / compiled custom YAML rules across notifications until config or rule files change.
 
 Example Neovim (`vim.lsp.start`) setup:
 

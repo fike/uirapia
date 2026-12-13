@@ -131,7 +131,7 @@ query: |
 
 | Tool | Required Params | Optional Params | Description |
 | :--- | :--- | :--- | :--- |
-| `uirapia_scan` | *(none)* | `path` (default `.`), `diff`, `git_history` (`bool`), `max_commits` (`int`, default `500`, `0` = all), `rules_dir` (confined path) | Run SAST, Secrets, Reachable SCA, and IaC/MCP scan. |
+| `uirapia_scan` | *(none)* | `path` (default `.`), `diff`, `git_history` (`bool`), `max_commits` (`int`, default `500`, `0` = all), `rules_dir` (confined path), `max_findings` (`int`, `>= 0`), `offset` (`int`, default `0`) | Run SAST, Secrets, Reachable SCA, and IaC/MCP scan; returns severity-sorted `findings` plus `total_findings` and `truncated` metadata. |
 | `uirapia_explain_rule` | `rule_id` | *(none)* | Explain a built-in or workspace custom rule (`CWE`, `OWASP`, remediation). |
 | `uirapia_list_rules` | *(none)* | *(none)* | List all active built-in rules plus workspace `[rules].dirs` custom rules. |
 | `uirapia_image_scan` | `path` | *(none)* | Stream a workspace-confined OCI / `docker save` archive without Docker. |
@@ -143,9 +143,9 @@ query: |
 
 ## LSP Protocol Methods (`uirapia lsp`)
 
-`uirapia lsp` speaks JSON-RPC 2.0 over `Content-Length`-framed `stdio` with UTF-16 code-unit columns:
+`uirapia lsp` speaks JSON-RPC 2.0 over `Content-Length`-framed `stdio` with UTF-16 code-unit columns and cached `uirapia.toml` / custom YAML rules (invalidated on config or rule-file mtime/size/path changes):
 - Lifecycle: `initialize`, `initialized`, `shutdown`, `exit`
-- Document synchronization & diagnostics: `textDocument/didOpen`, `textDocument/didChange`, `textDocument/didClose` -> publishes `textDocument/publishDiagnostics` (`textDocument/didSave` handling is tracked in [#67](https://github.com/fike/uirapia/issues/67))
+- Document synchronization & diagnostics: `textDocument/didOpen`, `textDocument/didChange`, `textDocument/didSave` (using `params.text`, cached buffer, or workspace-confined disk read), `textDocument/didClose` -> publishes `textDocument/publishDiagnostics`
 
 ## Stream & Environment Discipline
 

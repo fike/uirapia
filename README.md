@@ -17,7 +17,7 @@
 ## Why Uirapia
 
 - **Single-Pass, Zero-Docker Core (`< 20 MiB`):** Reads each file once in parallel (`ignore` + `rayon`) and runs **Tree-sitter SAST** (27 built-in AST rules + declarative YAML custom packs), **SIMD + Entropy Secrets** (including streaming `--git-history`), **Reachable SCA**, **Kubernetes/Helm & Terraform IaC**, and **zero-Docker OCI container inspection** (`uirapia image`) without Docker daemons or language VMs.
-- **72.5% Less SCA Noise + Exploitability Signal:** Correlates 15 lockfile/manifest formats (`OSV.dev`, **FIRST.org EPSS** *Exploit Prediction Scoring System*, and **CISA KEV** *Known Exploited Vulnerabilities*) against real **Workspace Import Reachability**—100% offline by default, with opt-in `uirapia advisories sync`.
+- **72.5% Less SCA Noise + Exploitability Signal:** Correlates 16 lockfile/manifest formats (`OSV.dev`, **FIRST.org EPSS** *Exploit Prediction Scoring System*, and **CISA KEV** *Known Exploited Vulnerabilities*) against real **Workspace Import Reachability**—100% offline by default, with opt-in `uirapia advisories sync`.
 - **Built for AI Code Agents & Modern Standards:** Audits untrusted `mcp.json`, `SKILL.md`, and `AGENTS.md` files against tool poisoning and prompt injection (`UIRAPIA-MCP-001..003`), while exposing Uirapia itself as a confined offline **Model Context Protocol (`MCP`)** server (`uirapia mcp`, 9 tools with `<untrusted_code_snippet>` fencing), `LSP` editor server, `SARIF 2.1.0`, `CycloneDX 1.6` SBOM, and `OpenVEX v0.2.0`.
 
 ---
@@ -28,7 +28,7 @@
 | :--- | :--- | :--- |
 | **SAST (`27` rules + YAML packs)** | Python (`PY-001..003`), JS/TS/TSX (`JS-001..003`), Go (`GO-001..003`), Rust (`RS-001`), Java (`JAVA-001..004`), PHP (`PHP-001..005`), C/C++ (`CPP-001..004`), Ruby/Rails (`RB-001..004`) | [Rules Catalog](./docs/reference/rules.md) · [Custom Rules](./docs/how-to/custom-rules-and-plugins.md) |
 | **Secrets (`4` rules)** | Cloud/VCS/AI/Payment tokens, PEM keys, high-entropy assignments, cross-engine scrubbing, streaming `--git-history` | [Git History Guide](./docs/how-to/containers-git-history-and-iac.md) |
-| **Reachable SCA (`1` rule, `15` formats)** | `Cargo.lock`, `poetry.lock`, `uv.lock`, `requirements*.txt`, `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `go.mod`, `pom.xml`, `build.gradle*`, `composer.lock`, `conanfile.txt`, `vcpkg.json`, `Gemfile.lock`, plus OCI `apk`/`dpkg` | [SBOM & VEX Guide](./docs/how-to/sbom-openvex-and-sca-triage.md) |
+| **Reachable SCA (`1` rule, `16` formats)** | `Cargo.lock`, `poetry.lock`, `uv.lock`, `requirements*.txt`, `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `go.mod`, `pom.xml`, `build.gradle*`, `composer.lock`, `conanfile.txt`, `vcpkg.json`, `Gemfile.lock`, plus OCI `apk`/`dpkg` | [SBOM & VEX Guide](./docs/how-to/sbom-openvex-and-sca-triage.md) |
 | **Cloud IaC, Containers & Agentic (`20` rules)** | Kubernetes/Helm (`K8S-001..005`), Terraform/OpenTofu (`TF-001..005`), OCI images (`IMG-001..003`), `mcp.json` & `SKILL.md`/`AGENTS.md` (`MCP-001..003`), GitHub Actions (`GHA-001..002`), Dockerfiles (`DOCKER-001..002`) | [IaC & Containers](./docs/how-to/containers-git-history-and-iac.md) · [AI Agents](./docs/how-to/ai-agents-and-ci.md) |
 
 ---

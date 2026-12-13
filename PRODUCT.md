@@ -35,7 +35,7 @@ Deliver a single-binary, zero-Docker Application Security (AppSec) engine in Rus
 
 ## Capabilities and Constraints
 
-- **52 built-in rules (`v0.2.0` — `39` in `v0.1.0`):** 27 SAST rules across Python, JS/TS/TSX, Go, Rust, Java, PHP, C/C++, and Ruby/Rails + declarative YAML custom rule packs (`--rules`); 4 Secrets rules (`SEC-001..004`, working tree + streaming `--git-history` + OCI layers); 1 Reachable SCA rule (`SCA-001` across 15 lockfile/manifest formats + `apk`/`dpkg`/container metadata); 20 IaC/Cloud/Container/CI/MCP rules (`K8S-001..005`, `TF-001..005`, `IMG-001..003`, `MCP-001..003`, `GHA-001..002`, `DOCKER-001..002`).
+- **52 built-in rules (`v0.2.0` — `39` in `v0.1.0`):** 27 SAST rules across Python, JS/TS/TSX, Go, Rust, Java, PHP, C/C++, and Ruby/Rails + declarative YAML custom rule packs (`--rules`); 4 Secrets rules (`SEC-001..004`, working tree + streaming `--git-history` + OCI layers); 1 Reachable SCA rule (`SCA-001` across 16 lockfile/manifest formats + `apk`/`dpkg`/container metadata); 20 IaC/Cloud/Container/CI/MCP rules (`K8S-001..005`, `TF-001..005`, `IMG-001..003`, `MCP-001..003`, `GHA-001..002`, `DOCKER-001..002`).
 - **Offline by default:** `uirapia scan` makes zero network calls; `uirapia advisories sync` explicitly queries `OSV.dev`, `FIRST.org` EPSS (`epss` + `epss_percentile`), and `CISA KEV` over `rustls`.
 - **Language:** English (`en`) across the site and documentation, matching the OSS repository.
 - **Security & License Constraints:** Strict `Apache-2.0` SPDX headers; zero `.innerHTML`/`.outerHTML`/`eval`/`new Function` in client JS; zero unpinned GitHub Actions or shell interpolation in workflows.

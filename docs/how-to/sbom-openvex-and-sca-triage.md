@@ -10,7 +10,7 @@ This guide provides goal-oriented recipes for syncing live vulnerability telemet
 
 ## 1. Sync Live `OSV.dev`, `FIRST.org EPSS`, and `CISA KEV` Telemetry
 
-`uirapia scan` runs **100% offline** by default. To enrich your repository's 15 supported lockfile/manifest formats (`Cargo.lock`, `poetry.lock`, `uv.lock`, `requirements*.txt`, `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `go.mod`, `pom.xml`, `build.gradle`, `build.gradle.kts`, `composer.lock`, `conanfile.txt`, `vcpkg.json`, `Gemfile.lock`) with fresh upstream data:
+`uirapia scan` runs **100% offline** by default. To enrich your repository's 16 supported lockfile/manifest formats (`Cargo.lock`, `poetry.lock`, `uv.lock`, `requirements*.txt`, `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `go.mod`, `pom.xml`, `build.gradle`, `build.gradle.kts`, `composer.lock`, `conanfile.txt`, `vcpkg.json`, `Gemfile.lock`) with fresh upstream data:
 
 ```bash
 # Query OSV.dev + FIRST.org EPSS (epss & epss_percentile) + CISA KEV over HTTPS (rustls)

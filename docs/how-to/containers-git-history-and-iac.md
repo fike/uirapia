@@ -12,7 +12,7 @@ This guide covers scanning OCI/Docker container archives without a Docker daemon
 
 Uirapia inspects container images **100% offline, with zero Docker daemon and zero disk extraction** (`ADR 0008`). It streams `.tar`, `.tar.gz`, or `.tar.zst` archives exported by `docker save`, `podman save`, or `skopeo` through bounded RAM, folding OCI overlay whiteouts (`.wh.*`) while checking:
 - **OS Packages:** `apk` (`Alpine` / `Wolfi`) and `dpkg` (`Debian` / `Ubuntu` / Distroless) databases.
-- **Container App Dependencies:** Python `.dist-info/METADATA`, Node `node_modules/*/package.json`, and all 15 supported lockfile formats.
+- **Container App Dependencies:** Python `.dist-info/METADATA`, Node `node_modules/*/package.json`, and all 16 supported lockfile formats.
 - **Multi-Layer Deleted Secrets:** Credentials added in an earlier `Dockerfile` layer and `rm`-ed in a later layer.
 - **Image Runtime & Build Posture (`UIRAPIA-IMG-001..003`):** Root `User`, hardcoded secrets in `config.Env` or `history[].created_by`, exposed admin ports (`22`/`23`/`2375`), `LD_PRELOAD`, and `curl|sh` build steps.
 

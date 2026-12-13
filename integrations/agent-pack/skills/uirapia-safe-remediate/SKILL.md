@@ -15,7 +15,7 @@ license: Apache-2.0
    - **SAST — `CWE-78` (Command Injection):** Explicit argument arrays without shell wrappers (`shell=False`, no `sh -c`).
    - **SAST — `CWE-22` (Path Traversal):** Canonicalize paths, reject symlinks where appropriate, and enforce prefix containment inside an allowed root.
    - **Secrets — `CWE-798`:** Move credentials to environment variables or a secret manager, rotate exposed keys, and verify whether the secret remains in commit history via `uirapia_scan` (`git_history: true`) or `uirapia scan . --git-history`.
-   - **SCA (`UIRAPIA-SCA-001`):** Upgrade the dependency to `>= fixed_version` in the package manifest and regenerate the lockfile (`Cargo.lock`, `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `poetry.lock`, `uv.lock`, `go.mod`, `pom.xml`, `Gemfile.lock`, etc.).
+   - **SCA (`UIRAPIA-SCA-001`):** Upgrade the dependency to `>= fixed_version` in the package manifest and regenerate the lockfile (`Cargo.lock`, `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `poetry.lock`, `uv.lock`, `go.mod`, `pom.xml`, `Gemfile.lock`, etc.).
    - **Cloud IaC (`UIRAPIA-K8S-001..005`, `UIRAPIA-TF-001..005`):** Drop `privileged: true` / dangerous capabilities, enforce `runAsNonRoot: true` and pinned image tags/digests, scope RBAC/IAM away from `*`, restrict `0.0.0.0/0` ingress, and enable encryption at rest / HTTPS.
 4. Run the project's existing test suite to ensure zero functional regressions.
 5. Re-run **`uirapia_scan`** (MCP) or `uirapia scan` on the modified paths (including `--rules` / `rules_dir` if org custom rules triggered the finding) to prove the vulnerability is resolved and no new issues were introduced.

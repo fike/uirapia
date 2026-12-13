@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Lockfile parser (`Cargo.lock`, `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`,
-//! `requirements.txt`, `go.mod`, ...), `OSV`/`EPSS`/`CISA` `KEV` enrichment, and workspace source
-//! reachability analyzer.
+//! `bun.lock`, `requirements.txt`, `go.mod`, ...), `OSV`/`EPSS`/`CISA` `KEV` enrichment, and
+//! workspace source reachability analyzer.
 
 mod advisories;
 mod epss_kev_sync;
@@ -1094,6 +1094,46 @@ end
                 .iter()
                 .any(|f| f.message.contains("CVE-2022-28391"))
         );
+    }
+
+    #[test]
+    fn oci_image_scanner_parses_bun_lock_in_layer() {
+        let layer_tar = build_tar_bytes(&[(
+            "app/bun.lock",
+            b'0',
+            br#"{"lockfileVersion":1,"packages":{"@grpc/grpc-js":["@grpc/grpc-js@1.14.0","",{},""]}}"#,
+            "",
+        )]);
+        let docker_manifest =
+            br#"[{"Config":"cfg.json","RepoTags":["bun-app:v1"],"Layers":["layer1.tar"]}]"#;
+        let cfg = br#"{"config":{"User":"app","Cmd":["bun","run","index.ts"]}}"#;
+        let outer_tar = build_tar_bytes(&[
+            ("layer1.tar", b'0', &layer_tar, ""),
+            ("cfg.json", b'0', cfg, ""),
+            ("manifest.json", b'0', docker_manifest, ""),
+        ]);
+        let Ok(tmp) = tempfile::NamedTempFile::new() else {
+            return;
+        };
+        assert!(std::fs::write(tmp.path(), outer_tar).is_ok());
+
+        let res = scan_oci_image_archive_with_visitor(tmp.path(), None, |_, _, _| Vec::new());
+        assert!(res.is_ok(), "bun.lock oci scan failed: {res:?}");
+        if let Ok(report) = res {
+            assert!(
+                report
+                    .sbom_report
+                    .components
+                    .iter()
+                    .any(|c| c.purl == "pkg:npm/%40grpc/grpc-js@1.14.0")
+            );
+            assert!(
+                report
+                    .sca_findings
+                    .iter()
+                    .any(|f| f.message.contains("CVE-2026-48068"))
+            );
+        }
     }
 
     #[test]

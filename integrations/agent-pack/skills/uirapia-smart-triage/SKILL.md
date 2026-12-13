@@ -10,7 +10,7 @@ license: Apache-2.0
 
 1. **Tier 1 — Immediate Blockers:** `reachable: true` in workspace source **AND** (`kev == true` OR `epss >= 0.10` / high `epss_percentile` OR high-confidence SAST injection, auth bypass, or live secret).
 2. **Tier 2 — Scheduled Remediation:** `reachable: true` with `kev == false` and `epss < 0.10`, or high-severity IaC/CI/OCI container misconfigurations (`K8S-*`, `TF-*`, `IMG-*`, `GHA-*`).
-3. **Tier 3 — Low Noise / Candidate VEX Suppression:** Transitive dependency marked `reachable: false` (not imported anywhere in the workspace across 15 lockfile formats including `pnpm-lock.yaml` and `yarn.lock`), or strictly isolated non-production test fixtures. Note: `reachable` measures **Workspace Import Reachability**, so verify no dynamic/reflective load before marking `not_affected`.
+3. **Tier 3 — Low Noise / Candidate VEX Suppression:** Transitive dependency marked `reachable: false` (not imported anywhere in the workspace across 16 lockfile formats including `pnpm-lock.yaml`, `yarn.lock`, and `bun.lock`), or strictly isolated non-production test fixtures. Note: `reachable` measures **Workspace Import Reachability**, so verify no dynamic/reflective load before marking `not_affected`.
 
 ## Checking Advisory Telemetry (Offline First)
 

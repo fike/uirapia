@@ -60,7 +60,7 @@ Traditional Software Composition Analysis (`SCA`) flags every vulnerable package
 
 | Signal | Source | What It Tells You | How Uirapia Populates It |
 | :--- | :--- | :--- | :--- |
-| **Advisory Match** | [OSV.dev](https://osv.dev/) + Built-in Catalog | Exact affected version ranges and `fixed_version` across 15 lockfile/manifest formats plus OCI `apk`/`dpkg`. | Offline built-in catalog by default; full live sync via `uirapia advisories sync`. |
+| **Advisory Match** | [OSV.dev](https://osv.dev/) + Built-in Catalog | Exact affected version ranges and `fixed_version` across 16 lockfile/manifest formats plus OCI `apk`/`dpkg`. | Offline built-in catalog by default; full live sync via `uirapia advisories sync`. |
 | **Import Reachability** | Local Workspace Source | Whether your codebase actually imports the vulnerable package (`reachable: true` vs. `false`). | Computed offline on every `uirapia scan` and `uirapia sbom --with-vex`. |
 | **`CISA KEV`** | CISA *Known Exploited Vulnerabilities* Catalog | Confirmed **active exploitation in the wild** (`kev: true`). Treat reachable KEV hits as immediate P0. | Enriched via `uirapia advisories sync` (stored offline in `.uirapia-advisories.json`). |
 | **`FIRST.org EPSS`** | *Exploit Prediction Scoring System* | Probability (`epss`: `0.0–1.0`) that a CVE will be exploited in the next 30 days, plus its relative ranking (`epss_percentile`). | Enriched via `uirapia advisories sync` (pass `--no-enrich` to skip EPSS/KEV). |

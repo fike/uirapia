@@ -196,7 +196,7 @@
             <li class="channel-item">
               <span class="channel-name">Import-Reachable OSV.dev SCA</span>
               <span class="channel-meta">Correlates lockfiles with workspace imports, FIRST.org EPSS, and CISA KEV</span>
-              <span class="channel-badge">1 RULE · 15 FMT</span>
+              <span class="channel-badge">1 RULE · 16 FMT</span>
             </li>
             <li class="channel-item">
               <span class="channel-name">Cloud IaC, OCI Image &amp; Agentic MCP</span>
@@ -880,7 +880,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
               <tr>
                 <th scope="row">JS / TS / TSX</th>
                 <td data-label="AST / Rule Coverage"><code>eval</code>/<code>new Function</code>, DOM XSS, <code>child_process</code> exec (<code>JS-001..003</code>)</td>
-                <td data-label="SCA Lockfiles &amp; Manifests"><code>package-lock.json</code> v1/v2/v3, <code>pnpm-lock.yaml</code> v5.4&ndash;v9, <code>yarn.lock</code> v1/Berry</td>
+                <td data-label="SCA Lockfiles &amp; Manifests"><code>package-lock.json</code> v1/v2/v3, <code>pnpm-lock.yaml</code> v5.4&ndash;v9, <code>yarn.lock</code> v1/Berry, <code>bun.lock</code> JSONC</td>
                 <td data-label="Import Reachability">ESM <code>import</code>, dynamic <code>import()</code>, CJS <code>require()</code></td>
               </tr>
               <tr>
@@ -959,7 +959,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
           </article>
           <article class="crate-cell">
             <h3>uirapia-sca</h3>
-            <p>15 lockfile/manifest parsers, batch <code>OSV.dev</code> + <code>FIRST.org</code> EPSS/KEV sync over <code>rustls</code>, streaming OCI tarballs, and import reachability.</p>
+            <p>16 lockfile/manifest parsers, batch <code>OSV.dev</code> + <code>FIRST.org</code> EPSS/KEV sync over <code>rustls</code>, streaming OCI tarballs, and import reachability.</p>
           </article>
           <article class="crate-cell">
             <h3>uirapia-iac</h3>

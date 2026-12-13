@@ -25,7 +25,7 @@ uirapia/
 │   ├── uirapia-core/      # Single-pass walker, UTF-8/UTF-16 LineIndex, BiDi/ANSI sanitizer, OpenVEX baseline
 │   ├── uirapia-sast/      # Tree-sitter AST engine (11 grammars, 27 built-in rules + YAML custom rule packs)
 │   ├── uirapia-secrets/   # Aho-Corasick SIMD prefilter, Shannon entropy, cross-engine scrubber, .git history
-│   ├── uirapia-sca/       # 15 lockfile parsers, OSV/EPSS/KEV sync, import reachability, streaming OCI tarballs
+│   ├── uirapia-sca/       # 16 lockfile parsers, OSV/EPSS/KEV sync, import reachability, streaming OCI tarballs
 │   ├── uirapia-iac/       # Kubernetes/Helm, Terraform/OpenTofu, OCI config, MCP/SKILL.md, GHA, Dockerfiles
 │   ├── uirapia-sarif/     # OASIS SARIF 2.1.0, CycloneDX 1.6 SBOM, OpenVEX v0.2.0, and deduplicator
 │   ├── uirapia-mcp/       # Confined JSON-RPC 2.0 MCP server (9 tools) with <untrusted_code_snippet> fencing
@@ -65,7 +65,7 @@ Because rules inspect typed CST/AST nodes and intraprocedural variable scopes:
 - **Cross-engine secret scrubbing:** Every code snippet emitted by SAST, SCA, or IaC is passed through `uirapia_secrets::scrub_secrets` before reaching `text`, `json`, `sarif`, `lsp`, or `mcp` outputs—ensuring an injection finding on a line containing a live API key never leaks that secret into CI logs or LLM context windows.
 
 ### 2.4. Workspace Import Reachability & Opt-In Advisory Sync (`uirapia-sca`)
-- Exact-line parsers extract locked versions from **15 manifest/lockfile formats**: `Cargo.lock`, `poetry.lock`, `uv.lock`, `requirements*.txt`, `package-lock.json`, `pnpm-lock.yaml` (v5.4–v9), `yarn.lock` (Classic v1 & Berry v2–v4), `go.mod`, `pom.xml`, `build.gradle`, `build.gradle.kts`, `composer.lock`, `conanfile.txt`, `vcpkg.json`, and `Gemfile.lock`.
+- Exact-line parsers extract locked versions from **16 manifest/lockfile formats**: `Cargo.lock`, `poetry.lock`, `uv.lock`, `requirements*.txt`, `package-lock.json`, `pnpm-lock.yaml` (v5.4–v9), `yarn.lock` (Classic v1 & Berry v2–v4), `bun.lock` (JSONC), `go.mod`, `pom.xml`, `build.gradle`, `build.gradle.kts`, `composer.lock`, `conanfile.txt`, `vcpkg.json`, and `Gemfile.lock`.
 - `uirapia scan` runs **100% offline** by default against Uirapia's built-in curated catalog (`OSV`, `EPSS`, `CISA KEV`) plus `.uirapia-advisories.json` when present.
 - `uirapia advisories sync` queries `OSV.dev` (`/v1/querybatch` + parallel `/v1/vulns/{id}` over `rustls`), enriches matched CVEs with `FIRST.org` `EPSS` (*Exploit Prediction Scoring System* — probability + `epss_percentile`) and the `CISA KEV` (*Known Exploited Vulnerabilities*) JSON feed, and exports updated `.uirapia-advisories.json` bundles (taking precedence over static built-in records for matched CVEs during scans).
 - Workspace import graphs (`use`, `import`, `require`, `#include`, framework base classes) classify each vulnerable dependency as `reachable: true` (`high` confidence) or `reachable: false` (`low` confidence), cutting transitive alert noise by **72.5%** on large real-world repositories.

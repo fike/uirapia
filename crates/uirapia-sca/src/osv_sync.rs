@@ -765,11 +765,87 @@ mod tests {
             |_, _, _| Vec::new(),
         );
         assert!(rescan.is_ok());
-        if let Ok(ok) = rescan {
-            assert!(
-                ok.sca_findings
-                    .iter()
-                    .any(|f| f.message.contains("CVE-2025-9999"))
+        let Ok(ok) = rescan else {
+            return;
+        };
+        assert!(
+            ok.sca_findings
+                .iter()
+                .any(|f| f.message.contains("CVE-2025-9999"))
+        );
+    }
+
+    #[test]
+    fn syncs_bun_lock_npm_advisories_against_mock_local_osv_server() {
+        let Ok(listener) = TcpListener::bind("127.0.0.1:0") else {
+            return;
+        };
+        let Ok(addr) = listener.local_addr() else {
+            return;
+        };
+        let handle = thread::spawn(move || {
+            for _ in 0..2 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let Ok(cloned) = stream.try_clone() else {
+                    break;
+                };
+                let mut reader = std::io::BufReader::new(cloned);
+                let mut header_block = String::new();
+                let mut content_len = 0usize;
+                loop {
+                    let mut line = String::new();
+                    if std::io::BufRead::read_line(&mut reader, &mut line).unwrap_or(0) == 0 {
+                        break;
+                    }
+                    if let Some((k, v)) = line.split_once(':')
+                        && k.trim().eq_ignore_ascii_case("content-length")
+                    {
+                        content_len = v.trim().parse::<usize>().unwrap_or(0);
+                    }
+                    header_block.push_str(&line);
+                    if line == "\r\n" || line == "\n" {
+                        break;
+                    }
+                }
+                let mut body_buf = vec![0u8; content_len];
+                if content_len > 0 {
+                    let _ = reader.read_exact(&mut body_buf);
+                }
+                let req_body = String::from_utf8_lossy(&body_buf);
+                let body = if header_block.contains("POST /v1/querybatch") {
+                    assert!(req_body.contains("\"@grpc/grpc-js\""));
+                    assert!(req_body.contains("\"ecosystem\":\"npm\""));
+                    r#"{"results":[{"vulns":[{"id":"GHSA-bun-1"}]}]}"#
+                } else {
+                    r#"{"id":"GHSA-bun-1","aliases":["CVE-2026-48068"],"summary":"gRPC DoS","database_specific":{"severity":"HIGH","cwe_ids":["CWE-400"]},"affected":[{"ranges":[{"events":[{"fixed":"1.14.4"}]}]}]}"#
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let bun_lock = "{\n  // JSONC lockfile\n  \"lockfileVersion\": 1,\n  \"packages\": {\n    \"@grpc/grpc-js\": [\"@grpc/grpc-js@1.14.0\", \"\", {}, \"sha512-ok\",],\n  },\n}\n";
+        let files = vec![mem_file("bun.lock", bun_lock)];
+        let url = format!("http://{addr}/v1");
+        let report_res = sync_osv_advisories(&files, Some(&url));
+        let _ = handle.join();
+        assert!(report_res.is_ok());
+        if let Ok(report) = report_res {
+            assert_eq!(report.lockfiles_scanned, 1);
+            assert_eq!(report.unique_packages_queried, 1);
+            assert_eq!(report.advisories.len(), 1);
+            assert_eq!(
+                report.advisories.first().map(|a| a.package.as_str()),
+                Some("@grpc/grpc-js")
+            );
+            assert_eq!(
+                report.advisories.first().map(|a| a.cve.as_str()),
+                Some("CVE-2026-48068")
             );
         }
     }

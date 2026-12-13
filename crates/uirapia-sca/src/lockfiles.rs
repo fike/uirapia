@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Exact-line lockfile parsers for `Cargo.lock`, `poetry.lock`, `uv.lock`, `package-lock.json`,
-//! `pnpm-lock.yaml`, `yarn.lock`, `requirements.txt`, `go.mod`, `pom.xml`, `build.gradle`,
+//! `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `requirements.txt`, `go.mod`, `pom.xml`, `build.gradle`,
 //! `composer.lock`, `conanfile.txt`, `vcpkg.json`, and `Gemfile.lock`.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -10,7 +10,7 @@ use std::path::Path;
 use serde_json::{Map, Value};
 use uirapia_core::{ScannedFile, SourcePosition};
 
-use crate::js_lockfiles::{parse_pnpm_lock_yaml, parse_yarn_lock};
+use crate::js_lockfiles::{parse_bun_lock, parse_pnpm_lock_yaml, parse_yarn_lock};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ParsedDependency {
@@ -33,6 +33,7 @@ pub fn is_lockfile_path(rel_path: &Path) -> bool {
         "package-lock.json",
         "pnpm-lock.yaml",
         "yarn.lock",
+        "bun.lock",
         "requirements.txt",
         "go.mod",
         "pom.xml",
@@ -77,6 +78,8 @@ pub(crate) fn parse_lockfile(file: &ScannedFile) -> Vec<ParsedDependency> {
         parse_pnpm_lock_yaml(file)
     } else if lower == "yarn.lock" {
         parse_yarn_lock(file)
+    } else if lower == "bun.lock" {
+        parse_bun_lock(file)
     } else if lower == "go.mod" {
         parse_go_mod(file)
     } else if lower == "pom.xml" {

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Bounded, zero-dependency line-state parsers for `pnpm-lock.yaml` (`v5.4`–`v9`) and
-//! `yarn.lock` (`Classic v1` & `Berry v2`–`v4`).
+//! Bounded, zero-dependency parsers for `pnpm-lock.yaml` (`v5.4`–`v9`),
+//! `yarn.lock` (`Classic v1` & `Berry v2`–`v4`), and `bun.lock` (`JSONC`).
 
 use std::collections::BTreeSet;
 
@@ -11,6 +11,8 @@ use crate::lockfiles::ParsedDependency;
 
 const MAX_LOCKFILE_DEPENDENCIES: usize = 100_000;
 const MAX_KEY_BYTES: usize = 512;
+const MAX_BUN_LOCK_BYTES: usize = 16 * 1024 * 1024;
+const MAX_JSONC_DEPTH: usize = 64;
 
 fn strip_matching_quotes(raw: &str) -> &str {
     let trimmed = raw.trim();
@@ -325,6 +327,565 @@ pub(crate) fn parse_yarn_lock(file: &ScannedFile) -> Vec<ParsedDependency> {
     out
 }
 
+#[derive(Debug, Clone, Copy)]
+enum JsoncFrame {
+    ObjKeyOrEnd,
+    ObjColon,
+    ObjVal,
+    ObjCommaOrEnd,
+    ArrValOrEnd,
+    ArrCommaOrEnd,
+}
+
+enum BoundedStr {
+    Valid(String, usize),
+    TooLong,
+    Invalid,
+}
+
+struct JsoncScanner<'a> {
+    bytes: &'a [u8],
+    pos: usize,
+    line: usize,
+}
+
+impl<'a> JsoncScanner<'a> {
+    fn new(content: &'a str) -> Self {
+        let raw = content.as_bytes();
+        let pos = if raw.starts_with(&[0xEF, 0xBB, 0xBF]) {
+            3
+        } else {
+            0
+        };
+        Self {
+            bytes: raw,
+            pos,
+            line: 1,
+        }
+    }
+
+    fn peek(&self) -> Option<u8> {
+        self.bytes.get(self.pos).copied()
+    }
+
+    fn skip_ws_and_comments(&mut self) -> bool {
+        while let Some(&b) = self.bytes.get(self.pos) {
+            match b {
+                b' ' | b'\t' | b'\r' => {
+                    self.pos += 1;
+                }
+                b'\n' => {
+                    self.pos += 1;
+                    self.line += 1;
+                }
+                b'/' => {
+                    let next = self.bytes.get(self.pos + 1).copied();
+                    if next == Some(b'/') {
+                        self.pos += 2;
+                        while let Some(&c) = self.bytes.get(self.pos) {
+                            self.pos += 1;
+                            if c == b'\n' {
+                                self.line += 1;
+                                break;
+                            }
+                        }
+                    } else if next == Some(b'*') {
+                        self.pos += 2;
+                        let mut closed = false;
+                        while let Some(&c) = self.bytes.get(self.pos) {
+                            self.pos += 1;
+                            if c == b'\n' {
+                                self.line += 1;
+                            } else if c == b'*' && self.bytes.get(self.pos) == Some(&b'/') {
+                                self.pos += 1;
+                                closed = true;
+                                break;
+                            }
+                        }
+                        if !closed {
+                            return false;
+                        }
+                    } else {
+                        return true;
+                    }
+                }
+                _ => return true,
+            }
+        }
+        true
+    }
+
+    fn skip_string(&mut self) -> bool {
+        if self.peek() != Some(b'"') {
+            return false;
+        }
+        self.pos += 1;
+        while let Some(&b) = self.bytes.get(self.pos) {
+            if b < 0x20 {
+                return false;
+            }
+            self.pos += 1;
+            if b == b'"' {
+                return true;
+            }
+            if b == b'\\' {
+                let Some(&esc) = self.bytes.get(self.pos) else {
+                    return false;
+                };
+                if esc < 0x20 {
+                    return false;
+                }
+                self.pos += 1;
+            }
+        }
+        false
+    }
+
+    fn read_bounded_string(&mut self, max_bytes: usize) -> BoundedStr {
+        if self.peek() != Some(b'"') {
+            return BoundedStr::Invalid;
+        }
+        let start_line = self.line;
+        let quote_start = self.pos;
+        self.pos += 1;
+        let content_start = self.pos;
+        let mut has_escape = false;
+
+        while let Some(&b) = self.bytes.get(self.pos) {
+            if b < 0x20 {
+                return BoundedStr::Invalid;
+            }
+            self.pos += 1;
+            if b == b'"' {
+                let content_end = self.pos - 1;
+                if !has_escape {
+                    if content_end - content_start > max_bytes {
+                        return BoundedStr::TooLong;
+                    }
+                    let Some(slice) = self.bytes.get(content_start..content_end) else {
+                        return BoundedStr::Invalid;
+                    };
+                    let Ok(s) = std::str::from_utf8(slice) else {
+                        return BoundedStr::Invalid;
+                    };
+                    return BoundedStr::Valid(s.to_string(), start_line);
+                }
+                let raw_end = self.pos;
+                if raw_end - quote_start > max_bytes.saturating_mul(6).saturating_add(2) {
+                    return BoundedStr::TooLong;
+                }
+                let Some(raw_slice) = self.bytes.get(quote_start..raw_end) else {
+                    return BoundedStr::Invalid;
+                };
+                let Ok(raw_str) = std::str::from_utf8(raw_slice) else {
+                    return BoundedStr::Invalid;
+                };
+                let Ok(decoded) = serde_json::from_str::<String>(raw_str) else {
+                    return BoundedStr::Invalid;
+                };
+                if decoded.len() > max_bytes {
+                    return BoundedStr::TooLong;
+                }
+                return BoundedStr::Valid(decoded, start_line);
+            }
+            if b == b'\\' {
+                has_escape = true;
+                let Some(&esc) = self.bytes.get(self.pos) else {
+                    return BoundedStr::Invalid;
+                };
+                if esc < 0x20 {
+                    return BoundedStr::Invalid;
+                }
+                self.pos += 1;
+            }
+        }
+        BoundedStr::Invalid
+    }
+
+    fn skip_primitive(&mut self) -> bool {
+        let Some(first) = self.peek() else {
+            return false;
+        };
+        let tail = self.bytes.get(self.pos..).unwrap_or(&[]);
+        match first {
+            b't' if tail.starts_with(b"true") => {
+                self.pos += 4;
+            }
+            b'f' if tail.starts_with(b"false") => {
+                self.pos += 5;
+            }
+            b'n' if tail.starts_with(b"null") => {
+                self.pos += 4;
+            }
+            b'-' | b'0'..=b'9' => {
+                let mut saw_digit = false;
+                while let Some(&b) = self.bytes.get(self.pos) {
+                    if b.is_ascii_digit() {
+                        saw_digit = true;
+                        self.pos += 1;
+                    } else if matches!(b, b'+' | b'-' | b'.' | b'e' | b'E') {
+                        self.pos += 1;
+                    } else {
+                        break;
+                    }
+                }
+                if !saw_digit {
+                    return false;
+                }
+            }
+            _ => return false,
+        }
+        !self
+            .peek()
+            .is_some_and(|b| b.is_ascii_alphanumeric() || b == b'_')
+    }
+
+    fn dispatch_value_in_container(
+        &mut self,
+        stack: &mut Vec<JsoncFrame>,
+        base_depth: usize,
+    ) -> bool {
+        match self.peek() {
+            Some(b'"') => self.skip_string(),
+            Some(b'{') => {
+                if base_depth + stack.len() >= MAX_JSONC_DEPTH {
+                    return false;
+                }
+                self.pos += 1;
+                stack.push(JsoncFrame::ObjKeyOrEnd);
+                true
+            }
+            Some(b'[') => {
+                if base_depth + stack.len() >= MAX_JSONC_DEPTH {
+                    return false;
+                }
+                self.pos += 1;
+                stack.push(JsoncFrame::ArrValOrEnd);
+                true
+            }
+            Some(_) => self.skip_primitive(),
+            None => false,
+        }
+    }
+
+    fn skip_container_loop(&mut self, mut stack: Vec<JsoncFrame>, base_depth: usize) -> bool {
+        while let Some(&state) = stack.last() {
+            if !self.skip_ws_and_comments() {
+                return false;
+            }
+            let Some(b) = self.peek() else {
+                return false;
+            };
+            match state {
+                JsoncFrame::ObjKeyOrEnd => match b {
+                    b'}' => {
+                        self.pos += 1;
+                        stack.pop();
+                    }
+                    b'"' => {
+                        if !self.skip_string() {
+                            return false;
+                        }
+                        if let Some(top) = stack.last_mut() {
+                            *top = JsoncFrame::ObjColon;
+                        }
+                    }
+                    _ => return false,
+                },
+                JsoncFrame::ObjColon => {
+                    if b != b':' {
+                        return false;
+                    }
+                    self.pos += 1;
+                    if let Some(top) = stack.last_mut() {
+                        *top = JsoncFrame::ObjVal;
+                    }
+                }
+                JsoncFrame::ObjVal => {
+                    if let Some(top) = stack.last_mut() {
+                        *top = JsoncFrame::ObjCommaOrEnd;
+                    }
+                    if !self.dispatch_value_in_container(&mut stack, base_depth) {
+                        return false;
+                    }
+                }
+                JsoncFrame::ObjCommaOrEnd => match b {
+                    b',' => {
+                        self.pos += 1;
+                        if let Some(top) = stack.last_mut() {
+                            *top = JsoncFrame::ObjKeyOrEnd;
+                        }
+                    }
+                    b'}' => {
+                        self.pos += 1;
+                        stack.pop();
+                    }
+                    _ => return false,
+                },
+                JsoncFrame::ArrValOrEnd => {
+                    if b == b']' {
+                        self.pos += 1;
+                        stack.pop();
+                    } else {
+                        if let Some(top) = stack.last_mut() {
+                            *top = JsoncFrame::ArrCommaOrEnd;
+                        }
+                        if !self.dispatch_value_in_container(&mut stack, base_depth) {
+                            return false;
+                        }
+                    }
+                }
+                JsoncFrame::ArrCommaOrEnd => match b {
+                    b',' => {
+                        self.pos += 1;
+                        if let Some(top) = stack.last_mut() {
+                            *top = JsoncFrame::ArrValOrEnd;
+                        }
+                    }
+                    b']' => {
+                        self.pos += 1;
+                        stack.pop();
+                    }
+                    _ => return false,
+                },
+            }
+        }
+        true
+    }
+
+    fn skip_value(&mut self, base_depth: usize) -> bool {
+        if !self.skip_ws_and_comments() {
+            return false;
+        }
+        let mut stack = Vec::new();
+        if !self.dispatch_value_in_container(&mut stack, base_depth) {
+            return false;
+        }
+        if stack.is_empty() {
+            return true;
+        }
+        self.skip_container_loop(stack, base_depth)
+    }
+}
+
+fn is_strict_npm_pkg_name(name: &str) -> bool {
+    if !is_valid_npm_pkg_name(name) || name.starts_with('.') || name.contains(['\\', '"', '\'']) {
+        return false;
+    }
+    if let Some(after_at) = name.strip_prefix('@') {
+        let Some((scope, pkg)) = after_at.split_once('/') else {
+            return false;
+        };
+        !scope.is_empty()
+            && !pkg.is_empty()
+            && !scope.contains('@')
+            && !pkg.contains('@')
+            && !pkg.contains('/')
+            && !pkg.starts_with('.')
+    } else {
+        !name.contains('/') && !name.contains('@')
+    }
+}
+
+fn parse_bun_package_spec(spec: &str, depth: usize) -> Option<(String, String)> {
+    if depth > 2 {
+        return None;
+    }
+    let trimmed = spec.trim();
+    if trimmed.is_empty() || trimmed.len() > MAX_KEY_BYTES || trimmed.chars().any(char::is_control)
+    {
+        return None;
+    }
+    let (lhs_name, rhs_spec) = find_npm_name_and_rest(trimmed)?;
+    if let Some(after_npm) = rhs_spec.strip_prefix("npm:") {
+        return parse_bun_package_spec(after_npm, depth + 1);
+    }
+    if rhs_spec.starts_with("workspace:")
+        || rhs_spec.starts_with("link:")
+        || rhs_spec.starts_with("file:")
+        || rhs_spec.starts_with("portal:")
+        || rhs_spec.starts_with("git:")
+        || rhs_spec.starts_with("git+")
+        || rhs_spec.starts_with("github:")
+        || rhs_spec.starts_with("http:")
+        || rhs_spec.starts_with("https:")
+        || rhs_spec.starts_with("patch:")
+        || rhs_spec.contains('/')
+    {
+        return None;
+    }
+    if !is_strict_npm_pkg_name(lhs_name) {
+        return None;
+    }
+    let version = clean_semver_token(rhs_spec)?;
+    Some((lhs_name.to_string(), version))
+}
+
+fn parse_bun_package_tuple(
+    scanner: &mut JsoncScanner<'_>,
+    valid_key: Option<&str>,
+    seen: &mut BTreeSet<(String, String)>,
+    out: &mut Vec<ParsedDependency>,
+) -> bool {
+    if scanner.peek() != Some(b'[') {
+        return scanner.skip_value(2);
+    }
+    scanner.pos += 1;
+    if !scanner.skip_ws_and_comments() {
+        return false;
+    }
+    match scanner.peek() {
+        Some(b']') => {
+            scanner.pos += 1;
+            true
+        }
+        Some(b'"') => {
+            let spec_opt = match scanner.read_bounded_string(MAX_KEY_BYTES) {
+                BoundedStr::Valid(spec, line) => Some((spec, line)),
+                BoundedStr::TooLong => None,
+                BoundedStr::Invalid => return false,
+            };
+            if !scanner.skip_container_loop(vec![JsoncFrame::ArrCommaOrEnd], 2) {
+                return false;
+            }
+            if valid_key.is_some()
+                && out.len() < MAX_LOCKFILE_DEPENDENCIES
+                && let Some((spec, line)) = spec_opt
+                && let Some((name, version)) = parse_bun_package_spec(&spec, 0)
+                && seen.insert((name.clone(), version.clone()))
+            {
+                out.push(ParsedDependency {
+                    name,
+                    osv_package: None,
+                    version,
+                    ecosystem: "npm",
+                    pos: SourcePosition::from_1_based(line, 1),
+                });
+            }
+            true
+        }
+        Some(_) => scanner.skip_container_loop(vec![JsoncFrame::ArrValOrEnd], 2),
+        None => false,
+    }
+}
+
+fn parse_bun_packages_object(
+    scanner: &mut JsoncScanner<'_>,
+    seen: &mut BTreeSet<(String, String)>,
+    out: &mut Vec<ParsedDependency>,
+) -> bool {
+    if !scanner.skip_ws_and_comments() {
+        return false;
+    }
+    if scanner.peek() != Some(b'{') {
+        return scanner.skip_value(1);
+    }
+    scanner.pos += 1;
+    let mut entries_visited = 0usize;
+
+    loop {
+        if !scanner.skip_ws_and_comments() {
+            return false;
+        }
+        match scanner.peek() {
+            Some(b'}') => {
+                scanner.pos += 1;
+                return true;
+            }
+            Some(b'"') => {
+                entries_visited += 1;
+                if entries_visited > MAX_LOCKFILE_DEPENDENCIES {
+                    return false;
+                }
+                let valid_key = match scanner.read_bounded_string(MAX_KEY_BYTES) {
+                    BoundedStr::Valid(key, _) => {
+                        (!key.is_empty() && !key.chars().any(char::is_control)).then_some(key)
+                    }
+                    BoundedStr::TooLong => None,
+                    BoundedStr::Invalid => return false,
+                };
+                if !scanner.skip_ws_and_comments() || scanner.peek() != Some(b':') {
+                    return false;
+                }
+                scanner.pos += 1;
+                if !scanner.skip_ws_and_comments() {
+                    return false;
+                }
+                if !parse_bun_package_tuple(scanner, valid_key.as_deref(), seen, out) {
+                    return false;
+                }
+                if !scanner.skip_ws_and_comments() {
+                    return false;
+                }
+                match scanner.peek() {
+                    Some(b',') => scanner.pos += 1,
+                    Some(b'}') => {
+                        scanner.pos += 1;
+                        return true;
+                    }
+                    _ => return false,
+                }
+            }
+            _ => return false,
+        }
+    }
+}
+
+pub(crate) fn parse_bun_lock(file: &ScannedFile) -> Vec<ParsedDependency> {
+    if file.content.len() > MAX_BUN_LOCK_BYTES {
+        return Vec::new();
+    }
+    let mut scanner = JsoncScanner::new(&file.content);
+    if !scanner.skip_ws_and_comments() || scanner.peek() != Some(b'{') {
+        return Vec::new();
+    }
+    scanner.pos += 1;
+
+    let mut out = Vec::new();
+    let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
+
+    loop {
+        if !scanner.skip_ws_and_comments() {
+            break;
+        }
+        match scanner.peek() {
+            Some(b'}') => {
+                break;
+            }
+            Some(b'"') => {
+                let is_packages = match scanner.read_bounded_string(MAX_KEY_BYTES) {
+                    BoundedStr::Valid(key, _) => key == "packages",
+                    BoundedStr::TooLong => false,
+                    BoundedStr::Invalid => break,
+                };
+                if !scanner.skip_ws_and_comments() || scanner.peek() != Some(b':') {
+                    break;
+                }
+                scanner.pos += 1;
+                if is_packages {
+                    if !parse_bun_packages_object(&mut scanner, &mut seen, &mut out) {
+                        break;
+                    }
+                } else if !scanner.skip_value(1) {
+                    break;
+                }
+                if !scanner.skip_ws_and_comments() {
+                    break;
+                }
+                match scanner.peek() {
+                    Some(b',') => scanner.pos += 1,
+                    Some(b'}') => {
+                        break;
+                    }
+                    _ => break,
+                }
+            }
+            _ => break,
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -476,5 +1037,242 @@ __metadata:
         );
         let (_, _, purl) = build_purl("npm", "@apollo/server", None, "5.3.0", "yarn.lock");
         assert_eq!(purl, "pkg:npm/%40apollo/server@5.3.0");
+    }
+
+    const SAMPLE_BUN_LOCK: &str = r#"{
+  // Leading JSONC comment: "ignored": ["evil@0.0.1"]
+  "lockfileVersion": 1,
+  "configVersion": 1,
+  "workspaces": {
+    "": {
+      "name": "solid-playwright-app",
+      "dependencies": {
+        "@grpc/grpc-js": "^1.14.0",
+        "lodash": "^4.17.20",
+        "solid-js": "^1.9.3",
+      },
+      "devDependencies": {
+        "@playwright/test": "^1.49.1",
+      },
+    },
+    "packages/ui": {
+      // Nested key named "packages" inside workspaces must be ignored
+      "name": "@repo/ui",
+      "packages": {
+        "bogus": ["bogus@0.0.1"],
+      },
+    },
+  },
+  /* Multi-line block comment before packages
+     "fake-pkg": ["fake-pkg@9.9.9"],
+  */
+  "trustedDependencies": ["esbuild",],
+  "packages": {
+    "@grpc/grpc-js": ["@grpc/grpc-js@1.14.0", "https://registry.npmjs.org/@grpc/grpc-js/-/grpc-js-1.14.0.tgz", { "dependencies": {} }, "sha512-abc",],
+    /*/*/ "lodash": [
+      "lodash@4.17.20",
+      "https://example.com/*not-a-comment*/pkg.tgz",
+      {
+        "description": "escaped \" // /* inside string",
+      },
+      "sha512-def",
+    ],
+    "parent/lodash": ["lodash@4.17.19", "", {}, "sha512-nested"],
+    "\u0040apollo/server": ["\u0040apollo/server@5.3.0", "", {}, "sha512-uni"],
+    "my-axios": ["axios@0.27.2", "", {}, "sha512-alias"],
+    "explicit-alias": ["explicit-alias@npm:xlsx@0.19.2", "", {}, "sha512-npm-alias"],
+    "solid-js": ["solid-js@1.9.3", "", {}, "sha512-solid"],
+    "@playwright/test": ["@playwright/test@1.49.1", "", {}, "sha512-pw"],
+    "@repo/ui": ["@repo/ui@workspace:packages/ui"],
+    "local-link": ["local-link@link:../local", "", {}, ""],
+    "local-file": ["local-file@file:../file-pkg", "", {}, ""],
+    "local-portal": ["local-portal@portal:../portal-pkg", "", {}, ""],
+    "git-pkg": ["uWebSockets.js@github:uNetworking/uWebSockets.js#6609a88", "", {}, ""],
+    "tarball-pkg": ["custom@https://example.com/custom-1.0.0.tgz", "", {}, ""],
+    "local-dummy": ["dummy@0.0.0-use.local", "", {}, ""],
+  },
+}
+"#;
+
+    #[test]
+    fn bun_lock_parses_jsonc_comments_trailing_commas_scoped_and_aliases() {
+        let parsed = parse_bun_lock(&mem_file("bun.lock", SAMPLE_BUN_LOCK));
+        let expected_pairs = [
+            ("@grpc/grpc-js", "1.14.0"),
+            ("lodash", "4.17.20"),
+            ("lodash", "4.17.19"),
+            ("@apollo/server", "5.3.0"),
+            ("axios", "0.27.2"),
+            ("xlsx", "0.19.2"),
+            ("solid-js", "1.9.3"),
+            ("@playwright/test", "1.49.1"),
+        ];
+        for (name, ver) in expected_pairs {
+            assert!(parsed.iter().any(|d| d.name == name && d.version == ver));
+        }
+        for skipped in [
+            "@repo/ui",
+            "local-link",
+            "local-file",
+            "local-portal",
+            "uWebSockets.js",
+            "custom",
+            "dummy",
+            "bogus",
+            "evil",
+            "fake-pkg",
+        ] {
+            assert!(!parsed.iter().any(|d| d.name == skipped));
+        }
+        assert_eq!(parsed.len(), 8);
+    }
+
+    #[test]
+    fn bun_lock_reachability_marks_imported_packages_and_exact_lines() {
+        let app_tsx = "\
+import * as grpc from '@grpc/grpc-js';
+import { createSignal } from 'solid-js';
+import { test } from '@playwright/test';
+export { grpc, createSignal, test };
+";
+        let files = vec![
+            mem_file("bun.lock", SAMPLE_BUN_LOCK),
+            mem_file("src/app.tsx", app_tsx),
+        ];
+        let findings = scan_workspace(&files, None).unwrap_or_default();
+        assert_eq!(findings.len(), 6);
+        let grpc = findings
+            .iter()
+            .find(|f| f.message.contains("@grpc/grpc-js@1.14.0"));
+        let lodash = findings
+            .iter()
+            .find(|f| f.message.contains("lodash@4.17.20"));
+        let axios = findings.iter().find(|f| f.message.contains("axios@0.27.2"));
+        let xlsx = findings.iter().find(|f| f.message.contains("xlsx@0.19.2"));
+        assert_eq!(grpc.and_then(|f| f.reachable), Some(true));
+        assert_eq!(grpc.map(|f| f.confidence), Some(Confidence::High));
+        assert_eq!(grpc.map(|f| f.start.line.get()), Some(30));
+        assert_eq!(lodash.and_then(|f| f.reachable), Some(false));
+        assert_eq!(lodash.map(|f| f.confidence), Some(Confidence::Low));
+        assert_eq!(lodash.map(|f| f.start.line.get()), Some(32));
+        assert_eq!(axios.and_then(|f| f.reachable), Some(false));
+        assert_eq!(xlsx.and_then(|f| f.reachable), Some(false));
+
+        let (_, _, purl) = build_purl("npm", "@grpc/grpc-js", None, "1.14.0", "bun.lock");
+        assert_eq!(purl, "pkg:npm/%40grpc/grpc-js@1.14.0");
+    }
+
+    #[test]
+    fn bun_lock_integrates_with_watch_plan_and_sbom_components() {
+        let bun_lock = r#"{
+  // SolidJS + Playwright workspace
+  "lockfileVersion": 1,
+  "packages": {
+    "@grpc/grpc-js": ["@grpc/grpc-js@1.14.0", "", {}, "sha512-abc",],
+    "lodash": ["lodash@4.17.20", "", {}, "sha512-def",],
+    "solid-js": ["solid-js@1.9.3", "", {}, "sha512-solid",],
+    "@playwright/test": ["@playwright/test@1.49.1", "", {}, "sha512-pw",],
+    "web": ["web@workspace:apps/web"],
+  },
+}
+"#;
+        let files = vec![
+            mem_file("bun.lock", bun_lock),
+            mem_file(
+                "src/app.tsx",
+                "import * as grpc from '@grpc/grpc-js';\nimport { test } from '@playwright/test';\nexport { grpc, test };\n",
+            ),
+        ];
+
+        let sbom_components = crate::collect_lockfile_components(&files);
+        assert_eq!(sbom_components.len(), 4);
+        assert!(
+            sbom_components
+                .iter()
+                .any(|c| c.purl == "pkg:npm/%40playwright/test@1.49.1"
+                    && c.manifest_paths == vec!["bun.lock".to_string()])
+        );
+        assert!(
+            sbom_components
+                .iter()
+                .any(|c| c.purl == "pkg:npm/solid-js@1.9.3")
+        );
+
+        let expected = scan_workspace(&files, None).unwrap_or_default();
+        let builder_res = crate::ScaWatchBuilder::new_with_inventory(None, true);
+        assert!(builder_res.is_ok());
+        if let Ok(mut builder) = builder_res {
+            for f in &files {
+                builder.ingest_lockfile(f);
+            }
+            let plan = builder.build();
+            for f in &files {
+                plan.observe_source_file(f);
+            }
+            let (watch_findings, sbom_report) = plan.finish_with_sbom();
+            assert_eq!(watch_findings, expected);
+            assert_eq!(sbom_report.components, sbom_components);
+            assert!(
+                sbom_report
+                    .vulnerabilities
+                    .iter()
+                    .any(|v| v.purl == "pkg:npm/%40grpc/grpc-js@1.14.0" && v.reachable)
+            );
+            assert!(
+                sbom_report
+                    .vulnerabilities
+                    .iter()
+                    .any(|v| v.purl == "pkg:npm/lodash@4.17.20" && !v.reachable)
+            );
+        }
+    }
+
+    #[test]
+    fn bun_lock_enforces_depth_key_and_malformed_input_bounds() {
+        let bom_lock = "\u{feff}{\"packages\": {\"lodash\": [\"lodash@4.17.20\"]}}";
+        assert_eq!(parse_bun_lock(&mem_file("bun.lock", bom_lock)).len(), 1);
+
+        let oversized_file = format!(
+            "{{\"packages\": {{\"lodash\": [\"lodash@4.17.20\"]}}}}{}",
+            " ".repeat(MAX_BUN_LOCK_BYTES)
+        );
+        assert_eq!(
+            parse_bun_lock(&mem_file("bun.lock", &oversized_file)).len(),
+            0
+        );
+
+        let deep_open = "[".repeat(512);
+        let deep_close = "]".repeat(512);
+        let depth_bomb = format!(
+            "{{\"workspaces\": {deep_open}{deep_close}, \"packages\": {{\"lodash\": [\"lodash@4.17.20\"]}}}}"
+        );
+        assert_eq!(parse_bun_lock(&mem_file("bun.lock", &depth_bomb)).len(), 0);
+
+        let nested_tuple_bomb = format!(
+            "{{\"packages\": {{\"lodash\": [\"lodash@4.17.20\", {deep_open}{deep_close}]}}}}"
+        );
+        assert_eq!(
+            parse_bun_lock(&mem_file("bun.lock", &nested_tuple_bomb)).len(),
+            0
+        );
+
+        let huge_key = "a".repeat(2048);
+        let oversized_entry = format!(
+            "{{\"packages\": {{\"{huge_key}\": [\"evil@1.0.0\"], \"oversized-spec\": [\"{huge_key}@1.0.0\"], \"lodash\": [\"lodash@4.17.20\"]}}}}"
+        );
+        let deps = parse_bun_lock(&mem_file("bun.lock", &oversized_entry));
+        assert_eq!(deps.len(), 1);
+        assert_eq!(deps.first().map(|d| d.name.as_str()), Some("lodash"));
+
+        for hostile in [
+            "",
+            "#!/usr/bin/env bun\0binary-lockb",
+            "{ \"packages\": { \"lodash\": [\"lodash@4.17.20\"",
+            "{ /* unterminated comment \"packages\": { \"lodash\": [\"lodash@4.17.20\"] }",
+            "{ \"packages\": \"not-an-object\" }",
+            "{ \"packages\": { \"evil\": [\"../evil@1.0.0\"] } }",
+        ] {
+            assert_eq!(parse_bun_lock(&mem_file("bun.lock", hostile)).len(), 0);
+        }
     }
 }

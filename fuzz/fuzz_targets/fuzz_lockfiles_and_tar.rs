@@ -26,6 +26,7 @@ fuzz_target!(|data: &[u8]| {
         "package-lock.json",
         "pnpm-lock.yaml",
         "yarn.lock",
+        "bun.lock",
         "requirements.txt",
         "go.mod",
         "Gemfile.lock",

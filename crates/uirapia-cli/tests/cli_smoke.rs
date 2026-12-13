@@ -1599,3 +1599,115 @@ query: |
         Some("ACME-LOW-001")
     );
 }
+
+fn setup_bun_lock_workspace() -> Option<tempfile::TempDir> {
+    let dir = tempfile::tempdir().ok()?;
+    let root = dir.path();
+    fs::write(
+        root.join("bun.lock"),
+        "{\n  // Bun text JSONC lockfile\n  \"lockfileVersion\": 1,\n  \"workspaces\": {\"\": {\"name\": \"solid-bun-app\"}},\n  \"packages\": {\n    \"@grpc/grpc-js\": [\"@grpc/grpc-js@1.14.0\", \"\", {}, \"sha512-grpc\",],\n    \"lodash\": [\"lodash@4.17.20\", \"\", {}, \"sha512-lodash\",],\n    \"solid-js\": [\"solid-js@1.9.3\", \"\", {}, \"sha512-solid\",],\n    \"@app/web\": [\"@app/web@workspace:apps/web\"],\n  },\n}\n",
+    )
+    .ok()?;
+    fs::create_dir_all(root.join("src")).ok()?;
+    fs::write(
+        root.join("src/App.tsx"),
+        "import * as grpc from '@grpc/grpc-js';\nimport { createSignal } from 'solid-js';\nexport { grpc, createSignal };\n",
+    )
+    .ok()?;
+    Some(dir)
+}
+
+#[test]
+fn cli_bun_lock_supports_advisories_sync_reachable_scan_cyclonedx_and_openvex() {
+    let Ok(listener) = std::net::TcpListener::bind("127.0.0.1:0") else {
+        return;
+    };
+    let Ok(addr) = listener.local_addr() else {
+        return;
+    };
+    let handle = spawn_mock_enrichment_server(listener);
+    let Some(dir) = setup_bun_lock_workspace() else {
+        return;
+    };
+    let root = dir.path();
+
+    let status_out = Command::new(uirapia_bin())
+        .args(["advisories", "status", "--format", "json"])
+        .arg(root)
+        .output();
+    assert!(status_out.as_ref().is_ok_and(|o| {
+        let txt = String::from_utf8_lossy(&o.stdout);
+        o.status.success()
+            && txt.contains("\"workspace_lockfiles_count\": 1")
+            && txt.contains("\"bun.lock\"")
+    }));
+
+    let osv_url = format!("http://{addr}/v1");
+    let epss_url = format!("http://{addr}/epss");
+    let kev_url = format!("http://{addr}/kev.json");
+    let sync_out = Command::new(uirapia_bin())
+        .args([
+            "advisories",
+            "sync",
+            "--api-url",
+            &osv_url,
+            "--epss-url",
+            &epss_url,
+            "--kev-url",
+            &kev_url,
+        ])
+        .arg(root)
+        .output();
+    let _ = handle.join();
+    assert!(sync_out.as_ref().is_ok_and(|o| o.status.success()));
+
+    let scan_json = Command::new(uirapia_bin())
+        .args(["scan", "--format", "json"])
+        .arg(root)
+        .output();
+    assert!(scan_json.as_ref().is_ok_and(|o| o.status.code() == Some(1)));
+    let scan_val: serde_json::Value =
+        serde_json::from_slice(scan_json.as_ref().map_or(&[][..], |o| o.stdout.as_slice()))
+            .unwrap_or(serde_json::Value::Null);
+    let findings = scan_val.as_array().cloned().unwrap_or_default();
+    assert_eq!(findings.len(), 2);
+    assert!(findings.iter().any(|f| {
+        f.get("message")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|m| m.contains("@grpc/grpc-js@1.14.0"))
+            && f.get("reachable") == Some(&serde_json::json!(true))
+            && f.get("kev") == Some(&serde_json::json!(true))
+            && f.get("epss_percentile") == Some(&serde_json::json!(0.9912))
+    }));
+    assert!(findings.iter().any(|f| {
+        f.get("message")
+            .and_then(serde_json::Value::as_str)
+            .is_some_and(|m| m.contains("lodash@4.17.20"))
+            && f.get("reachable") == Some(&serde_json::json!(false))
+    }));
+
+    let cdx_out = Command::new(uirapia_bin())
+        .args(["sbom", "--format", "cyclonedx", "--with-vex"])
+        .arg(root)
+        .output();
+    assert!(cdx_out.as_ref().is_ok_and(|o| o.status.success()));
+    let cdx_txt =
+        String::from_utf8_lossy(cdx_out.as_ref().map_or(&[][..], |o| o.stdout.as_slice()));
+    assert!(cdx_txt.contains("\"specVersion\": \"1.6\""));
+    assert!(cdx_txt.contains("pkg:npm/%40grpc/grpc-js@1.14.0"));
+    assert!(cdx_txt.contains("pkg:npm/lodash@4.17.20"));
+    assert!(cdx_txt.contains("pkg:npm/solid-js@1.9.3"));
+    assert!(!cdx_txt.contains("@app/web"));
+
+    let vex_out = Command::new(uirapia_bin())
+        .args(["sbom", "--format", "openvex"])
+        .arg(root)
+        .output();
+    assert!(vex_out.as_ref().is_ok_and(|o| o.status.success()));
+    let vex_txt =
+        String::from_utf8_lossy(vex_out.as_ref().map_or(&[][..], |o| o.stdout.as_slice()));
+    assert!(vex_txt.contains("openvex.dev/ns/v0.2.0"));
+    assert!(vex_txt.contains("not_affected"));
+    assert!(vex_txt.contains("vulnerable_code_not_in_execute_path"));
+    assert!(vex_txt.contains("pkg:npm/%40grpc/grpc-js@1.14.0"));
+}

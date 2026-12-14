@@ -9,7 +9,7 @@ use std::path::Path;
 use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
-use uirapia_core::{CweId, Severity, format_unix_utc_rfc3339};
+use uirapia_core::{CweId, ScanAdvisoriesStatus, Severity, format_unix_utc_rfc3339};
 
 /// Inclusive/exclusive version interval representing one affected release branch of an
 /// advisory (`OSV` `introduced`, `fixed`, and `last_affected` events).
@@ -1235,6 +1235,67 @@ pub fn inspect_advisory_cache(
     }
 }
 
+/// Evaluates whether `cache_file` is `"missing"`, `"fresh"`, `"stale"`, or `"invalid"` against
+/// `max_age_hours` for scan notices and `--require-fresh-advisories` gating.
+pub fn evaluate_scan_advisories_status(
+    cache_file: &Path,
+    workspace_lockfiles: usize,
+    max_age_hours: u64,
+) -> (ScanAdvisoriesStatus, Option<String>) {
+    let builtin_count = builtin_advisories().len();
+    match fs::symlink_metadata(cache_file) {
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => (
+            ScanAdvisoriesStatus {
+                cache_state: "missing".to_string(),
+                effective_advisories: builtin_count,
+                workspace_lockfiles,
+                sync_recommended: workspace_lockfiles > 0,
+                cache_age_hours: None,
+                max_age_hours,
+            },
+            None,
+        ),
+        _ => match load_validated_cache_entries(cache_file) {
+            Ok((extra, _size_bytes, mtime_secs)) => {
+                let now_secs = SystemTime::now()
+                    .duration_since(SystemTime::UNIX_EPOCH)
+                    .ok()
+                    .map(|d| d.as_secs());
+                let age_secs = match (now_secs, mtime_secs) {
+                    (Some(now), Some(mod_s)) => Some(now.saturating_sub(mod_s)),
+                    _ => None,
+                };
+                let cache_age_hours = age_secs.map(|s| s / 3600);
+                let max_age_secs = max_age_hours.saturating_mul(3600);
+                let is_stale = age_secs.is_some_and(|secs| secs > max_age_secs);
+                let cache_state = if is_stale { "stale" } else { "fresh" };
+                (
+                    ScanAdvisoriesStatus {
+                        cache_state: cache_state.to_string(),
+                        effective_advisories: builtin_count.saturating_add(extra.len()),
+                        workspace_lockfiles,
+                        sync_recommended: workspace_lockfiles > 0 && is_stale,
+                        cache_age_hours,
+                        max_age_hours,
+                    },
+                    None,
+                )
+            }
+            Err(err_msg) => (
+                ScanAdvisoriesStatus {
+                    cache_state: "invalid".to_string(),
+                    effective_advisories: builtin_count,
+                    workspace_lockfiles,
+                    sync_recommended: workspace_lockfiles > 0,
+                    cache_age_hours: None,
+                    max_age_hours,
+                },
+                Some(err_msg),
+            ),
+        },
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1436,5 +1497,57 @@ mod tests {
         assert!(!deb_entry.matches_version("deb", "1:1.2.11.dfsg-0"));
         assert!(deb_entry.matches_version("deb", "1:1.2.11.dfsg-2"));
         assert!(!deb_entry.matches_version("deb", "1:1.2.11.dfsg-4"));
+    }
+
+    #[test]
+    fn evaluate_scan_advisories_status_reports_missing_fresh_stale_and_invalid() {
+        let nanos = SystemTime::UNIX_EPOCH.elapsed().map_or(0, |d| d.as_nanos());
+        let dir =
+            std::env::temp_dir().join(format!("uirapia-eval-adv-{}-{nanos}", std::process::id()));
+        assert!(fs::create_dir_all(&dir).is_ok());
+        let cache = dir.join(".uirapia-advisories.json");
+
+        // 1. Missing cache with lockfiles vs 0 lockfiles.
+        let (missing_locked, err1) = evaluate_scan_advisories_status(&cache, 2, 168);
+        assert!(err1.is_none());
+        assert_eq!(missing_locked.cache_state, "missing");
+        assert!(missing_locked.sync_recommended);
+        assert_eq!(
+            missing_locked.effective_advisories,
+            builtin_advisories().len()
+        );
+
+        let (missing_empty, _) = evaluate_scan_advisories_status(&cache, 0, 168);
+        assert_eq!(missing_empty.cache_state, "missing");
+        assert!(!missing_empty.sync_recommended);
+
+        // 2. Fresh cache -> fresh, sync_recommended = false.
+        assert!(fs::write(&cache, "[]").is_ok());
+        let (fresh, err2) = evaluate_scan_advisories_status(&cache, 1, 168);
+        assert!(err2.is_none());
+        assert_eq!(fresh.cache_state, "fresh");
+        assert!(!fresh.sync_recommended);
+
+        // 3. Stale cache (200h old > 168h) -> stale, sync_recommended = true.
+        if let Ok(file) = fs::OpenOptions::new().write(true).open(&cache) {
+            let old_time = SystemTime::now()
+                .checked_sub(std::time::Duration::from_secs(200 * 3600))
+                .unwrap_or(SystemTime::UNIX_EPOCH);
+            let _ = file.set_modified(old_time);
+        }
+        let (stale, err3) = evaluate_scan_advisories_status(&cache, 1, 168);
+        assert!(err3.is_none());
+        assert_eq!(stale.cache_state, "stale");
+        assert!(stale.sync_recommended);
+        assert!(stale.cache_age_hours.is_some_and(|h| h >= 199));
+
+        // 4. Corrupt JSON -> invalid with error message.
+        assert!(fs::write(&cache, "{not json").is_ok());
+        let (invalid, err4) = evaluate_scan_advisories_status(&cache, 1, 168);
+        assert!(err4.is_some());
+        assert_eq!(invalid.cache_state, "invalid");
+        assert!(invalid.sync_recommended);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

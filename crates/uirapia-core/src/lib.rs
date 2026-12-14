@@ -27,6 +27,9 @@ pub use sbom::{
 /// Default maximum file size read into memory during a scan (`4 MiB`).
 pub const DEFAULT_MAX_FILE_BYTES: u64 = 4 * 1024 * 1024;
 
+/// Default maximum age in hours before `.uirapia-advisories.json` is considered stale (`7 days`).
+pub const DEFAULT_MAX_ADVISORY_AGE_HOURS: u64 = 168;
+
 const ONE: NonZeroUsize = NonZeroUsize::MIN;
 
 /// Normalized vulnerability severity aligned with CVSS and SARIF 2.1.0 levels.
@@ -785,6 +788,85 @@ pub fn normalize_rel_path(root: &Path, full_path: &Path) -> Option<PathBuf> {
     Some(PathBuf::from(parts.join("/")))
 }
 
+/// Controls how `.git` commit history secret scanning behaves when `.git` metadata is absent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GitHistoryMode {
+    #[default]
+    Never,
+    Auto,
+    Always,
+}
+
+impl GitHistoryMode {
+    /// Parses `"never" | "auto" | "always"` (plus boolean aliases `"true"`/`"false"`/`"on"`/`"off"`).
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "never" | "false" | "off" => Some(Self::Never),
+            "auto" => Some(Self::Auto),
+            "always" | "true" | "on" => Some(Self::Always),
+            _ => None,
+        }
+    }
+
+    /// Returns `true` when commit history scanning is requested (`Auto` or `Always`).
+    pub const fn is_enabled(self) -> bool {
+        !matches!(self, Self::Never)
+    }
+}
+
+impl<'de> Deserialize<'de> for GitHistoryMode {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct GitHistoryModeVisitor;
+
+        impl serde::de::Visitor<'_> for GitHistoryModeVisitor {
+            type Value = GitHistoryMode;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("`never`, `auto`, `always`, or a boolean")
+            }
+
+            fn visit_bool<E>(self, v: bool) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(if v {
+                    GitHistoryMode::Always
+                } else {
+                    GitHistoryMode::Never
+                })
+            }
+
+            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                GitHistoryMode::parse(v).ok_or_else(|| {
+                    E::invalid_value(serde::de::Unexpected::Str(v), &"never|auto|always")
+                })
+            }
+        }
+
+        deserializer.deserialize_any(GitHistoryModeVisitor)
+    }
+}
+
+/// Offline `SCA` advisory cache freshness telemetry surfaced alongside scan results.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ScanAdvisoriesStatus {
+    /// `"missing"`, `"stale"`, `"fresh"`, or `"invalid"`.
+    pub cache_state: String,
+    pub effective_advisories: usize,
+    pub workspace_lockfiles: usize,
+    pub sync_recommended: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cache_age_hours: Option<u64>,
+    pub max_age_hours: u64,
+}
+
 /// Parsed `uirapia.toml` workspace configuration.
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct UirapiaConfig {
@@ -792,6 +874,8 @@ pub struct UirapiaConfig {
     pub scan: ScanSectionConfig,
     #[serde(default)]
     pub rules: RulesSectionConfig,
+    #[serde(default)]
+    pub advisories: AdvisoriesSectionConfig,
 }
 
 #[derive(Debug, Clone, Default, Deserialize)]
@@ -799,6 +883,8 @@ pub struct ScanSectionConfig {
     pub fail_on: Option<Severity>,
     pub max_file_bytes: Option<u64>,
     pub max_history_commits: Option<usize>,
+    #[serde(default)]
+    pub git_history: Option<GitHistoryMode>,
     #[serde(default)]
     pub exclude: Vec<String>,
 }
@@ -808,6 +894,14 @@ pub struct ScanSectionConfig {
 pub struct RulesSectionConfig {
     #[serde(default)]
     pub dirs: Vec<String>,
+}
+
+/// Offline `OSV` advisory freshness gate configuration (`[advisories]` section in `uirapia.toml`).
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct AdvisoriesSectionConfig {
+    #[serde(default)]
+    pub require_fresh: bool,
+    pub max_age_hours: Option<u64>,
 }
 
 impl UirapiaConfig {
@@ -1955,5 +2049,53 @@ dirs = ["rules/custom", "policies/sast.yaml"]
             assert!(paths.contains(&PathBuf::from("new_nested.py")));
             assert!(!paths.contains(&PathBuf::from("new_root.py")));
         }
+    }
+
+    #[test]
+    fn uirapia_config_parses_advisories_and_git_history_modes() {
+        let auto_toml: Result<UirapiaConfig, _> = toml::from_str(
+            r#"
+[scan]
+fail_on = "medium"
+git_history = "auto"
+
+[advisories]
+require_fresh = true
+max_age_hours = 24
+"#,
+        );
+        assert!(auto_toml.is_ok());
+        if let Ok(cfg) = auto_toml {
+            assert_eq!(cfg.scan.git_history, Some(GitHistoryMode::Auto));
+            assert!(cfg.advisories.require_fresh);
+            assert_eq!(cfg.advisories.max_age_hours, Some(24));
+        }
+
+        let bool_toml: Result<UirapiaConfig, _> = toml::from_str("[scan]\ngit_history = true\n");
+        assert!(bool_toml.is_ok());
+        if let Ok(cfg) = bool_toml {
+            assert_eq!(cfg.scan.git_history, Some(GitHistoryMode::Always));
+        }
+
+        let false_toml: Result<UirapiaConfig, _> = toml::from_str("[scan]\ngit_history = false\n");
+        assert!(false_toml.is_ok());
+        if let Ok(cfg) = false_toml {
+            assert_eq!(cfg.scan.git_history, Some(GitHistoryMode::Never));
+        }
+
+        let bad_toml: Result<UirapiaConfig, _> =
+            toml::from_str("[scan]\ngit_history = \"bogus\"\n");
+        assert!(bad_toml.is_err());
+
+        assert_eq!(GitHistoryMode::parse("auto"), Some(GitHistoryMode::Auto));
+        assert_eq!(
+            GitHistoryMode::parse("always"),
+            Some(GitHistoryMode::Always)
+        );
+        assert_eq!(GitHistoryMode::parse("never"), Some(GitHistoryMode::Never));
+        assert_eq!(GitHistoryMode::parse("invalid"), None);
+        assert!(GitHistoryMode::Auto.is_enabled());
+        assert!(GitHistoryMode::Always.is_enabled());
+        assert!(!GitHistoryMode::Never.is_enabled());
     }
 }

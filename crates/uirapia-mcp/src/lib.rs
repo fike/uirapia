@@ -7,11 +7,20 @@ mod tools;
 use std::io::{self, BufRead, Read, Write};
 
 use serde_json::{Value, json};
-use uirapia_core::{Finding, RuleMetadata};
+use uirapia_core::{Finding, GitHistoryMode, RuleMetadata, ScanAdvisoriesStatus};
 
 pub use tools::{TriageVexRequest, wrap_untrusted_snippet};
 
 use tools::{dispatch_tool_call, tools_manifest};
+
+/// Structured scan result returned by [`McpBackend::scan_detailed`].
+#[derive(Debug, Clone)]
+pub struct McpScanOutcome {
+    pub findings: Vec<Finding>,
+    pub advisories_status: Option<ScanAdvisoriesStatus>,
+    pub git_history_skipped: bool,
+    pub git_history_note: Option<String>,
+}
 
 /// MCP protocol version implemented by `uirapia-mcp`.
 pub const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
@@ -54,6 +63,31 @@ pub trait McpBackend {
             ));
         }
         self.scan_with_options(path, diff_ref, git_history, max_commits)
+    }
+
+    /// Detailed scan returning findings together with offline advisory cache freshness telemetry
+    /// and optional `.git`-less sandbox skip metadata for `--git-history=auto`.
+    fn scan_detailed(
+        &self,
+        path: &str,
+        diff_ref: Option<&str>,
+        git_history_mode: Option<GitHistoryMode>,
+        max_commits: Option<usize>,
+        rules_dir: Option<&str>,
+    ) -> Result<McpScanOutcome, String> {
+        let findings = self.scan_with_custom_rules(
+            path,
+            diff_ref,
+            git_history_mode.is_some_and(GitHistoryMode::is_enabled),
+            max_commits,
+            rules_dir,
+        )?;
+        Ok(McpScanOutcome {
+            findings,
+            advisories_status: None,
+            git_history_skipped: false,
+            git_history_note: None,
+        })
     }
 
     /// Generates a `CycloneDX` 1.6 `SBOM` or `OpenVEX` v0.2.0 `JSON` document for `path`.
@@ -603,5 +637,101 @@ mod tests {
         assert_eq!(bad_max.pointer("/result/isError"), Some(&json!(true)));
         let bad_offset = call_scan_json(&json!({ "path": ".", "offset": "abc" }));
         assert_eq!(bad_offset.pointer("/result/isError"), Some(&json!(true)));
+    }
+
+    #[derive(Debug)]
+    struct DetailedStubBackend;
+
+    impl McpBackend for DetailedStubBackend {
+        fn scan(&self, _path: &str, _diff_ref: Option<&str>) -> Result<Vec<Finding>, String> {
+            Ok(Vec::new())
+        }
+
+        fn scan_detailed(
+            &self,
+            _path: &str,
+            _diff_ref: Option<&str>,
+            git_history_mode: Option<GitHistoryMode>,
+            _max_commits: Option<usize>,
+            _rules_dir: Option<&str>,
+        ) -> Result<McpScanOutcome, String> {
+            if git_history_mode == Some(GitHistoryMode::Always) {
+                return Err("`git log` failed: fatal: not a git repository".to_string());
+            }
+            let skipped = git_history_mode == Some(GitHistoryMode::Auto);
+            Ok(McpScanOutcome {
+                findings: Vec::new(),
+                advisories_status: Some(ScanAdvisoriesStatus {
+                    cache_state: "missing".to_string(),
+                    effective_advisories: 41,
+                    workspace_lockfiles: 2,
+                    sync_recommended: true,
+                    cache_age_hours: None,
+                    max_age_hours: 168,
+                }),
+                git_history_skipped: skipped,
+                git_history_note: skipped
+                    .then(|| "skipping --git-history: no .git repository in sandbox".to_string()),
+            })
+        }
+
+        fn sbom(&self, _path: &str, _format: &str, _with_vex: bool) -> Result<String, String> {
+            Ok("{}".to_string())
+        }
+
+        fn rules(&self) -> Vec<RuleMetadata> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn mcp_uirapia_scan_surfaces_advisories_status_and_git_history_modes() {
+        let invoke = |args: Value| -> Value {
+            let req = json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "tools/call",
+                "params": { "name": "uirapia_scan", "arguments": args }
+            });
+            process_line(&req.to_string(), &DetailedStubBackend, "0.3.0").unwrap_or(Value::Null)
+        };
+
+        // Boolean true maps to Auto semantics with skip metadata + advisories_status.
+        let r_true = invoke(json!({ "path": ".", "git_history": true }));
+        assert_eq!(r_true.pointer("/result/isError"), Some(&json!(false)));
+        let t_true: Value = serde_json::from_str(
+            r_true
+                .pointer("/result/content/0/text")
+                .and_then(Value::as_str)
+                .unwrap_or("{}"),
+        )
+        .unwrap_or(Value::Null);
+        assert_eq!(
+            t_true.pointer("/advisories_status/cache_state"),
+            Some(&json!("missing"))
+        );
+        assert_eq!(
+            t_true.pointer("/advisories_status/sync_recommended"),
+            Some(&json!(true))
+        );
+        assert_eq!(t_true.get("git_history_skipped"), Some(&json!(true)));
+        assert!(
+            t_true
+                .get("git_history_note")
+                .and_then(Value::as_str)
+                .is_some_and(|s| s.contains("no .git repository"))
+        );
+
+        // String "always" preserves strict error on .git-less sandbox.
+        let r_always = invoke(json!({ "path": ".", "git_history": "always" }));
+        assert_eq!(r_always.pointer("/result/isError"), Some(&json!(true)));
+
+        // String "auto" and "never" succeed; invalid string returns tool error.
+        let r_auto = invoke(json!({ "path": ".", "git_history": "auto" }));
+        assert_eq!(r_auto.pointer("/result/isError"), Some(&json!(false)));
+        let r_never = invoke(json!({ "path": ".", "git_history": "never" }));
+        assert_eq!(r_never.pointer("/result/isError"), Some(&json!(false)));
+        let r_bad = invoke(json!({ "path": ".", "git_history": "invalid" }));
+        assert_eq!(r_bad.pointer("/result/isError"), Some(&json!(true)));
     }
 }

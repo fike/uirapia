@@ -8,10 +8,27 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use uirapia_core::{Baseline, LineIndex, ScannedFile, Severity, discover_workspace_root};
+use uirapia_core::{
+    Baseline, LineIndex, ScannedFile, Severity, UirapiaConfig, discover_workspace_root,
+};
 
 use crate::pipeline::{ScanError, ScanReport, dedup_and_sort};
 use crate::{CliError, OutputFormat, render_scan_report, use_ansi_color};
+
+const IMAGE_USAGE: &str = "\
+Stream an OCI / Docker container archive without Docker.
+
+USAGE:
+    uirapia image <ARCHIVE> [OPTIONS]
+
+OPTIONS:
+    -f, --format <FORMAT>      Output format: text, json, sarif, cyclonedx|cdx, openvex|vex (default: text)
+    --fail-on <SEVERITY>       Exit 1 if findings >= info|low|medium|high|critical (default: uirapia.toml or high)
+    --baseline <FILE>          Suppress findings via .uirapia-baseline.json or OpenVEX JSON
+    --advisory-db <FILE>       Load additional SCA advisories from JSON <FILE>
+    -o, --output <FILE>        Write rendered output to <FILE> instead of stdout
+    -h, --help                 Print this help message
+";
 
 /// Input options for [`execute_image_scan`].
 #[derive(Debug, Clone)]
@@ -65,6 +82,20 @@ pub(crate) fn resolve_default_baseline(anchor: &Path, explicit: Option<&Path>) -
     resolve_default_root_file(anchor, ".uirapia-baseline.json", explicit)
 }
 
+fn load_image_workspace_config(archive: &Path) -> Result<UirapiaConfig, ScanError> {
+    if let Some(parent) = archive.parent().filter(|p| !p.as_os_str().is_empty()) {
+        let parent_root = discover_workspace_root(parent);
+        if parent_root.join("uirapia.toml").is_file() {
+            return UirapiaConfig::load_from_root(&parent_root).map_err(ScanError::ConfigOrInput);
+        }
+    }
+    if let Ok(cwd) = env::current_dir() {
+        let cwd_root = discover_workspace_root(&cwd);
+        return UirapiaConfig::load_from_root(&cwd_root).map_err(ScanError::ConfigOrInput);
+    }
+    Ok(UirapiaConfig::default())
+}
+
 pub(crate) fn execute_image_scan(inv: &ImageScanInvocation) -> Result<ImageCmdReport, ScanError> {
     if !inv.archive.is_file() {
         return Err(ScanError::ConfigOrInput(format!(
@@ -73,6 +104,7 @@ pub(crate) fn execute_image_scan(inv: &ImageScanInvocation) -> Result<ImageCmdRe
         )));
     }
 
+    let repo_cfg = load_image_workspace_config(&inv.archive)?;
     let resolved_adv = resolve_default_advisory_db(&inv.archive, inv.advisory_db_path.as_deref());
     let resolved_bl = resolve_default_baseline(&inv.archive, inv.baseline_path.as_deref());
 
@@ -121,7 +153,10 @@ pub(crate) fn execute_image_scan(inv: &ImageScanInvocation) -> Result<ImageCmdRe
     };
 
     let packages_inventoried = report.sbom_report.components.len();
-    let effective_fail_on = inv.fail_on_override.unwrap_or(Severity::High);
+    let effective_fail_on = inv
+        .fail_on_override
+        .or(repo_cfg.scan.fail_on)
+        .unwrap_or(Severity::High);
     Ok(ImageCmdReport {
         scan: ScanReport {
             findings,
@@ -226,6 +261,9 @@ fn parse_image_args(args: &[String]) -> Result<ImageCliArgs, CliError> {
 }
 
 pub(crate) fn cmd_image(args: &[String]) -> Result<ExitCode, CliError> {
+    if crate::has_help_flag(args) {
+        return crate::write_help(IMAGE_USAGE);
+    }
     let parsed = parse_image_args(args)?;
     let inv = ImageScanInvocation {
         archive: parsed.archive,

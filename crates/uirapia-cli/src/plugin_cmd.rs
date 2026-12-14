@@ -29,6 +29,86 @@ const DEFAULT_PLUGIN_TIMEOUT_SECS: u64 = 120;
 const MAX_PLUGIN_STDOUT_BYTES: usize = 32 * 1024 * 1024;
 const MAX_PLUGIN_STDERR_BYTES: usize = 64 * 1024;
 
+const PLUGIN_USAGE: &str = "\
+Manage and run SHA-256 verified external subprocess plugins.
+
+USAGE:
+    uirapia plugin <SUBCOMMAND> [OPTIONS]
+
+SUBCOMMANDS:
+    list                       List registered plugins and verify SHA-256 digests
+    trust                      Install a plugin binary and pin its SHA-256 digest
+    verify                     Verify pinned SHA-256 digests of registered plugins
+    remove                     Remove a registered plugin entry and executable
+    run                        Verify SHA-256 and execute a trusted plugin
+
+OPTIONS:
+    -h, --help                 Print this help message
+";
+
+const PLUGIN_LIST_USAGE: &str = "\
+List registered plugins and verify their pinned SHA-256 digests.
+
+USAGE:
+    uirapia plugin list [OPTIONS]
+
+OPTIONS:
+    --plugin-dir <DIR>         Override trusted plugin directory (default: ~/.uirapia/plugins)
+    -f, --format <FORMAT>      Output format: text or json (default: text)
+    -h, --help                 Print this help message
+";
+
+const PLUGIN_TRUST_USAGE: &str = "\
+Install a plugin binary into the trusted directory and pin its SHA-256 digest.
+
+USAGE:
+    uirapia plugin trust <BINARY_PATH> [OPTIONS]
+
+OPTIONS:
+    --name <NAME>              Override plugin name (inferred from filename by default)
+    --version <VER>            Record plugin version metadata in plugins.toml
+    --description <DESC>       Record plugin description metadata in plugins.toml
+    --plugin-dir <DIR>         Override trusted plugin directory (default: ~/.uirapia/plugins)
+    -h, --help                 Print this help message
+";
+
+const PLUGIN_VERIFY_USAGE: &str = "\
+Verify pinned SHA-256 digests without executing plugin binaries.
+
+USAGE:
+    uirapia plugin verify [NAME] [OPTIONS]
+
+OPTIONS:
+    --plugin-dir <DIR>         Override trusted plugin directory (default: ~/.uirapia/plugins)
+    -h, --help                 Print this help message
+";
+
+const PLUGIN_REMOVE_USAGE: &str = "\
+Remove a trusted plugin from plugins.toml and delete its executable.
+
+USAGE:
+    uirapia plugin remove <NAME> [OPTIONS]
+
+OPTIONS:
+    --plugin-dir <DIR>         Override trusted plugin directory (default: ~/.uirapia/plugins)
+    -h, --help                 Print this help message
+";
+
+const PLUGIN_RUN_USAGE: &str = "\
+Verify SHA-256 and execute a trusted external plugin.
+
+USAGE:
+    uirapia plugin run <NAME> [OPTIONS] [-- <ARGS...>]
+
+OPTIONS:
+    --plugin-dir <DIR>         Override trusted plugin directory (default: ~/.uirapia/plugins)
+    -f, --format <FORMAT>      Output format: text, json, sarif, cyclonedx|cdx, openvex|vex (default: text)
+    --fail-on <SEVERITY>       Exit 1 if findings >= info|low|medium|high|critical (default: high)
+    --baseline <FILE>          Suppress findings via .uirapia-baseline.json or OpenVEX JSON
+    --timeout-secs <N>         Plugin execution timeout in seconds (default: 120)
+    -h, --help                 Print this help message
+";
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub(crate) struct PluginRegistry {
     #[serde(default, rename = "plugin")]
@@ -427,6 +507,9 @@ fn take_opt_val(args: &[String], idx: &mut usize, flag: &str) -> Result<String, 
 }
 
 fn cmd_plugin_list(args: &[String]) -> Result<ExitCode, CliError> {
+    if crate::has_help_flag(args) {
+        return crate::write_help(PLUGIN_LIST_USAGE);
+    }
     let mut plugin_dir_arg = None;
     let mut json_fmt = false;
     let mut idx = 0usize;
@@ -494,12 +577,20 @@ fn infer_plugin_name_from_path(bin_path: &Path) -> Result<String, CliError> {
     Ok(trimmed.to_string())
 }
 
-fn cmd_plugin_trust(args: &[String]) -> Result<ExitCode, CliError> {
+struct PluginTrustArgs {
+    source: PathBuf,
+    name_override: Option<String>,
+    version: Option<String>,
+    description: Option<String>,
+    plugin_dir: Option<PathBuf>,
+}
+
+fn parse_plugin_trust_args(args: &[String]) -> Result<PluginTrustArgs, CliError> {
     let mut source: Option<PathBuf> = None;
     let mut name_override: Option<String> = None;
     let mut version: Option<String> = None;
     let mut description: Option<String> = None;
-    let mut plugin_dir_arg: Option<PathBuf> = None;
+    let mut plugin_dir: Option<PathBuf> = None;
 
     let mut idx = 0usize;
     while let Some(arg) = args.get(idx) {
@@ -508,7 +599,7 @@ fn cmd_plugin_trust(args: &[String]) -> Result<ExitCode, CliError> {
             "--version" => version = Some(take_opt_val(args, &mut idx, "--version")?),
             "--description" => description = Some(take_opt_val(args, &mut idx, "--description")?),
             "--plugin-dir" => {
-                plugin_dir_arg = Some(PathBuf::from(take_opt_val(args, &mut idx, "--plugin-dir")?));
+                plugin_dir = Some(PathBuf::from(take_opt_val(args, &mut idx, "--plugin-dir")?));
             }
             flag if flag.starts_with('-') => {
                 return Err(CliError::Usage(format!(
@@ -527,19 +618,34 @@ fn cmd_plugin_trust(args: &[String]) -> Result<ExitCode, CliError> {
         idx += 1;
     }
 
-    let src = source.ok_or_else(|| {
+    let source = source.ok_or_else(|| {
         CliError::Usage(
             "expected `uirapia plugin trust <BINARY_PATH> [--name <NAME>] [--plugin-dir <DIR>]`"
                 .to_string(),
         )
     })?;
+    Ok(PluginTrustArgs {
+        source,
+        name_override,
+        version,
+        description,
+        plugin_dir,
+    })
+}
+
+fn cmd_plugin_trust(args: &[String]) -> Result<ExitCode, CliError> {
+    if crate::has_help_flag(args) {
+        return crate::write_help(PLUGIN_TRUST_USAGE);
+    }
+    let parsed = parse_plugin_trust_args(args)?;
+    let src = parsed.source;
     if !src.is_file() {
         return Err(CliError::Usage(format!(
             "plugin binary does not exist or is not a file: {}",
             src.display()
         )));
     }
-    let raw_name = match name_override {
+    let raw_name = match parsed.name_override {
         Some(n) => n,
         None => infer_plugin_name_from_path(&src)?,
     };
@@ -547,7 +653,7 @@ fn cmd_plugin_trust(args: &[String]) -> Result<ExitCode, CliError> {
         .map_err(CliError::Usage)?
         .to_string();
     let plugin_dir =
-        resolve_trusted_plugin_dir(plugin_dir_arg.as_deref()).map_err(CliError::Usage)?;
+        resolve_trusted_plugin_dir(parsed.plugin_dir.as_deref()).map_err(CliError::Usage)?;
     fs::create_dir_all(&plugin_dir)
         .map_err(|e| CliError::Engine(format!("failed creating {}: {e}", plugin_dir.display())))?;
 
@@ -579,8 +685,8 @@ fn cmd_plugin_trust(args: &[String]) -> Result<ExitCode, CliError> {
     reg.plugins.push(TrustedPluginEntry {
         name: valid_name.clone(),
         sha256: sha256.clone(),
-        version,
-        description,
+        version: parsed.version,
+        description: parsed.description,
     });
     save_registry(&plugin_dir, &reg).map_err(CliError::Engine)?;
 
@@ -593,6 +699,9 @@ fn cmd_plugin_trust(args: &[String]) -> Result<ExitCode, CliError> {
 }
 
 fn cmd_plugin_verify(args: &[String]) -> Result<ExitCode, CliError> {
+    if crate::has_help_flag(args) {
+        return crate::write_help(PLUGIN_VERIFY_USAGE);
+    }
     let mut target_name: Option<String> = None;
     let mut plugin_dir_arg: Option<PathBuf> = None;
     let mut idx = 0usize;
@@ -659,6 +768,9 @@ fn cmd_plugin_verify(args: &[String]) -> Result<ExitCode, CliError> {
 }
 
 fn cmd_plugin_remove(args: &[String]) -> Result<ExitCode, CliError> {
+    if crate::has_help_flag(args) {
+        return crate::write_help(PLUGIN_REMOVE_USAGE);
+    }
     let mut target_name: Option<String> = None;
     let mut plugin_dir_arg: Option<PathBuf> = None;
     let mut idx = 0usize;
@@ -799,6 +911,9 @@ fn parse_plugin_run_args(args: &[String]) -> Result<PluginRunArgs, CliError> {
 }
 
 fn cmd_plugin_run(args: &[String]) -> Result<ExitCode, CliError> {
+    if crate::has_help_flag(args) {
+        return crate::write_help(PLUGIN_RUN_USAGE);
+    }
     let parsed = parse_plugin_run_args(args)?;
     let plugin_dir =
         resolve_trusted_plugin_dir(parsed.plugin_dir.as_deref()).map_err(CliError::Usage)?;
@@ -887,6 +1002,15 @@ pub(crate) fn cmd_plugin(args: &[String]) -> Result<ExitCode, CliError> {
     };
     let rest = args.get(1..).unwrap_or(&[]);
     match subcmd {
+        "-h" | "--help" => crate::write_help(PLUGIN_USAGE),
+        "help" => match rest.first().map(String::as_str) {
+            Some("list") => crate::write_help(PLUGIN_LIST_USAGE),
+            Some("trust") => crate::write_help(PLUGIN_TRUST_USAGE),
+            Some("verify") => crate::write_help(PLUGIN_VERIFY_USAGE),
+            Some("remove") => crate::write_help(PLUGIN_REMOVE_USAGE),
+            Some("run") => crate::write_help(PLUGIN_RUN_USAGE),
+            _ => crate::write_help(PLUGIN_USAGE),
+        },
         "list" => cmd_plugin_list(rest),
         "trust" => cmd_plugin_trust(rest),
         "verify" => cmd_plugin_verify(rest),

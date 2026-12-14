@@ -63,6 +63,96 @@ SCAN OPTIONS:
     --rules <PATH>                                Load custom YAML SAST rule pack(s) from file or directory
 ";
 
+const SCAN_USAGE: &str = "\
+Run single-pass SAST, Secrets, Reachable SCA, and IaC/MCP checks.
+
+USAGE:
+    uirapia scan [PATH] [OPTIONS]
+
+OPTIONS:
+    -f, --format <FORMAT>      Output format: text, json, sarif, cyclonedx|cdx, openvex|vex (default: text)
+    --fail-on <SEVERITY>       Exit 1 if findings >= info|low|medium|high|critical (default: uirapia.toml or high)
+    --diff <GIT_REF>           Scan files changed relative to <GIT_REF> plus untracked files
+    --git-history              Stream .git commit history diffs for leaked secrets
+    --max-commits <N>          Limit --git-history depth (default: 500, 0 = all)
+    --baseline <FILE>          Suppress findings via .uirapia-baseline.json or OpenVEX JSON
+    --advisory-db <FILE>       Load additional SCA advisories from JSON <FILE>
+    --rules <PATH>             Load custom YAML SAST rule pack(s) from file or directory
+    -h, --help                 Print this help message
+";
+
+const RULES_USAGE: &str = "\
+List built-in and custom declarative YAML detection rules.
+
+USAGE:
+    uirapia rules [OPTIONS]
+
+OPTIONS:
+    -f, --format <FORMAT>      Output format: text or json (default: text)
+    --rules <PATH>             Load custom YAML SAST rule pack(s) from file or directory
+    -h, --help                 Print this help message
+";
+
+const MERGE_USAGE: &str = "\
+Deduplicate and merge multiple OASIS SARIF 2.1.0 reports.
+
+USAGE:
+    uirapia merge <SARIF...>
+
+OPTIONS:
+    -h, --help                 Print this help message
+";
+
+const INIT_USAGE: &str = "\
+Create starter uirapia.toml and optionally install AppSec Agent Skills.
+
+USAGE:
+    uirapia init [PATH] [OPTIONS]
+
+OPTIONS:
+    --agents                   Install .agents/skills/ and .agents/subagents/
+    -h, --help                 Print this help message
+";
+
+const MCP_USAGE: &str = "\
+Start the Model Context Protocol (MCP) JSON-RPC 2.0 server over stdio.
+
+USAGE:
+    uirapia mcp
+
+OPTIONS:
+    -h, --help                 Print this help message
+";
+
+const LSP_USAGE: &str = "\
+Start the Language Server Protocol (LSP) server over stdio.
+
+USAGE:
+    uirapia lsp
+
+OPTIONS:
+    -h, --help                 Print this help message
+";
+
+pub(crate) fn has_help_flag(args: &[String]) -> bool {
+    for arg in args {
+        if arg == "--" {
+            break;
+        }
+        if arg == "-h" || arg == "--help" {
+            return true;
+        }
+    }
+    false
+}
+
+pub(crate) fn write_help(usage: &str) -> Result<ExitCode, CliError> {
+    io::stdout()
+        .write_all(usage.as_bytes())
+        .map_err(|e| CliError::Engine(e.to_string()))?;
+    Ok(ExitCode::SUCCESS)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum OutputFormat {
     Text,
@@ -303,6 +393,9 @@ pub(crate) fn render_scan_report(
 }
 
 fn cmd_scan(args: &[String]) -> Result<ExitCode, CliError> {
+    if has_help_flag(args) {
+        return write_help(SCAN_USAGE);
+    }
     let (inv, fmt) = parse_scan_args(args)?;
     let report = execute_scan(&inv).map_err(|err| match err {
         ScanError::ConfigOrInput(m) => CliError::Usage(m),
@@ -356,6 +449,9 @@ fn cmd_scan(args: &[String]) -> Result<ExitCode, CliError> {
 }
 
 fn cmd_rules(args: &[String]) -> Result<ExitCode, CliError> {
+    if has_help_flag(args) {
+        return write_help(RULES_USAGE);
+    }
     let mut json_mode = false;
     let mut custom_rule_paths = Vec::new();
     let mut idx = 0usize;
@@ -421,6 +517,9 @@ fn cmd_rules(args: &[String]) -> Result<ExitCode, CliError> {
 }
 
 fn cmd_merge(args: &[String]) -> Result<ExitCode, CliError> {
+    if has_help_flag(args) {
+        return write_help(MERGE_USAGE);
+    }
     if args.is_empty() {
         return Err(CliError::Usage(
             "merge requires at least one SARIF file path".to_string(),
@@ -439,6 +538,9 @@ fn cmd_merge(args: &[String]) -> Result<ExitCode, CliError> {
 }
 
 fn cmd_init(args: &[String]) -> Result<ExitCode, CliError> {
+    if has_help_flag(args) {
+        return write_help(INIT_USAGE);
+    }
     let mut install_agents = false;
     let mut target = PathBuf::from(".");
     for arg in args {
@@ -457,23 +559,76 @@ fn cmd_init(args: &[String]) -> Result<ExitCode, CliError> {
     Ok(ExitCode::SUCCESS)
 }
 
+fn cmd_mcp(args: &[String]) -> Result<ExitCode, CliError> {
+    if has_help_flag(args) {
+        return write_help(MCP_USAGE);
+    }
+    if let Some(unexpected) = args.first() {
+        return Err(CliError::Usage(format!(
+            "unknown `mcp` argument `{unexpected}` (run `uirapia mcp --help`)"
+        )));
+    }
+    let engine = UirapiaMcpEngine::from_cwd().map_err(CliError::Engine)?;
+    uirapia_mcp::serve_stdio(&engine, VERSION)
+        .map(|()| ExitCode::SUCCESS)
+        .map_err(CliError::Engine)
+}
+
+fn cmd_lsp(args: &[String]) -> Result<ExitCode, CliError> {
+    if has_help_flag(args) {
+        return write_help(LSP_USAGE);
+    }
+    if let Some(unexpected) = args.first() {
+        return Err(CliError::Usage(format!(
+            "unknown `lsp` argument `{unexpected}` (run `uirapia lsp --help`)"
+        )));
+    }
+    uirapia_lsp::serve_stdio(scan_in_memory_document, VERSION)
+        .map(|()| ExitCode::SUCCESS)
+        .map_err(CliError::Engine)
+}
+
+fn dispatch_help(rest: &[String]) -> Result<ExitCode, CliError> {
+    let Some(target) = rest.first().map(String::as_str) else {
+        return write_help(USAGE);
+    };
+    let help_args: Vec<String> = match rest.get(1) {
+        Some(sub) => vec![sub.clone(), "--help".to_string()],
+        None => vec!["--help".to_string()],
+    };
+    match target {
+        "scan" => cmd_scan(&help_args),
+        "image" => image_cmd::cmd_image(&help_args),
+        "sbom" => sbom_cmd::cmd_sbom(&help_args, VERSION),
+        "advisories" => advisories_cmd::cmd_advisories(&help_args),
+        "plugin" => plugin_cmd::cmd_plugin(&help_args),
+        "rules" => cmd_rules(&help_args),
+        "merge" => cmd_merge(&help_args),
+        "init" => cmd_init(&help_args),
+        "mcp" => cmd_mcp(&help_args),
+        "lsp" => cmd_lsp(&help_args),
+        "version" => {
+            writeln!(io::stdout(), "uirapia {VERSION}")
+                .map_err(|e| CliError::Engine(e.to_string()))?;
+            Ok(ExitCode::SUCCESS)
+        }
+        "help" | "-h" | "--help" => write_help(USAGE),
+        unknown => Err(CliError::Usage(format!(
+            "unknown command `{unknown}` (run `uirapia --help`)"
+        ))),
+    }
+}
+
 fn dispatch() -> Result<ExitCode, CliError> {
     let all_args: Vec<String> = env::args().skip(1).collect();
     let Some(cmd) = all_args.first().map(String::as_str) else {
-        io::stdout()
-            .write_all(USAGE.as_bytes())
-            .map_err(|e| CliError::Engine(e.to_string()))?;
-        return Ok(ExitCode::SUCCESS);
+        return write_help(USAGE);
     };
     let rest = all_args.get(1..).unwrap_or(&[]);
 
     match cmd {
-        "-h" | "--help" | "help" => {
-            io::stdout()
-                .write_all(USAGE.as_bytes())
-                .map_err(|e| CliError::Engine(e.to_string()))?;
-            Ok(ExitCode::SUCCESS)
-        }
+        "-h" | "--help" => write_help(USAGE),
+        "help" => dispatch_help(rest),
         "-V" | "--version" | "version" => {
             writeln!(io::stdout(), "uirapia {VERSION}")
                 .map_err(|e| CliError::Engine(e.to_string()))?;
@@ -487,15 +642,8 @@ fn dispatch() -> Result<ExitCode, CliError> {
         "rules" => cmd_rules(rest),
         "merge" => cmd_merge(rest),
         "init" => cmd_init(rest),
-        "mcp" => {
-            let engine = UirapiaMcpEngine::from_cwd().map_err(CliError::Engine)?;
-            uirapia_mcp::serve_stdio(&engine, VERSION)
-                .map(|()| ExitCode::SUCCESS)
-                .map_err(CliError::Engine)
-        }
-        "lsp" => uirapia_lsp::serve_stdio(scan_in_memory_document, VERSION)
-            .map(|()| ExitCode::SUCCESS)
-            .map_err(CliError::Engine),
+        "mcp" => cmd_mcp(rest),
+        "lsp" => cmd_lsp(rest),
         unknown => Err(CliError::Usage(format!(
             "unknown command `{unknown}` (run `uirapia --help`)"
         ))),

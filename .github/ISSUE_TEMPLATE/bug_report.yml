@@ -52,6 +52,14 @@ body:
       description: Include stdout/stderr output and exit code (`0`, `1`, `2`, `3`).
     validations:
       required: true
+  - type: textarea
+    id: regression_fixture
+    attributes:
+      label: Minimal Regression Fixture (Optional)
+      description: Minimal sanitized source file, lockfile, JSON/SARIF/VEX/JSONC snippet, or `uirapia.toml` suitable for a regression test.
+      render: text
+    validations:
+      required: false
   - type: checkboxes
     id: triage_checks
     attributes:

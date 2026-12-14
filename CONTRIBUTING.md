@@ -26,7 +26,11 @@ Follow [`GOVERNANCE.md`](./GOVERNANCE.md) and [`ROADMAP.md`](./ROADMAP.md) for p
 ## 4. Mandatory Automated Testing & Coverage Policy
 
 - **New Functionality Policy:** Every contribution adding major new functionality, CLI flags, protocol tools, lockfile parsers, or detection rules **MUST** include automated unit, integration, or paired `safe`/`unsafe` corpus tests in the same Pull Request.
-- **Bug-Fix Regression Policy:** Every bug fix **MUST** include an automated regression test reproducing the defect (exceeding the OpenSSF Silver `>= 50%` regression-test threshold).
+- **Bug-Fix Regression Policy (Red→Green & 4-Layer Matrix):** Every bug fix **MUST** follow a Red→Green workflow—reproduce the defect with a failing test before applying the fix (exceeding the OpenSSF Silver `>= 50%` regression-test threshold)—and evaluate all 4 regression layers defined in [`.agents/skills/mutation-proptest-fuzz/SKILL.md`](./.agents/skills/mutation-proptest-fuzz/SKILL.md):
+  1. **Unit / E2E (`cli_smoke.rs`):** Deterministic reproduction isolated from host `~/.gitconfig`, global hooks, and ambient environment state.
+  2. **Property-Based (`proptest`):** Structural invariants for parsers, version ranges, UTF-8/UTF-16 indices, JSONC line preservation, and fingerprints.
+  3. **Paired `safe`/`unsafe` Corpus (`testdata/corpus/`):** Ground-truth fixtures enforcing `0` false positives when rules exhibit FP/FN defects.
+  4. **Fuzzing & Mutation (`fuzz/fuzz_targets/`, `cargo mutants`):** Untrusted input boundary coverage across the corresponding fuzz target and survival checks on critical matching, VEX suppression, and deduplication paths.
 - **Statement Coverage Gate (`>= 80%`):** Workspace line/statement coverage measured by `cargo llvm-cov --workspace --exclude xtask --summary-only --fail-under-lines 80` **MUST** remain at or above `80%` in CI.
 
 ## 5. Verification Gate (Mandatory Before Every PR)

@@ -26,7 +26,7 @@ use pipeline::{
 };
 use uirapia_core::{Finding, SbomReport, Severity, UirapiaConfig, discover_workspace_root};
 use uirapia_sarif::{
-    build_cyclonedx_bom, build_openvex_document, findings_to_sarif, merge_sarif_logs,
+    build_cyclonedx_bom_with_baseline, build_openvex_document, findings_to_sarif, merge_sarif_logs,
     parse_sarif_json, to_cyclonedx_json_pretty, to_openvex_json_pretty, to_sarif_json_pretty,
 };
 
@@ -370,10 +370,11 @@ pub(crate) fn render_scan_report(
                     .cloned()
                     .collect(),
             };
-            let bom = build_cyclonedx_bom(
+            let bom = build_cyclonedx_bom_with_baseline(
                 &report.workspace_name,
                 &filtered_report,
                 true,
+                report.loaded_baseline.as_ref(),
                 VERSION,
                 None,
             );

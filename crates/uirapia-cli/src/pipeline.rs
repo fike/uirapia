@@ -18,7 +18,8 @@ use uirapia_core::{
 };
 use uirapia_mcp::{McpBackend, TriageVexRequest};
 use uirapia_sarif::{
-    build_cyclonedx_bom, build_openvex_document, to_cyclonedx_json_pretty, to_openvex_json_pretty,
+    build_cyclonedx_bom_with_baseline, build_openvex_document, to_cyclonedx_json_pretty,
+    to_openvex_json_pretty,
 };
 
 #[derive(Debug, Clone)]
@@ -222,6 +223,16 @@ fn collect_watched_rule_entries(
     out
 }
 
+const MAX_LSP_ADVISORY_CACHE_BYTES: u64 = 32 * 1024 * 1024;
+
+#[derive(Debug, Clone)]
+struct LspWorkspaceSnapshot {
+    config: Option<UirapiaConfig>,
+    custom_rules: Option<uirapia_sast::CustomRuleSet>,
+    baseline: Option<Baseline>,
+    advisories: std::sync::Arc<[uirapia_sca::AdvisoryEntry]>,
+}
+
 #[derive(Debug, Clone)]
 struct CachedWorkspaceRules {
     config_path: PathBuf,
@@ -229,6 +240,12 @@ struct CachedWorkspaceRules {
     config: Option<UirapiaConfig>,
     custom_rules: Option<uirapia_sast::CustomRuleSet>,
     watched_entries: Vec<(PathBuf, EntryStamp)>,
+    baseline_path: PathBuf,
+    baseline_stamp: EntryStamp,
+    baseline: Option<Baseline>,
+    advisories_path: PathBuf,
+    advisories_stamp: EntryStamp,
+    advisories: std::sync::Arc<[uirapia_sca::AdvisoryEntry]>,
 }
 
 impl CachedWorkspaceRules {
@@ -244,12 +261,37 @@ impl CachedWorkspaceRules {
             .as_ref()
             .and_then(|cfg| resolve_custom_rules(Some(ws_root), Some(cfg), &[]).ok())
             .map(|(set, _)| set);
+        let baseline_path = ws_root.join(".uirapia-baseline.json");
+        let baseline_stamp = EntryStamp::capture(&baseline_path);
+        let baseline = match &baseline_stamp {
+            EntryStamp::File { len, .. } if *len <= DEFAULT_MAX_FILE_BYTES => {
+                Baseline::load(&baseline_path).ok()
+            }
+            _ => None,
+        };
+        let advisories_path = ws_root.join(crate::advisories_cmd::DEFAULT_ADVISORY_CACHE_FILENAME);
+        let advisories_stamp = EntryStamp::capture(&advisories_path);
+        let advisories_vec = match &advisories_stamp {
+            EntryStamp::File { len, .. } if *len <= MAX_LSP_ADVISORY_CACHE_BYTES => {
+                uirapia_sca::load_advisory_entries(Some(&advisories_path))
+                    .unwrap_or_else(|_| uirapia_sca::builtin_advisories())
+            }
+            _ => uirapia_sca::builtin_advisories(),
+        };
+        let advisories: std::sync::Arc<[uirapia_sca::AdvisoryEntry]> =
+            std::sync::Arc::from(advisories_vec);
         Self {
             config_path,
             config_stamp,
             config,
             custom_rules,
             watched_entries,
+            baseline_path,
+            baseline_stamp,
+            baseline,
+            advisories_path,
+            advisories_stamp,
+            advisories,
         }
     }
 
@@ -257,9 +299,24 @@ impl CachedWorkspaceRules {
         if EntryStamp::capture(&self.config_path) != self.config_stamp {
             return false;
         }
+        if EntryStamp::capture(&self.baseline_path) != self.baseline_stamp {
+            return false;
+        }
+        if EntryStamp::capture(&self.advisories_path) != self.advisories_stamp {
+            return false;
+        }
         self.watched_entries
             .iter()
             .all(|(path, expected)| EntryStamp::capture(path) == *expected)
+    }
+
+    fn snapshot(&self) -> LspWorkspaceSnapshot {
+        LspWorkspaceSnapshot {
+            config: self.config.clone(),
+            custom_rules: self.custom_rules.clone(),
+            baseline: self.baseline.clone(),
+            advisories: std::sync::Arc::clone(&self.advisories),
+        }
     }
 }
 
@@ -272,8 +329,9 @@ struct LspRuleCacheState {
     hits: usize,
 }
 
-/// Stateful document scanner for `uirapia lsp` that caches resolved `UirapiaConfig` and compiled
-/// [`uirapia_sast::CustomRuleSet`] instances per workspace until `uirapia.toml` or rule files change.
+/// Stateful document scanner for `uirapia lsp` that caches resolved `UirapiaConfig`, compiled
+/// [`uirapia_sast::CustomRuleSet`], `.uirapia-baseline.json`, and `.uirapia-advisories.json`
+/// per workspace until configuration, rule, baseline, or advisory files change.
 #[derive(Debug, Default)]
 pub(crate) struct LspDocumentScanner {
     cache: Mutex<LspRuleCacheState>,
@@ -284,16 +342,13 @@ impl LspDocumentScanner {
         Self::default()
     }
 
-    fn custom_rules_for_workspace(
-        &self,
-        ws_root: &Path,
-    ) -> (Option<UirapiaConfig>, Option<uirapia_sast::CustomRuleSet>) {
+    fn workspace_snapshot(&self, ws_root: &Path) -> LspWorkspaceSnapshot {
         let cache_key = fs::canonicalize(ws_root).unwrap_or_else(|_| ws_root.to_path_buf());
         let mut state = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
         if let Some(entry) = state.workspaces.get(&cache_key)
             && entry.is_fresh()
         {
-            let cached = (entry.config.clone(), entry.custom_rules.clone());
+            let cached = entry.snapshot();
             #[cfg(test)]
             {
                 state.hits += 1;
@@ -306,7 +361,7 @@ impl LspDocumentScanner {
             state.workspaces.clear();
         }
         let fresh = CachedWorkspaceRules::load(&cache_key);
-        let result = (fresh.config.clone(), fresh.custom_rules.clone());
+        let result = fresh.snapshot();
         state.workspaces.insert(cache_key, fresh);
         #[cfg(test)]
         {
@@ -333,26 +388,75 @@ impl LspDocumentScanner {
 
     pub(crate) fn scan_document(&self, path: &Path, text: &str) -> Vec<Finding> {
         let ws_root = discover_lsp_workspace_root(path);
-        let rel_path = normalize_rel_path(&ws_root, path)
-            .or_else(|| {
-                fs::canonicalize(path)
-                    .ok()
-                    .and_then(|canon| normalize_rel_path(&ws_root, &canon))
-            })
-            .unwrap_or_else(|| PathBuf::from("document"));
-        let (_cfg, custom_rules) = self.custom_rules_for_workspace(&ws_root);
+        let rel_path = resolve_lsp_rel_path(&ws_root, path);
+        let snapshot = self.workspace_snapshot(&ws_root);
+        let max_file_bytes = snapshot
+            .config
+            .as_ref()
+            .and_then(|cfg| cfg.scan.max_file_bytes)
+            .unwrap_or(DEFAULT_MAX_FILE_BYTES);
+        if (text.len() as u64) > max_file_bytes {
+            return Vec::new();
+        }
+        if snapshot
+            .config
+            .as_ref()
+            .is_some_and(|cfg| uirapia_core::is_path_excluded(&rel_path, &cfg.scan.exclude))
+        {
+            return Vec::new();
+        }
         let file = ScannedFile {
             abs_path: path.to_path_buf(),
             rel_path,
             content: text.to_string(),
             line_index: LineIndex::new(text),
         };
-        let mut out = uirapia_sast::scan_file_with_custom(&file, custom_rules.as_ref());
+        let mut out = uirapia_sast::scan_file_with_custom(&file, snapshot.custom_rules.as_ref());
         out.extend(uirapia_secrets::scan_file(&file));
         out.extend(uirapia_iac::scan_file(&file));
+        if uirapia_sca::is_sca_lockfile(&file) {
+            out.extend(uirapia_sca::scan_lockfile_with_advisories(
+                &file,
+                &snapshot.advisories,
+            ));
+        }
         scrub_cross_engine_snippets(&mut out);
-        dedup_and_sort(out)
+        let sorted = dedup_and_sort(out);
+        if let Some(baseline) = &snapshot.baseline {
+            baseline.filter_findings(sorted).0
+        } else {
+            sorted
+        }
     }
+}
+
+fn resolve_lsp_rel_path(ws_root: &Path, path: &Path) -> PathBuf {
+    normalize_rel_path(ws_root, path)
+        .or_else(|| {
+            fs::canonicalize(path)
+                .ok()
+                .and_then(|canon| normalize_rel_path(ws_root, &canon))
+        })
+        .or_else(|| {
+            let mut tail_rev = Vec::new();
+            for anc in path.ancestors() {
+                if anc.exists() {
+                    let canon_anc = fs::canonicalize(anc).ok()?;
+                    let mut rebased = canon_anc;
+                    for seg in tail_rev.into_iter().rev() {
+                        rebased.push(seg);
+                    }
+                    return normalize_rel_path(ws_root, &rebased);
+                }
+                if let Some(name) = anc.file_name() {
+                    tail_rev.push(name.to_os_string());
+                } else {
+                    break;
+                }
+            }
+            None
+        })
+        .unwrap_or_else(|| PathBuf::from("document"))
 }
 
 fn discover_lsp_workspace_root(path: &Path) -> PathBuf {
@@ -885,10 +989,11 @@ impl McpBackend for UirapiaMcpEngine {
         )?;
         match fmt {
             crate::sbom_cmd::SbomFormat::CycloneDx => {
-                let bom = build_cyclonedx_bom(
+                let bom = build_cyclonedx_bom_with_baseline(
                     &out.workspace_name,
                     &out.report,
                     effective_vex,
+                    out.loaded_baseline.as_ref(),
                     crate::VERSION,
                     None,
                 );
@@ -1063,5 +1168,153 @@ query: |
             scanner.cached_config(root).and_then(|c| c.scan.fail_on),
             Some(Severity::Medium)
         );
+    }
+
+    fn write_with_future_mtime(path: &Path, content: &str, secs: u64) {
+        assert!(fs::write(path, content).is_ok());
+        if let Ok(file) = fs::OpenOptions::new().write(true).open(path) {
+            let _ = file.set_modified(SystemTime::now() + Duration::from_secs(secs));
+        }
+    }
+
+    #[test]
+    fn lsp_scanner_enforces_exclude_max_bytes_and_baseline_hot_reload() {
+        let Ok(dir) = TempDir::new() else {
+            return;
+        };
+        let root = dir.path();
+        assert!(fs::create_dir_all(root.join("vendor")).is_ok());
+        assert!(
+            fs::write(
+                root.join("uirapia.toml"),
+                "[scan]\nexclude = [\"vendor\", \"ignored.py\"]\nmax_file_bytes = 256\n"
+            )
+            .is_ok()
+        );
+
+        let app_py = root.join("app.py");
+        let app_code = "eval(user_input)\n";
+        assert!(fs::write(&app_py, app_code).is_ok());
+
+        let scanner = LspDocumentScanner::new();
+        let active = scanner.scan_document(&app_py, app_code);
+        assert!(active.iter().any(|f| f.rule_id == "UIRAPIA-PY-003"));
+        let Some(app_fp) = active
+            .iter()
+            .find(|f| f.rule_id == "UIRAPIA-PY-003")
+            .map(|f| f.fingerprint.clone())
+        else {
+            return;
+        };
+        assert_eq!(scanner.cache_stats(), (1, 0));
+
+        assert_eq!(
+            scanner
+                .scan_document(&root.join("vendor/lib.py"), app_code)
+                .len(),
+            0
+        );
+        assert_eq!(
+            scanner
+                .scan_document(&root.join("ignored.py"), app_code)
+                .len(),
+            0
+        );
+        let oversized = format!("{}eval(user_input)\n", "x = 1\n".repeat(60));
+        assert!(oversized.len() > 256);
+        assert_eq!(
+            scanner
+                .scan_document(&root.join("big.py"), &oversized)
+                .len(),
+            0
+        );
+        assert_eq!(scanner.cache_stats(), (1, 3));
+
+        let bl_path = root.join(".uirapia-baseline.json");
+        let bl_suppressed = serde_json::json!({
+            "entries": [{
+                "fingerprint": app_fp,
+                "rule_id": "UIRAPIA-PY-003",
+                "status": "not_affected",
+                "justification": "Suppressed via baseline test"
+            }]
+        });
+        write_with_future_mtime(&bl_path, &bl_suppressed.to_string(), 2);
+        assert_eq!(scanner.scan_document(&app_py, app_code).len(), 0);
+        assert_eq!(scanner.cache_stats().0, 2);
+
+        let bl_investigating = serde_json::json!({
+            "entries": [{
+                "fingerprint": app_fp,
+                "rule_id": "UIRAPIA-PY-003",
+                "status": "under_investigation",
+                "justification": "Re-opened for review"
+            }]
+        });
+        write_with_future_mtime(&bl_path, &bl_investigating.to_string(), 4);
+        let reopened = scanner.scan_document(&app_py, app_code);
+        assert_eq!(
+            reopened
+                .iter()
+                .find(|f| f.rule_id == "UIRAPIA-PY-003")
+                .and_then(|f| f.vex_status.as_deref()),
+            Some("under_investigation")
+        );
+        assert_eq!(scanner.cache_stats().0, 3);
+    }
+
+    #[test]
+    fn lsp_scanner_scans_lockfiles_with_cached_advisories_and_corrupt_fallback() {
+        let Ok(dir) = TempDir::new() else {
+            return;
+        };
+        let root = dir.path();
+        assert!(fs::write(root.join("uirapia.toml"), "[scan]\nfail_on = \"high\"\n").is_ok());
+
+        let scanner = LspDocumentScanner::new();
+        let cargo_lock = root.join("Cargo.lock");
+        let cargo_text = "[[package]]\nname = \"openssl\"\nversion = \"0.10.50\"\n";
+        let cargo_findings = scanner.scan_document(&cargo_lock, cargo_text);
+        assert!(
+            cargo_findings
+                .iter()
+                .any(|f| f.rule_id == uirapia_sca::RULE_SCA_VULNERABLE_DEP
+                    && f.message.contains("CVE-2023-2650"))
+        );
+
+        let pkg_lock = root.join("package-lock.json");
+        let pkg_text = "{\n  \"packages\": {\n    \"node_modules/acme-lsp-pkg\": { \"version\": \"1.0.0\" }\n  }\n}\n";
+        assert_eq!(scanner.scan_document(&pkg_lock, pkg_text).len(), 0);
+        assert_eq!(scanner.cache_stats(), (1, 1));
+
+        let adv_path = root.join(crate::advisories_cmd::DEFAULT_ADVISORY_CACHE_FILENAME);
+        let adv_json = r#"[{
+            "package": "acme-lsp-pkg",
+            "ecosystem": "npm",
+            "fixed_version": "1.2.0",
+            "cve": "CVE-2026-8888",
+            "severity": "critical",
+            "epss": 0.91,
+            "kev": true,
+            "summary": "Custom LSP advisory hit"
+        }]"#;
+        write_with_future_mtime(&adv_path, adv_json, 2);
+        let custom_sca = scanner.scan_document(&pkg_lock, pkg_text);
+        assert!(
+            custom_sca
+                .iter()
+                .any(|f| f.rule_id == uirapia_sca::RULE_SCA_VULNERABLE_DEP
+                    && f.message.contains("CVE-2026-8888"))
+        );
+        assert_eq!(scanner.cache_stats().0, 2);
+
+        write_with_future_mtime(&adv_path, "{not valid json", 4);
+        let fallback_sca = scanner.scan_document(&cargo_lock, cargo_text);
+        assert!(
+            fallback_sca
+                .iter()
+                .any(|f| f.message.contains("CVE-2023-2650"))
+        );
+        assert_eq!(scanner.cache_stats().0, 3);
     }
 }

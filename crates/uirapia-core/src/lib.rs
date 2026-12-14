@@ -356,6 +356,85 @@ impl LineIndex {
     }
 }
 
+/// Maximum resulting document size accepted by [`apply_lsp_utf16_change`] (`16 MiB`).
+const MAX_LSP_DOCUMENT_BYTES: usize = 16 * 1024 * 1024;
+
+fn line_utf16_col_to_byte(line_content: &str, target_utf16: usize) -> usize {
+    let mut utf16_acc = 0usize;
+    for (byte_idx, ch) in line_content.char_indices() {
+        if utf16_acc >= target_utf16 {
+            return byte_idx;
+        }
+        let next_utf16 = utf16_acc.saturating_add(ch.len_utf16());
+        if next_utf16 > target_utf16 {
+            // `target_utf16` landed inside a UTF-16 surrogate pair; snap to the scalar boundary.
+            return byte_idx;
+        }
+        utf16_acc = next_utf16;
+    }
+    line_content.len()
+}
+
+fn lsp_utf16_pos_to_byte(text: &str, target_line: usize, target_utf16: usize) -> usize {
+    let mut current_line = 0usize;
+    let mut line_start = 0usize;
+    for (idx, byte) in text.bytes().enumerate() {
+        if byte == b'\n' {
+            if current_line == target_line {
+                let raw_line = text.get(line_start..idx).unwrap_or("");
+                let content = raw_line.trim_end_matches('\r');
+                return line_start + line_utf16_col_to_byte(content, target_utf16);
+            }
+            current_line += 1;
+            line_start = idx + 1;
+        }
+    }
+    if current_line == target_line {
+        let raw_line = text.get(line_start..).unwrap_or("");
+        let content = raw_line.trim_end_matches('\r');
+        return line_start + line_utf16_col_to_byte(content, target_utf16);
+    }
+    text.len()
+}
+
+/// Applies an `LSP` 0-based `UTF-16` ranged text edit (`start..end` replaced with `replacement`).
+///
+/// Out-of-bounds lines clamp to `text.len()`, out-of-bounds `utf16` columns clamp to the end of
+/// the line content (excluding trailing `\r`/`\n`), and mid-surrogate-pair offsets snap cleanly to
+/// the scalar boundary. Returns `None` for inverted ranges or if the resulting buffer exceeds
+/// `16 MiB`.
+pub fn apply_lsp_utf16_change(
+    text: &str,
+    start_line: usize,
+    start_utf16: usize,
+    end_line: usize,
+    end_utf16: usize,
+    replacement: &str,
+) -> Option<String> {
+    if start_line > end_line || (start_line == end_line && start_utf16 > end_utf16) {
+        return None;
+    }
+    let start_byte = lsp_utf16_pos_to_byte(text, start_line, start_utf16);
+    let end_byte = lsp_utf16_pos_to_byte(text, end_line, end_utf16);
+    if start_byte > end_byte {
+        return None;
+    }
+    let suffix_len = text.len().checked_sub(end_byte)?;
+    let new_len = start_byte
+        .checked_add(replacement.len())?
+        .checked_add(suffix_len)?;
+    if new_len > MAX_LSP_DOCUMENT_BYTES {
+        return None;
+    }
+    let prefix = text.get(..start_byte)?;
+    let suffix = text.get(end_byte..)?;
+    let mut out = String::with_capacity(new_len);
+    out.push_str(prefix);
+    out.push_str(replacement);
+    out.push_str(suffix);
+    Some(out)
+}
+
 fn sha256_to_hex(digest: impl AsRef<[u8]>) -> String {
     let bytes = digest.as_ref();
     let mut out = String::with_capacity(bytes.len() * 2);

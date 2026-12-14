@@ -455,6 +455,55 @@ impl ScaWatchPlan {
     }
 }
 
+/// Loads built-in advisories merged with an optional custom advisory JSON file.
+pub fn load_advisory_entries(
+    advisory_db_path: Option<&Path>,
+) -> Result<Vec<AdvisoryEntry>, String> {
+    load_advisories(advisory_db_path)
+}
+
+fn scan_lockfile_into(
+    file: &ScannedFile,
+    advisories: &[AdvisoryEntry],
+    imported: &BTreeSet<String>,
+    seen: &mut HashSet<String>,
+    findings: &mut Vec<Finding>,
+) {
+    if !is_lockfile(file) {
+        return;
+    }
+    let deps = parse_lockfile(file);
+    for dep in &deps {
+        for adv in advisories {
+            if matches_package(adv, dep.ecosystem, &dep.name)
+                && adv.matches_version(
+                    adv.ecosystem.as_deref().unwrap_or(dep.ecosystem),
+                    &dep.version,
+                )
+            {
+                let reachable = is_package_reachable(&dep.name, imported);
+                let finding = build_sca_finding(file, dep, adv, reachable);
+                if seen.insert(finding.fingerprint.clone()) {
+                    findings.push(finding);
+                }
+            }
+        }
+    }
+}
+
+/// Scans a single lockfile against preloaded `advisories` (`reachable = false` without workspace
+/// source import context), deduplicating findings by fingerprint.
+pub fn scan_lockfile_with_advisories(
+    file: &ScannedFile,
+    advisories: &[AdvisoryEntry],
+) -> Vec<Finding> {
+    let imported = BTreeSet::new();
+    let mut seen = HashSet::new();
+    let mut findings = Vec::new();
+    scan_lockfile_into(file, advisories, &imported, &mut seen, &mut findings);
+    findings
+}
+
 /// Scans `lockfiles` against built-in and optional custom JSON advisories using pre-collected
 /// `imported` workspace identifiers (enabling streaming single-pass workspace scans without
 /// retaining source file buffers in memory).
@@ -468,26 +517,7 @@ pub fn scan_lockfiles_with_imports(
     let mut findings = Vec::new();
 
     for file in lockfiles {
-        if !is_lockfile(file) {
-            continue;
-        }
-        let deps = parse_lockfile(file);
-        for dep in &deps {
-            for adv in &advisories {
-                if matches_package(adv, dep.ecosystem, &dep.name)
-                    && adv.matches_version(
-                        adv.ecosystem.as_deref().unwrap_or(dep.ecosystem),
-                        &dep.version,
-                    )
-                {
-                    let reachable = is_package_reachable(&dep.name, imported);
-                    let finding = build_sca_finding(file, dep, adv, reachable);
-                    if seen.insert(finding.fingerprint.clone()) {
-                        findings.push(finding);
-                    }
-                }
-            }
-        }
+        scan_lockfile_into(file, &advisories, imported, &mut seen, &mut findings);
     }
     Ok(findings)
 }
@@ -1346,5 +1376,28 @@ end
         assert!(!plan.wants_source_path(Path::new("src/app.py")));
         assert!(!plan.wants_source_path(Path::new("src/client.ts")));
         assert!(!plan.wants_source_path(Path::new("README.md")));
+    }
+
+    #[test]
+    fn single_lockfile_scan_with_preloaded_advisories_matches_single_file_semantics() {
+        let lock = "[[package]]\nname = \"openssl\"\nversion = \"0.10.50\"\n";
+        let lock_file = mem_file("Cargo.lock", lock);
+        let non_lock = mem_file("src/lib.rs", "fn main() {}\n");
+
+        let advisories = load_advisory_entries(None).unwrap_or_default();
+        assert_ne!(advisories.len(), 0);
+
+        let non_lock_findings = scan_lockfile_with_advisories(&non_lock, &advisories);
+        assert_eq!(non_lock_findings.len(), 0);
+
+        let direct = scan_lockfile_with_advisories(&lock_file, &advisories);
+        let expected =
+            scan_lockfiles_with_imports(&[lock_file], &BTreeSet::new(), None).unwrap_or_default();
+        assert_eq!(direct, expected);
+        assert_eq!(direct.len(), 1);
+        if let Some(f) = direct.first() {
+            assert_eq!(f.rule_id, RULE_SCA_VULNERABLE_DEP);
+            assert_eq!(f.reachable, Some(false));
+        }
     }
 }

@@ -1,0 +1,507 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! End-to-end stdio integration tests for `uirapia lsp` parity (`[scan].exclude`, `max_file_bytes`,
+//! `.uirapia-baseline.json` hot-reload, lockfile SCA diagnostics, and UTF-16 ranged `didChange`).
+
+use std::fs;
+use std::io::{BufRead, BufReader, Write};
+use std::path::Path;
+use std::process::{Child, ChildStdin, ChildStdout, Command, Stdio};
+use std::time::{Duration, SystemTime};
+
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+fn uirapia_bin() -> &'static str {
+    env!("CARGO_BIN_EXE_uirapia")
+}
+
+fn path_to_file_uri(path: &Path) -> String {
+    let raw = path.to_string_lossy().replace('\\', "/");
+    if raw.starts_with('/') {
+        format!("file://{raw}")
+    } else {
+        format!("file:///{raw}")
+    }
+}
+
+fn send_lsp_frame<W: Write>(writer: &mut W, msg: &Value) -> bool {
+    let Ok(body) = serde_json::to_vec(msg) else {
+        return false;
+    };
+    let header = format!("Content-Length: {}\r\n\r\n", body.len());
+    writer.write_all(header.as_bytes()).is_ok()
+        && writer.write_all(&body).is_ok()
+        && writer.flush().is_ok()
+}
+
+fn read_lsp_frame<R: BufRead>(reader: &mut R) -> Option<Value> {
+    let mut content_length: Option<usize> = None;
+    let mut saw_header = false;
+    let mut line = String::new();
+    loop {
+        line.clear();
+        let n = reader.read_line(&mut line).ok()?;
+        if n == 0 {
+            return None;
+        }
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if trimmed.is_empty() {
+            if !saw_header {
+                continue;
+            }
+            break;
+        }
+        saw_header = true;
+        if let Some((k, v)) = trimmed.split_once(':')
+            && k.trim().eq_ignore_ascii_case("content-length")
+        {
+            content_length = v.trim().parse::<usize>().ok();
+        }
+    }
+    let len = content_length?;
+    let mut body = vec![0u8; len];
+    reader.read_exact(&mut body).ok()?;
+    serde_json::from_slice(&body).ok()
+}
+
+fn bump_mtime_future(path: &Path, secs: u64) {
+    if let Ok(file) = fs::OpenOptions::new().write(true).open(path) {
+        let _ = file.set_modified(SystemTime::now() + Duration::from_secs(secs));
+    }
+}
+
+fn start_lsp_session(root: &Path) -> Option<(Child, ChildStdin, BufReader<ChildStdout>)> {
+    let mut child = Command::new(uirapia_bin())
+        .arg("lsp")
+        .current_dir(root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .ok()?;
+    let mut stdin = child.stdin.take()?;
+    let stdout = child.stdout.take()?;
+    let mut reader = BufReader::new(stdout);
+
+    assert!(send_lsp_frame(
+        &mut stdin,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "rootUri": path_to_file_uri(root), "capabilities": {} }
+        }),
+    ));
+    let init_resp = read_lsp_frame(&mut reader);
+    assert_eq!(
+        init_resp
+            .as_ref()
+            .and_then(|v| v.pointer("/result/capabilities/textDocumentSync")),
+        Some(&json!(1))
+    );
+    assert!(send_lsp_frame(
+        &mut stdin,
+        &json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }),
+    ));
+    Some((child, stdin, reader))
+}
+
+fn finish_lsp_session(mut child: Child, mut stdin: ChildStdin, mut reader: BufReader<ChildStdout>) {
+    assert!(send_lsp_frame(
+        &mut stdin,
+        &json!({ "jsonrpc": "2.0", "id": 99, "method": "shutdown" }),
+    ));
+    let shutdown_resp = read_lsp_frame(&mut reader);
+    assert_eq!(
+        shutdown_resp.as_ref().and_then(|v| v.get("id")),
+        Some(&json!(99))
+    );
+    assert!(send_lsp_frame(
+        &mut stdin,
+        &json!({ "jsonrpc": "2.0", "method": "exit" }),
+    ));
+    drop(stdin);
+    assert!(child.wait().is_ok_and(|s| s.success()));
+}
+
+fn did_open_and_read(
+    stdin: &mut ChildStdin,
+    reader: &mut BufReader<ChildStdout>,
+    uri: &str,
+    lang: &str,
+    text: &str,
+) -> Option<Value> {
+    assert!(send_lsp_frame(
+        stdin,
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didOpen",
+            "params": {
+                "textDocument": { "uri": uri, "languageId": lang, "version": 1, "text": text }
+            }
+        }),
+    ));
+    read_lsp_frame(reader)
+}
+
+fn did_save_and_read(
+    stdin: &mut ChildStdin,
+    reader: &mut BufReader<ChildStdout>,
+    uri: &str,
+) -> Option<Value> {
+    assert!(send_lsp_frame(
+        stdin,
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didSave",
+            "params": { "textDocument": { "uri": uri } }
+        }),
+    ));
+    read_lsp_frame(reader)
+}
+
+fn did_change_ranged(stdin: &mut ChildStdin, uri: &str, version: u64, changes: &[Value]) {
+    assert!(send_lsp_frame(
+        stdin,
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didChange",
+            "params": {
+                "textDocument": { "uri": uri, "version": version },
+                "contentChanges": changes
+            }
+        }),
+    ));
+}
+
+fn range_edit(sl: usize, sc: usize, el: usize, ec: usize, text: &str) -> Value {
+    json!({
+        "range": {
+            "start": { "line": sl, "character": sc },
+            "end": { "line": el, "character": ec }
+        },
+        "text": text
+    })
+}
+
+fn diag_len(frame: Option<&Value>) -> Option<usize> {
+    frame?
+        .pointer("/params/diagnostics")
+        .and_then(Value::as_array)
+        .map(Vec::len)
+}
+
+fn has_sca_cve(frame: Option<&Value>, needle: &str) -> bool {
+    frame
+        .and_then(|v| v.pointer("/params/diagnostics"))
+        .and_then(Value::as_array)
+        .is_some_and(|arr| {
+            arr.iter().any(|d| {
+                d.get("code").and_then(Value::as_str) == Some("UIRAPIA-SCA-001")
+                    && d.get("message")
+                        .and_then(Value::as_str)
+                        .is_some_and(|m| m.contains(needle))
+            })
+        })
+}
+
+fn triage_not_affected_via_mcp(root: &Path, fp: &str, rule_id: &str) {
+    let mcp_payload = format!(
+        "{}\n{}\n{}\n",
+        json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}),
+        json!({"jsonrpc":"2.0","method":"notifications/initialized"}),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": {
+                "name": "uirapia_triage_vex",
+                "arguments": {
+                    "fingerprint": fp,
+                    "rule_id": rule_id,
+                    "status": "not_affected",
+                    "vex_justification": "vulnerable_code_not_in_execute_path",
+                    "justification": "Verified unreachable in live LSP parity test"
+                }
+            }
+        }),
+    );
+    let Ok(mut mcp_child) = Command::new(uirapia_bin())
+        .arg("mcp")
+        .current_dir(root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+    else {
+        return;
+    };
+    if let Some(mut mcp_in) = mcp_child.stdin.take() {
+        let _ = mcp_in.write_all(mcp_payload.as_bytes());
+    }
+    assert!(
+        mcp_child
+            .wait_with_output()
+            .is_ok_and(|o| o.status.success())
+    );
+}
+
+#[test]
+fn lsp_stdio_enforces_exclude_max_bytes_and_baseline_hot_reload_via_triage_vex() {
+    let Ok(dir) = TempDir::new() else {
+        return;
+    };
+    let root = dir.path();
+    assert!(fs::create_dir_all(root.join("vendor")).is_ok());
+    assert!(
+        fs::write(
+            root.join("uirapia.toml"),
+            "[scan]\nexclude = [\"vendor\", \"ignored.py\"]\nmax_file_bytes = 256\n"
+        )
+        .is_ok()
+    );
+
+    let app_py = root.join("app.py");
+    let vendor_py = root.join("vendor/excluded.py");
+    let ignored_py = root.join("ignored.py");
+    let big_py = root.join("big.py");
+    let vuln_code = "eval(user_input)\n";
+    let big_code = format!("{}eval(user_input)\n", "x = 1\n".repeat(60));
+    assert!(fs::write(&app_py, vuln_code).is_ok());
+    assert!(fs::write(&vendor_py, vuln_code).is_ok());
+    assert!(fs::write(&ignored_py, vuln_code).is_ok());
+    assert!(fs::write(&big_py, &big_code).is_ok());
+
+    let Some((child, mut stdin, mut reader)) = start_lsp_session(root) else {
+        return;
+    };
+
+    for excluded in [&vendor_py, &ignored_py] {
+        let diag = did_open_and_read(
+            &mut stdin,
+            &mut reader,
+            &path_to_file_uri(excluded),
+            "python",
+            vuln_code,
+        );
+        assert_eq!(diag_len(diag.as_ref()), Some(0));
+    }
+    let big_diag = did_open_and_read(
+        &mut stdin,
+        &mut reader,
+        &path_to_file_uri(&big_py),
+        "python",
+        &big_code,
+    );
+    assert_eq!(diag_len(big_diag.as_ref()), Some(0));
+
+    let app_uri = path_to_file_uri(&app_py);
+    let open_diag = did_open_and_read(&mut stdin, &mut reader, &app_uri, "python", vuln_code);
+    assert_eq!(
+        open_diag
+            .as_ref()
+            .and_then(|v| v.pointer("/params/diagnostics/0/code"))
+            .and_then(Value::as_str),
+        Some("UIRAPIA-PY-003")
+    );
+
+    let scan_out = Command::new(uirapia_bin())
+        .args(["scan", "--format", "json"])
+        .arg(root)
+        .output();
+    assert!(scan_out.as_ref().is_ok_and(|o| o.status.code() == Some(1)));
+    let Ok(scan_res) = scan_out else { return };
+    let findings: Vec<Value> = serde_json::from_slice(&scan_res.stdout).unwrap_or_default();
+    let Some(app_fp) = findings
+        .iter()
+        .find(|f| f.get("rule_id").and_then(Value::as_str) == Some("UIRAPIA-PY-003"))
+        .and_then(|f| f.get("fingerprint"))
+        .and_then(Value::as_str)
+    else {
+        return;
+    };
+
+    triage_not_affected_via_mcp(root, app_fp, "UIRAPIA-PY-003");
+    let baseline_file = root.join(".uirapia-baseline.json");
+    assert!(baseline_file.is_file());
+    bump_mtime_future(&baseline_file, 2);
+
+    let save_diag = did_save_and_read(&mut stdin, &mut reader, &app_uri);
+    assert_eq!(diag_len(save_diag.as_ref()), Some(0));
+
+    did_change_ranged(
+        &mut stdin,
+        &app_uri,
+        2,
+        &[range_edit(0, 0, 0, 0, "# comment\n")],
+    );
+    let change_diag = read_lsp_frame(&mut reader);
+    assert_eq!(diag_len(change_diag.as_ref()), Some(0));
+
+    finish_lsp_session(child, stdin, reader);
+}
+
+#[test]
+fn lsp_stdio_scans_lockfiles_with_builtin_cached_advisories_and_openvex() {
+    let Ok(dir) = TempDir::new() else {
+        return;
+    };
+    let root = dir.path();
+    assert!(fs::write(root.join("uirapia.toml"), "[scan]\nfail_on = \"high\"\n").is_ok());
+    let advisories_json = r#"[{
+        "package": "acme-lsp-custom",
+        "ecosystem": "npm",
+        "fixed_version": "2.0.0",
+        "cve": "CVE-2026-9797",
+        "severity": "critical",
+        "epss": 0.92,
+        "kev": true,
+        "summary": "Custom cached advisory in LSP"
+    }]"#;
+    assert!(fs::write(root.join(".uirapia-advisories.json"), advisories_json).is_ok());
+
+    let cargo_lock = root.join("Cargo.lock");
+    let cargo_text = "[[package]]\nname = \"openssl\"\nversion = \"0.10.50\"\n";
+    let pkg_lock = root.join("package-lock.json");
+    let pkg_text = "{\n  \"packages\": {\n    \"node_modules/lodash\": { \"version\": \"4.17.20\" },\n    \"node_modules/acme-lsp-custom\": { \"version\": \"1.0.0\" }\n  }\n}\n";
+    let bun_lock = root.join("bun.lock");
+    let bun_text = "{\n  \"lockfileVersion\": 1,\n  \"packages\": {\n    \"@grpc/grpc-js\": [\"@grpc/grpc-js@1.14.0\", \"\", {}, \"\"]\n  }\n}\n";
+    assert!(fs::write(&cargo_lock, cargo_text).is_ok());
+    assert!(fs::write(&pkg_lock, pkg_text).is_ok());
+    assert!(fs::write(&bun_lock, bun_text).is_ok());
+
+    let Some((child, mut stdin, mut reader)) = start_lsp_session(root) else {
+        return;
+    };
+
+    let cargo_uri = path_to_file_uri(&cargo_lock);
+    let cargo_diag = did_open_and_read(&mut stdin, &mut reader, &cargo_uri, "toml", cargo_text);
+    assert!(has_sca_cve(cargo_diag.as_ref(), "CVE-2023-2650"));
+
+    let pkg_diag = did_open_and_read(
+        &mut stdin,
+        &mut reader,
+        &path_to_file_uri(&pkg_lock),
+        "json",
+        pkg_text,
+    );
+    assert!(has_sca_cve(pkg_diag.as_ref(), "lodash"));
+    assert!(has_sca_cve(pkg_diag.as_ref(), "CVE-2026-9797"));
+
+    let bun_diag = did_open_and_read(
+        &mut stdin,
+        &mut reader,
+        &path_to_file_uri(&bun_lock),
+        "jsonc",
+        bun_text,
+    );
+    assert!(has_sca_cve(bun_diag.as_ref(), "CVE-2026-48068"));
+
+    let openvex_bl = json!({
+        "@context": "https://openvex.dev/ns/v0.2.0",
+        "statements": [{
+            "vulnerability": { "name": "CVE-2023-2650" },
+            "products": [{ "@id": "pkg:cargo/openssl@0.10.50" }],
+            "status": "not_affected",
+            "justification": "vulnerable_code_not_in_execute_path"
+        }]
+    });
+    let bl_path = root.join(".uirapia-baseline.json");
+    assert!(fs::write(&bl_path, openvex_bl.to_string()).is_ok());
+    bump_mtime_future(&bl_path, 2);
+
+    let suppressed = did_save_and_read(&mut stdin, &mut reader, &cargo_uri);
+    assert_eq!(diag_len(suppressed.as_ref()), Some(0));
+
+    finish_lsp_session(child, stdin, reader);
+}
+
+#[test]
+fn lsp_stdio_applies_ranged_utf16_didchange_without_corrupting_cached_buffer() {
+    let Ok(dir) = TempDir::new() else {
+        return;
+    };
+    let root = dir.path();
+    assert!(fs::write(root.join("uirapia.toml"), "[scan]\nfail_on = \"high\"\n").is_ok());
+
+    let Some((child, mut stdin, mut reader)) = start_lsp_session(root) else {
+        return;
+    };
+
+    let editor_uri = path_to_file_uri(&root.join("editor.py"));
+    let edit_open = did_open_and_read(
+        &mut stdin,
+        &mut reader,
+        &editor_uri,
+        "python",
+        "# 🦀 header\r\nx = eval(user_input)\r\n",
+    );
+    assert_eq!(
+        edit_open
+            .as_ref()
+            .and_then(|v| v.pointer("/params/diagnostics/0/code"))
+            .and_then(Value::as_str),
+        Some("UIRAPIA-PY-003")
+    );
+    assert_eq!(
+        edit_open
+            .as_ref()
+            .and_then(|v| v.pointer("/params/diagnostics/0/range/start/line")),
+        Some(&json!(1))
+    );
+    assert_eq!(
+        edit_open
+            .as_ref()
+            .and_then(|v| v.pointer("/params/diagnostics/0/range/start/character")),
+        Some(&json!(4))
+    );
+
+    did_change_ranged(
+        &mut stdin,
+        &editor_uri,
+        2,
+        &[
+            range_edit(0, 2, 0, 4, "🚀🧪"),
+            range_edit(1, 4, 1, 8, "len"),
+        ],
+    );
+    let edit_fixed = read_lsp_frame(&mut reader);
+    assert_eq!(diag_len(edit_fixed.as_ref()), Some(0));
+
+    did_change_ranged(
+        &mut stdin,
+        &editor_uri,
+        3,
+        &[range_edit(1, 0, 1, 19, "x = '🦀'; eval(user_input)")],
+    );
+    let edit_reopened = read_lsp_frame(&mut reader);
+    assert_eq!(
+        edit_reopened
+            .as_ref()
+            .and_then(|v| v.pointer("/params/diagnostics/0/range/start/character")),
+        Some(&json!(10))
+    );
+
+    // Invalid inverted range edit must be ignored without corrupting open_docs.
+    did_change_ranged(
+        &mut stdin,
+        &editor_uri,
+        4,
+        &[range_edit(5, 0, 1, 0, "CORRUPTED_PARTIAL_LINE")],
+    );
+    let after_invalid = did_save_and_read(&mut stdin, &mut reader, &editor_uri);
+    assert_eq!(
+        after_invalid
+            .as_ref()
+            .and_then(|v| v.pointer("/params/diagnostics/0/code"))
+            .and_then(Value::as_str),
+        Some("UIRAPIA-PY-003")
+    );
+    assert_eq!(
+        after_invalid
+            .as_ref()
+            .and_then(|v| v.pointer("/params/diagnostics/0/range/start/character")),
+        Some(&json!(10))
+    );
+
+    finish_lsp_session(child, stdin, reader);
+}

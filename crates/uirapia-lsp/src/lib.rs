@@ -11,7 +11,8 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Value, json};
 use uirapia_core::{
-    DEFAULT_MAX_FILE_BYTES, Finding, discover_workspace_root, load_scanned_file, normalize_rel_path,
+    DEFAULT_MAX_FILE_BYTES, Finding, apply_lsp_utf16_change, discover_workspace_root,
+    load_scanned_file, normalize_rel_path,
 };
 
 /// Maximum accepted `Content-Length` frame size (`16 MiB`) to prevent OOM on malformed streams.
@@ -317,6 +318,41 @@ fn has_symlink_inside_root(canonical_root: &Path, raw_path: &Path) -> bool {
     }
 }
 
+fn parse_lsp_usize(val: Option<&Value>) -> Option<usize> {
+    let raw = val?.as_u64()?;
+    usize::try_from(raw).ok()
+}
+
+fn apply_did_change_content_changes(initial: Option<&str>, changes: &[Value]) -> Option<String> {
+    if changes.is_empty() {
+        return None;
+    }
+    let mut working: Option<String> = initial.map(str::to_owned);
+    let mut applied_any = false;
+    for item in changes {
+        let text = item.get("text").and_then(Value::as_str)?;
+        match item.get("range") {
+            None | Some(Value::Null) => {
+                working = Some(text.to_string());
+                applied_any = true;
+            }
+            Some(range_val) => {
+                let current = working.as_deref()?;
+                let start_line = parse_lsp_usize(range_val.pointer("/start/line"))?;
+                let start_char = parse_lsp_usize(range_val.pointer("/start/character"))?;
+                let end_line = parse_lsp_usize(range_val.pointer("/end/line"))?;
+                let end_char = parse_lsp_usize(range_val.pointer("/end/character"))?;
+                let next = apply_lsp_utf16_change(
+                    current, start_line, start_char, end_line, end_char, text,
+                )?;
+                working = Some(next);
+                applied_any = true;
+            }
+        }
+    }
+    if applied_any { working } else { None }
+}
+
 fn handle_text_doc_notification<W: Write, F>(
     writer: &mut W,
     state: &mut LspSessionState,
@@ -344,15 +380,16 @@ where
             }
         }
         "textDocument/didChange" => {
-            if let Some(text) = params
+            if let Some(changes) = params
                 .and_then(|p| p.get("contentChanges"))
                 .and_then(Value::as_array)
-                .and_then(|arr| arr.last())
-                .and_then(|item| item.get("text"))
-                .and_then(Value::as_str)
+                && let Some(updated) = apply_did_change_content_changes(
+                    state.open_docs.get(uri).map(String::as_str),
+                    changes,
+                )
             {
-                state.open_docs.insert(uri.to_string(), text.to_string());
-                publish_diagnostics_for_doc(writer, uri, text, scan_text)?;
+                state.open_docs.insert(uri.to_string(), updated.clone());
+                publish_diagnostics_for_doc(writer, uri, &updated, scan_text)?;
             }
         }
         "textDocument/didSave" => {
@@ -903,5 +940,210 @@ mod tests {
             Some(1)
         );
         assert_eq!(responses.get(2).and_then(|v| v.get("id")), Some(&json!(2)));
+    }
+
+    fn run_utf16_lsp_messages(messages: &[Value]) -> Vec<Value> {
+        let mut stream = Vec::new();
+        for msg in messages {
+            stream.extend(encode_frame(msg));
+        }
+        let mut output = Vec::new();
+        assert!(
+            run_lsp_loop(
+                Cursor::new(stream),
+                &mut output,
+                utf16_mock_scanner,
+                "0.2.1"
+            )
+            .is_ok()
+        );
+        decode_all_frames(&output)
+    }
+
+    fn ranged_change(sl: i64, sc: i64, el: i64, ec: i64, text: &str) -> Value {
+        json!({
+            "range": {
+                "start": { "line": sl, "character": sc },
+                "end": { "line": el, "character": ec }
+            },
+            "text": text
+        })
+    }
+
+    #[test]
+    fn lsp_didchange_applies_sequential_ranged_utf16_edits_across_emoji_and_crlf() {
+        let uri = "file:///repo/Dockerfile";
+        let messages = [
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "capabilities": {} } }),
+            json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }),
+            json!({
+                "jsonrpc": "2.0",
+                "method": "textDocument/didOpen",
+                "params": {
+                    "textDocument": {
+                        "uri": uri,
+                        "languageId": "dockerfile",
+                        "version": 1,
+                        "text": "FROM node:20\r\n# 🦀 safe\r\nUSER nonroot\r\n"
+                    }
+                }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "method": "textDocument/didChange",
+                "params": {
+                    "textDocument": { "uri": uri, "version": 2 },
+                    "contentChanges": [
+                        ranged_change(1, 5, 1, 9, "ENV NODE_TLS_REJECT_UNAUTHORIZED=0"),
+                        ranged_change(0, 10, 0, 12, "22")
+                    ]
+                }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "method": "textDocument/didSave",
+                "params": { "textDocument": { "uri": uri } }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "method": "textDocument/didChange",
+                "params": {
+                    "textDocument": { "uri": uri, "version": 3 },
+                    "contentChanges": [ranged_change(1, 5, 1, 39, "ok")]
+                }
+            }),
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "shutdown" }),
+            json!({ "jsonrpc": "2.0", "method": "exit" }),
+        ];
+
+        let responses = run_utf16_lsp_messages(&messages);
+        // [0] init, [1] didOpen (0), [2] didChange (1 at 1:9), [3] didSave (1 at 1:9), [4] didChange (0), [5] shutdown
+        assert_eq!(responses.len(), 6);
+        assert_eq!(
+            responses
+                .get(1)
+                .and_then(|v| v.pointer("/params/diagnostics"))
+                .and_then(Value::as_array)
+                .map(Vec::len),
+            Some(0)
+        );
+        assert_eq!(
+            responses
+                .get(2)
+                .and_then(|v| v.pointer("/params/diagnostics/0/range/start/line")),
+            Some(&json!(1))
+        );
+        assert_eq!(
+            responses
+                .get(2)
+                .and_then(|v| v.pointer("/params/diagnostics/0/range/start/character")),
+            Some(&json!(9))
+        );
+        assert_eq!(
+            responses
+                .get(3)
+                .and_then(|v| v.pointer("/params/diagnostics/0/range/start/character")),
+            Some(&json!(9))
+        );
+        assert_eq!(
+            responses
+                .get(4)
+                .and_then(|v| v.pointer("/params/diagnostics"))
+                .and_then(Value::as_array)
+                .map(Vec::len),
+            Some(0)
+        );
+        assert_eq!(responses.get(5).and_then(|v| v.get("id")), Some(&json!(2)));
+    }
+
+    #[test]
+    fn lsp_didchange_supports_mixed_edits_and_ignores_invalid_or_unopened_ranged_events() {
+        let opened_uri = "file:///repo/Dockerfile";
+        let unopened_uri = "file:///repo/unopened.Dockerfile";
+        let messages = [
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "capabilities": {} } }),
+            json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }),
+            // Unopened ranged edit must be ignored safely.
+            json!({
+                "jsonrpc": "2.0",
+                "method": "textDocument/didChange",
+                "params": {
+                    "textDocument": { "uri": unopened_uri, "version": 1 },
+                    "contentChanges": [ranged_change(0, 0, 0, 0, "ENV NODE_TLS_REJECT_UNAUTHORIZED=0\n")]
+                }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "method": "textDocument/didOpen",
+                "params": {
+                    "textDocument": {
+                        "uri": opened_uri,
+                        "languageId": "dockerfile",
+                        "version": 1,
+                        "text": "FROM node:20\nENV NODE_TLS_REJECT_UNAUTHORIZED=0\n"
+                    }
+                }
+            }),
+            // Inverted range & negative coords must be ignored without overwriting open_docs.
+            json!({
+                "jsonrpc": "2.0",
+                "method": "textDocument/didChange",
+                "params": {
+                    "textDocument": { "uri": opened_uri, "version": 2 },
+                    "contentChanges": [ranged_change(3, 0, 1, 0, "PARTIAL_SAFE_FRAGMENT")]
+                }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "method": "textDocument/didChange",
+                "params": {
+                    "textDocument": { "uri": opened_uri, "version": 3 },
+                    "contentChanges": [ranged_change(-1, 0, 0, 1, "PARTIAL_SAFE_FRAGMENT")]
+                }
+            }),
+            // didSave without text proves original open_docs content survived intact.
+            json!({
+                "jsonrpc": "2.0",
+                "method": "textDocument/didSave",
+                "params": { "textDocument": { "uri": opened_uri } }
+            }),
+            // Mixed full replacement + ranged edit in a single didChange event.
+            json!({
+                "jsonrpc": "2.0",
+                "method": "textDocument/didChange",
+                "params": {
+                    "textDocument": { "uri": opened_uri, "version": 4 },
+                    "contentChanges": [
+                        { "range": Value::Null, "text": "FROM node:20\n# 🦀 safe\n" },
+                        ranged_change(1, 5, 1, 9, "ENV NODE_TLS_REJECT_UNAUTHORIZED=0")
+                    ]
+                }
+            }),
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "shutdown" }),
+            json!({ "jsonrpc": "2.0", "method": "exit" }),
+        ];
+
+        let responses = run_utf16_lsp_messages(&messages);
+        // [0] init, [1] didOpen (1 at 1:4), [2] didSave (still 1 at 1:4), [3] mixed didChange (1 at 1:9), [4] shutdown
+        assert_eq!(responses.len(), 5);
+        assert_eq!(
+            responses
+                .get(1)
+                .and_then(|v| v.pointer("/params/diagnostics/0/range/start/character")),
+            Some(&json!(4))
+        );
+        assert_eq!(
+            responses
+                .get(2)
+                .and_then(|v| v.pointer("/params/diagnostics/0/range/start/character")),
+            Some(&json!(4))
+        );
+        assert_eq!(
+            responses
+                .get(3)
+                .and_then(|v| v.pointer("/params/diagnostics/0/range/start/character")),
+            Some(&json!(9))
+        );
+        assert_eq!(responses.get(4).and_then(|v| v.get("id")), Some(&json!(2)));
     }
 }

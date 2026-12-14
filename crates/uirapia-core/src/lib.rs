@@ -377,6 +377,24 @@ pub fn compute_fingerprint(rule_id: &str, rel_path: &str, structural_token: &str
     sha256_to_hex(hasher.finalize())
 }
 
+/// Computes an irreversible, collision-free `uirapia/v2` `SHA-256` hex fingerprint for detected
+/// secrets without storing or exposing plaintext secret material.
+pub fn compute_secret_fingerprint_v2(rule_id: &str, rel_path: &str, raw_secret: &str) -> String {
+    let mut inner = Sha256::new();
+    inner.update(b"uirapia-secret-fp-v2:");
+    inner.update(raw_secret.as_bytes());
+    let secret_digest = sha256_to_hex(inner.finalize());
+
+    let mut outer = Sha256::new();
+    outer.update(b"uirapia/v2:secret\0");
+    outer.update(rule_id.as_bytes());
+    outer.update(b"\0");
+    outer.update(rel_path.as_bytes());
+    outer.update(b"\0");
+    outer.update(secret_digest.as_bytes());
+    sha256_to_hex(outer.finalize())
+}
+
 /// Normalizes structural AST/IaC text for `uirapia/v2` fingerprints by collapsing whitespace runs
 /// into single spaces and capping output length cleanly at a UTF-8 boundary (`<= 512` bytes).
 pub fn normalize_structural_token(raw: &str) -> String {

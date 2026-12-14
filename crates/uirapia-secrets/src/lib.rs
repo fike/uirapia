@@ -11,7 +11,8 @@ use aho_corasick::AhoCorasick;
 use regex::{Regex, RegexBuilder};
 use uirapia_core::{
     Confidence, CweId, EngineKind, Finding, RuleMetadata, ScannedFile, Severity,
-    compute_fingerprint, redact_secret, sanitize_snippet,
+    compute_fingerprint, compute_secret_fingerprint_v2, disambiguate_v2_fingerprints,
+    redact_secret, sanitize_snippet,
 };
 
 mod git_history;
@@ -63,6 +64,7 @@ const PATTERN_SEC_001: &str =
 const PATTERN_SEC_002: &str = r"\b(?:sk-ant-api[A-Za-z0-9_-]{20,}|sk-(?:live|proj)-[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{16,})\b";
 const PATTERN_SEC_003: &str = r"-----BEGIN (?:RSA |EC |OPENSSH |DSA |PRIVATE )?PRIVATE KEY-----(?:\\r?\\n|\r?\n)(?:Proc-Type:[ \t]*4,ENCRYPTED|[A-Za-z0-9+/=]{24,})[^\r\n]*";
 const PATTERN_SEC_004: &str = r#"(?i)(?:api[_-]?key|secret[_-]?key|client[_-]?secret|access[_-]?token|jwt[_-]?secret)[ \t]*[:=][ \t]*["']([^"'\s]{16,})["']"#;
+const PATTERN_SEC_004_UNQUOTED: &str = r#"(?im)^[ \t]*(?:export[ \t]+|-[ \t]+)?(?:[A-Za-z0-9_-]*[_.-])?(?:api[_-]?key|secret[_-]?key|client[_-]?secret|access[_-]?token|jwt[_-]?secret)[ \t]*[:=][ \t]*([^\s"'#`()\[\]{}<>;,|&!?*\\:=][^\s"'#`()\[\]{}<>;,|&!?*\\]{15,})[ \t]*(?:#[^\r\n]*)?\r?$"#;
 
 #[derive(Debug, Clone, Copy)]
 struct SecretRuleSpec {
@@ -135,6 +137,7 @@ struct CompiledScanner {
     sec_002: Regex,
     sec_003: Regex,
     sec_004: Regex,
+    sec_004_unquoted: Regex,
 }
 
 impl CompiledScanner {
@@ -159,6 +162,7 @@ impl CompiledScanner {
             sec_002: Self::compile_bounded_regex(PATTERN_SEC_002)?,
             sec_003: Self::compile_bounded_regex(PATTERN_SEC_003)?,
             sec_004: Self::compile_bounded_regex(PATTERN_SEC_004)?,
+            sec_004_unquoted: Self::compile_bounded_regex(PATTERN_SEC_004_UNQUOTED)?,
         })
     }
 
@@ -281,6 +285,7 @@ fn has_at_least_four_distinct_chars(s: &str) -> bool {
 fn is_placeholder_or_env_ref(candidate: &str) -> bool {
     let trimmed = candidate.trim();
     if trimmed.is_empty()
+        || trimmed.starts_with('$')
         || trimmed.contains("${")
         || trimmed.contains("{{")
         || trimmed.contains("$ENV")
@@ -343,6 +348,28 @@ fn is_non_secret_generic_identifier(candidate: &str) -> bool {
         .all(|c| c.is_ascii_lowercase() || matches!(c, '_' | '.' | '-'))
 }
 
+fn is_non_secret_unquoted_value(candidate: &str) -> bool {
+    let trimmed = candidate.trim();
+    if trimmed.contains("://") {
+        return true;
+    }
+    if trimmed.contains('/') {
+        let lower = trimmed.to_ascii_lowercase();
+        let config_or_key_exts = [
+            ".yaml", ".yml", ".json", ".toml", ".txt", ".pem", ".key", ".env", ".cfg", ".conf",
+            ".ini", ".crt", ".pub", ".p12", ".pfx", ".der", ".jks",
+        ];
+        if config_or_key_exts.iter().any(|ext| lower.ends_with(ext)) {
+            return true;
+        }
+    }
+    !trimmed.bytes().any(|b| b.is_ascii_digit())
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphabetic() || b == b'.')
+        && shannon_entropy(trimmed) < 4.2
+}
+
 fn overlaps_any(span: &Range<usize>, claimed: &[Range<usize>]) -> bool {
     claimed
         .iter()
@@ -403,44 +430,53 @@ pub fn scrub_secrets(raw: &str) -> String {
     let Some(scanner) = SCANNER.as_ref() else {
         return raw.to_string();
     };
-    let mask = scanner.candidate_mask(raw);
-    if mask == 0 {
+    let hits = collect_secret_hits(scanner, raw);
+    if hits.is_empty() {
         return raw.to_string();
     }
-    let mut to_mask: Vec<String> = Vec::new();
-    for (bit, re) in [
-        (MASK_SEC_001, &scanner.sec_001),
-        (MASK_SEC_002, &scanner.sec_002),
-        (MASK_SEC_003, &scanner.sec_003),
-    ] {
-        if mask & bit != 0 {
-            for m in re.find_iter(raw) {
-                if !is_placeholder_or_env_ref(m.as_str()) {
-                    to_mask.push(m.as_str().to_string());
-                }
-            }
-        }
-    }
-    if mask & MASK_SEC_004 != 0 {
-        for caps in scanner.sec_004.captures_iter(raw) {
-            if let Some(m) = caps.get(1) {
-                let v = m.as_str();
-                if !is_placeholder_or_env_ref(v)
-                    && !is_non_secret_generic_identifier(v)
-                    && shannon_entropy(v) >= MIN_GENERIC_ENTROPY
-                {
-                    to_mask.push(v.to_string());
-                }
-            }
-        }
-    }
+    let mut to_mask: Vec<&str> = hits.into_iter().map(|h| h.secret_value).collect();
     to_mask.sort_by_key(|s| std::cmp::Reverse(s.len()));
     to_mask.dedup();
     let mut out = raw.to_string();
-    for secret in &to_mask {
-        out = out.replace(secret, &redact_secret(secret));
+    for secret in to_mask {
+        if !secret.is_empty() && out.contains(secret) {
+            out = out.replace(secret, &redact_secret(secret));
+        }
     }
     out
+}
+
+fn collect_sec004_hits<'a>(
+    re: &Regex,
+    check_unquoted_guards: bool,
+    content: &'a str,
+    claimed_spans: &mut Vec<Range<usize>>,
+    hits: &mut Vec<RawSecretHit<'a>>,
+) {
+    for caps in re.captures_iter(content) {
+        let Some(full) = caps.get(0) else {
+            continue;
+        };
+        let Some(val_match) = caps.get(1) else {
+            continue;
+        };
+        let span = val_match.range();
+        let val = val_match.as_str();
+        if overlaps_any(&span, claimed_spans)
+            || is_placeholder_or_env_ref(val)
+            || is_non_secret_generic_identifier(val)
+            || (check_unquoted_guards && is_non_secret_unquoted_value(val))
+            || shannon_entropy(val) < MIN_GENERIC_ENTROPY
+        {
+            continue;
+        }
+        claimed_spans.push(span);
+        hits.push(RawSecretHit {
+            spec: &SEC_004,
+            anchor_byte: full.start(),
+            secret_value: val,
+        });
+    }
 }
 
 pub(crate) fn collect_secret_hits<'a>(
@@ -483,28 +519,20 @@ pub(crate) fn collect_secret_hits<'a>(
         );
     }
     if mask & MASK_SEC_004 != 0 {
-        for caps in scanner.sec_004.captures_iter(content) {
-            let Some(full) = caps.get(0) else {
-                continue;
-            };
-            let Some(val_match) = caps.get(1) else {
-                continue;
-            };
-            let span = val_match.range();
-            let val = val_match.as_str();
-            if overlaps_any(&span, &claimed_spans)
-                || is_placeholder_or_env_ref(val)
-                || is_non_secret_generic_identifier(val)
-                || shannon_entropy(val) < MIN_GENERIC_ENTROPY
-            {
-                continue;
-            }
-            hits.push(RawSecretHit {
-                spec: &SEC_004,
-                anchor_byte: full.start(),
-                secret_value: val,
-            });
-        }
+        collect_sec004_hits(
+            &scanner.sec_004,
+            false,
+            content,
+            &mut claimed_spans,
+            &mut hits,
+        );
+        collect_sec004_hits(
+            &scanner.sec_004_unquoted,
+            true,
+            content,
+            &mut claimed_spans,
+            &mut hits,
+        );
     }
 
     hits
@@ -539,7 +567,9 @@ fn build_redacted_findings(file: &ScannedFile, hits: &[RawSecretHit<'_>]) -> Vec
                 .position_at_byte(&file.content, hit.anchor_byte);
             let redacted = redact_secret(hit.secret_value);
             let snippet = redacted_line_snippet(&file.content, hit.anchor_byte, &all_secrets);
-            let fingerprint = compute_fingerprint(hit.spec.id, &rel_path, &redacted);
+            let legacy_fingerprint = Some(compute_fingerprint(hit.spec.id, &rel_path, &redacted));
+            let fingerprint =
+                compute_secret_fingerprint_v2(hit.spec.id, &rel_path, hit.secret_value);
             Finding {
                 rule_id: hit.spec.id.to_string(),
                 engine: EngineKind::Secrets,
@@ -554,7 +584,7 @@ fn build_redacted_findings(file: &ScannedFile, hits: &[RawSecretHit<'_>]) -> Vec
                 end_line: Some(start.line),
                 snippet,
                 fingerprint,
-                legacy_fingerprint: None,
+                legacy_fingerprint,
                 reachable: None,
                 epss: None,
                 epss_percentile: None,
@@ -569,6 +599,7 @@ fn build_redacted_findings(file: &ScannedFile, hits: &[RawSecretHit<'_>]) -> Vec
         (a.start.line, a.start.column, &a.rule_id).cmp(&(b.start.line, b.start.column, &b.rule_id))
     });
     findings.dedup_by(|a, b| a.start == b.start && a.rule_id == b.rule_id);
+    disambiguate_v2_fingerprints(&mut findings);
     findings
 }
 
@@ -939,5 +970,108 @@ swagger_example = \"-----BEGIN RSA PRIVATE KEY-----\"
             isolated_tag.as_ref().is_ok_and(|o| o.status.success()),
             "isolated tag failed: {isolated_tag:?}"
         );
+    }
+
+    #[test]
+    fn distinct_secrets_with_identical_redacted_masks_keep_distinct_v2_fingerprints() {
+        let ghp_a = concat!("ghp_", "1111aaaaaaaaaaaaaaaaaaaaaaaaaaaa00zz");
+        let ghp_b = concat!("ghp_", "2222bbbbbbbbbbbbbbbbbbbbbbbbbbbb00zz");
+        let gen_a = "abcd1111xKpQ9vL2mN8rT4wY6zB3cD99zz";
+        let gen_b = "abcd2222pLmR7nK4vQ9tW3yZ8bC6fH99zz";
+        assert_eq!(redact_secret(ghp_a), redact_secret(ghp_b));
+        assert_eq!(redact_secret(gen_a), redact_secret(gen_b));
+
+        let src = format!(
+            "TOKEN_A=\"{ghp_a}\"\nTOKEN_B=\"{ghp_b}\"\nAPI_KEY=\"{gen_a}\"\nSECRET_KEY=\"{gen_b}\"\n"
+        );
+        let findings = scan_file(&mem_file("creds.env", &src));
+        assert_eq!(findings.len(), 4);
+
+        let unique_v2: HashSet<&str> = findings.iter().map(|f| f.fingerprint.as_str()).collect();
+        assert_eq!(unique_v2.len(), 4);
+        assert_eq!(
+            findings
+                .first()
+                .and_then(|f| f.legacy_fingerprint.as_deref()),
+            findings
+                .get(1)
+                .and_then(|f| f.legacy_fingerprint.as_deref())
+        );
+        assert_eq!(
+            findings
+                .get(2)
+                .and_then(|f| f.legacy_fingerprint.as_deref()),
+            findings
+                .get(3)
+                .and_then(|f| f.legacy_fingerprint.as_deref())
+        );
+        for f in &findings {
+            let dump = format!("{f:?}");
+            for raw in [ghp_a, ghp_b, gen_a, gen_b] {
+                assert!(!dump.contains(raw));
+            }
+        }
+
+        let repo = TestGitRepo::new("collision-hist");
+        repo.commit_file("a.env", &format!("GH=\"{ghp_a}\"\n"), "first secret");
+        repo.commit_file("a.env", &format!("GH=\"{ghp_b}\"\n"), "second secret");
+        let hist = scan_git_history(&repo.dir, &GitHistoryScanConfig::default());
+        assert!(hist.is_ok(), "git history failed: {hist:?}");
+        if let Ok(ok) = hist {
+            assert_eq!(ok.findings.len(), 2);
+            let hist_fps: HashSet<&str> =
+                ok.findings.iter().map(|f| f.fingerprint.as_str()).collect();
+            assert_eq!(hist_fps.len(), 2);
+        }
+    }
+
+    #[test]
+    fn unquoted_env_and_yaml_secrets_are_detected_and_scrubbed_without_fps() {
+        let jwt_tok =
+            "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc123XYZ789";
+        let prod_tok = "k9Xm2Qp7Vr4Wn8Yt3Zb6Cd1Ef5Gh0Jk2";
+        let yaml_key = "xK9mP2vL8nQ4wR7tY1zB5cD3fG6hJ0kM";
+        let unsafe_src = format!(
+            "JWT_SECRET={jwt_tok}\nexport ACCESS_TOKEN={prod_tok} # prod\napi_key: {yaml_key}\n  - client_secret: {prod_tok} # item\n"
+        );
+        let findings = scan_file(&mem_file(".env", &unsafe_src));
+        assert_eq!(findings.len(), 4);
+        assert!(findings.iter().all(|f| f.rule_id == "UIRAPIA-SEC-004"));
+
+        let scrubbed = scrub_secrets(&unsafe_src);
+        for raw in [jwt_tok, prod_tok, yaml_key] {
+            assert!(!scrubbed.contains(raw));
+        }
+
+        let safe_src = "\
+api_key: https://example.com/oauth/authorize
+secret_key: /etc/ssl/certs/signing-key.pem
+client_secret: config/secrets/staging_secret.yaml
+jwt_secret: ${CI_JWT_SECRET}
+access_token: $RUNTIME_ACCESS_TOKEN
+API_KEY=HORUSEC_KEYCLOAK_CLIENT_SECRET
+api_key = CustomProdApiKeyProvider
+if access_token == expectedRuntimeValue123456: pass
+";
+        assert_eq!(scan_file(&mem_file("safe.yaml", safe_src)).len(), 0);
+    }
+
+    #[test]
+    fn unquoted_secrets_corpus_fixture_detects_all_unsafe_and_keeps_safe_clean() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../testdata/corpus/secrets/unquoted-env-and-yaml");
+        let u_env = fs::read_to_string(dir.join("unsafe.env")).unwrap_or_default();
+        let s_env = fs::read_to_string(dir.join("safe.env")).unwrap_or_default();
+        let u_yaml = fs::read_to_string(dir.join("unsafe.yaml")).unwrap_or_default();
+        let s_yaml = fs::read_to_string(dir.join("safe.yaml")).unwrap_or_default();
+        assert_ne!(u_env.len(), 0);
+        assert_ne!(u_yaml.len(), 0);
+
+        let f_env = scan_file(&mem_file("unsafe.env", &u_env));
+        let f_yaml = scan_file(&mem_file("unsafe.yaml", &u_yaml));
+        assert_eq!(f_env.len(), 2);
+        assert_eq!(f_yaml.len(), 2);
+        assert_eq!(scan_file(&mem_file("safe.env", &s_env)).len(), 0);
+        assert_eq!(scan_file(&mem_file("safe.yaml", &s_yaml)).len(), 0);
     }
 }

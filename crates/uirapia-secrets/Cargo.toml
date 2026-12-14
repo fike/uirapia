@@ -20,5 +20,8 @@ aho-corasick.workspace = true
 regex.workspace = true
 uirapia-core.workspace = true
 
+[dev-dependencies]
+proptest.workspace = true
+
 [lints]
 workspace = true

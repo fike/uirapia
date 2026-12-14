@@ -168,6 +168,8 @@ pub(crate) fn execute_image_scan(inv: &ImageScanInvocation) -> Result<ImageCmdRe
             sbom_report: report.sbom_report,
             loaded_baseline,
             active_rules: crate::pipeline::all_builtin_rules(),
+            advisories_status: None,
+            git_history_skipped_note: None,
         },
         layers_scanned: report.layers_scanned,
         packages_inventoried,

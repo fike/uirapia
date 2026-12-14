@@ -12,11 +12,12 @@ use std::time::SystemTime;
 
 use rayon::prelude::*;
 use uirapia_core::{
-    Baseline, DEFAULT_MAX_FILE_BYTES, Finding, LineIndex, RuleMetadata, SbomReport, ScannedFile,
-    Severity, UirapiaConfig, WalkConfig, discover_workspace_candidates, discover_workspace_root,
+    Baseline, DEFAULT_MAX_ADVISORY_AGE_HOURS, DEFAULT_MAX_FILE_BYTES, Finding, GitHistoryMode,
+    LineIndex, RuleMetadata, SbomReport, ScanAdvisoriesStatus, ScannedFile, Severity,
+    UirapiaConfig, WalkConfig, discover_workspace_candidates, discover_workspace_root,
     load_scanned_file, normalize_rel_path, sort_findings_deterministic,
 };
-use uirapia_mcp::{McpBackend, TriageVexRequest};
+use uirapia_mcp::{McpBackend, McpScanOutcome, TriageVexRequest};
 use uirapia_sarif::{
     build_cyclonedx_bom_with_baseline, build_openvex_document, to_cyclonedx_json_pretty,
     to_openvex_json_pretty,
@@ -38,8 +39,11 @@ pub(crate) struct ScanInvocation {
     pub(crate) advisory_db_path: Option<PathBuf>,
     pub(crate) collect_sbom: bool,
     pub(crate) git_history: bool,
+    pub(crate) git_history_mode: Option<GitHistoryMode>,
     pub(crate) max_commits: Option<usize>,
     pub(crate) custom_rule_paths: Vec<PathBuf>,
+    pub(crate) require_fresh_advisories: bool,
+    pub(crate) max_advisory_age_hours: Option<u64>,
 }
 
 /// Summary returned by [`execute_scan`].
@@ -54,6 +58,8 @@ pub(crate) struct ScanReport {
     pub(crate) sbom_report: SbomReport,
     pub(crate) loaded_baseline: Option<Baseline>,
     pub(crate) active_rules: Vec<RuleMetadata>,
+    pub(crate) advisories_status: Option<ScanAdvisoriesStatus>,
+    pub(crate) git_history_skipped_note: Option<String>,
 }
 
 /// Output returned by [`generate_workspace_sbom`].
@@ -722,6 +728,115 @@ fn prepare_target(
     })
 }
 
+fn evaluate_scan_advisories_gate(
+    inv: &ScanInvocation,
+    prep: &PreparedTarget,
+) -> Result<ScanAdvisoriesStatus, ScanError> {
+    let workspace_lockfiles = prep
+        .candidate_paths
+        .iter()
+        .filter(|(_, rel)| uirapia_sca::is_lockfile_path(rel))
+        .count();
+    let max_age_hours = inv
+        .max_advisory_age_hours
+        .or(prep.repo_cfg.advisories.max_age_hours)
+        .unwrap_or(DEFAULT_MAX_ADVISORY_AGE_HOURS);
+    let require_fresh = inv.require_fresh_advisories || prep.repo_cfg.advisories.require_fresh;
+    let status_cache_path = inv.advisory_db_path.clone().unwrap_or_else(|| {
+        prep.ws_root
+            .join(crate::advisories_cmd::DEFAULT_ADVISORY_CACHE_FILENAME)
+    });
+    let (advisories_status, adv_cache_err) = uirapia_sca::evaluate_scan_advisories_status(
+        &status_cache_path,
+        workspace_lockfiles,
+        max_age_hours,
+    );
+    if require_fresh && workspace_lockfiles > 0 && advisories_status.cache_state != "fresh" {
+        let detail = match advisories_status.cache_state.as_str() {
+            "missing" => format!(
+                "stale/missing advisory cache (`--require-fresh-advisories`): {workspace_lockfiles} lockfile(s) present but `{}` is missing; run `uirapia advisories sync .` first",
+                status_cache_path.display()
+            ),
+            "stale" => {
+                let age_hours = advisories_status.cache_age_hours.unwrap_or(0);
+                format!(
+                    "stale advisory cache (`--require-fresh-advisories`): `{}` is {age_hours}h old (exceeds `max_age_hours = {max_age_hours}` for {workspace_lockfiles} lockfile(s)); run `uirapia advisories sync .` to refresh",
+                    status_cache_path.display()
+                )
+            }
+            _ => {
+                let err_detail = adv_cache_err
+                    .as_deref()
+                    .unwrap_or("unreadable or corrupt JSON");
+                format!(
+                    "invalid advisory cache (`--require-fresh-advisories`): `{}` ({err_detail}); run `uirapia advisories sync .` to regenerate",
+                    status_cache_path.display()
+                )
+            }
+        };
+        return Err(ScanError::ConfigOrInput(detail));
+    }
+    Ok(advisories_status)
+}
+
+fn map_git_history_error(err: String) -> ScanError {
+    if err.contains("invalid git ref") || err.contains("`git log` failed") {
+        ScanError::ConfigOrInput(err)
+    } else {
+        ScanError::Engine(err)
+    }
+}
+
+fn run_git_history_step(
+    inv: &ScanInvocation,
+    canonical_root: &Path,
+    repo_cfg: &UirapiaConfig,
+    exclude_prefixes: Vec<String>,
+    path_filter: Option<PathBuf>,
+) -> Result<(usize, Vec<Finding>, Option<String>), ScanError> {
+    let effective_mode = inv
+        .git_history_mode
+        .or(repo_cfg.scan.git_history)
+        .unwrap_or(if inv.git_history {
+            GitHistoryMode::Always
+        } else {
+            GitHistoryMode::Never
+        });
+    let history_cfg = uirapia_secrets::GitHistoryScanConfig {
+        max_commits: inv.max_commits.or(repo_cfg.scan.max_history_commits),
+        diff_base_ref: inv.diff_ref.clone(),
+        exclude_prefixes,
+        path_filter,
+    };
+    match effective_mode {
+        GitHistoryMode::Never => Ok((0, Vec::new(), None)),
+        GitHistoryMode::Always => {
+            let history = uirapia_secrets::scan_git_history(canonical_root, &history_cfg)
+                .map_err(map_git_history_error)?;
+            Ok((history.commits_scanned, history.findings, None))
+        }
+        GitHistoryMode::Auto => {
+            if uirapia_secrets::is_git_repository(canonical_root) {
+                match uirapia_secrets::scan_git_history(canonical_root, &history_cfg) {
+                    Ok(history) => Ok((history.commits_scanned, history.findings, None)),
+                    Err(err) if uirapia_secrets::is_not_a_git_repository_error(&err) => Ok((
+                        0,
+                        Vec::new(),
+                        Some("skipping --git-history: no .git repository in sandbox".to_string()),
+                    )),
+                    Err(err) => Err(map_git_history_error(err)),
+                }
+            } else {
+                Ok((
+                    0,
+                    Vec::new(),
+                    Some("skipping --git-history: no .git repository in sandbox".to_string()),
+                ))
+            }
+        }
+    }
+}
+
 /// Executes a single-pass parallel scan across SAST, Secrets, Reachable SCA, and `IaC`/`MCP`.
 pub(crate) fn execute_scan(inv: &ScanInvocation) -> Result<ScanReport, ScanError> {
     let prep = prepare_target(
@@ -739,6 +854,7 @@ pub(crate) fn execute_scan(inv: &ScanInvocation) -> Result<ScanReport, ScanError
         Some(&prep.repo_cfg),
         &inv.custom_rule_paths,
     )?;
+    let advisories_status = evaluate_scan_advisories_gate(inv, &prep)?;
 
     let diff_reach_cfg = inv.diff_ref.is_some().then(|| WalkConfig {
         max_file_bytes: prep.max_file_bytes,
@@ -757,25 +873,15 @@ pub(crate) fn execute_scan(inv: &ScanInvocation) -> Result<ScanReport, ScanError
     )?;
     let files_scanned = acc.files_scanned;
     let mut all_findings = acc.findings;
-    let mut history_commits_scanned = 0usize;
-    if inv.git_history {
-        let history_cfg = uirapia_secrets::GitHistoryScanConfig {
-            max_commits: inv.max_commits.or(prep.repo_cfg.scan.max_history_commits),
-            diff_base_ref: inv.diff_ref.clone(),
-            exclude_prefixes: prep.exclude_prefixes,
-            path_filter: prep.single_file_rel,
-        };
-        let history = uirapia_secrets::scan_git_history(&prep.canonical_root, &history_cfg)
-            .map_err(|err| {
-                if err.contains("invalid git ref") || err.contains("`git log` failed") {
-                    ScanError::ConfigOrInput(err)
-                } else {
-                    ScanError::Engine(err)
-                }
-            })?;
-        history_commits_scanned = history.commits_scanned;
-        all_findings.extend(history.findings);
-    }
+    let (history_commits_scanned, history_findings, git_history_skipped_note) =
+        run_git_history_step(
+            inv,
+            &prep.canonical_root,
+            &prep.repo_cfg,
+            prep.exclude_prefixes,
+            prep.single_file_rel,
+        )?;
+    all_findings.extend(history_findings);
     let sorted = dedup_and_sort(all_findings);
 
     let loaded_baseline = if let Some(bp) = &prep.resolved_baseline {
@@ -799,6 +905,8 @@ pub(crate) fn execute_scan(inv: &ScanInvocation) -> Result<ScanReport, ScanError
         sbom_report: acc.sbom_report,
         loaded_baseline,
         active_rules,
+        advisories_status: Some(advisories_status),
+        git_history_skipped_note,
     })
 }
 
@@ -954,6 +1062,23 @@ impl McpBackend for UirapiaMcpEngine {
         max_commits: Option<usize>,
         rules_dir: Option<&str>,
     ) -> Result<Vec<Finding>, String> {
+        let mode = Some(if git_history {
+            GitHistoryMode::Always
+        } else {
+            GitHistoryMode::Never
+        });
+        self.scan_detailed(path, diff_ref, mode, max_commits, rules_dir)
+            .map(|outcome| outcome.findings)
+    }
+
+    fn scan_detailed(
+        &self,
+        path: &str,
+        diff_ref: Option<&str>,
+        git_history_mode: Option<GitHistoryMode>,
+        max_commits: Option<usize>,
+        rules_dir: Option<&str>,
+    ) -> Result<McpScanOutcome, String> {
         let canonical = self.resolve_confined_path(path)?;
         let custom_rule_paths = rules_dir
             .map(|dir| self.resolve_confined_path(dir))
@@ -967,12 +1092,20 @@ impl McpBackend for UirapiaMcpEngine {
             baseline_path: None,
             advisory_db_path: None,
             collect_sbom: false,
-            git_history,
+            git_history: git_history_mode.is_some_and(GitHistoryMode::is_enabled),
+            git_history_mode,
             max_commits,
             custom_rule_paths,
+            require_fresh_advisories: false,
+            max_advisory_age_hours: None,
         };
         execute_scan(&inv)
-            .map(|report| report.findings)
+            .map(|report| McpScanOutcome {
+                findings: report.findings,
+                advisories_status: report.advisories_status,
+                git_history_skipped: report.git_history_skipped_note.is_some(),
+                git_history_note: report.git_history_skipped_note,
+            })
             .map_err(|err| match err {
                 ScanError::ConfigOrInput(m) | ScanError::Engine(m) => m,
             })

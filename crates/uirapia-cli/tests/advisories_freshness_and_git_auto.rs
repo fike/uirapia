@@ -1,0 +1,449 @@
+// SPDX-License-Identifier: Apache-2.0
+
+use std::fs;
+use std::io::Write as _;
+use std::path::Path;
+use std::process::{Command, Stdio};
+use std::time::{Duration, SystemTime};
+
+use serde_json::{Value, json};
+use tempfile::TempDir;
+
+const fn uirapia_bin() -> &'static str {
+    env!("CARGO_BIN_EXE_uirapia")
+}
+
+fn run_isolated_git(dir: &Path, args: &[&str]) {
+    let null_cfg = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    let out = Command::new("git")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", null_cfg)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .args(["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"])
+        .args(args)
+        .current_dir(dir)
+        .output();
+    assert!(
+        out.as_ref().is_ok_and(|o| o.status.success()),
+        "git {args:?} failed: {out:?}"
+    );
+}
+
+fn call_mcp_scan(cwd: &Path, arguments: &Value) -> Value {
+    let requests = [
+        json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {} }),
+        json!({ "jsonrpc": "2.0", "method": "notifications/initialized" }),
+        json!({
+            "jsonrpc": "2.0",
+            "id": 2,
+            "method": "tools/call",
+            "params": { "name": "uirapia_scan", "arguments": arguments }
+        }),
+    ];
+    let mut payload = String::new();
+    for msg in &requests {
+        payload.push_str(&msg.to_string());
+        payload.push('\n');
+    }
+
+    let child = Command::new(uirapia_bin())
+        .arg("mcp")
+        .current_dir(cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn();
+    assert!(child.is_ok(), "failed spawning uirapia mcp: {child:?}");
+    let Ok(mut proc) = child else {
+        return Value::Null;
+    };
+    if let Some(mut stdin) = proc.stdin.take() {
+        let _ = stdin.write_all(payload.as_bytes());
+    }
+    let out = proc.wait_with_output();
+    assert!(out.is_ok());
+    let Ok(output) = out else {
+        return Value::Null;
+    };
+    assert!(
+        output.status.success(),
+        "uirapia mcp exited with {}: {}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let second_line = stdout.lines().nth(1).unwrap_or("{}");
+    serde_json::from_str(second_line).unwrap_or(Value::Null)
+}
+
+fn extract_mcp_inner(resp: &Value) -> Value {
+    serde_json::from_str(
+        resp.pointer("/result/content/0/text")
+            .and_then(Value::as_str)
+            .unwrap_or("{}"),
+    )
+    .unwrap_or(Value::Null)
+}
+
+fn write_clean_lockfiles(root: &Path) {
+    assert!(
+        fs::write(
+            root.join("Cargo.lock"),
+            "version = 3\n[[package]]\nname = \"clean-crate\"\nversion = \"1.0.0\"\n"
+        )
+        .is_ok()
+    );
+    assert!(
+        fs::write(
+            root.join("package-lock.json"),
+            "{\"lockfileVersion\":3,\"packages\":{\"node_modules/clean-pkg\":{\"version\":\"1.0.0\"}}}\n"
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn cli_and_mcp_surface_missing_advisory_cache_and_require_fresh_gate() {
+    let Ok(tmp) = TempDir::new() else {
+        return;
+    };
+    let root = tmp.path();
+    write_clean_lockfiles(root);
+
+    let missing_scan = Command::new(uirapia_bin())
+        .args(["scan", "--format", "json"])
+        .arg(root)
+        .output();
+    assert!(
+        missing_scan
+            .as_ref()
+            .is_ok_and(|o| o.status.code() == Some(0))
+    );
+    if let Ok(output) = &missing_scan {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let parsed: Value = serde_json::from_str(&stdout).unwrap_or(Value::Null);
+        assert!(parsed.is_array(), "expected JSON array stdout: {stdout}");
+        assert!(
+            stderr.contains("uirapia note: 2 lockfile(s) scanned with built-in catalog only")
+                && stderr.contains("uirapia advisories sync ."),
+            "expected advisory cache notice on stderr, got: {stderr}"
+        );
+    }
+
+    let mcp_missing = call_mcp_scan(root, &json!({ "path": "." }));
+    assert_eq!(mcp_missing.pointer("/result/isError"), Some(&json!(false)));
+    let inner_missing = extract_mcp_inner(&mcp_missing);
+    assert_eq!(
+        inner_missing.pointer("/advisories_status/cache_state"),
+        Some(&json!("missing"))
+    );
+    assert_eq!(
+        inner_missing.pointer("/advisories_status/workspace_lockfiles"),
+        Some(&json!(2))
+    );
+    assert_eq!(
+        inner_missing.pointer("/advisories_status/sync_recommended"),
+        Some(&json!(true))
+    );
+
+    let blocked_flag = Command::new(uirapia_bin())
+        .args(["scan", "--require-fresh-advisories"])
+        .arg(root)
+        .output();
+    assert!(
+        blocked_flag
+            .as_ref()
+            .is_ok_and(|o| o.status.code() == Some(2))
+    );
+    if let Ok(output) = &blocked_flag {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("stale/missing advisory cache"));
+        assert!(stderr.contains("uirapia advisories sync ."));
+    }
+
+    assert!(
+        fs::write(
+            root.join("uirapia.toml"),
+            "[advisories]\nrequire_fresh = true\nmax_age_hours = 168\n"
+        )
+        .is_ok()
+    );
+    let blocked_cfg = Command::new(uirapia_bin()).arg("scan").arg(root).output();
+    assert!(
+        blocked_cfg
+            .as_ref()
+            .is_ok_and(|o| o.status.code() == Some(2))
+    );
+}
+
+#[test]
+fn cli_and_mcp_handle_stale_and_fresh_advisory_caches_and_zero_lockfiles() {
+    let Ok(tmp) = TempDir::new() else {
+        return;
+    };
+    let root = tmp.path();
+    write_clean_lockfiles(root);
+    assert!(
+        fs::write(
+            root.join("uirapia.toml"),
+            "[advisories]\nmax_age_hours = 168\n"
+        )
+        .is_ok()
+    );
+
+    let cache_path = root.join(".uirapia-advisories.json");
+    assert!(fs::write(&cache_path, "[]\n").is_ok());
+    if let Ok(file) = fs::OpenOptions::new().write(true).open(&cache_path) {
+        let old = SystemTime::now()
+            .checked_sub(Duration::from_secs(200 * 3600))
+            .unwrap_or(SystemTime::UNIX_EPOCH);
+        let _ = file.set_modified(old);
+    }
+
+    let stale_notice = Command::new(uirapia_bin()).arg("scan").arg(root).output();
+    assert!(
+        stale_notice
+            .as_ref()
+            .is_ok_and(|o| o.status.code() == Some(0))
+    );
+    assert!(
+        stale_notice
+            .as_ref()
+            .is_ok_and(|o| { String::from_utf8_lossy(&o.stderr).contains("stale advisory cache") })
+    );
+
+    let mcp_stale = call_mcp_scan(root, &json!({ "path": "." }));
+    assert_eq!(mcp_stale.pointer("/result/isError"), Some(&json!(false)));
+    let inner_stale = extract_mcp_inner(&mcp_stale);
+    assert_eq!(
+        inner_stale.pointer("/advisories_status/cache_state"),
+        Some(&json!("stale"))
+    );
+    assert_eq!(
+        inner_stale.pointer("/advisories_status/sync_recommended"),
+        Some(&json!(true))
+    );
+
+    assert!(
+        fs::write(
+            root.join("uirapia.toml"),
+            "[advisories]\nrequire_fresh = true\nmax_age_hours = 168\n"
+        )
+        .is_ok()
+    );
+    let stale_blocked = Command::new(uirapia_bin()).arg("scan").arg(root).output();
+    assert!(
+        stale_blocked
+            .as_ref()
+            .is_ok_and(|o| o.status.code() == Some(2))
+    );
+    let mcp_stale_gated = call_mcp_scan(root, &json!({ "path": "." }));
+    assert_eq!(
+        mcp_stale_gated.pointer("/result/isError"),
+        Some(&json!(true))
+    );
+    assert!(
+        mcp_stale_gated
+            .pointer("/result/content/0/text")
+            .and_then(Value::as_str)
+            .is_some_and(|s| s.contains("stale advisory cache"))
+    );
+
+    let stale_relaxed = Command::new(uirapia_bin())
+        .args(["scan", "--max-advisory-age-hours", "500"])
+        .arg(root)
+        .output();
+    assert!(
+        stale_relaxed
+            .as_ref()
+            .is_ok_and(|o| o.status.code() == Some(0))
+    );
+
+    assert!(fs::write(&cache_path, "[]\n").is_ok());
+    let fresh_ok = Command::new(uirapia_bin())
+        .args(["scan", "--require-fresh-advisories"])
+        .arg(root)
+        .output();
+    assert!(fresh_ok.as_ref().is_ok_and(|o| o.status.code() == Some(0)));
+    if let Ok(output) = &fresh_ok {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !stderr.contains("uirapia note:"),
+            "unexpected note: {stderr}"
+        );
+    }
+
+    let mcp_fresh = call_mcp_scan(root, &json!({ "path": "." }));
+    let inner_fresh = extract_mcp_inner(&mcp_fresh);
+    assert_eq!(
+        inner_fresh.pointer("/advisories_status/cache_state"),
+        Some(&json!("fresh"))
+    );
+    assert_eq!(
+        inner_fresh.pointer("/advisories_status/sync_recommended"),
+        Some(&json!(false))
+    );
+}
+
+#[test]
+fn cli_ignores_require_fresh_when_zero_lockfiles() {
+    let Ok(no_lock_tmp) = TempDir::new() else {
+        return;
+    };
+    assert!(
+        fs::write(
+            no_lock_tmp.path().join("uirapia.toml"),
+            "[advisories]\nrequire_fresh = true\n"
+        )
+        .is_ok()
+    );
+    assert!(fs::write(no_lock_tmp.path().join("app.py"), "x = 1 + 2\n").is_ok());
+    let zero_lock = Command::new(uirapia_bin())
+        .args(["scan", "--require-fresh-advisories"])
+        .arg(no_lock_tmp.path())
+        .output();
+    assert!(zero_lock.as_ref().is_ok_and(|o| o.status.code() == Some(0)));
+}
+
+#[test]
+fn cli_and_mcp_handle_git_history_auto_in_cas_sandboxes() {
+    let Ok(sandbox) = TempDir::new() else {
+        return;
+    };
+    let sroot = sandbox.path();
+    assert!(fs::write(sroot.join("clean.py"), "print('hello')\n").is_ok());
+
+    let strict_bare = Command::new(uirapia_bin())
+        .args(["scan", "--git-history"])
+        .arg(sroot)
+        .output();
+    assert!(
+        strict_bare
+            .as_ref()
+            .is_ok_and(|o| o.status.code() == Some(2))
+    );
+
+    let strict_always = Command::new(uirapia_bin())
+        .args(["scan", "--git-history=always"])
+        .arg(sroot)
+        .output();
+    assert!(
+        strict_always
+            .as_ref()
+            .is_ok_and(|o| o.status.code() == Some(2))
+    );
+
+    let auto_clean = Command::new(uirapia_bin())
+        .args(["scan", "--git-history=auto"])
+        .arg(sroot)
+        .output();
+    assert!(
+        auto_clean
+            .as_ref()
+            .is_ok_and(|o| o.status.code() == Some(0))
+    );
+    if let Ok(output) = &auto_clean {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("skipping --git-history: no .git repository in sandbox"));
+    }
+
+    assert!(
+        fs::write(
+            sroot.join("uirapia.toml"),
+            "[scan]\ngit_history = \"auto\"\n"
+        )
+        .is_ok()
+    );
+    assert!(
+        fs::write(
+            sroot.join("vuln.py"),
+            "import subprocess\nsubprocess.run(user_cmd, shell=True)\n"
+        )
+        .is_ok()
+    );
+    let auto_cfg_vuln = Command::new(uirapia_bin())
+        .args(["scan"])
+        .arg(sroot)
+        .output();
+    assert!(
+        auto_cfg_vuln
+            .as_ref()
+            .is_ok_and(|o| o.status.code() == Some(1))
+    );
+    if let Ok(output) = &auto_cfg_vuln {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stdout.contains("UIRAPIA-PY-001"));
+        assert!(stderr.contains("skipping --git-history: no .git repository in sandbox"));
+    }
+
+    let mcp_true = call_mcp_scan(sroot, &json!({ "path": ".", "git_history": true }));
+    assert_eq!(mcp_true.pointer("/result/isError"), Some(&json!(false)));
+    let inner_true = extract_mcp_inner(&mcp_true);
+    assert_eq!(inner_true.get("git_history_skipped"), Some(&json!(true)));
+    assert!(
+        inner_true
+            .get("git_history_note")
+            .and_then(Value::as_str)
+            .is_some_and(|n| n.contains("no .git repository"))
+    );
+
+    let mcp_always = call_mcp_scan(sroot, &json!({ "path": ".", "git_history": "always" }));
+    assert_eq!(mcp_always.pointer("/result/isError"), Some(&json!(true)));
+}
+
+#[test]
+fn cli_handles_git_history_auto_and_never_override_in_git_repo() {
+    let Ok(git_tmp) = TempDir::new() else {
+        return;
+    };
+    let groot = git_tmp.path();
+    run_isolated_git(groot, &["init", "-q"]);
+    run_isolated_git(groot, &["config", "user.email", "ci@uirapia.dev"]);
+    run_isolated_git(groot, &["config", "user.name", "Uirapia CI"]);
+
+    let leaked_tok = concat!("AKIA", "9K7M3P5R2T8V4X6Z");
+    assert!(fs::write(groot.join(".env"), format!("AWS_KEY=\"{leaked_tok}\"\n")).is_ok());
+    run_isolated_git(groot, &["add", ".env"]);
+    run_isolated_git(groot, &["commit", "-q", "-m", "feat: add temporary key"]);
+
+    assert!(fs::write(groot.join(".env"), "AWS_KEY=\"${AWS_KEY}\"\n").is_ok());
+    assert!(
+        fs::write(
+            groot.join("uirapia.toml"),
+            "[scan]\ngit_history = \"auto\"\n"
+        )
+        .is_ok()
+    );
+    run_isolated_git(groot, &["add", ".env", "uirapia.toml"]);
+    run_isolated_git(
+        groot,
+        &["commit", "-q", "-m", "chore: scrub key and enable auto"],
+    );
+
+    let repo_auto = Command::new(uirapia_bin())
+        .args(["scan", "--git-history=auto", "--format", "json"])
+        .arg(groot)
+        .output();
+    assert!(repo_auto.as_ref().is_ok_and(|o| o.status.code() == Some(1)));
+    if let Ok(output) = &repo_auto {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stdout.contains("UIRAPIA-SEC-001"));
+        assert!(!stdout.contains(leaked_tok));
+        assert!(!stderr.contains("skipping --git-history"));
+        assert!(stderr.contains("2 commit(s)"));
+    }
+
+    let repo_never_override = Command::new(uirapia_bin())
+        .args(["scan", "--git-history=never"])
+        .arg(groot)
+        .output();
+    assert!(
+        repo_never_override
+            .as_ref()
+            .is_ok_and(|o| o.status.code() == Some(0))
+    );
+}

@@ -4,7 +4,7 @@
 //! boundary wrapping for `uirapia-mcp`.
 
 use serde_json::{Map, Value, json};
-use uirapia_core::{Finding, sanitize_snippet, sort_findings_deterministic};
+use uirapia_core::{Finding, GitHistoryMode, sanitize_snippet, sort_findings_deterministic};
 
 use crate::McpBackend;
 
@@ -74,8 +74,14 @@ fn scan_and_rule_tools() -> Vec<Value> {
             &json!({
                 "path": { "type": "string", "description": "Target path to scan (defaults to `.`)." },
                 "diff": { "type": "string", "description": "Optional Git revision for `--diff` incremental scanning." },
-                "git_history": { "type": "boolean", "description": "Stream `.git` commit history diffs to detect secrets committed in past revisions." },
-                "max_commits": { "type": "integer", "description": "Maximum commits to inspect when `git_history` is true (default 500; 0 scans full history)." },
+                "git_history": {
+                    "oneOf": [
+                        { "type": "boolean" },
+                        { "type": "string", "enum": ["never", "auto", "always"] }
+                    ],
+                    "description": "Stream `.git` commit history diffs (`true` uses `auto` mode: sweeps when `.git` exists and safely skips `.git`-less sandboxes; `always` fails if `.git` is absent)."
+                },
+                "max_commits": { "type": "integer", "description": "Maximum commits to inspect when `git_history` is enabled (default 500; 0 scans full history)." },
                 "rules_dir": { "type": "string", "description": "Optional workspace-confined directory or file containing declarative YAML SAST rules." },
                 "max_findings": { "type": "integer", "description": "Optional maximum number of severity-sorted findings to return (omit for all findings; 0 returns summary metadata only)." },
                 "offset": { "type": "integer", "description": "Optional 0-based offset into severity-sorted findings for pagination (defaults to 0)." }
@@ -208,6 +214,28 @@ fn optional_usize_arg(
     }
 }
 
+fn parse_git_history_arg(
+    args: Option<&Map<String, Value>>,
+) -> Result<Option<GitHistoryMode>, Value> {
+    match args.and_then(|a| a.get("git_history")) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Bool(true)) => Ok(Some(GitHistoryMode::Auto)),
+        Some(Value::Bool(false)) => Ok(Some(GitHistoryMode::Never)),
+        Some(Value::String(raw)) => GitHistoryMode::parse(raw).map(Some).ok_or_else(|| {
+            call_result(
+                &format!(
+                    "Invalid params: `git_history` must be a boolean or `never` | `auto` | `always` (got `{raw}`)"
+                ),
+                true,
+            )
+        }),
+        Some(_) => Err(call_result(
+            "Invalid params: `git_history` must be a boolean or `never` | `auto` | `always`",
+            true,
+        )),
+    }
+}
+
 fn handle_scan<B: McpBackend>(backend: &B, args: Option<&Map<String, Value>>) -> Value {
     let path = args
         .and_then(|a| a.get("path"))
@@ -218,10 +246,10 @@ fn handle_scan<B: McpBackend>(backend: &B, args: Option<&Map<String, Value>>) ->
         .and_then(Value::as_str)
         .map(str::trim)
         .filter(|s| !s.is_empty());
-    let git_history = args
-        .and_then(|a| a.get("git_history"))
-        .and_then(Value::as_bool)
-        .unwrap_or(false);
+    let git_history_mode = match parse_git_history_arg(args) {
+        Ok(val) => val,
+        Err(err_resp) => return err_resp,
+    };
     let max_commits = match optional_usize_arg(args, "max_commits") {
         Ok(val) => val,
         Err(err_resp) => return err_resp,
@@ -241,8 +269,9 @@ fn handle_scan<B: McpBackend>(backend: &B, args: Option<&Map<String, Value>>) ->
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
-    match backend.scan_with_custom_rules(path, diff, git_history, max_commits, rules_dir) {
-        Ok(mut findings) => {
+    match backend.scan_detailed(path, diff, git_history_mode, max_commits, rules_dir) {
+        Ok(outcome) => {
+            let mut findings = outcome.findings;
             sort_findings_deterministic(&mut findings);
             let total_findings = findings.len();
             let window = findings
@@ -251,12 +280,25 @@ fn handle_scan<B: McpBackend>(backend: &B, args: Option<&Map<String, Value>>) ->
                 .take(max_findings.unwrap_or(usize::MAX));
             let fenced: Vec<Finding> = window.map(fence_finding).collect();
             let truncated = offset.saturating_add(fenced.len()) < total_findings;
-            let payload = json!({
+            let mut payload = json!({
                 "system_note": SNIPPET_BOUNDARY_NOTE,
                 "total_findings": total_findings,
                 "truncated": truncated,
                 "findings": fenced
             });
+            if let Some(obj) = payload.as_object_mut() {
+                if let Some(status) = outcome.advisories_status
+                    && let Ok(val) = serde_json::to_value(status)
+                {
+                    obj.insert("advisories_status".to_string(), val);
+                }
+                if outcome.git_history_skipped {
+                    obj.insert("git_history_skipped".to_string(), Value::Bool(true));
+                    if let Some(note) = outcome.git_history_note {
+                        obj.insert("git_history_note".to_string(), Value::String(note));
+                    }
+                }
+            }
             let serialized = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
             call_result(&serialized, false)
         }

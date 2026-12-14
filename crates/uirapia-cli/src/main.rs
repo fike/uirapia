@@ -24,7 +24,9 @@ use pipeline::{
     ScanError, ScanInvocation, UirapiaMcpEngine, execute_scan, resolve_custom_rules,
     scan_in_memory_document,
 };
-use uirapia_core::{Finding, SbomReport, Severity, UirapiaConfig, discover_workspace_root};
+use uirapia_core::{
+    Finding, GitHistoryMode, SbomReport, Severity, UirapiaConfig, discover_workspace_root,
+};
 use uirapia_sarif::{
     build_cyclonedx_bom_with_baseline, build_openvex_document, findings_to_sarif, merge_sarif_logs,
     parse_sarif_json, to_cyclonedx_json_pretty, to_openvex_json_pretty, to_sarif_json_pretty,
@@ -56,10 +58,12 @@ SCAN OPTIONS:
     --format <text|json|sarif|cyclonedx|openvex>  Output format (default: text)
     --fail-on <SEVERITY>                          Exit 1 if findings >= info|low|medium|high|critical (default: high)
     --diff <GIT_REF>                              Scan only files changed relative to <GIT_REF>
-    --git-history                                 Stream .git commit history diffs for leaked secrets
+    --git-history[=<never|auto|always>]           Stream .git commit history diffs (`auto` skips .git-less sandboxes)
     --max-commits <N>                             Limit --git-history depth (default: 500, 0 = all)
     --baseline <FILE>                             Suppress findings via .uirapia-baseline.json or OpenVEX JSON
     --advisory-db <FILE>                          Load additional SCA advisories from JSON <FILE>
+    --require-fresh-advisories                    Fail closed (exit 2) if lockfiles lack a fresh advisory cache
+    --max-advisory-age-hours <HOURS>              Maximum age in hours before advisory cache is stale (default: 168)
     --rules <PATH>                                Load custom YAML SAST rule pack(s) from file or directory
 ";
 
@@ -73,10 +77,12 @@ OPTIONS:
     -f, --format <FORMAT>      Output format: text, json, sarif, cyclonedx|cdx, openvex|vex (default: text)
     --fail-on <SEVERITY>       Exit 1 if findings >= info|low|medium|high|critical (default: uirapia.toml or high)
     --diff <GIT_REF>           Scan files changed relative to <GIT_REF> plus untracked files
-    --git-history              Stream .git commit history diffs for leaked secrets
+    --git-history[=<MODE>]     Stream .git commit history diffs (`always` default, `auto` skips .git-less sandboxes, `never`)
     --max-commits <N>          Limit --git-history depth (default: 500, 0 = all)
     --baseline <FILE>          Suppress findings via .uirapia-baseline.json or OpenVEX JSON
     --advisory-db <FILE>       Load additional SCA advisories from JSON <FILE>
+    --require-fresh-advisories Fail closed (exit 2) when lockfiles lack a fresh advisory cache
+    --max-advisory-age-hours <N> Max age in hours for fresh advisory cache check (default: 168)
     --rules <PATH>             Load custom YAML SAST rule pack(s) from file or directory
     -h, --help                 Print this help message
 ";
@@ -231,77 +237,89 @@ fn write_text_report(findings: &[Finding], out: &mut dyn Write, color: bool) -> 
     Ok(())
 }
 
+fn next_arg_value<'a>(
+    args: &'a [String],
+    idx: &mut usize,
+    missing_msg: &str,
+) -> Result<&'a str, CliError> {
+    *idx += 1;
+    args.get(*idx)
+        .map(String::as_str)
+        .ok_or_else(|| CliError::Usage(missing_msg.to_string()))
+}
+
 fn parse_scan_args(args: &[String]) -> Result<(ScanInvocation, OutputFormat), CliError> {
-    let mut target = PathBuf::from(".");
+    let mut inv = ScanInvocation {
+        target: PathBuf::from("."),
+        ..ScanInvocation::default()
+    };
     let mut target_set = false;
     let mut fmt = OutputFormat::Text;
-    let mut fail_on_override = None;
-    let mut diff_ref = None;
-    let mut git_history = false;
-    let mut max_commits = None;
-    let mut baseline_path = None;
-    let mut advisory_db_path = None;
-    let mut custom_rule_paths = Vec::new();
 
     let mut idx = 0usize;
     while let Some(arg) = args.get(idx) {
         match arg.as_str() {
             "--format" | "-f" => {
-                idx += 1;
-                let val = args
-                    .get(idx)
-                    .ok_or_else(|| CliError::Usage("--format requires a value".to_string()))?;
+                let val = next_arg_value(args, &mut idx, "--format requires a value")?;
                 fmt = OutputFormat::parse(val)?;
             }
             "--fail-on" => {
-                idx += 1;
-                let val = args
-                    .get(idx)
-                    .ok_or_else(|| CliError::Usage("--fail-on requires a severity".to_string()))?;
+                let val = next_arg_value(args, &mut idx, "--fail-on requires a severity")?;
                 let parsed = Severity::parse(val)
                     .ok_or_else(|| CliError::Usage(format!("invalid --fail-on `{val}`")))?;
-                fail_on_override = Some(parsed);
+                inv.fail_on_override = Some(parsed);
             }
             "--diff" => {
-                idx += 1;
-                let val = args
-                    .get(idx)
-                    .ok_or_else(|| CliError::Usage("--diff requires a git ref".to_string()))?;
-                diff_ref = Some(val.clone());
+                let val = next_arg_value(args, &mut idx, "--diff requires a git ref")?;
+                inv.diff_ref = Some(val.to_string());
             }
             "--git-history" => {
-                git_history = true;
+                inv.git_history = true;
+                inv.git_history_mode = Some(GitHistoryMode::Always);
+            }
+            val if val.starts_with("--git-history=") => {
+                let raw_mode = val.strip_prefix("--git-history=").unwrap_or("");
+                let parsed = GitHistoryMode::parse(raw_mode).ok_or_else(|| {
+                    CliError::Usage(format!(
+                        "invalid --git-history mode `{raw_mode}` (expected `never`, `auto`, or `always`)"
+                    ))
+                })?;
+                inv.git_history = parsed.is_enabled();
+                inv.git_history_mode = Some(parsed);
             }
             "--max-commits" => {
-                idx += 1;
-                let val = args.get(idx).ok_or_else(|| {
-                    CliError::Usage("--max-commits requires a commit count".to_string())
-                })?;
+                let val = next_arg_value(args, &mut idx, "--max-commits requires a commit count")?;
                 let parsed = val
                     .parse::<usize>()
                     .map_err(|_| CliError::Usage(format!("invalid --max-commits `{val}`")))?;
-                max_commits = Some(parsed);
+                inv.max_commits = Some(parsed);
             }
             "--baseline" => {
-                idx += 1;
-                let val = args.get(idx).ok_or_else(|| {
-                    CliError::Usage("--baseline requires a file path".to_string())
-                })?;
-                baseline_path = Some(PathBuf::from(val));
+                let val = next_arg_value(args, &mut idx, "--baseline requires a file path")?;
+                inv.baseline_path = Some(PathBuf::from(val));
             }
             "--advisory-db" => {
-                idx += 1;
-                let val = args.get(idx).ok_or_else(|| {
-                    CliError::Usage("--advisory-db requires a file path".to_string())
+                let val = next_arg_value(args, &mut idx, "--advisory-db requires a file path")?;
+                inv.advisory_db_path = Some(PathBuf::from(val));
+            }
+            "--require-fresh-advisories" => {
+                inv.require_fresh_advisories = true;
+            }
+            "--max-advisory-age-hours" => {
+                let val = next_arg_value(
+                    args,
+                    &mut idx,
+                    "--max-advisory-age-hours requires an integer hour value",
+                )?;
+                let parsed = val.parse::<u64>().map_err(|_| {
+                    CliError::Usage(format!("invalid --max-advisory-age-hours `{val}`"))
                 })?;
-                advisory_db_path = Some(PathBuf::from(val));
+                inv.max_advisory_age_hours = Some(parsed);
             }
             "--rules" => {
-                idx += 1;
-                let val = args.get(idx).ok_or_else(|| {
-                    CliError::Usage("--rules requires a file or directory path".to_string())
-                })?;
-                custom_rule_paths.push(PathBuf::from(val));
+                let val =
+                    next_arg_value(args, &mut idx, "--rules requires a file or directory path")?;
+                inv.custom_rule_paths.push(PathBuf::from(val));
             }
             flag if flag.starts_with('-') => {
                 return Err(CliError::Usage(format!("unknown scan option `{flag}`")));
@@ -312,28 +330,15 @@ fn parse_scan_args(args: &[String]) -> Result<(ScanInvocation, OutputFormat), Cl
                         "unexpected extra path `{positional}`"
                     )));
                 }
-                target = PathBuf::from(positional);
+                inv.target = PathBuf::from(positional);
                 target_set = true;
             }
         }
         idx += 1;
     }
 
-    let collect_sbom = matches!(fmt, OutputFormat::CycloneDx | OutputFormat::OpenVex);
-    Ok((
-        ScanInvocation {
-            target,
-            fail_on_override,
-            diff_ref,
-            baseline_path,
-            advisory_db_path,
-            collect_sbom,
-            git_history,
-            max_commits,
-            custom_rule_paths,
-        },
-        fmt,
-    ))
+    inv.collect_sbom = matches!(fmt, OutputFormat::CycloneDx | OutputFormat::OpenVex);
+    Ok((inv, fmt))
 }
 
 pub(crate) fn render_scan_report(
@@ -417,13 +422,51 @@ fn cmd_scan(args: &[String]) -> Result<ExitCode, CliError> {
             .map_err(|e| CliError::Engine(format!("stdout error: {e}")))?;
     }
 
+    if let Some(skip_note) = &report.git_history_skipped_note {
+        let _ = writeln!(io::stderr(), "uirapia note: {skip_note}");
+    }
+    if let Some(adv) = &report.advisories_status
+        && adv.sync_recommended
+        && adv.workspace_lockfiles > 0
+    {
+        match adv.cache_state.as_str() {
+            "missing" => {
+                let _ = writeln!(
+                    io::stderr(),
+                    "uirapia note: {} lockfile(s) scanned with built-in catalog only ({} advisories); run 'uirapia advisories sync .' for full OSV/EPSS coverage.",
+                    adv.workspace_lockfiles,
+                    adv.effective_advisories
+                );
+            }
+            "stale" => {
+                let _ = writeln!(
+                    io::stderr(),
+                    "uirapia note: {} lockfile(s) scanned with stale advisory cache ({}h old > {}h limit, {} advisories); run 'uirapia advisories sync .' to refresh OSV/EPSS coverage.",
+                    adv.workspace_lockfiles,
+                    adv.cache_age_hours.unwrap_or(0),
+                    adv.max_age_hours,
+                    adv.effective_advisories
+                );
+            }
+            _ => {
+                let _ = writeln!(
+                    io::stderr(),
+                    "uirapia note: advisory cache is invalid for {} lockfile(s); run 'uirapia advisories sync .' to regenerate.",
+                    adv.workspace_lockfiles
+                );
+            }
+        }
+    }
+
     let fail_on = report.effective_fail_on;
     let blocking = report
         .findings
         .iter()
         .filter(|f| f.severity >= fail_on)
         .count();
-    if report.history_commits_scanned > 0 || inv.git_history {
+    if report.history_commits_scanned > 0
+        || (inv.git_history && report.git_history_skipped_note.is_none())
+    {
         let _ = writeln!(
             io::stderr(),
             "uirapia: scanned {} file(s) and {} commit(s) -> {} finding(s) ({blocking} >= {fail_on}, {} suppressed)",
@@ -786,5 +829,34 @@ mod tests {
         let txt = String::from_utf8_lossy(&buf);
         assert!(txt.contains("[HIGH] UIRAPIA-TEST-001 (CWE-78) src/app.py:12:4"));
         assert!(txt.contains("    | os.system(cmd)"));
+    }
+
+    #[test]
+    fn parse_scan_args_supports_git_history_modes_and_freshness_flags() {
+        let to_vec =
+            |items: &[&str]| -> Vec<String> { items.iter().map(|s| (*s).to_string()).collect() };
+
+        if let Ok((inv_auto, _)) = parse_scan_args(&to_vec(&[
+            "--git-history=auto",
+            "--require-fresh-advisories",
+            "--max-advisory-age-hours",
+            "48",
+        ])) {
+            assert!(inv_auto.git_history);
+            assert_eq!(inv_auto.git_history_mode, Some(GitHistoryMode::Auto));
+            assert!(inv_auto.require_fresh_advisories);
+            assert_eq!(inv_auto.max_advisory_age_hours, Some(48));
+        } else {
+            assert!(parse_scan_args(&to_vec(&["--git-history=auto"])).is_ok());
+        }
+
+        if let Ok((inv_never, _)) = parse_scan_args(&to_vec(&["--git-history=never"])) {
+            assert!(!inv_never.git_history);
+            assert_eq!(inv_never.git_history_mode, Some(GitHistoryMode::Never));
+        }
+
+        assert!(parse_scan_args(&to_vec(&["--git-history=bogus"])).is_err());
+        assert!(parse_scan_args(&to_vec(&["--max-advisory-age-hours"])).is_err());
+        assert!(parse_scan_args(&to_vec(&["--max-advisory-age-hours", "bad"])).is_err());
     }
 }

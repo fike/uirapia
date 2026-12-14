@@ -288,6 +288,25 @@ impl<'a> StreamState<'a> {
     }
 }
 
+/// Returns `true` when `path` resides inside a `.git` working tree or bare repository without
+/// spawning a subprocess or invoking a shell.
+pub fn is_git_repository(path: &Path) -> bool {
+    let start = if path.is_file() {
+        path.parent().unwrap_or(path)
+    } else {
+        path
+    };
+    start.ancestors().any(|ancestor| {
+        ancestor.join(".git").exists()
+            || (ancestor.join("HEAD").is_file() && ancestor.join("objects").is_dir())
+    })
+}
+
+/// Returns `true` when a `git log` error string indicates the scan directory has no `.git` metadata.
+pub fn is_not_a_git_repository_error(err: &str) -> bool {
+    err.to_ascii_lowercase().contains("not a git repository")
+}
+
 /// Streams `git log -p -U0` line-by-line with bounded memory and returns redacted secret findings.
 pub fn scan_git_history(
     scan_dir: &Path,
@@ -464,4 +483,41 @@ fn parse_hunk_new_start(header: &str) -> Option<usize> {
         return None;
     }
     digits.parse::<usize>().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    use super::{is_git_repository, is_not_a_git_repository_error};
+
+    #[test]
+    fn is_git_repository_detects_dot_git_dirs_files_and_absent_sandboxes() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let base =
+            std::env::temp_dir().join(format!("uirapia-git-probe-{}-{nanos}", std::process::id()));
+        let plain = base.join("cas-sandbox");
+        let with_dir = base.join("git-dir/sub/nested");
+        let with_file = base.join("git-worktree/pkg");
+
+        assert!(fs::create_dir_all(&plain).is_ok());
+        assert!(fs::create_dir_all(&with_dir).is_ok());
+        assert!(fs::create_dir_all(&with_file).is_ok());
+        assert!(fs::create_dir_all(base.join("git-dir/.git")).is_ok());
+        assert!(fs::write(base.join("git-worktree/.git"), "gitdir: ../bare.git\n").is_ok());
+
+        assert!(!is_git_repository(&plain));
+        assert!(is_git_repository(&base.join("git-dir")));
+        assert!(is_git_repository(&with_dir));
+        assert!(is_git_repository(&with_file));
+        assert!(is_not_a_git_repository_error(
+            "`git log` failed: fatal: not a git repository"
+        ));
+        assert!(!is_not_a_git_repository_error("permission denied"));
+
+        let _ = fs::remove_dir_all(&base);
+    }
 }

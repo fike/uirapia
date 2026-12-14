@@ -12,7 +12,7 @@
 | `uirapia advisories sync [PATH\|--image TAR]` | Query `OSV.dev`, `FIRST.org` `EPSS` (`epss` + `epss_percentile`), and `CISA KEV` for lockfiles or OCI archives (`--api-url`, `--epss-url`, `--kev-url`, `--no-enrich`, `--output\|-o <FILE\|->`) into `.uirapia-advisories.json`. |
 | `uirapia advisories status [PATH] [--advisory-db <FILE>] [--format\|-f text\|json]` | Inspect offline built-in + cached advisory telemetry (`KEV`/`EPSS`, lockfiles, cache age, `sync_recommended`) without network calls; exits `2` on corrupt cache JSON. |
 | `uirapia plugin <list\|trust\|verify\|remove\|run>` | Manage and execute `SHA-256`-verified external subprocess plugins (`uirapia-<name>`) isolated from scanned repositories ([ADR 0009](../adr/0009-zero-trust-subprocess-plugin-dispatcher.md)). |
-| `uirapia rules [--format\|-f text\|json] [--rules <PATH>]` | List all [52 built-in rules](./rules.md) plus any workspace or `--rules` declarative YAML custom rules. |
+| `uirapia rules [--format\|-f text\|json] [--rules <PATH>]` | List all [56 built-in rules](./rules.md) plus any workspace or `--rules` declarative YAML custom rules. |
 | `uirapia merge <SARIF...>` | Deduplicate and consolidate multiple OASIS SARIF 2.1.0 reports into one run. |
 | `uirapia mcp` | Start the JSON-RPC 2.0 Model Context Protocol (`2024-11-05`) server over `stdio` ([9 tools](#mcp-protocol-tools-uirapia-mcp); see [MCP Setup Guide](../how-to/ai-agents-and-ci.md#2-configure-the-model-context-protocol-mcp-server)). |
 | `uirapia lsp` | Start the JSON-RPC 2.0 Language Server Protocol (`Content-Length` stdio) server ([LSP Methods](#lsp-protocol-methods-uirapia-lsp)). |
@@ -32,10 +32,12 @@
 - `--format <text|json|sarif|cyclonedx|cdx|openvex|vex>` (or `-f`): Select output format (default `text`).
 - `--fail-on <info|low|medium|high|critical>`: Minimum finding severity triggering exit code `1` (default `high`).
 - `--diff <GIT_REF>`: Restrict working-tree SAST, Secrets, and IaC scanning to tracked files changed relative to `<GIT_REF>` plus untracked non-ignored files (`git ls-files --others --exclude-standard`); when changed lockfiles introduce active SCA watches, untouched workspace source files are observed strictly for import reachability (without emitting non-diff SAST/Secrets/IaC findings), and when paired with `--git-history`, limits history traversal to `<GIT_REF>..HEAD`.
-- `--git-history`: Stream `git log -p -U0` in bounded `64 KiB` / `256 KiB` buffers to detect secrets committed in past revisions (including deleted files).
+- `--git-history[=<never|auto|always>]`: Stream `git log -p -U0` in bounded `64 KiB` / `256 KiB` buffers to detect secrets committed in past revisions (including deleted files). Bare `--git-history` defaults to `always` (exits `2` if `.git` is missing); `--git-history=auto` sweeps commit history when `.git` exists and emits a `stderr` note while completing the filesystem scan cleanly in `.git`-less CAS sandboxes or release tarballs.
 - `--max-commits <N>`: Maximum commits inspected by `--git-history` (default `500`; `0` inspects full commit history).
 - `--baseline <FILE>`: Suppress findings via `.uirapia-baseline.json` (auto-discovered at repo root) or an `OpenVEX v0.2.0` JSON-LD document. Statuses `not_affected` and `fixed` suppress matching 64-hex fingerprints (matching canonical `uirapia/v2` structural/secret fingerprints for `SAST`/`Secrets`/`IaC` with automatic `uirapia/v1` legacy fallback for `v0.2.x` baselines, and exact `(type, namespace, name, version)` `purl` matches in `OpenVEX`); `under_investigation` and `affected` remain active and blocking with `vex_status` annotations.
 - `--advisory-db <FILE>`: Load a custom offline OSV advisory JSON database.
+- `--require-fresh-advisories`: Fail closed with exit code `2` whenever workspace lockfiles exist without a valid, fresh advisory cache (emits a concise single-line `stderr` notice by default even without this gate; no-op when `0` lockfiles exist).
+- `--max-advisory-age-hours <HOURS>`: Maximum age in hours before `.uirapia-advisories.json` (or `--advisory-db <FILE>`) is treated as stale (default `168` hours / 7 days).
 - `--rules <PATH>`: Load declarative YAML `Tree-sitter` custom SAST rule manifests from a `.yaml`/`.yml` file or directory (repeatable; runs on the shared single-pass CST alongside `[rules].dirs`; allows paths outside workspace root while rejecting symlinks).
 
 ## Container Image Flags (`uirapia image <ARCHIVE>`)
@@ -82,7 +84,12 @@ Plugins live in `~/.uirapia/plugins/` by default, overridable via `--plugin-dir 
 fail_on = "high"
 max_file_bytes = 4194304
 max_history_commits = 500
+git_history = "auto" # "never" | "auto" | "always" (or boolean)
 exclude = ["testdata/corpus"]
+
+[advisories]
+require_fresh = false
+max_age_hours = 168
 
 [rules]
 dirs = ["rules/custom"]
@@ -131,7 +138,7 @@ query: |
 
 | Tool | Required Params | Optional Params | Description |
 | :--- | :--- | :--- | :--- |
-| `uirapia_scan` | *(none)* | `path` (default `.`), `diff`, `git_history` (`bool`), `max_commits` (`int`, default `500`, `0` = all), `rules_dir` (confined path), `max_findings` (`int`, `>= 0`), `offset` (`int`, default `0`) | Run SAST, Secrets, Reachable SCA, and IaC/MCP scan; returns severity-sorted `findings` plus `total_findings` and `truncated` metadata. |
+| `uirapia_scan` | *(none)* | `path` (default `.`), `diff`, `git_history` (`bool` or `"never"\|"auto"\|"always"`; `true` uses `auto` skip on `.git`-less workspaces), `max_commits` (`int`, default `500`, `0` = all), `rules_dir` (confined path), `max_findings` (`int`, `>= 0`), `offset` (`int`, default `0`) | Run SAST, Secrets, Reachable SCA, and IaC/MCP scan; returns severity-sorted `findings`, `total_findings`, `truncated`, `advisories_status` (`cache_state`, `effective_advisories`, `workspace_lockfiles`, `sync_recommended`), and optional `git_history_skipped`/`git_history_note`. |
 | `uirapia_explain_rule` | `rule_id` | *(none)* | Explain a built-in or workspace custom rule (`CWE`, `OWASP`, remediation). |
 | `uirapia_list_rules` | *(none)* | *(none)* | List all active built-in rules plus workspace `[rules].dirs` custom rules. |
 | `uirapia_image_scan` | `path` | *(none)* | Stream a workspace-confined OCI / `docker save` archive without Docker. |

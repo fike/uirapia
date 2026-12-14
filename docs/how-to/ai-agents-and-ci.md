@@ -40,7 +40,7 @@ Core workflows installed into `.agents/skills/` and `.agents/subagents/`:
 ### Exposed MCP Tools (`9` Tools)
 
 Full JSON input schemas live in [CLI & Protocol Reference](../reference/cli.md#mcp-protocol-tools-uirapia-mcp). Summary:
-- `uirapia_scan`: Scans a workspace-relative `path` (default `"."`) with optional `diff`, `git_history`, `max_commits`, confined `rules_dir`, `max_findings`, and `offset` pagination parameters (deterministic severity-first sorting, returning `total_findings` and `truncated` metadata).
+- `uirapia_scan`: Scans a workspace-relative `path` (default `"."`) with optional `diff`, `git_history` (`bool` or `"never" | "auto" | "always"`), `max_commits`, confined `rules_dir`, `max_findings`, and `offset` pagination parameters (deterministic severity-first sorting, returning `total_findings`, `truncated`, `advisories_status` freshness telemetry, and `.git`-less sandbox skip metadata).
 - `uirapia_image_scan`: Streams a workspace-confined OCI / `docker save` archive (`.tar`, `.tar.gz`, `.tar.zst`) without Docker and returns fenced OS/app SCA, multi-layer secret, and `UIRAPIA-IMG-001..003` findings.
 - `uirapia_sbom`: Emits a `CycloneDX 1.6` SBOM or `OpenVEX v0.2.0` triage document for a confined `path` (`format: "cyclonedx" | "openvex"`, `with_vex: bool`).
 - `uirapia_advisories_status`: Inspects offline SCA advisory coverage, `CISA KEV` / `EPSS` counts, workspace lockfiles, and `.uirapia-advisories.json` freshness (`sync_recommended`, `cache_valid`) for `path` / optional `advisory_db` with zero network calls.
@@ -188,7 +188,7 @@ jobs:
         run: uirapia advisories sync .
 
       - name: Run Uirapia SARIF scan
-        run: uirapia scan . --format sarif --fail-on high > uirapia.sarif
+        run: uirapia scan . --require-fresh-advisories --format sarif --fail-on high > uirapia.sarif
 
       - name: Upload SARIF to GitHub Code Scanning
         if: always()
@@ -224,7 +224,7 @@ Deleting `.github/workflows/*.yml` outright would break OpenSSF Scorecard (`v5.7
 
 - **Wave 1 (`pre_pr`):** `sync-agents-check`, `fmt`, `check` (`ast_early_cutoff: { enabled: true, languages: ["rust"] }`, `distiller: "cargo"`), `fuzz-clippy`, and `deny` (`cargo deny check licenses advisories bans sources`).
 - **Wave 2 (`pre_pr`):** `clippy` (depends on `check`), `test-unit` (depends on `check`), and `test-integration` (depends on `test-unit`).
-- **Wave 3 (`pre_pr`):** `coverage` (`cargo llvm-cov --fail-under-lines 80`, depends on `test-unit`), `sast-uirapia` (`cargo run --release -p uirapia -- scan . --fail-on high`, depends on `check`), and `verify-site` (`cargo xtask build-site`, depends on `sync-agents-check`).
+- **Wave 3 (`pre_pr`):** `coverage` (`cargo llvm-cov --fail-under-lines 80`, depends on `test-unit`), `sast-uirapia` (`cargo run --release -p uirapia -- scan . --git-history=auto --fail-on high`, depends on `check`), and `verify-site` (`cargo xtask build-site`, depends on `sync-agents-check`).
 - **Stage `release`:** `release-check` (`cargo xtask release-check`, depends on `test-integration`, `sast-uirapia`, `verify-site`, `cache_policy: "disabled"`).
 - **Stage `scheduled`:** `mutation-core` (`cargo mutants -p uirapia-core -p uirapia-sarif`, depends on `test-unit`) and `ossf-scorecard` (`cargo xtask scorecard-local` running the SHA-256-pinned `ghcr.io/ossf/scorecard` container over a clean repository snapshot).
 

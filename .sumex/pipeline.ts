@@ -215,6 +215,7 @@ export default definePipeline({
         "--",
         "scan",
         ".",
+        "--git-history=auto",
         "--fail-on",
         "high",
       ],

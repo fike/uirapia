@@ -108,27 +108,21 @@ fn osv_vuln_iri(vuln_name: &str) -> Option<String> {
     }
 }
 
-fn find_baseline_override(
+pub(crate) fn find_baseline_override<'a>(
     vuln: &SbomVulnerability,
-    baseline: Option<&Baseline>,
-) -> Option<(&'static str, String)> {
+    baseline: Option<&'a Baseline>,
+) -> Option<(&'a str, &'a str)> {
     let bl = baseline?;
     if let Some(entry) = bl
         .entries
         .iter()
         .find(|e| e.fingerprint == vuln.fingerprint)
     {
-        return Some((
-            normalize_openvex_status(&entry.status),
-            entry.justification.clone(),
-        ));
+        return Some((entry.status.as_str(), entry.justification.as_str()));
     }
     for rule in &bl.vex_rules {
         if rule.vuln_id == vuln.id && rule.matches_purl(&vuln.purl) {
-            return Some((
-                normalize_openvex_status(&rule.status),
-                rule.justification.clone(),
-            ));
+            return Some((rule.status.as_str(), rule.justification.as_str()));
         }
     }
     None
@@ -149,12 +143,13 @@ fn build_statement_for_vuln(
     };
 
     let (status, status_notes, justification, impact_statement, action_statement) = if let Some((
-        ov_status,
+        raw_status,
         ov_note,
     )) =
         find_baseline_override(vuln, baseline)
     {
-        let clean_note = sanitize_snippet(&ov_note);
+        let ov_status = normalize_openvex_status(raw_status);
+        let clean_note = sanitize_snippet(ov_note);
         let with_fp = if clean_note.contains("uirapia fingerprint:") {
             clean_note
         } else {
@@ -164,7 +159,7 @@ fn build_statement_for_vuln(
             "not_affected" => (
                 "not_affected".to_string(),
                 None,
-                normalize_openvex_justification(&ov_note).map(str::to_owned),
+                normalize_openvex_justification(ov_note).map(str::to_owned),
                 Some(with_fp),
                 None,
             ),

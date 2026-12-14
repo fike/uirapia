@@ -9,7 +9,8 @@ use std::process::ExitCode;
 
 use uirapia_core::Baseline;
 use uirapia_sarif::{
-    build_cyclonedx_bom, build_openvex_document, to_cyclonedx_json_pretty, to_openvex_json_pretty,
+    build_cyclonedx_bom_with_baseline, build_openvex_document, to_cyclonedx_json_pretty,
+    to_openvex_json_pretty,
 };
 
 use crate::CliError;
@@ -196,7 +197,14 @@ pub(crate) fn cmd_sbom(args: &[String], version: &str) -> Result<ExitCode, CliEr
 
     let rendered = match parsed.fmt {
         SbomFormat::CycloneDx => {
-            let bom = build_cyclonedx_bom(&workspace_name, &report, parsed.with_vex, version, None);
+            let bom = build_cyclonedx_bom_with_baseline(
+                &workspace_name,
+                &report,
+                parsed.with_vex,
+                loaded_baseline.as_ref(),
+                version,
+                None,
+            );
             to_cyclonedx_json_pretty(&bom).map_err(CliError::Engine)?
         }
         SbomFormat::OpenVex => {

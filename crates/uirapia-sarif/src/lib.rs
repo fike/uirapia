@@ -20,7 +20,7 @@ pub use cyclonedx::{
     CYCLONEDX_SCHEMA_URL, CYCLONEDX_SPEC_VERSION, CdxAffect, CdxAnalysis, CdxComponent,
     CdxDependency, CdxMetadata, CdxProperty, CdxRating, CdxRootComponent, CdxToolComponent,
     CdxTools, CdxVulnSource, CdxVulnerability, CycloneDxBom, build_cyclonedx_bom,
-    parse_cyclonedx_json, to_cyclonedx_json_pretty,
+    build_cyclonedx_bom_with_baseline, parse_cyclonedx_json, to_cyclonedx_json_pretty,
 };
 pub use openvex::{
     OPENVEX_CONTEXT_URL, OpenVexDocument, OpenVexIdentifiers, OpenVexProduct, OpenVexStatement,
@@ -1258,5 +1258,496 @@ mod tests {
             findings.first().map(|f| f.fingerprint.as_str()),
             Some("fp-a")
         );
+    }
+
+    const CDX_VALID_STATES: &[&str] = &[
+        "resolved",
+        "resolved_with_pedigree",
+        "exploitable",
+        "in_triage",
+        "false_positive",
+        "not_affected",
+    ];
+
+    const CDX_VALID_JUSTIFICATIONS: &[&str] = &[
+        "code_not_present",
+        "code_not_reachable",
+        "requires_configuration",
+        "requires_dependency",
+        "requires_environment",
+        "protected_by_compiler",
+        "protected_at_runtime",
+        "protected_at_perimeter",
+        "protected_by_mitigating_control",
+    ];
+
+    fn sample_sbom_vuln(
+        id: &str,
+        purl: &str,
+        pkg: &str,
+        eco: &str,
+        manifest: &str,
+        reachable: bool,
+        fp: &str,
+    ) -> uirapia_core::SbomVulnerability {
+        uirapia_core::SbomVulnerability {
+            id: id.to_string(),
+            purl: purl.to_string(),
+            package_name: pkg.to_string(),
+            installed_version: "1.0.0".to_string(),
+            fixed_version: "1.2.0".to_string(),
+            ecosystem: eco.to_string(),
+            manifest_path: manifest.to_string(),
+            severity: Severity::High,
+            cwe: CweId::new(1395),
+            summary: format!("Advisory {id}"),
+            reachable,
+            epss: 0.05,
+            epss_percentile: Some(0.8),
+            kev: false,
+            fingerprint: fp.to_string(),
+        }
+    }
+
+    #[test]
+    fn cyclonedx_baseline_maps_all_analysis_states() {
+        use uirapia_core::{Baseline, BaselineEntry, SbomReport};
+
+        let status_cases = [
+            ("not_affected", "not_affected"),
+            (" suppressed ", "not_affected"),
+            ("RISK_ACCEPTED", "not_affected"),
+            ("fixed", "resolved"),
+            ("resolved", "resolved"),
+            ("resolved_with_pedigree", "resolved_with_pedigree"),
+            ("false_positive", "false_positive"),
+            ("under_investigation", "in_triage"),
+            ("in_triage", "in_triage"),
+            ("affected", "exploitable"),
+            ("exploitable", "exploitable"),
+            ("unrecognized_custom", "exploitable"),
+        ];
+
+        for (raw_status, expected_state) in status_cases {
+            let fp = "a".repeat(64);
+            let report = SbomReport {
+                components: Vec::new(),
+                vulnerabilities: vec![sample_sbom_vuln(
+                    "CVE-2024-0001",
+                    "pkg:cargo/demo@1.0.0",
+                    "demo",
+                    "cargo",
+                    "Cargo.lock",
+                    true,
+                    &fp,
+                )],
+            };
+            let bl = Baseline {
+                entries: vec![BaselineEntry {
+                    fingerprint: fp,
+                    rule_id: "UIRAPIA-SCA-001".to_string(),
+                    status: raw_status.to_string(),
+                    justification: "vulnerable_code_not_in_execute_path: Reachability checked"
+                        .to_string(),
+                }],
+                vex_rules: Vec::new(),
+            };
+            let bom = build_cyclonedx_bom_with_baseline(
+                "repo",
+                &report,
+                true,
+                Some(&bl),
+                "0.3.0",
+                Some("2026-12-14T00:00:00Z"),
+            );
+            let vulns = bom.vulnerabilities.unwrap_or_default();
+            assert_eq!(vulns.len(), 1);
+            let analysis = vulns.first().map(|v| &v.analysis);
+            assert_eq!(
+                analysis.map(|a| a.state.as_str()),
+                Some(expected_state),
+                "failed state mapping for raw status `{raw_status}`"
+            );
+            assert!(
+                analysis.is_some_and(|a| CDX_VALID_STATES.contains(&a.state.as_str())),
+                "invalid CycloneDX state for `{raw_status}`"
+            );
+            if expected_state == "not_affected" {
+                assert_eq!(
+                    analysis.and_then(|a| a.justification.as_deref()),
+                    Some("code_not_reachable")
+                );
+            } else {
+                assert_eq!(
+                    analysis.and_then(|a| a.justification.as_deref()),
+                    None,
+                    "justification must be None when state != not_affected (`{expected_state}`)"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn cyclonedx_baseline_maps_all_justifications_and_sanitizes_detail() {
+        use uirapia_core::{Baseline, BaselineEntry, SbomReport};
+
+        let justification_cases = [
+            ("component_not_present", Some("code_not_present")),
+            ("vulnerable_code_not_present", Some("code_not_present")),
+            ("code_not_present", Some("code_not_present")),
+            (
+                "vulnerable_code_not_in_execute_path: unused route",
+                Some("code_not_reachable"),
+            ),
+            ("code_not_reachable", Some("code_not_reachable")),
+            (
+                "vulnerable_code_cannot_be_controlled_by_adversary | static arg",
+                Some("requires_configuration"),
+            ),
+            ("requires_configuration", Some("requires_configuration")),
+            ("requires_dependency", Some("requires_dependency")),
+            ("requires_environment", Some("requires_environment")),
+            ("protected_by_compiler", Some("protected_by_compiler")),
+            ("protected_at_runtime", Some("protected_at_runtime")),
+            ("protected_at_perimeter", Some("protected_at_perimeter")),
+            (
+                "inline_mitigations_already_exist: sanitized before sink",
+                Some("protected_by_mitigating_control"),
+            ),
+            (
+                "protected_by_mitigating_control",
+                Some("protected_by_mitigating_control"),
+            ),
+            ("internal dev-only fixture without token", None),
+        ];
+
+        for (raw_just, expected_just) in justification_cases {
+            let fp = "b".repeat(64);
+            let report = SbomReport {
+                components: Vec::new(),
+                vulnerabilities: vec![sample_sbom_vuln(
+                    "CVE-2024-0002",
+                    "pkg:npm/lodash@4.17.20",
+                    "lodash",
+                    "npm",
+                    "package-lock.json",
+                    true,
+                    &fp,
+                )],
+            };
+            let bl = Baseline {
+                entries: vec![BaselineEntry {
+                    fingerprint: fp,
+                    rule_id: "UIRAPIA-SCA-001".to_string(),
+                    status: "not_affected".to_string(),
+                    justification: raw_just.to_string(),
+                }],
+                vex_rules: Vec::new(),
+            };
+            let bom = build_cyclonedx_bom_with_baseline(
+                "repo",
+                &report,
+                true,
+                Some(&bl),
+                "0.3.0",
+                Some("2026-12-14T00:00:00Z"),
+            );
+            let vulns = bom.vulnerabilities.unwrap_or_default();
+            let actual_just = vulns
+                .first()
+                .and_then(|v| v.analysis.justification.as_deref());
+            assert_eq!(
+                actual_just, expected_just,
+                "failed justification mapping for `{raw_just}`"
+            );
+            if let Some(j) = actual_just {
+                assert!(CDX_VALID_JUSTIFICATIONS.contains(&j));
+            }
+        }
+    }
+
+    #[test]
+    fn cyclonedx_baseline_sanitizes_detail_and_uses_fallback() {
+        use uirapia_core::{Baseline, BaselineEntry, SbomReport};
+
+        let fp_ansi = "c".repeat(64);
+        let fp_empty = "d".repeat(64);
+        let report_detail = SbomReport {
+            components: Vec::new(),
+            vulnerabilities: vec![
+                sample_sbom_vuln(
+                    "CVE-2024-0003",
+                    "pkg:pypi/requests@2.30.0",
+                    "requests",
+                    "pypi",
+                    "requirements.txt",
+                    true,
+                    &fp_ansi,
+                ),
+                sample_sbom_vuln(
+                    "CVE-2024-0004",
+                    "pkg:pypi/pyyaml@5.3.1",
+                    "PyYAML",
+                    "pypi",
+                    "requirements.txt",
+                    true,
+                    &fp_empty,
+                ),
+            ],
+        };
+        let bl_detail = Baseline {
+            entries: vec![
+                BaselineEntry {
+                    fingerprint: fp_ansi,
+                    rule_id: "UIRAPIA-SCA-001".to_string(),
+                    status: "fixed".to_string(),
+                    justification: "\x1b[31mPatched\u{202E}\x1b[0m downstream".to_string(),
+                },
+                BaselineEntry {
+                    fingerprint: fp_empty,
+                    rule_id: "UIRAPIA-SCA-001".to_string(),
+                    status: "false_positive".to_string(),
+                    justification: "\x1b[31m\x1b[0m   \t".to_string(),
+                },
+            ],
+            vex_rules: Vec::new(),
+        };
+        let bom_detail = build_cyclonedx_bom_with_baseline(
+            "repo",
+            &report_detail,
+            true,
+            Some(&bl_detail),
+            "0.3.0",
+            Some("2026-12-14T00:00:00Z"),
+        );
+        let vulns_detail = bom_detail.vulnerabilities.unwrap_or_default();
+        assert_eq!(
+            vulns_detail
+                .first()
+                .and_then(|v| v.analysis.detail.as_deref()),
+            Some("Patched downstream")
+        );
+        assert!(
+            vulns_detail
+                .get(1)
+                .and_then(|v| v.analysis.detail.as_deref())
+                .is_some_and(|d| !d.trim().is_empty())
+        );
+    }
+
+    fn build_precedence_baseline() -> uirapia_core::Baseline {
+        use uirapia_core::{Baseline, BaselineEntry};
+
+        let fp_exact = "1".repeat(64);
+        let fp_cargo_openssl = "2".repeat(64);
+        let fp_unreachable_override = "7".repeat(64);
+
+        let openvex_json = format!(
+            r#"{{
+              "@context": "https://openvex.dev/ns/v0.2.0",
+              "statements": [
+                {{
+                  "vulnerability": {{ "name": "CVE-2023-2650" }},
+                  "products": [{{ "@id": "pkg:cargo/openssl@0.10.50" }}],
+                  "status": "affected",
+                  "action_statement": "Conflicting PURL rule that must lose to fingerprint entry"
+                }},
+                {{
+                  "vulnerability": {{ "name": "CVE-2023-2650" }},
+                  "products": [{{ "@id": "pkg:cargo/openssl@0.10.50" }}],
+                  "status": "fixed",
+                  "status_notes": "Backported patch applied (uirapia fingerprint: {fp_exact})"
+                }},
+                {{
+                  "vulnerability": {{ "name": "CVE-2023-2650" }},
+                  "products": [{{ "@id": "pkg:cargo/openssl@0.10.50" }}],
+                  "status": "not_affected",
+                  "justification": "vulnerable_code_not_in_execute_path",
+                  "impact_statement": "Cargo openssl ASN.1 parser disabled (uirapia fingerprint: {fp_cargo_openssl})"
+                }},
+                {{
+                  "vulnerability": {{ "name": "CVE-2024-9999" }},
+                  "products": [{{ "@id": "pkg:golang/org-a/auth" }}],
+                  "status": "not_affected",
+                  "justification": "component_not_present"
+                }}
+              ]
+            }}"#
+        );
+
+        let mut bl = Baseline::from_json_str(&openvex_json).unwrap_or_default();
+        bl.entries.push(BaselineEntry {
+            fingerprint: fp_unreachable_override,
+            rule_id: "UIRAPIA-SCA-001".to_string(),
+            status: "affected".to_string(),
+            justification: "Loaded dynamically via reflection".to_string(),
+        });
+        bl
+    }
+
+    fn build_precedence_report() -> uirapia_core::SbomReport {
+        use uirapia_core::SbomReport;
+
+        let specs = [
+            (
+                "CVE-2023-2650",
+                "pkg:cargo/openssl@0.10.50",
+                "openssl",
+                "cargo",
+                "Cargo.lock",
+                true,
+                "1".repeat(64),
+            ),
+            (
+                "CVE-2023-2650",
+                "pkg:cargo/openssl@0.10.50",
+                "openssl",
+                "cargo",
+                "alt/Cargo.lock",
+                true,
+                "2".repeat(64),
+            ),
+            (
+                "CVE-2023-2650",
+                "pkg:deb/debian/openssl@0.10.50",
+                "openssl",
+                "deb",
+                "var/lib/dpkg/status",
+                true,
+                "3".repeat(64),
+            ),
+            (
+                "CVE-2024-9999",
+                "pkg:golang/org-b/auth@v1.0.0",
+                "org-b/auth",
+                "go",
+                "go.mod",
+                true,
+                "4".repeat(64),
+            ),
+            (
+                "CVE-2021-23337",
+                "pkg:npm/lodash@4.17.20",
+                "lodash",
+                "npm",
+                "package-lock.json",
+                false,
+                "5".repeat(64),
+            ),
+            (
+                "CVE-2023-32681",
+                "pkg:pypi/requests@2.30.0",
+                "requests",
+                "pypi",
+                "requirements.txt",
+                true,
+                "6".repeat(64),
+            ),
+            (
+                "CVE-2023-45857",
+                "pkg:npm/axios@0.27.2",
+                "axios",
+                "npm",
+                "package-lock.json",
+                false,
+                "7".repeat(64),
+            ),
+        ];
+
+        SbomReport {
+            components: Vec::new(),
+            vulnerabilities: specs
+                .into_iter()
+                .map(|(id, purl, pkg, eco, manifest, reachable, fp)| {
+                    sample_sbom_vuln(id, purl, pkg, eco, manifest, reachable, &fp)
+                })
+                .collect(),
+        }
+    }
+
+    fn build_precedence_fixture() -> (uirapia_core::Baseline, uirapia_core::SbomReport) {
+        (build_precedence_baseline(), build_precedence_report())
+    }
+
+    #[test]
+    fn cyclonedx_baseline_precedence_and_purl_isolation() {
+        let (bl, report) = build_precedence_fixture();
+        assert_eq!(bl.entries.len(), 3);
+        let bom = build_cyclonedx_bom_with_baseline(
+            "demo-app",
+            &report,
+            true,
+            Some(&bl),
+            "0.3.0",
+            Some("2026-12-14T00:00:00Z"),
+        );
+        let vulns = bom.vulnerabilities.unwrap_or_default();
+        assert_eq!(vulns.len(), 7);
+
+        let expected = [
+            ("resolved", None),
+            ("not_affected", Some("code_not_reachable")),
+            ("in_triage", None),
+            ("in_triage", None),
+            ("not_affected", Some("code_not_reachable")),
+            ("in_triage", None),
+            ("exploitable", None),
+        ];
+        for (idx, (exp_state, exp_just)) in expected.iter().enumerate() {
+            let actual = vulns.get(idx).map(|v| &v.analysis);
+            assert_eq!(
+                actual.map(|a| a.state.as_str()),
+                Some(*exp_state),
+                "unexpected state at index {idx}"
+            );
+            assert_eq!(
+                actual.and_then(|a| a.justification.as_deref()),
+                *exp_just,
+                "unexpected justification at index {idx}"
+            );
+        }
+    }
+
+    #[test]
+    fn cyclonedx_and_openvex_with_vex_roundtrip_parity() {
+        use uirapia_core::Baseline;
+
+        let (bl, report) = build_precedence_fixture();
+        let ov_doc = build_openvex_document(
+            "demo-app",
+            &report,
+            Some(&bl),
+            "0.3.0",
+            Some("2026-12-14T00:00:00Z"),
+        );
+        let ov_json = to_openvex_json_pretty(&ov_doc).unwrap_or_default();
+        let rt_bl = Baseline::from_json_str(&ov_json);
+        assert!(rt_bl.is_ok());
+        let Ok(roundtrip_bl) = rt_bl else { return };
+
+        let cdx_from_ov = build_cyclonedx_bom_with_baseline(
+            "demo-app",
+            &report,
+            true,
+            Some(&roundtrip_bl),
+            "0.3.0",
+            Some("2026-12-14T00:00:00Z"),
+        );
+        let cdx_vulns = cdx_from_ov.vulnerabilities.unwrap_or_default();
+        assert_eq!(cdx_vulns.len(), report.vulnerabilities.len());
+        for (ov_stmt, cdx_vuln) in ov_doc.statements.iter().zip(cdx_vulns.iter()) {
+            let expected_cdx_state = match ov_stmt.status.as_str() {
+                "not_affected" => "not_affected",
+                "fixed" => "resolved",
+                "under_investigation" => "in_triage",
+                _ => "exploitable",
+            };
+            assert_eq!(cdx_vuln.analysis.state, expected_cdx_state);
+            assert!(CDX_VALID_STATES.contains(&cdx_vuln.analysis.state.as_str()));
+            if let Some(j) = cdx_vuln.analysis.justification.as_deref() {
+                assert_eq!(cdx_vuln.analysis.state, "not_affected");
+                assert!(CDX_VALID_JUSTIFICATIONS.contains(&j));
+            }
+        }
     }
 }

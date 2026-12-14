@@ -671,6 +671,16 @@ swagger_example = \"-----BEGIN RSA PRIVATE KEY-----\"
     }
 
     #[cfg(test)]
+    fn isolate_git_test_command(cmd: &mut std::process::Command) -> &mut std::process::Command {
+        let null_cfg = if cfg!(windows) { "NUL" } else { "/dev/null" };
+        cmd.env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", null_cfg)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .args(["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"])
+    }
+
+    #[cfg(test)]
     struct TestGitRepo {
         dir: PathBuf,
     }
@@ -695,7 +705,8 @@ swagger_example = \"-----BEGIN RSA PRIVATE KEY-----\"
         }
 
         fn git(&self, args: &[&str]) -> String {
-            let out = std::process::Command::new("git")
+            let mut cmd = std::process::Command::new("git");
+            let out = isolate_git_test_command(&mut cmd)
                 .args(args)
                 .current_dir(&self.dir)
                 .output();
@@ -862,5 +873,68 @@ swagger_example = \"-----BEGIN RSA PRIVATE KEY-----\"
                 assert_eq!(first.rule_id, "UIRAPIA-SEC-002");
             }
         }
+    }
+
+    #[test]
+    fn temp_git_repo_isolates_from_hostile_global_gitconfig() {
+        let cfg_holder = TestGitRepo::new("hostile-cfg");
+        let hostile_cfg = cfg_holder.dir.join("hostile.gitconfig");
+        assert!(
+            fs::write(
+                &hostile_cfg,
+                "[commit]\n\tgpgsign = true\n[tag]\n\tgpgsign = true\n[core]\n\teditor = false\n[gpg]\n\tprogram = false\n",
+            )
+            .is_ok()
+        );
+
+        let repo = TestGitRepo::new("hostile-isolated");
+        assert!(fs::write(repo.dir.join("README.md"), "# secrets isolated\n").is_ok());
+        repo.git(&["add", "README.md"]);
+
+        let unisolated_commit = std::process::Command::new("git")
+            .env("GIT_CONFIG_GLOBAL", &hostile_cfg)
+            .env("GIT_EDITOR", "false")
+            .args(["commit", "-q", "-m", "chore: should fail"])
+            .current_dir(&repo.dir)
+            .output();
+        assert!(
+            unisolated_commit
+                .as_ref()
+                .is_ok_and(|o| !o.status.success())
+        );
+
+        let mut isolated_commit_cmd = std::process::Command::new("git");
+        isolated_commit_cmd
+            .env("GIT_CONFIG_GLOBAL", &hostile_cfg)
+            .env("GIT_EDITOR", "false");
+        let isolated_commit = isolate_git_test_command(&mut isolated_commit_cmd)
+            .args(["commit", "-q", "-m", "chore: initial"])
+            .current_dir(&repo.dir)
+            .output();
+        assert!(
+            isolated_commit.as_ref().is_ok_and(|o| o.status.success()),
+            "isolated commit failed: {isolated_commit:?}"
+        );
+
+        let unisolated_tag = std::process::Command::new("git")
+            .env("GIT_CONFIG_GLOBAL", &hostile_cfg)
+            .env("GIT_EDITOR", "false")
+            .args(["tag", "should-fail"])
+            .current_dir(&repo.dir)
+            .output();
+        assert!(unisolated_tag.as_ref().is_ok_and(|o| !o.status.success()));
+
+        let mut isolated_tag_cmd = std::process::Command::new("git");
+        isolated_tag_cmd
+            .env("GIT_CONFIG_GLOBAL", &hostile_cfg)
+            .env("GIT_EDITOR", "false");
+        let isolated_tag = isolate_git_test_command(&mut isolated_tag_cmd)
+            .args(["tag", "base-tag"])
+            .current_dir(&repo.dir)
+            .output();
+        assert!(
+            isolated_tag.as_ref().is_ok_and(|o| o.status.success()),
+            "isolated tag failed: {isolated_tag:?}"
+        );
     }
 }

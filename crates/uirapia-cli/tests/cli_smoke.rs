@@ -394,8 +394,21 @@ fn cli_sbom_cyclonedx_and_openvex_bidirectional_baseline_work_end_to_end() {
     assert!(clean.is_ok_and(|o| o.status.code() == Some(0)));
 }
 
+fn isolate_git_test_command(cmd: &mut Command) -> &mut Command {
+    let null_cfg = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    cmd.env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", null_cfg)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .args(["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"])
+}
+
 fn run_git(dir: &std::path::Path, args: &[&str]) {
-    let out = Command::new("git").args(args).current_dir(dir).output();
+    let mut cmd = Command::new("git");
+    let out = isolate_git_test_command(&mut cmd)
+        .args(args)
+        .current_dir(dir)
+        .output();
     assert!(
         out.as_ref().is_ok_and(|o| o.status.success()),
         "git {args:?} failed: {out:?}"
@@ -1710,4 +1723,74 @@ fn cli_bun_lock_supports_advisories_sync_reachable_scan_cyclonedx_and_openvex() 
     assert!(vex_txt.contains("not_affected"));
     assert!(vex_txt.contains("vulnerable_code_not_in_execute_path"));
     assert!(vex_txt.contains("pkg:npm/%40grpc/grpc-js@1.14.0"));
+}
+
+#[test]
+fn cli_git_test_helper_isolates_from_hostile_global_gitconfig() {
+    let Ok(dir) = tempfile::tempdir() else {
+        return;
+    };
+    let repo_dir = dir.path().join("repo");
+    assert!(fs::create_dir_all(&repo_dir).is_ok());
+
+    let hostile_cfg = dir.path().join("hostile.gitconfig");
+    assert!(
+        fs::write(
+            &hostile_cfg,
+            "[commit]\n\tgpgsign = true\n[tag]\n\tgpgsign = true\n[core]\n\teditor = false\n[gpg]\n\tprogram = false\n",
+        )
+        .is_ok()
+    );
+
+    run_git(&repo_dir, &["init", "-q"]);
+    run_git(&repo_dir, &["config", "user.email", "ci@uirapia.dev"]);
+    run_git(&repo_dir, &["config", "user.name", "Uirapia CI"]);
+    assert!(fs::write(repo_dir.join("README.md"), "# isolated\n").is_ok());
+    run_git(&repo_dir, &["add", "README.md"]);
+
+    let unisolated_commit = Command::new("git")
+        .env("GIT_CONFIG_GLOBAL", &hostile_cfg)
+        .env("GIT_EDITOR", "false")
+        .args(["commit", "-q", "-m", "chore: should fail"])
+        .current_dir(&repo_dir)
+        .output();
+    assert!(
+        unisolated_commit
+            .as_ref()
+            .is_ok_and(|o| !o.status.success())
+    );
+
+    let mut isolated_commit_cmd = Command::new("git");
+    isolated_commit_cmd
+        .env("GIT_CONFIG_GLOBAL", &hostile_cfg)
+        .env("GIT_EDITOR", "false");
+    let isolated_commit = isolate_git_test_command(&mut isolated_commit_cmd)
+        .args(["commit", "-q", "-m", "chore: initial"])
+        .current_dir(&repo_dir)
+        .output();
+    assert!(
+        isolated_commit.as_ref().is_ok_and(|o| o.status.success()),
+        "isolated commit failed: {isolated_commit:?}"
+    );
+
+    let unisolated_tag = Command::new("git")
+        .env("GIT_CONFIG_GLOBAL", &hostile_cfg)
+        .env("GIT_EDITOR", "false")
+        .args(["tag", "should-fail"])
+        .current_dir(&repo_dir)
+        .output();
+    assert!(unisolated_tag.as_ref().is_ok_and(|o| !o.status.success()));
+
+    let mut isolated_tag_cmd = Command::new("git");
+    isolated_tag_cmd
+        .env("GIT_CONFIG_GLOBAL", &hostile_cfg)
+        .env("GIT_EDITOR", "false");
+    let isolated_tag = isolate_git_test_command(&mut isolated_tag_cmd)
+        .args(["tag", "base-tag"])
+        .current_dir(&repo_dir)
+        .output();
+    assert!(
+        isolated_tag.as_ref().is_ok_and(|o| o.status.success()),
+        "isolated tag failed: {isolated_tag:?}"
+    );
 }

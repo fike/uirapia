@@ -36,7 +36,7 @@ pub use osv_sync::{
     DEFAULT_OSV_API_URL, OsvSyncReport, fuzz_osv_vuln_json, sync_image_osv_advisories,
     sync_image_osv_advisories_with_options, sync_osv_advisories, sync_osv_advisories_with_options,
 };
-pub use reachability::record_file_imports;
+pub use reachability::{fuzz_js_ts_imports, record_file_imports};
 pub use tar_stream::fuzz_tar_stream_bytes;
 
 use advisories::{load_advisories, matches_package};

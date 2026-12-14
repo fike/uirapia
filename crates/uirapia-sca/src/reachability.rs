@@ -274,42 +274,593 @@ fn scan_python_imports<F: FnMut(&str)>(content: &str, emit: &mut F) {
 
 fn record_js_specifier<F: FnMut(&str)>(spec: &str, emit: &mut F) {
     let trimmed = spec.trim();
-    if trimmed.is_empty() || trimmed.starts_with('.') || trimmed.starts_with('/') {
+    if trimmed.is_empty()
+        || trimmed.starts_with('.')
+        || trimmed.starts_with('/')
+        || trimmed.bytes().any(|b| b.is_ascii_whitespace())
+    {
         return;
     }
     let clean = trimmed.strip_prefix("node:").unwrap_or(trimmed);
     if clean.starts_with('@') {
         let mut segs = clean.split('/');
-        if let (Some(scope), Some(pkg)) = (segs.next(), segs.next()) {
+        if let (Some(scope), Some(pkg)) = (segs.next(), segs.next())
+            && scope.len() > 1
+            && !pkg.is_empty()
+        {
             emit_joined_normalized(scope, "/", pkg, emit);
             emit_normalized(pkg, emit);
         }
-    } else if let Some(root) = clean.split('/').next() {
+    } else if let Some(root) = clean.split('/').next()
+        && !root.is_empty()
+    {
         emit_normalized(root, emit);
     }
 }
 
-fn extract_quoted_literals<F: FnMut(&str)>(line: &str, quote: char, emit: &mut F) {
-    let mut parts = line.split(quote);
-    let _ = parts.next();
-    while let Some(lit) = parts.next() {
-        record_js_specifier(lit, emit);
-        let _ = parts.next();
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JsTok<'a> {
+    Ident(&'a str),
+    Str(&'a str),
+    LParen,
+    RParen,
+    LBrace,
+    RBrace,
+    Star,
+    Dot,
+    Comma,
+    Colon,
+    Semi,
+    Other,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum JsScanState {
+    Idle,
+    AfterImport,
+    ImportClause { brace_depth: u32 },
+    AfterExport,
+    AfterExportType,
+    ExportReexportClause { brace_depth: u32, expect_from: bool },
+    AfterExportStarAs,
+    ExpectFromSpecifier,
+    ExpectCallArgSpecifier,
+    AfterRequire,
+    AfterRequireDot,
+    AfterRequireResolve,
+}
+
+fn is_js_ident_start_ascii(b: u8) -> bool {
+    b.is_ascii_alphabetic() || b == b'_' || b == b'$'
+}
+
+fn is_js_ident_continue_ascii(b: u8) -> bool {
+    b.is_ascii_alphanumeric() || b == b'_' || b == b'$'
+}
+
+fn is_js_ident_start_unicode(ch: char) -> bool {
+    ch == '_' || ch == '$' || ch.is_alphabetic()
+}
+
+fn is_js_ident_continue_unicode(ch: char) -> bool {
+    ch == '_' || ch == '$' || ch.is_alphanumeric()
+}
+
+fn ident_allows_following_regex(ident: &str) -> bool {
+    matches!(
+        ident,
+        "return"
+            | "case"
+            | "throw"
+            | "yield"
+            | "await"
+            | "in"
+            | "of"
+            | "typeof"
+            | "void"
+            | "delete"
+            | "new"
+            | "else"
+            | "do"
+            | "instanceof"
+    )
+}
+
+fn is_js_statement_boundary_ident(ident: &str) -> bool {
+    matches!(
+        ident,
+        "import"
+            | "export"
+            | "require"
+            | "const"
+            | "let"
+            | "var"
+            | "function"
+            | "class"
+            | "return"
+            | "throw"
+            | "if"
+            | "else"
+            | "for"
+            | "while"
+            | "switch"
+            | "try"
+            | "catch"
+    )
+}
+
+struct JsLexer<'a> {
+    src: &'a str,
+    pos: usize,
+    regex_allowed: bool,
+    template_depths: [u32; 32],
+    template_len: usize,
+}
+
+impl<'a> JsLexer<'a> {
+    fn new(src: &'a str) -> Self {
+        Self {
+            src,
+            pos: 0,
+            regex_allowed: true,
+            template_depths: [0; 32],
+            template_len: 0,
+        }
+    }
+
+    fn byte_at(&self, idx: usize) -> Option<u8> {
+        self.src.as_bytes().get(idx).copied()
+    }
+
+    fn advance_one_char(&mut self) {
+        if let Some(ch) = self.src.get(self.pos..).and_then(|s| s.chars().next()) {
+            self.pos += ch.len_utf8();
+        }
+    }
+
+    fn skip_ws_and_comments(&mut self) {
+        while let Some(b) = self.byte_at(self.pos) {
+            if b.is_ascii_whitespace() {
+                self.pos += 1;
+                continue;
+            }
+            if b == b'/' && self.byte_at(self.pos + 1) == Some(b'/') {
+                self.pos += 2;
+                while let Some(c) = self.byte_at(self.pos) {
+                    if c == b'\n' {
+                        break;
+                    }
+                    if c < 0x80 {
+                        self.pos += 1;
+                    } else {
+                        self.advance_one_char();
+                    }
+                }
+                continue;
+            }
+            if b == b'/' && self.byte_at(self.pos + 1) == Some(b'*') {
+                self.pos += 2;
+                while let Some(c) = self.byte_at(self.pos) {
+                    if c == b'*' && self.byte_at(self.pos + 1) == Some(b'/') {
+                        self.pos += 2;
+                        break;
+                    }
+                    if c < 0x80 {
+                        self.pos += 1;
+                    } else {
+                        self.advance_one_char();
+                    }
+                }
+                continue;
+            }
+            break;
+        }
+    }
+
+    fn lex_quoted(&mut self, quote: u8) -> JsTok<'a> {
+        self.pos += 1;
+        let start = self.pos;
+        while let Some(b) = self.byte_at(self.pos) {
+            if b == quote {
+                let end = self.pos;
+                self.pos += 1;
+                self.regex_allowed = false;
+                return JsTok::Str(self.src.get(start..end).unwrap_or(""));
+            }
+            if b == b'\\' {
+                self.pos += 1;
+                if self.byte_at(self.pos) == Some(b'\r')
+                    && self.byte_at(self.pos + 1) == Some(b'\n')
+                {
+                    self.pos += 2;
+                } else {
+                    self.advance_one_char();
+                }
+                continue;
+            }
+            if b == b'\n' || b == b'\r' {
+                self.regex_allowed = false;
+                return JsTok::Other;
+            }
+            if b < 0x80 {
+                self.pos += 1;
+            } else {
+                self.advance_one_char();
+            }
+        }
+        self.regex_allowed = false;
+        JsTok::Other
+    }
+
+    fn lex_template_segment(&mut self, from_open_tick: bool) -> JsTok<'a> {
+        let start = self.pos;
+        while let Some(b) = self.byte_at(self.pos) {
+            if b == b'`' {
+                let end = self.pos;
+                self.pos += 1;
+                self.regex_allowed = false;
+                if from_open_tick {
+                    return JsTok::Str(self.src.get(start..end).unwrap_or(""));
+                }
+                return JsTok::Other;
+            }
+            if b == b'$' && self.byte_at(self.pos + 1) == Some(b'{') {
+                self.pos += 2;
+                if let Some(slot) = self.template_depths.get_mut(self.template_len) {
+                    *slot = 0;
+                    self.template_len += 1;
+                }
+                self.regex_allowed = true;
+                return JsTok::Other;
+            }
+            if b == b'\\' {
+                self.pos += 1;
+                self.advance_one_char();
+                continue;
+            }
+            if b < 0x80 {
+                self.pos += 1;
+            } else {
+                self.advance_one_char();
+            }
+        }
+        self.regex_allowed = false;
+        JsTok::Other
+    }
+
+    fn skip_regex_literal(&mut self) -> JsTok<'a> {
+        self.pos += 1;
+        let mut in_class = false;
+        while let Some(b) = self.byte_at(self.pos) {
+            if b == b'\n' || b == b'\r' {
+                break;
+            }
+            if b == b'\\' {
+                self.pos += 1;
+                if !matches!(self.byte_at(self.pos), None | Some(b'\n' | b'\r')) {
+                    self.advance_one_char();
+                }
+                continue;
+            }
+            if b == b'[' {
+                in_class = true;
+                self.pos += 1;
+                continue;
+            }
+            if b == b']' {
+                in_class = false;
+                self.pos += 1;
+                continue;
+            }
+            if b == b'/' && !in_class {
+                self.pos += 1;
+                while self
+                    .byte_at(self.pos)
+                    .is_some_and(|c| c.is_ascii_alphabetic())
+                {
+                    self.pos += 1;
+                }
+                break;
+            }
+            if b < 0x80 {
+                self.pos += 1;
+            } else {
+                self.advance_one_char();
+            }
+        }
+        self.regex_allowed = false;
+        JsTok::Other
+    }
+
+    fn lex_ident_or_other(&mut self) -> JsTok<'a> {
+        let start = self.pos;
+        if let Some(b) = self.byte_at(self.pos)
+            && b < 0x80
+        {
+            if !is_js_ident_start_ascii(b) {
+                if b.is_ascii_digit() {
+                    while self
+                        .byte_at(self.pos)
+                        .is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_'))
+                    {
+                        self.pos += 1;
+                    }
+                    self.regex_allowed = false;
+                } else {
+                    self.pos += 1;
+                    self.regex_allowed = !matches!(b, b']');
+                }
+                return JsTok::Other;
+            }
+            self.pos += 1;
+        } else if let Some(ch) = self.src.get(self.pos..).and_then(|s| s.chars().next()) {
+            self.pos += ch.len_utf8();
+            if !is_js_ident_start_unicode(ch) {
+                self.regex_allowed = true;
+                return JsTok::Other;
+            }
+        } else {
+            return JsTok::Other;
+        }
+
+        while let Some(b) = self.byte_at(self.pos) {
+            if b < 0x80 {
+                if is_js_ident_continue_ascii(b) {
+                    self.pos += 1;
+                } else {
+                    break;
+                }
+            } else if let Some(ch) = self.src.get(self.pos..).and_then(|s| s.chars().next())
+                && is_js_ident_continue_unicode(ch)
+            {
+                self.pos += ch.len_utf8();
+            } else {
+                break;
+            }
+        }
+        let ident = self.src.get(start..self.pos).unwrap_or("");
+        self.regex_allowed = ident_allows_following_regex(ident);
+        JsTok::Ident(ident)
+    }
+
+    fn next_token(&mut self) -> Option<JsTok<'a>> {
+        self.skip_ws_and_comments();
+        let b = self.byte_at(self.pos)?;
+        match b {
+            b'\'' | b'"' => Some(self.lex_quoted(b)),
+            b'`' => {
+                self.pos += 1;
+                Some(self.lex_template_segment(true))
+            }
+            b'/' if self.regex_allowed => Some(self.skip_regex_literal()),
+            b'(' => {
+                self.pos += 1;
+                self.regex_allowed = true;
+                Some(JsTok::LParen)
+            }
+            b')' => {
+                self.pos += 1;
+                self.regex_allowed = false;
+                Some(JsTok::RParen)
+            }
+            b'{' => {
+                self.pos += 1;
+                if self.template_len > 0
+                    && let Some(top) = self.template_depths.get_mut(self.template_len - 1)
+                {
+                    *top = top.saturating_add(1);
+                }
+                self.regex_allowed = true;
+                Some(JsTok::LBrace)
+            }
+            b'}' => {
+                self.pos += 1;
+                if self.template_len > 0
+                    && let Some(top) = self.template_depths.get_mut(self.template_len - 1)
+                {
+                    if *top == 0 {
+                        self.template_len -= 1;
+                        return Some(self.lex_template_segment(false));
+                    }
+                    *top -= 1;
+                }
+                self.regex_allowed = false;
+                Some(JsTok::RBrace)
+            }
+            b'*' => {
+                self.pos += 1;
+                self.regex_allowed = true;
+                Some(JsTok::Star)
+            }
+            b'.' => {
+                if self.byte_at(self.pos + 1) == Some(b'.')
+                    && self.byte_at(self.pos + 2) == Some(b'.')
+                {
+                    self.pos += 3;
+                    self.regex_allowed = true;
+                    return Some(JsTok::Other);
+                }
+                self.pos += 1;
+                self.regex_allowed = false;
+                Some(JsTok::Dot)
+            }
+            b',' => {
+                self.pos += 1;
+                self.regex_allowed = true;
+                Some(JsTok::Comma)
+            }
+            b':' => {
+                self.pos += 1;
+                self.regex_allowed = true;
+                Some(JsTok::Colon)
+            }
+            b';' => {
+                self.pos += 1;
+                self.regex_allowed = true;
+                Some(JsTok::Semi)
+            }
+            _ => Some(self.lex_ident_or_other()),
+        }
+    }
+}
+
+fn dispatch_idle(tok: JsTok<'_>, prev_was_dot: bool) -> JsScanState {
+    if prev_was_dot {
+        return JsScanState::Idle;
+    }
+    match tok {
+        JsTok::Ident("import") => JsScanState::AfterImport,
+        JsTok::Ident("export") => JsScanState::AfterExport,
+        JsTok::Ident("require") => JsScanState::AfterRequire,
+        _ => JsScanState::Idle,
+    }
+}
+
+fn step_export_state(state: JsScanState, tok: JsTok<'_>, prev_was_dot: bool) -> JsScanState {
+    match state {
+        JsScanState::AfterExport => match tok {
+            JsTok::Ident("type") => JsScanState::AfterExportType,
+            JsTok::LBrace => JsScanState::ExportReexportClause {
+                brace_depth: 1,
+                expect_from: false,
+            },
+            JsTok::Star => JsScanState::ExportReexportClause {
+                brace_depth: 0,
+                expect_from: false,
+            },
+            other => dispatch_idle(other, prev_was_dot),
+        },
+        JsScanState::AfterExportType => match tok {
+            JsTok::LBrace => JsScanState::ExportReexportClause {
+                brace_depth: 1,
+                expect_from: false,
+            },
+            JsTok::Star => JsScanState::ExportReexportClause {
+                brace_depth: 0,
+                expect_from: false,
+            },
+            other => dispatch_idle(other, prev_was_dot),
+        },
+        JsScanState::ExportReexportClause { brace_depth: d, .. } if d > 0 => match tok {
+            JsTok::LBrace => JsScanState::ExportReexportClause {
+                brace_depth: d.saturating_add(1),
+                expect_from: false,
+            },
+            JsTok::RBrace => {
+                let next_depth = d - 1;
+                JsScanState::ExportReexportClause {
+                    brace_depth: next_depth,
+                    expect_from: next_depth == 0,
+                }
+            }
+            JsTok::Ident(_) | JsTok::Str(_) | JsTok::Comma => JsScanState::ExportReexportClause {
+                brace_depth: d,
+                expect_from: false,
+            },
+            other => dispatch_idle(other, prev_was_dot),
+        },
+        JsScanState::ExportReexportClause {
+            expect_from: true, ..
+        } => match tok {
+            JsTok::Ident("from") => JsScanState::ExpectFromSpecifier,
+            other => dispatch_idle(other, prev_was_dot),
+        },
+        JsScanState::ExportReexportClause {
+            expect_from: false, ..
+        } => match tok {
+            JsTok::Ident("from") => JsScanState::ExpectFromSpecifier,
+            JsTok::Ident("as") => JsScanState::AfterExportStarAs,
+            other => dispatch_idle(other, prev_was_dot),
+        },
+        JsScanState::AfterExportStarAs => match tok {
+            JsTok::Ident(_) | JsTok::Str(_) => JsScanState::ExportReexportClause {
+                brace_depth: 0,
+                expect_from: true,
+            },
+            other => dispatch_idle(other, prev_was_dot),
+        },
+        _ => JsScanState::Idle,
+    }
+}
+
+fn step_js_import_state<F: FnMut(&str)>(
+    state: JsScanState,
+    tok: JsTok<'_>,
+    prev_was_dot: bool,
+    emit: &mut F,
+) -> JsScanState {
+    match state {
+        JsScanState::Idle => dispatch_idle(tok, prev_was_dot),
+        JsScanState::AfterImport => match tok {
+            JsTok::Str(spec) => {
+                record_js_specifier(spec, emit);
+                JsScanState::Idle
+            }
+            JsTok::LParen => JsScanState::ExpectCallArgSpecifier,
+            JsTok::LBrace => JsScanState::ImportClause { brace_depth: 1 },
+            JsTok::Ident(_) | JsTok::Star => JsScanState::ImportClause { brace_depth: 0 },
+            other => dispatch_idle(other, prev_was_dot),
+        },
+        JsScanState::ImportClause { brace_depth: d } if d > 0 => match tok {
+            JsTok::LBrace => JsScanState::ImportClause {
+                brace_depth: d.saturating_add(1),
+            },
+            JsTok::RBrace => JsScanState::ImportClause { brace_depth: d - 1 },
+            JsTok::Ident(_) | JsTok::Star | JsTok::Comma | JsTok::Str(_) => {
+                JsScanState::ImportClause { brace_depth: d }
+            }
+            other => dispatch_idle(other, prev_was_dot),
+        },
+        JsScanState::ImportClause { .. } => match tok {
+            JsTok::Ident("from") => JsScanState::ExpectFromSpecifier,
+            JsTok::LBrace => JsScanState::ImportClause { brace_depth: 1 },
+            JsTok::Star | JsTok::Comma => JsScanState::ImportClause { brace_depth: 0 },
+            JsTok::Ident(id) if !is_js_statement_boundary_ident(id) => {
+                JsScanState::ImportClause { brace_depth: 0 }
+            }
+            other => dispatch_idle(other, prev_was_dot),
+        },
+        JsScanState::AfterExport
+        | JsScanState::AfterExportType
+        | JsScanState::ExportReexportClause { .. }
+        | JsScanState::AfterExportStarAs => step_export_state(state, tok, prev_was_dot),
+        JsScanState::ExpectFromSpecifier | JsScanState::ExpectCallArgSpecifier => match tok {
+            JsTok::Str(spec) => {
+                record_js_specifier(spec, emit);
+                JsScanState::Idle
+            }
+            other => dispatch_idle(other, prev_was_dot),
+        },
+        JsScanState::AfterRequire => match tok {
+            JsTok::LParen => JsScanState::ExpectCallArgSpecifier,
+            JsTok::Dot => JsScanState::AfterRequireDot,
+            other => dispatch_idle(other, prev_was_dot),
+        },
+        JsScanState::AfterRequireDot => match tok {
+            JsTok::Ident("resolve") => JsScanState::AfterRequireResolve,
+            other => dispatch_idle(other, prev_was_dot),
+        },
+        JsScanState::AfterRequireResolve => match tok {
+            JsTok::LParen => JsScanState::ExpectCallArgSpecifier,
+            other => dispatch_idle(other, prev_was_dot),
+        },
     }
 }
 
 fn scan_js_ts_imports<F: FnMut(&str)>(content: &str, emit: &mut F) {
-    for raw_line in content.lines() {
-        let line = raw_line.split("//").next().unwrap_or("").trim();
-        if line.contains("import ")
-            || line.contains("import(")
-            || line.contains("from ")
-            || line.contains("require(")
-        {
-            extract_quoted_literals(line, '\'', emit);
-            extract_quoted_literals(line, '"', emit);
-        }
+    let mut lexer = JsLexer::new(content);
+    let mut state = JsScanState::Idle;
+    let mut prev_was_dot = false;
+    while let Some(tok) = lexer.next_token() {
+        state = step_js_import_state(state, tok, prev_was_dot, emit);
+        prev_was_dot = matches!(tok, JsTok::Dot);
     }
+}
+
+/// Bounded fuzz entry point exercising anchored `JavaScript`/`TypeScript` import reachability
+/// scanning across untrusted UTF-8 inputs.
+pub fn fuzz_js_ts_imports(content: &str) {
+    scan_js_ts_imports(content, &mut |_| {});
 }
 
 fn scan_go_imports<F: FnMut(&str)>(content: &str, emit: &mut F) {
@@ -520,6 +1071,160 @@ fn scan_ruby_imports<F: FnMut(&str)>(content: &str, emit: &mut F) {
         }
         if line.contains("Zip::") {
             emit("rubyzip");
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use uirapia_core::{Confidence, LineIndex, ScannedFile};
+
+    use super::*;
+
+    fn collect_js_ts(content: &str) -> BTreeSet<String> {
+        let mut out = BTreeSet::new();
+        scan_js_ts_imports(content, &mut |ident| {
+            out.insert(ident.to_string());
+        });
+        out
+    }
+
+    #[test]
+    fn js_ts_imports_extracts_multiline_esm_reexports_dynamic_and_cjs() {
+        let src = r#"
+            import {
+                get,
+                post as sendPost,
+                "str-member" as strMember,
+            } from "axios";
+            import "dotenv/config";
+            import type { ClientConfig } from "@scope/pkg/subpath";
+            import DefaultPkg, * as ns from "combo-pkg";
+            import from from "from-pkg";
+            import { from as renamedFrom } from "brace-from";
+            export * from "@scope/reexport";
+            export * as starNs from "star-ns";
+            export {
+                alpha,
+                beta as renamedBeta,
+            } from "reexport-named";
+            export type { ExportedType } from "type-reexport";
+            async function load() {
+                const m = await import(/* webpackChunkName: "c" */ "dyn-pkg/sub", { with: { type: "json" } });
+                const tpl = await import(`tpl-pkg`);
+                const cjs = require("cjs-pkg");
+                const resolved = require.resolve("resolve-pkg", { paths: ["ws"] });
+                return { ...require("spread-pkg"), msg: `${require("interp-pkg")}`, m, tpl, cjs, resolved };
+            }
+            import tsEq = require("ts-eq-pkg");
+            import "./local-module";
+            import "../parent-module";
+            import "/abs-path";
+        "#;
+        let imports = collect_js_ts(src);
+        for expected in [
+            "axios",
+            "dotenv",
+            "@scope/pkg",
+            "pkg",
+            "combo_pkg",
+            "from_pkg",
+            "brace_from",
+            "@scope/reexport",
+            "reexport",
+            "star_ns",
+            "reexport_named",
+            "type_reexport",
+            "dyn_pkg",
+            "tpl_pkg",
+            "cjs_pkg",
+            "resolve_pkg",
+            "spread_pkg",
+            "interp_pkg",
+            "ts_eq_pkg",
+        ] {
+            assert!(
+                imports.contains(expected),
+                "expected `{expected}` in {imports:?}"
+            );
+        }
+        for unexpected in ["json", "ws", "str_member", "local_module", "abs_path"] {
+            assert!(
+                !imports.contains(unexpected),
+                "unexpected `{unexpected}` in {imports:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn js_ts_imports_ignores_prose_comments_objects_methods_regex_and_non_reexports() {
+        let src = r#"
+            const notice = renderNotice("Loaded from cache", "ws");
+            const label = t("error_loading", "Failed reading from cache", "chalk");
+            throw new Error("Cannot import CSV: " + "debug");
+            // import foo from "comment-line"
+            /* export * from "comment-block" */
+            const obj = { import: "obj-imp", from: "obj-from", require: "obj-req" };
+            const m1 = loader.import("method-imp");
+            const m2 = obj.require("method-req");
+            const m3 = obj?.require.resolve("opt-req");
+            const meta = import.meta.resolve("meta-pkg");
+            const dyn1 = require(dynamicName, "second-arg");
+            const dyn2 = import(loaderName, "dyn-second");
+            export const msg = "Loaded from cache";
+            const afterExport = "ms";
+            export { localOnly }
+            const afterAsiExport = "tar";
+            export type LocalType = { from: "type-prop" };
+            const sql = `SELECT * from users WHERE pkg = "ws"`;
+            const re = /import "regex-pkg"/g;
+            const jsx = <p>Don't import from "jsx-prose"</p>;
+        "#;
+        let imports = collect_js_ts(src);
+        assert_eq!(imports.len(), 0, "expected zero imports, got {imports:?}");
+    }
+
+    #[test]
+    fn sca_workspace_reachability_resists_prose_false_positives() {
+        let lock = "{\n  \"name\": \"ui\",\n  \"packages\": {\n    \"node_modules/axios\": { \"version\": \"0.27.2\" }\n  }\n}\n";
+        let prose_only = ScannedFile {
+            abs_path: PathBuf::from("src/notice.ts"),
+            rel_path: PathBuf::from("src/notice.ts"),
+            content: "export function warn() { return renderNotice(\"Loaded from cache\", \"axios\"); }\n".to_string(),
+            line_index: LineIndex::new("export function warn() { return renderNotice(\"Loaded from cache\", \"axios\"); }\n"),
+        };
+        let lock_file = ScannedFile {
+            abs_path: PathBuf::from("package-lock.json"),
+            rel_path: PathBuf::from("package-lock.json"),
+            content: lock.to_string(),
+            line_index: LineIndex::new(lock),
+        };
+        let res_prose = crate::scan_workspace(&[lock_file.clone(), prose_only], None);
+        assert!(res_prose.is_ok());
+        let prose_findings = res_prose.unwrap_or_default();
+        assert_eq!(prose_findings.len(), 1);
+        if let Some(f) = prose_findings.first() {
+            assert_eq!(f.reachable, Some(false));
+            assert_eq!(f.confidence, Confidence::Low);
+        }
+
+        let real_import = ScannedFile {
+            abs_path: PathBuf::from("src/client.ts"),
+            rel_path: PathBuf::from("src/client.ts"),
+            content: "import {\n  get,\n} from \"axios\";\nexport const g = get;\n".to_string(),
+            line_index: LineIndex::new(
+                "import {\n  get,\n} from \"axios\";\nexport const g = get;\n",
+            ),
+        };
+        let res_real = crate::scan_workspace(&[lock_file, real_import], None);
+        assert!(res_real.is_ok());
+        let real_findings = res_real.unwrap_or_default();
+        assert_eq!(real_findings.len(), 1);
+        if let Some(f) = real_findings.first() {
+            assert_eq!(f.reachable, Some(true));
+            assert_eq!(f.confidence, Confidence::High);
         }
     }
 }

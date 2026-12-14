@@ -648,6 +648,7 @@ fn evaluate_image_packages(
                     manifest_path,
                     &format!("{}:{}:{}", dep.name, dep.version, adv.cve),
                 );
+                finding.purl = Some(purl.clone());
                 vulnerabilities.push(uirapia_core::SbomVulnerability {
                     id: adv.cve.clone(),
                     purl: purl.clone(),

@@ -95,9 +95,9 @@ uirapia scan . --baseline triage.openvex.json --fail-on high
 ### Suppression Status Semantics
 
 When loading either `.uirapia-baseline.json` or an `OpenVEX v0.2.0` document via `--baseline`:
-- **`not_affected`**, **`fixed`**, and **`under_investigation`** suppress matching findings during CI gating (and report the suppressed count explicitly on `stderr`).
-- **`affected`** remains active and continues to trigger `--fail-on`.
-- Every entry binds to the finding's canonical **64-character `SHA-256` hex `fingerprint`** (plus optional `purl` for SCA components).
+- **`not_affected`** and **`fixed`** suppress matching findings during CI gating (and report the suppressed count explicitly on `stderr`).
+- **`under_investigation`** and **`affected`** remain active, preserve their `vex_status` annotation in JSON/SARIF/text output, and continue to trigger `--fail-on`.
+- Every entry binds to the finding's canonical **64-character `SHA-256` hex `fingerprint`** (and `OpenVEX` product rules enforce full `(type, namespace, name, version)` `purl` coordinates for SCA components).
 
 ---
 

@@ -51,14 +51,110 @@ pub struct SbomReport {
     pub vulnerabilities: Vec<SbomVulnerability>,
 }
 
+/// Parsed `pkg:` Package URL (`PURL`) coordinates preserving type, namespace, name, and version.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ParsedPurl {
+    pub purl_type: String,
+    pub namespace: Option<String>,
+    pub name: String,
+    pub version: Option<String>,
+}
+
+fn normalize_ecosystem_pkg_name(purl_type: &str, name: &str) -> String {
+    let trimmed = name.trim();
+    match purl_type {
+        "pypi" => trimmed
+            .chars()
+            .map(|c| {
+                if c == '_' || c == '.' {
+                    '-'
+                } else {
+                    c.to_ascii_lowercase()
+                }
+            })
+            .collect(),
+        "cargo" => trimmed
+            .chars()
+            .map(|c| {
+                if c == '_' {
+                    '-'
+                } else {
+                    c.to_ascii_lowercase()
+                }
+            })
+            .collect(),
+        _ => trimmed.to_ascii_lowercase(),
+    }
+}
+
+impl ParsedPurl {
+    /// Returns `true` when `self` (rule coordinate) matches `candidate` (finding/component coordinate).
+    ///
+    /// Type, namespace presence/value, and normalized package name must match exactly; if `self.version`
+    /// is `None`, any candidate version matches.
+    pub fn matches(&self, candidate: &Self) -> bool {
+        if self.purl_type != candidate.purl_type {
+            return false;
+        }
+        let ns_matches = match (&self.namespace, &candidate.namespace) {
+            (None, None) => true,
+            (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+            _ => false,
+        };
+        if !ns_matches {
+            return false;
+        }
+        if normalize_ecosystem_pkg_name(&self.purl_type, &self.name)
+            != normalize_ecosystem_pkg_name(&candidate.purl_type, &candidate.name)
+        {
+            return false;
+        }
+        match &self.version {
+            Some(expected_ver) => {
+                let Some(actual_ver) = &candidate.version else {
+                    return false;
+                };
+                let clean_actual = actual_ver.trim_start_matches(['v', 'V']);
+                let clean_exp = expected_ver.trim_start_matches(['v', 'V']);
+                actual_ver == expected_ver || clean_actual == clean_exp
+            }
+            None => true,
+        }
+    }
+}
+
 /// Parsed `OpenVEX` statement rule used to suppress or annotate matching `SCA` findings.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenVexRule {
     pub vuln_id: String,
+    pub purl_type: Option<String>,
+    pub pkg_namespace: Option<String>,
     pub pkg_name: Option<String>,
     pub pkg_version: Option<String>,
     pub status: String,
     pub justification: String,
+}
+
+impl OpenVexRule {
+    /// Returns `true` when this rule applies to `target_purl` (matching `(type, namespace, name, version)`).
+    pub fn matches_purl(&self, target_purl: &str) -> bool {
+        if self.purl_type.is_none() && self.pkg_namespace.is_none() && self.pkg_name.is_none() {
+            return true;
+        }
+        let (Some(purl_type), Some(name)) = (&self.purl_type, &self.pkg_name) else {
+            return false;
+        };
+        let Some(candidate) = parse_purl(target_purl) else {
+            return false;
+        };
+        let rule_purl = ParsedPurl {
+            purl_type: purl_type.clone(),
+            namespace: self.pkg_namespace.clone(),
+            name: name.clone(),
+            version: self.pkg_version.clone(),
+        };
+        rule_purl.matches(&candidate)
+    }
 }
 
 /// Formats a Unix epoch timestamp (seconds) as strict `UTC` `RFC 3339` (`YYYY-MM-DDTHH:MM:SSZ`).
@@ -315,31 +411,76 @@ fn extract_uirapia_fingerprint(text: &str) -> Option<String> {
         .map(str::to_ascii_lowercase)
 }
 
-fn parse_purl_name_version(purl: &str) -> (Option<String>, Option<String>) {
-    let Some(body) = purl.trim().strip_prefix("pkg:") else {
-        return (None, None);
-    };
-    let without_qual = body.split(['?', '#']).next().unwrap_or(body);
-    let Some((_ptype, rest)) = without_qual.split_once('/') else {
-        return (None, None);
-    };
-    let (path_part, version) = match rest.rsplit_once('@') {
-        Some((p, v)) if !v.is_empty() => (p, Some(v.replace("%2B", "+"))),
-        _ => (rest, None),
-    };
-    if path_part.is_empty() {
-        return (None, version);
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
     }
-    let name = if path_part.starts_with("%40") {
-        path_part.replacen("%40", "@", 1)
-    } else {
-        path_part
-            .rsplit('/')
-            .next()
-            .unwrap_or(path_part)
-            .to_string()
+}
+
+fn purl_percent_decode(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut decoded = Vec::with_capacity(bytes.len());
+    let mut idx = 0usize;
+    while let Some(&b) = bytes.get(idx) {
+        if b == b'%'
+            && let (Some(&hi), Some(&lo)) = (bytes.get(idx + 1), bytes.get(idx + 2))
+            && let (Some(h), Some(l)) = (hex_nibble(hi), hex_nibble(lo))
+        {
+            decoded.push((h << 4) | l);
+            idx += 3;
+            continue;
+        }
+        decoded.push(b);
+        idx += 1;
+    }
+    let utf8 = String::from_utf8_lossy(&decoded);
+    clean_untrusted_token(&utf8)
+}
+
+/// Parses a `pkg:` Package URL into structured [`ParsedPurl`] coordinates.
+///
+/// Returns `None` for non-`pkg:` strings or malformed PURLs missing a type or package name.
+pub fn parse_purl(raw: &str) -> Option<ParsedPurl> {
+    let trimmed = raw.trim();
+    if !trimmed.get(..4)?.eq_ignore_ascii_case("pkg:") {
+        return None;
+    }
+    let body = trimmed.get(4..)?;
+    let without_qual = body.split(['?', '#']).next().unwrap_or(body);
+    let without_leading = without_qual.trim_start_matches('/');
+    let (raw_type, raw_rest) = without_leading.split_once('/')?;
+    let purl_type = clean_untrusted_token(raw_type).to_ascii_lowercase();
+    if purl_type.is_empty() {
+        return None;
+    }
+
+    let (path_part, version) = match raw_rest.rsplit_once('@') {
+        Some((prefix, rhs)) if !rhs.contains('/') => {
+            let decoded_ver = purl_percent_decode(rhs);
+            let ver = (!decoded_ver.is_empty()).then_some(decoded_ver);
+            (prefix, ver)
+        }
+        _ => (raw_rest, None),
     };
-    (Some(name), version)
+
+    let mut segments: Vec<String> = path_part
+        .trim_matches('/')
+        .split('/')
+        .map(purl_percent_decode)
+        .filter(|s| !s.is_empty())
+        .collect();
+    let name = segments.pop()?;
+    let namespace = (!segments.is_empty()).then(|| segments.join("/"));
+
+    Some(ParsedPurl {
+        purl_type,
+        namespace,
+        name,
+        version,
+    })
 }
 
 fn collect_statement_purls(stmt: &Value) -> Vec<String> {
@@ -419,6 +560,8 @@ pub(crate) fn parse_openvex_statements(
             if purls.is_empty() {
                 vex_rules.push(OpenVexRule {
                     vuln_id,
+                    purl_type: None,
+                    pkg_namespace: None,
                     pkg_name: None,
                     pkg_version: None,
                     status,
@@ -426,11 +569,15 @@ pub(crate) fn parse_openvex_statements(
                 });
             } else {
                 for purl in purls {
-                    let (pkg_name, pkg_version) = parse_purl_name_version(&purl);
+                    let Some(parsed) = parse_purl(&purl) else {
+                        continue;
+                    };
                     vex_rules.push(OpenVexRule {
                         vuln_id: vuln_id.clone(),
-                        pkg_name,
-                        pkg_version,
+                        purl_type: Some(parsed.purl_type),
+                        pkg_namespace: parsed.namespace,
+                        pkg_name: Some(parsed.name),
+                        pkg_version: parsed.version,
                         status: status.clone(),
                         justification: justification.clone(),
                     });
@@ -458,8 +605,18 @@ pub(crate) fn sca_finding_matches_vex_rule(finding: &Finding, rule: &OpenVexRule
     if finding.engine != EngineKind::Sca || !finding.message.contains(&rule.vuln_id) {
         return false;
     }
-    let Some(expected_pkg) = &rule.pkg_name else {
+    if rule.purl_type.is_none() && rule.pkg_namespace.is_none() && rule.pkg_name.is_none() {
         return true;
+    }
+    if let Some(finding_purl) = finding.purl.as_deref() {
+        return rule.matches_purl(finding_purl);
+    }
+    // Fail closed for untyped/namespaced rules when a legacy external finding has no `purl`.
+    if rule.purl_type.is_some() || rule.pkg_namespace.is_some() {
+        return false;
+    }
+    let Some(expected_pkg) = &rule.pkg_name else {
+        return false;
     };
     let Some(rest) = finding.message.strip_prefix("Vulnerable dependency `") else {
         return false;

@@ -5,7 +5,7 @@
 
 mod sbom;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::io::Read;
@@ -20,8 +20,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub use sbom::{
-    OpenVexRule, SbomComponent, SbomReport, SbomVulnerability, build_purl, current_utc_rfc3339,
-    format_unix_utc_rfc3339,
+    OpenVexRule, ParsedPurl, SbomComponent, SbomReport, SbomVulnerability, build_purl,
+    current_utc_rfc3339, format_unix_utc_rfc3339, parse_purl,
 };
 
 /// Default maximum file size read into memory during a scan (`4 MiB`).
@@ -245,6 +245,10 @@ pub struct Finding {
     pub epss_percentile: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub kev: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purl: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vex_status: Option<String>,
 }
 
 /// Sorts security findings deterministically severity-first (`Critical` down to `Info`), then by
@@ -941,8 +945,16 @@ pub struct BaselineEntry {
 fn is_suppressing_vex_status(status: &str) -> bool {
     matches!(
         status.trim().to_ascii_lowercase().as_str(),
-        "not_affected" | "fixed" | "under_investigation" | "suppressed" | "risk_accepted"
+        "not_affected" | "fixed" | "resolved" | "suppressed" | "risk_accepted"
     )
+}
+
+fn canonical_active_vex_status(status: &str) -> Option<&'static str> {
+    match status.trim().to_ascii_lowercase().as_str() {
+        "under_investigation" | "in_triage" => Some("under_investigation"),
+        "affected" | "exploitable" => Some("affected"),
+        _ => None,
+    }
 }
 
 impl Baseline {
@@ -966,25 +978,43 @@ impl Baseline {
     }
 
     pub fn filter_findings(&self, findings: Vec<Finding>) -> (Vec<Finding>, usize) {
-        let suppressed: HashSet<&str> = self
+        let entry_by_fp: HashMap<&str, &BaselineEntry> = self
             .entries
             .iter()
-            .filter(|e| is_suppressing_vex_status(&e.status))
-            .map(|e| e.fingerprint.as_str())
-            .collect();
-        let active_vex: Vec<&OpenVexRule> = self
-            .vex_rules
-            .iter()
-            .filter(|r| is_suppressing_vex_status(&r.status))
+            .map(|e| (e.fingerprint.as_str(), e))
             .collect();
         let before = findings.len();
         let active: Vec<Finding> = findings
             .into_iter()
-            .filter(|f| {
-                !suppressed.contains(f.fingerprint.as_str())
-                    && !active_vex
-                        .iter()
-                        .any(|r| sbom::sca_finding_matches_vex_rule(f, r))
+            .filter_map(|mut f| {
+                if let Some(entry) = entry_by_fp.get(f.fingerprint.as_str()) {
+                    if is_suppressing_vex_status(&entry.status) {
+                        return None;
+                    }
+                    if let Some(status) = canonical_active_vex_status(&entry.status) {
+                        f.vex_status = Some(status.to_string());
+                    }
+                    return Some(f);
+                }
+
+                let mut matched_active: Option<&'static str> = None;
+                for rule in &self.vex_rules {
+                    if sbom::sca_finding_matches_vex_rule(&f, rule) {
+                        if is_suppressing_vex_status(&rule.status) {
+                            return None;
+                        }
+                        if let Some(status) = canonical_active_vex_status(&rule.status) {
+                            matched_active = match (matched_active, status) {
+                                (Some("affected"), _) | (_, "affected") => Some("affected"),
+                                _ => Some(status),
+                            };
+                        }
+                    }
+                }
+                if let Some(status) = matched_active {
+                    f.vex_status = Some(status.to_string());
+                }
+                Some(f)
             })
             .collect();
         let suppressed_count = before.saturating_sub(active.len());
@@ -1189,6 +1219,8 @@ mod tests {
             epss: Some(0.1),
             epss_percentile: None,
             kev: Some(false),
+            purl: Some("pkg:npm/lodash@4.17.20".to_string()),
+            vex_status: None,
         };
         let openssl = Finding {
             rule_id: "UIRAPIA-SCA-001".to_string(),
@@ -1209,11 +1241,247 @@ mod tests {
             epss: Some(0.1),
             epss_percentile: None,
             kev: Some(false),
+            purl: Some("pkg:cargo/openssl@0.10.50".to_string()),
+            vex_status: None,
         };
         let (kept, suppressed) = bl.filter_findings(vec![lodash, openssl]);
         assert_eq!(suppressed, 1);
         assert_eq!(kept.len(), 1);
         assert!(kept.first().is_some_and(|f| f.message.contains("openssl")));
+        assert_eq!(
+            kept.first().and_then(|f| f.vex_status.as_deref()),
+            Some("affected")
+        );
+    }
+
+    fn make_test_finding(
+        rule_id: &str,
+        msg: &str,
+        path: &str,
+        fp: String,
+        purl: Option<&str>,
+    ) -> Finding {
+        Finding {
+            rule_id: rule_id.to_string(),
+            engine: if purl.is_some() {
+                EngineKind::Sca
+            } else {
+                EngineKind::Sast
+            },
+            severity: Severity::High,
+            confidence: Confidence::High,
+            cwe: CweId::new(1395),
+            owasp: None,
+            message: msg.to_string(),
+            remediation: None,
+            path: PathBuf::from(path),
+            start: SourcePosition::one(),
+            end_line: None,
+            snippet: None,
+            fingerprint: fp,
+            reachable: Some(true),
+            epss: None,
+            epss_percentile: None,
+            kev: None,
+            purl: purl.map(str::to_owned),
+            vex_status: None,
+        }
+    }
+
+    #[test]
+    fn baseline_entries_do_not_suppress_under_investigation_and_annotate_status() {
+        let fp_inv = compute_fingerprint("UIRAPIA-SCA-001", "Cargo.lock", "openssl");
+        let fp_triage = compute_fingerprint("UIRAPIA-PY-001", "app.py", "1");
+        let fp_fixed = compute_fingerprint("UIRAPIA-PY-001", "app.py", "2");
+        let fp_resolved = compute_fingerprint("UIRAPIA-PY-001", "app.py", "3");
+
+        let baseline = Baseline {
+            entries: vec![
+                BaselineEntry {
+                    fingerprint: fp_inv.clone(),
+                    rule_id: "UIRAPIA-SCA-001".to_string(),
+                    status: "under_investigation".to_string(),
+                    justification: "Investigating ASN.1 parser call graph".to_string(),
+                },
+                BaselineEntry {
+                    fingerprint: fp_triage.clone(),
+                    rule_id: "UIRAPIA-PY-001".to_string(),
+                    status: "in_triage".to_string(),
+                    justification: "Queued for triage".to_string(),
+                },
+                BaselineEntry {
+                    fingerprint: fp_fixed.clone(),
+                    rule_id: "UIRAPIA-PY-001".to_string(),
+                    status: "fixed".to_string(),
+                    justification: "Patched".to_string(),
+                },
+                BaselineEntry {
+                    fingerprint: fp_resolved.clone(),
+                    rule_id: "UIRAPIA-PY-001".to_string(),
+                    status: "resolved".to_string(),
+                    justification: "Resolved upstream".to_string(),
+                },
+            ],
+            vex_rules: vec![OpenVexRule {
+                vuln_id: "CVE-2023-2650".to_string(),
+                purl_type: Some("cargo".to_string()),
+                pkg_namespace: None,
+                pkg_name: Some("openssl".to_string()),
+                pkg_version: Some("0.10.50".to_string()),
+                status: "not_affected".to_string(),
+                justification: "Stale product rule".to_string(),
+            }],
+        };
+
+        let findings = vec![
+            make_test_finding(
+                "UIRAPIA-SCA-001",
+                "Vulnerable dependency `openssl@0.10.50` (CVE-2023-2650: ...)",
+                "Cargo.lock",
+                fp_inv,
+                Some("pkg:cargo/openssl@0.10.50"),
+            ),
+            make_test_finding("UIRAPIA-PY-001", "shell=True", "app.py", fp_triage, None),
+            make_test_finding("UIRAPIA-PY-001", "shell=True", "app.py", fp_fixed, None),
+            make_test_finding("UIRAPIA-PY-001", "shell=True", "app.py", fp_resolved, None),
+        ];
+        let (kept, suppressed) = baseline.filter_findings(findings);
+        assert_eq!(suppressed, 2);
+        assert_eq!(kept.len(), 2);
+        assert!(
+            kept.iter()
+                .all(|f| f.vex_status.as_deref() == Some("under_investigation"))
+        );
+    }
+
+    #[test]
+    fn openvex_product_under_investigation_stays_active_and_annotated() {
+        let openvex_raw = r#"{
+          "@context": "https://openvex.dev/ns/v0.2.0",
+          "statements": [
+            {
+              "vulnerability": { "name": "CVE-2023-2650" },
+              "products": [{ "@id": "pkg:cargo/openssl@0.10.50" }],
+              "status": "under_investigation",
+              "status_notes": "Analyzing exploit path"
+            }
+          ]
+        }"#;
+        let bl_res = Baseline::from_json_str(openvex_raw);
+        assert!(bl_res.is_ok());
+        let Ok(bl) = bl_res else { return };
+        let fp = compute_fingerprint("UIRAPIA-SCA-001", "Cargo.lock", "openssl");
+        let f = make_test_finding(
+            "UIRAPIA-SCA-001",
+            "Vulnerable dependency `openssl@0.10.50` (CVE-2023-2650: ...)",
+            "Cargo.lock",
+            fp,
+            Some("pkg:cargo/openssl@0.10.50"),
+        );
+        let (kept, suppressed) = bl.filter_findings(vec![f]);
+        assert_eq!(suppressed, 0);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(
+            kept.first().and_then(|item| item.vex_status.as_deref()),
+            Some("under_investigation")
+        );
+    }
+
+    #[test]
+    fn parse_purl_preserves_scoped_and_rejects_malformed_inputs() {
+        assert_eq!(
+            parse_purl("pkg:npm/%40scope/pkg"),
+            Some(ParsedPurl {
+                purl_type: "npm".to_string(),
+                namespace: Some("@scope".to_string()),
+                name: "pkg".to_string(),
+                version: None,
+            })
+        );
+        assert_eq!(parse_purl("pkg:cargo/"), None);
+        assert_eq!(parse_purl("pkg:"), None);
+    }
+
+    #[test]
+    fn openvex_purl_matching_isolates_ecosystems_namespaces_and_malformed_purls() {
+        let openvex_raw = r#"{
+          "@context": "https://openvex.dev/ns/v0.2.0",
+          "statements": [
+            { "vulnerability": { "name": "CVE-2023-2650" }, "products": [{ "@id": "pkg:cargo/openssl@0.10.50" }], "status": "not_affected", "justification": "vulnerable_code_not_in_execute_path" },
+            { "vulnerability": { "name": "CVE-2024-1111" }, "products": [{ "@id": "pkg:golang/org-a/pkg@v1.0.0" }], "status": "not_affected", "justification": "vulnerable_code_not_in_execute_path" },
+            { "vulnerability": { "name": "CVE-2024-2222" }, "products": [{ "@id": "pkg:npm/%40scope/pkg" }], "status": "not_affected", "justification": "vulnerable_code_not_in_execute_path" },
+            { "vulnerability": { "name": "CVE-2024-3333" }, "products": [{ "@id": "pkg:cargo/" }, { "@id": "pkg:" }], "status": "not_affected", "justification": "vulnerable_code_not_in_execute_path" }
+          ]
+        }"#;
+        let Ok(bl) = Baseline::from_json_str(openvex_raw) else {
+            return;
+        };
+
+        let cases = [
+            (
+                "Vulnerable dependency `openssl@0.10.50` (CVE-2023-2650: ...)",
+                Some("pkg:cargo/openssl@0.10.50"),
+            ),
+            (
+                "Vulnerable dependency `openssl@0.10.50` (CVE-2023-2650: ...)",
+                Some("pkg:deb/debian/openssl@0.10.50"),
+            ),
+            (
+                "Vulnerable dependency `openssl@0.10.50` (CVE-2023-2650: ...)",
+                Some("pkg:apk/alpine/openssl@0.10.50"),
+            ),
+            (
+                "Vulnerable dependency `openssl@0.10.50` (CVE-2023-2650: ...)",
+                None,
+            ),
+            (
+                "Vulnerable dependency `org-a/pkg@v1.0.0` (CVE-2024-1111: ...)",
+                Some("pkg:golang/org-a/pkg@v1.0.0"),
+            ),
+            (
+                "Vulnerable dependency `org-b/pkg@v1.0.0` (CVE-2024-1111: ...)",
+                Some("pkg:golang/org-b/pkg@v1.0.0"),
+            ),
+            (
+                "Vulnerable dependency `@scope/pkg@1.0.0` (CVE-2024-2222: ...)",
+                Some("pkg:npm/@scope/pkg@1.0.0"),
+            ),
+            (
+                "Vulnerable dependency `pkg@1.0.0` (CVE-2024-2222: ...)",
+                Some("pkg:npm/pkg@1.0.0"),
+            ),
+            (
+                "Vulnerable dependency `@other/pkg@1.0.0` (CVE-2024-2222: ...)",
+                Some("pkg:npm/%40other/pkg@1.0.0"),
+            ),
+            (
+                "Vulnerable dependency `serde@1.0.0` (CVE-2024-3333: ...)",
+                Some("pkg:cargo/serde@1.0.0"),
+            ),
+        ];
+        let findings: Vec<Finding> = cases
+            .into_iter()
+            .map(|(msg, purl)| {
+                let fp = compute_fingerprint("UIRAPIA-SCA-001", msg, purl.unwrap_or("none"));
+                make_test_finding("UIRAPIA-SCA-001", msg, "lock", fp, purl)
+            })
+            .collect();
+
+        let (kept, suppressed) = bl.filter_findings(findings);
+        assert_eq!(suppressed, 3);
+        let kept_purls: Vec<Option<&str>> = kept.iter().map(|f| f.purl.as_deref()).collect();
+        assert_eq!(
+            kept_purls,
+            vec![
+                Some("pkg:deb/debian/openssl@0.10.50"),
+                Some("pkg:apk/alpine/openssl@0.10.50"),
+                None,
+                Some("pkg:golang/org-b/pkg@v1.0.0"),
+                Some("pkg:npm/pkg@1.0.0"),
+                Some("pkg:npm/%40other/pkg@1.0.0"),
+                Some("pkg:cargo/serde@1.0.0"),
+            ]
+        );
     }
 
     #[test]

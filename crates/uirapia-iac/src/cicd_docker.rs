@@ -140,6 +140,8 @@ fn emit_gha_finding(
         epss: None,
         epss_percentile: None,
         kev: None,
+        purl: None,
+        vex_status: None,
     }
 }
 
@@ -305,6 +307,8 @@ pub(crate) fn scan_dockerfile(file: &ScannedFile) -> Vec<Finding> {
                 epss: None,
                 epss_percentile: None,
                 kev: None,
+                purl: None,
+                vex_status: None,
             });
         }
 
@@ -353,6 +357,8 @@ pub(crate) fn scan_dockerfile(file: &ScannedFile) -> Vec<Finding> {
             epss: None,
             epss_percentile: None,
             kev: None,
+            purl: None,
+            vex_status: None,
         });
     }
     findings

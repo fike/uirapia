@@ -191,6 +191,12 @@ pub fn findings_to_sarif(
             if let Some(kev) = f.kev {
                 props.insert("kev".to_string(), serde_json::json!(kev));
             }
+            if let Some(purl) = &f.purl {
+                props.insert("purl".to_string(), serde_json::json!(purl));
+            }
+            if let Some(vex_status) = &f.vex_status {
+                props.insert("vex_status".to_string(), serde_json::json!(vex_status));
+            }
 
             SarifResult {
                 rule_id: f.rule_id.clone(),
@@ -288,6 +294,100 @@ fn cwe_from_sarif_result(
     rule_cwe_map.get(res.rule_id.as_str()).copied().flatten()
 }
 
+fn sarif_prop_str(res: &SarifResult, key: &str) -> Option<String> {
+    res.properties
+        .get(key)
+        .and_then(serde_json::Value::as_str)
+        .map(sanitize_snippet)
+        .filter(|s| !s.is_empty())
+}
+
+fn sarif_result_to_finding(
+    res: &SarifResult,
+    rule_cwe_map: &HashMap<&str, Option<CweId>>,
+    rule_help_map: &HashMap<&str, &str>,
+) -> Finding {
+    let clean_uri = res
+        .locations
+        .first()
+        .map(|loc| {
+            let raw_uri = loc.physical_location.artifact_location.uri.trim();
+            raw_uri.strip_prefix("file://").unwrap_or(raw_uri)
+        })
+        .filter(|s| !s.is_empty())
+        .unwrap_or("plugin-target");
+    let region = res
+        .locations
+        .first()
+        .and_then(|loc| loc.physical_location.region.as_ref());
+    let start_line = region.map_or(1, |r| r.start_line.max(1));
+    let start_col = region.and_then(|r| r.start_column).map_or(1, |c| c.max(1));
+    let end_line = region.and_then(|r| r.end_line).and_then(NonZeroUsize::new);
+    let snippet = region
+        .and_then(|r| r.snippet.as_ref())
+        .map(|s| sanitize_snippet(&s.text))
+        .filter(|s| !s.is_empty());
+
+    let clean_msg = sanitize_snippet(&res.message.text);
+    let engine = res
+        .properties
+        .get("engine")
+        .and_then(serde_json::Value::as_str)
+        .and_then(EngineKind::parse)
+        .unwrap_or(EngineKind::Iac);
+    let remediation = rule_help_map
+        .get(res.rule_id.as_str())
+        .map(|h| sanitize_snippet(h))
+        .filter(|s| !s.is_empty());
+    let fingerprint = res
+        .partial_fingerprints
+        .get("uirapia/v1")
+        .or_else(|| res.partial_fingerprints.values().next())
+        .filter(|s| !s.trim().is_empty())
+        .cloned()
+        .unwrap_or_else(|| {
+            compute_fingerprint(
+                &res.rule_id,
+                clean_uri,
+                &format!("{start_line}:{start_col}:{clean_msg}"),
+            )
+        });
+
+    Finding {
+        rule_id: res.rule_id.clone(),
+        engine,
+        severity: severity_from_sarif_result(res),
+        confidence: confidence_from_sarif_result(res),
+        cwe: cwe_from_sarif_result(res, rule_cwe_map),
+        owasp: None,
+        message: clean_msg,
+        remediation,
+        path: PathBuf::from(clean_uri),
+        start: SourcePosition::from_1_based(start_line, start_col),
+        end_line,
+        snippet,
+        fingerprint,
+        reachable: res
+            .properties
+            .get("reachable")
+            .and_then(serde_json::Value::as_bool),
+        epss: res
+            .properties
+            .get("epss")
+            .and_then(serde_json::Value::as_f64),
+        epss_percentile: res
+            .properties
+            .get("epss_percentile")
+            .and_then(serde_json::Value::as_f64),
+        kev: res
+            .properties
+            .get("kev")
+            .and_then(serde_json::Value::as_bool),
+        purl: sarif_prop_str(res, "purl"),
+        vex_status: sarif_prop_str(res, "vex_status"),
+    }
+}
+
 /// Converts a parsed OASIS [`SarifLog`] into normalized Uirapia [`Finding`] records.
 pub fn sarif_to_findings(log: &SarifLog) -> Vec<Finding> {
     let mut out = Vec::new();
@@ -311,83 +411,7 @@ pub fn sarif_to_findings(log: &SarifLog) -> Vec<Finding> {
         }
 
         for res in &run.results {
-            let clean_uri = res
-                .locations
-                .first()
-                .map(|loc| {
-                    let raw_uri = loc.physical_location.artifact_location.uri.trim();
-                    raw_uri.strip_prefix("file://").unwrap_or(raw_uri)
-                })
-                .filter(|s| !s.is_empty())
-                .unwrap_or("plugin-target");
-            let region = res
-                .locations
-                .first()
-                .and_then(|loc| loc.physical_location.region.as_ref());
-            let start_line = region.map_or(1, |r| r.start_line.max(1));
-            let start_col = region.and_then(|r| r.start_column).map_or(1, |c| c.max(1));
-            let end_line = region.and_then(|r| r.end_line).and_then(NonZeroUsize::new);
-            let snippet = region
-                .and_then(|r| r.snippet.as_ref())
-                .map(|s| sanitize_snippet(&s.text))
-                .filter(|s| !s.is_empty());
-
-            let clean_msg = sanitize_snippet(&res.message.text);
-            let engine = res
-                .properties
-                .get("engine")
-                .and_then(serde_json::Value::as_str)
-                .and_then(EngineKind::parse)
-                .unwrap_or(EngineKind::Iac);
-            let remediation = rule_help_map
-                .get(res.rule_id.as_str())
-                .map(|h| sanitize_snippet(h))
-                .filter(|s| !s.is_empty());
-            let fingerprint = res
-                .partial_fingerprints
-                .get("uirapia/v1")
-                .or_else(|| res.partial_fingerprints.values().next())
-                .filter(|s| !s.trim().is_empty())
-                .cloned()
-                .unwrap_or_else(|| {
-                    compute_fingerprint(
-                        &res.rule_id,
-                        clean_uri,
-                        &format!("{start_line}:{start_col}:{clean_msg}"),
-                    )
-                });
-
-            out.push(Finding {
-                rule_id: res.rule_id.clone(),
-                engine,
-                severity: severity_from_sarif_result(res),
-                confidence: confidence_from_sarif_result(res),
-                cwe: cwe_from_sarif_result(res, &rule_cwe_map),
-                owasp: None,
-                message: clean_msg,
-                remediation,
-                path: PathBuf::from(clean_uri),
-                start: SourcePosition::from_1_based(start_line, start_col),
-                end_line,
-                snippet,
-                fingerprint,
-                reachable: res
-                    .properties
-                    .get("reachable")
-                    .and_then(serde_json::Value::as_bool),
-                epss: res
-                    .properties
-                    .get("epss")
-                    .and_then(serde_json::Value::as_f64),
-                epss_percentile: res
-                    .properties
-                    .get("epss_percentile")
-                    .and_then(serde_json::Value::as_f64),
-                kev: res
-                    .properties
-                    .get("kev")
-                    .and_then(serde_json::Value::as_bool),
-            });
+            out.push(sarif_result_to_finding(res, &rule_cwe_map, &rule_help_map));
         }
     }
     out
@@ -477,6 +501,8 @@ mod tests {
             epss: Some(0.12),
             epss_percentile: Some(0.95),
             kev: None,
+            purl: None,
+            vex_status: None,
         };
         let log1 = findings_to_sarif(std::slice::from_ref(&finding), &[], "0.1.0");
         let json = to_sarif_json_pretty(&log1).unwrap_or_default();
@@ -489,6 +515,42 @@ mod tests {
             assert_eq!(merged.runs.len(), 1);
             assert_eq!(merged.runs.first().map_or(0, |r| r.results.len()), 1);
         }
+    }
+
+    #[test]
+    fn sarif_roundtrip_preserves_purl_and_vex_status() {
+        let finding = Finding {
+            rule_id: "UIRAPIA-SCA-001".to_string(),
+            engine: EngineKind::Sca,
+            severity: Severity::High,
+            confidence: Confidence::High,
+            cwe: CweId::new(1395),
+            owasp: Some("A06:2021".to_string()),
+            message: "Vulnerable dependency `openssl@0.10.50` (CVE-2023-2650)".to_string(),
+            remediation: Some("Upgrade openssl".to_string()),
+            path: PathBuf::from("Cargo.lock"),
+            start: SourcePosition::from_1_based(4, 1),
+            end_line: None,
+            snippet: None,
+            fingerprint: compute_fingerprint("UIRAPIA-SCA-001", "Cargo.lock", "openssl"),
+            reachable: Some(true),
+            epss: Some(0.01),
+            epss_percentile: None,
+            kev: Some(false),
+            purl: Some("pkg:cargo/openssl@0.10.50".to_string()),
+            vex_status: Some("under_investigation".to_string()),
+        };
+        let log = findings_to_sarif(std::slice::from_ref(&finding), &[], "0.3.0");
+        let rt = sarif_to_findings(&log);
+        assert_eq!(rt.len(), 1);
+        assert_eq!(
+            rt.first().and_then(|f| f.purl.as_deref()),
+            Some("pkg:cargo/openssl@0.10.50")
+        );
+        assert_eq!(
+            rt.first().and_then(|f| f.vex_status.as_deref()),
+            Some("under_investigation")
+        );
     }
 
     #[test]

@@ -3,7 +3,13 @@
 #![no_main]
 #![forbid(unsafe_code)]
 
+use std::path::PathBuf;
+
 use libfuzzer_sys::fuzz_target;
+use uirapia_core::{
+    Baseline, Confidence, CweId, EngineKind, Finding, Severity, SourcePosition, compute_fingerprint,
+    parse_purl,
+};
 use uirapia_sarif::{
     parse_cyclonedx_json, parse_openvex_json, parse_sarif_json, sarif_to_findings,
 };
@@ -21,4 +27,40 @@ fuzz_target!(|data: &[u8]| {
     }
     let _ = parse_cyclonedx_json(raw);
     let _ = parse_openvex_json(raw);
+    let _ = parse_purl(raw);
+
+    if let Ok(baseline) = Baseline::from_json_str(raw) {
+        for rule in &baseline.vex_rules {
+            for probe in [
+                "pkg:cargo/openssl@0.10.50",
+                "pkg:deb/debian/openssl@0.10.50",
+                "pkg:golang/org-a/auth@v1.0.0",
+                "pkg:npm/%40scope/pkg@1.0.0",
+            ] {
+                let _ = rule.matches_purl(probe);
+            }
+        }
+        let sample = Finding {
+            rule_id: "UIRAPIA-SCA-001".to_string(),
+            engine: EngineKind::Sca,
+            severity: Severity::High,
+            confidence: Confidence::High,
+            cwe: CweId::new(1395),
+            owasp: None,
+            message: "Vulnerable dependency `openssl@0.10.50` (CVE-2023-2650: test)".to_string(),
+            remediation: None,
+            path: PathBuf::from("Cargo.lock"),
+            start: SourcePosition::one(),
+            end_line: None,
+            snippet: None,
+            fingerprint: compute_fingerprint("UIRAPIA-SCA-001", "Cargo.lock", "openssl"),
+            reachable: Some(true),
+            epss: None,
+            epss_percentile: None,
+            kev: None,
+            purl: Some("pkg:cargo/openssl@0.10.50".to_string()),
+            vex_status: None,
+        };
+        let _ = baseline.filter_findings(vec![sample]);
+    }
 });

@@ -753,5 +753,7 @@ fn build_custom_finding(
         epss: None,
         epss_percentile: None,
         kev: None,
+        purl: None,
+        vex_status: None,
     }
 }

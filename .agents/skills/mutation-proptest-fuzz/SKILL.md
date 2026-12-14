@@ -6,6 +6,33 @@ license: Apache-2.0
 
 # Property-Based, Fuzz & Mutation Testing Workflow
 
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
+## Red→Green Bug-Fix Protocol
+
+1. **Reproduce Before Fixing (Red):** Write the smallest unit or E2E test that reproduces the defect and fails before changing production code.
+2. **Evaluate the 4-Layer Regression Matrix (Green):** Before closing any bugfix or parser/protocol change, evaluate each applicable layer (or record a concise `N/A` rationale in the PR).
+3. **Host Isolation:** Ephemeral Git/filesystem tests must isolate from host `~/.gitconfig`, global hooks, and ambient environment variables (`commit.gpgsign`, `tag.gpgsign`, editor settings).
+
+## 4-Layer Regression Decision Matrix
+
+| Change / Defect Scope | Required Regression Layer |
+| :--- | :--- |
+| Any functional defect, exit code, or config parity bug | Deterministic **unit test** or **E2E (`crates/uirapia-cli/tests/cli_smoke.rs`)** reproducing the exact defect |
+| Parsers, normalizers, version ranges, UTF-8/UTF-16 indices, JSONC, or fingerprints | **`proptest`** invariants (line-shift invariance, 1:1 `\n` preservation, disjoint interval ordering, secret fingerprint injectivity & non-leakage, `0..=3` byte / CRLF / multibyte / BOM inputs) |
+| False positive (FP) or false negative (FN) in SAST, Secrets, or IaC/MCP rules | Paired **`safe` + `unsafe` fixtures** in `testdata/corpus/` enforcing the `0 FP` gate in `cargo xtask release-check` |
+| Untrusted external input boundary (lockfiles, OSV/CVSS, SARIF, VEX, CycloneDX, OCI/tar, JSONC, LSP `didChange`) | Fuzz target input routing in **`fuzz/fuzz_targets/`** (verified via `cargo clippy --manifest-path fuzz/Cargo.toml --bins -- -D warnings`) |
+| Critical matching, severity mapping, VEX suppression, or deduplication logic | **`cargo mutants -f <file>`** boundary check (`<` vs `<=`, `>=` vs `>`, guard removal) |
+
+## Fuzz Target Routing
+
+| Subsystem / Input Boundary | Target in `fuzz/fuzz_targets/` |
+| :--- | :--- |
+| Core text/paths, UTF-16 LSP `didChange` ranges, unquoted secret matching | `fuzz_core_text_and_paths.rs` |
+| Lockfiles (`bun.lock`, `pnpm`, `yarn`), OSV/CVSS vectors, `AdvisoryEntry` ranges, JS/TS import reachability, tar layers | `fuzz_lockfiles_and_tar.rs` |
+| JSONC / MCP manifests, K8s/Helm/Terraform IaC, Sumex `.sumex/pipeline.ts`, OCI config | `fuzz_iac_and_oci.rs` |
+| `SARIF 2.1.0` (`merge_sarif_logs`, `level`), `CycloneDX 1.6`, `OpenVEX v0.2.0`, PURL matching | `fuzz_sarif_vex_sbom.rs` |
+
 ## Steps
 
 1. Identify pure/critical functions in target crates (binary classification, UTF-8/UTF-16 line-column mapping, AST fingerprinting, reachability, SARIF deduplication).

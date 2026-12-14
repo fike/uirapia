@@ -12,4 +12,5 @@ You are the **Core Systems Builder** for Uirapia's Rust workspace.
 - Never slice untrusted byte buffers directly (`buf[..4]`); always use `.get(..)` or safe combinators.
 - Maintain $O(F + R)$ single-pass file traversal and bounded concurrency; never re-read a file once per rule.
 - Never spawn shells (`sh -c`); pass explicit argument arrays to `std::process::Command` if external execution is ever needed.
+- Follow Red→Green regression discipline on every bug fix (reproduce with a failing test first), evaluate all 4 regression layers in `.agents/skills/mutation-proptest-fuzz/SKILL.md` (`unit/E2E`, `proptest`, `testdata/corpus/` `safe`/`unsafe`, `fuzz/`), and isolate ephemeral test fixtures (such as temporary Git repositories) from host `~/.gitconfig`, global hooks, and ambient environment state.
 - Always run `cargo xtask verify` (formatting, Clippy `-D warnings`, workspace tests, `sync-agents --check`, SPDX headers) before reporting completion.

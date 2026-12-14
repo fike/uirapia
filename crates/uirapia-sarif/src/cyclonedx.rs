@@ -4,9 +4,11 @@
 
 use serde::{Deserialize, Serialize};
 use uirapia_core::{
-    CweId, SbomComponent, SbomReport, SbomVulnerability, compute_fingerprint, current_utc_rfc3339,
-    sanitize_snippet,
+    Baseline, CweId, SbomComponent, SbomReport, SbomVulnerability, compute_fingerprint,
+    current_utc_rfc3339, sanitize_snippet,
 };
+
+use crate::openvex::find_baseline_override;
 
 pub const CYCLONEDX_SCHEMA_URL: &str = "http://cyclonedx.org/schema/bom-1.6.schema.json";
 pub const CYCLONEDX_SPEC_VERSION: &str = "1.6";
@@ -204,8 +206,89 @@ fn map_cdx_component(comp: &SbomComponent) -> CdxComponent {
     }
 }
 
-fn map_cdx_vulnerability(vuln: &SbomVulnerability) -> CdxVulnerability {
-    let analysis = if vuln.reachable {
+const CDX_JUSTIFICATION_MAPPINGS: &[(&str, &str)] = &[
+    ("component_not_present", "code_not_present"),
+    ("vulnerable_code_not_present", "code_not_present"),
+    ("code_not_present", "code_not_present"),
+    ("vulnerable_code_not_in_execute_path", "code_not_reachable"),
+    ("code_not_reachable", "code_not_reachable"),
+    (
+        "vulnerable_code_cannot_be_controlled_by_adversary",
+        "requires_configuration",
+    ),
+    ("requires_configuration", "requires_configuration"),
+    ("requires_dependency", "requires_dependency"),
+    ("requires_environment", "requires_environment"),
+    ("protected_by_compiler", "protected_by_compiler"),
+    ("protected_at_runtime", "protected_at_runtime"),
+    ("protected_at_perimeter", "protected_at_perimeter"),
+    (
+        "inline_mitigations_already_exist",
+        "protected_by_mitigating_control",
+    ),
+    (
+        "protected_by_mitigating_control",
+        "protected_by_mitigating_control",
+    ),
+];
+
+fn map_cdx_analysis_state(raw: &str) -> &'static str {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "not_affected" | "suppressed" | "risk_accepted" => "not_affected",
+        "fixed" | "resolved" => "resolved",
+        "resolved_with_pedigree" => "resolved_with_pedigree",
+        "false_positive" => "false_positive",
+        "under_investigation" | "in_triage" => "in_triage",
+        _ => "exploitable",
+    }
+}
+
+fn map_cdx_justification(raw: &str) -> Option<&'static str> {
+    let lower = raw.trim().to_ascii_lowercase();
+    if lower.is_empty() {
+        return None;
+    }
+    let leading = lower
+        .split(" | ")
+        .next()
+        .unwrap_or(&lower)
+        .split(": ")
+        .next()
+        .unwrap_or(&lower)
+        .trim();
+    if let Some(exact) = CDX_JUSTIFICATION_MAPPINGS
+        .iter()
+        .find_map(|&(needle, mapped)| (leading == needle).then_some(mapped))
+    {
+        return Some(exact);
+    }
+    CDX_JUSTIFICATION_MAPPINGS
+        .iter()
+        .find_map(|&(needle, mapped)| lower.contains(needle).then_some(mapped))
+}
+
+fn build_cdx_analysis(vuln: &SbomVulnerability, baseline: Option<&Baseline>) -> CdxAnalysis {
+    if let Some((raw_status, raw_note)) = find_baseline_override(vuln, baseline) {
+        let state = map_cdx_analysis_state(raw_status);
+        let justification = (state == "not_affected")
+            .then(|| map_cdx_justification(raw_note))
+            .flatten()
+            .map(str::to_owned);
+        let clean_note = sanitize_snippet(raw_note);
+        let trimmed_note = clean_note.trim();
+        let detail = if trimmed_note.is_empty() {
+            format!("Triage override applied from baseline/OpenVEX (`{state}`).")
+        } else {
+            trimmed_note.to_string()
+        };
+        return CdxAnalysis {
+            state: state.to_string(),
+            justification,
+            detail: Some(detail),
+        };
+    }
+
+    if vuln.reachable {
         CdxAnalysis {
             state: "in_triage".to_string(),
             justification: None,
@@ -223,7 +306,14 @@ fn map_cdx_vulnerability(vuln: &SbomVulnerability) -> CdxVulnerability {
                     .to_string(),
             ),
         }
-    };
+    }
+}
+
+fn map_cdx_vulnerability(
+    vuln: &SbomVulnerability,
+    baseline: Option<&Baseline>,
+) -> CdxVulnerability {
+    let analysis = build_cdx_analysis(vuln, baseline);
     let cwes = vuln.cwe.map(CweId::number).into_iter().collect();
     let mut props = vec![
         CdxProperty {
@@ -277,11 +367,14 @@ fn map_cdx_vulnerability(vuln: &SbomVulnerability) -> CdxVulnerability {
     }
 }
 
-/// Builds a `CycloneDX` 1.6 `JSON` document from a workspace [`SbomReport`].
-pub fn build_cyclonedx_bom(
+/// Builds a `CycloneDX` 1.6 `JSON` document from a workspace [`SbomReport`], applying optional
+/// [`Baseline`] / `OpenVEX` triage overrides to embedded `VEX` analysis entries when
+/// `include_vulns == true`.
+pub fn build_cyclonedx_bom_with_baseline(
     workspace_name: &str,
     report: &SbomReport,
     include_vulns: bool,
+    baseline: Option<&Baseline>,
     tool_version: &str,
     timestamp_override: Option<&str>,
 ) -> CycloneDxBom {
@@ -308,7 +401,7 @@ pub fn build_cyclonedx_bom(
         report
             .vulnerabilities
             .iter()
-            .map(map_cdx_vulnerability)
+            .map(|vuln| map_cdx_vulnerability(vuln, baseline))
             .collect()
     });
 
@@ -337,6 +430,25 @@ pub fn build_cyclonedx_bom(
         dependencies,
         vulnerabilities,
     }
+}
+
+/// Builds a `CycloneDX` 1.6 `JSON` document from a workspace [`SbomReport`] without baseline
+/// overrides.
+pub fn build_cyclonedx_bom(
+    workspace_name: &str,
+    report: &SbomReport,
+    include_vulns: bool,
+    tool_version: &str,
+    timestamp_override: Option<&str>,
+) -> CycloneDxBom {
+    build_cyclonedx_bom_with_baseline(
+        workspace_name,
+        report,
+        include_vulns,
+        None,
+        tool_version,
+        timestamp_override,
+    )
 }
 
 pub fn to_cyclonedx_json_pretty(bom: &CycloneDxBom) -> Result<String, String> {

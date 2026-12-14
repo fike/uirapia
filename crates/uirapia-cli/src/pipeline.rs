@@ -18,7 +18,8 @@ use uirapia_core::{
 };
 use uirapia_mcp::{McpBackend, TriageVexRequest};
 use uirapia_sarif::{
-    build_cyclonedx_bom, build_openvex_document, to_cyclonedx_json_pretty, to_openvex_json_pretty,
+    build_cyclonedx_bom_with_baseline, build_openvex_document, to_cyclonedx_json_pretty,
+    to_openvex_json_pretty,
 };
 
 #[derive(Debug, Clone)]
@@ -988,10 +989,11 @@ impl McpBackend for UirapiaMcpEngine {
         )?;
         match fmt {
             crate::sbom_cmd::SbomFormat::CycloneDx => {
-                let bom = build_cyclonedx_bom(
+                let bom = build_cyclonedx_bom_with_baseline(
                     &out.workspace_name,
                     &out.report,
                     effective_vex,
+                    out.loaded_baseline.as_ref(),
                     crate::VERSION,
                     None,
                 );

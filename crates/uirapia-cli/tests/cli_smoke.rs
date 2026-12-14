@@ -2223,3 +2223,58 @@ fn cli_diff_lockfile_only_change_preserves_workspace_reachability_without_leakin
     check_finding("axios@0.27.2", true, "high");
     check_finding("lodash@4.17.20", false, "low");
 }
+
+#[test]
+fn cli_scan_reports_distinct_secrets_with_same_redacted_mask_and_unquoted_env_yaml() {
+    let Ok(dir) = tempfile::tempdir() else {
+        return;
+    };
+    let root = dir.path();
+    let ghp_a = concat!("ghp_", "1111aaaaaaaaaaaaaaaaaaaaaaaaaaaa00zz");
+    let ghp_b = concat!("ghp_", "2222bbbbbbbbbbbbbbbbbbbbbbbbbbbb00zz");
+    let jwt_tok = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc123XYZ789";
+    let yaml_key = "xK9mP2vL8nQ4wR7tY1zB5cD3fG6hJ0kM";
+
+    assert!(
+        fs::write(
+            root.join(".env"),
+            format!("GH_A={ghp_a}\nGH_B={ghp_b}\nJWT_SECRET={jwt_tok}\n")
+        )
+        .is_ok()
+    );
+    assert!(
+        fs::write(
+            root.join("cfg.yaml"),
+            format!("api_key: {yaml_key} # prod\nurl: https://api.example.com/v1/tokens\n")
+        )
+        .is_ok()
+    );
+
+    let out = Command::new(uirapia_bin())
+        .args(["scan", "--format", "json"])
+        .arg(root)
+        .output();
+    assert!(out.is_ok());
+    let Ok(res) = out else { return };
+    assert_eq!(res.status.code(), Some(1));
+    let stdout = String::from_utf8_lossy(&res.stdout);
+    for raw in [ghp_a, ghp_b, jwt_tok, yaml_key] {
+        assert!(!stdout.contains(raw));
+    }
+    let parsed: serde_json::Value =
+        serde_json::from_slice(&res.stdout).unwrap_or(serde_json::Value::Null);
+    let Some(items) = parsed.as_array() else {
+        assert!(parsed.is_array(), "expected JSON array, got: {stdout}");
+        return;
+    };
+    assert_eq!(
+        items.len(),
+        4,
+        "expected 4 distinct secret findings, got: {items:#?}"
+    );
+    let fps: std::collections::HashSet<&str> = items
+        .iter()
+        .filter_map(|f| f.get("fingerprint").and_then(serde_json::Value::as_str))
+        .collect();
+    assert_eq!(fps.len(), 4);
+}

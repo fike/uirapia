@@ -97,7 +97,7 @@ uirapia scan . --baseline triage.openvex.json --fail-on high
 When loading either `.uirapia-baseline.json` or an `OpenVEX v0.2.0` document via `--baseline`:
 - **`not_affected`** and **`fixed`** suppress matching findings during CI gating (and report the suppressed count explicitly on `stderr`).
 - **`under_investigation`** and **`affected`** remain active, preserve their `vex_status` annotation in JSON/SARIF/text output, and continue to trigger `--fail-on`.
-- Every entry binds to the finding's canonical **64-character `SHA-256` hex `fingerprint`** (emitted for SAST and IaC as line-shift-resilient **`uirapia/v2`** structural fingerprints in `partialFingerprints["uirapia/v2"]`, while preserving automatic **`uirapia/v1`** fallback for existing `v0.2.x` `.uirapia-baseline.json` and `OpenVEX` files; `OpenVEX` product rules enforce full `(type, namespace, name, version)` `purl` coordinates for SCA components).
+- Every entry binds to the finding's canonical **64-character `SHA-256` hex `fingerprint`** (emitted for `SAST`, `Secrets`, and `IaC` as canonical **`uirapia/v2`** fingerprints in `partialFingerprints["uirapia/v2"]`, while preserving automatic **`uirapia/v1`** fallback for existing `v0.2.x` `.uirapia-baseline.json` and `OpenVEX` files; `OpenVEX` product rules enforce full `(type, namespace, name, version)` `purl` coordinates for SCA components).
 
 ---
 

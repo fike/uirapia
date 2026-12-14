@@ -18,6 +18,7 @@ uirapia-iac = { path = "../crates/uirapia-iac" }
 uirapia-sarif = { path = "../crates/uirapia-sarif" }
 uirapia-sast = { path = "../crates/uirapia-sast" }
 uirapia-sca = { path = "../crates/uirapia-sca" }
+uirapia-secrets = { path = "../crates/uirapia-secrets" }
 
 [[bin]]
 name = "fuzz_core_text_and_paths"

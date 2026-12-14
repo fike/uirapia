@@ -766,6 +766,7 @@ dependencies = [
  "uirapia-sarif",
  "uirapia-sast",
  "uirapia-sca",
+ "uirapia-secrets",
 ]
 
 [[package]]
@@ -819,6 +820,15 @@ dependencies = [
  "toml",
  "uirapia-core",
  "ureq",
+]
+
+[[package]]
+name = "uirapia-secrets"
+version = "0.2.1"
+dependencies = [
+ "aho-corasick",
+ "regex",
+ "uirapia-core",
 ]
 
 [[package]]

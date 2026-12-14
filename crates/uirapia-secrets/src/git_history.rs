@@ -9,8 +9,8 @@ use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
 
 use uirapia_core::{
-    CweId, EngineKind, Finding, LineIndex, compute_fingerprint, is_path_excluded, redact_secret,
-    validate_git_ref,
+    CweId, EngineKind, Finding, LineIndex, compute_fingerprint, compute_secret_fingerprint_v2,
+    is_path_excluded, redact_secret, validate_git_ref,
 };
 
 use crate::{CompiledScanner, SCANNER, collect_secret_hits, redacted_line_snippet};
@@ -177,8 +177,9 @@ impl<'a> StreamState<'a> {
             };
 
             for hit in hits {
-                let dedup_hash = compute_fingerprint(hit.spec.id, &rel_str, hit.secret_value);
-                if !self.seen_secret_hashes.insert(dedup_hash) {
+                let fingerprint =
+                    compute_secret_fingerprint_v2(hit.spec.id, &rel_str, hit.secret_value);
+                if !self.seen_secret_hashes.insert(fingerprint.clone()) {
                     continue;
                 }
                 let local_pos = line_index.position_at_byte(&self.hunk.text, hit.anchor_byte);
@@ -194,7 +195,8 @@ impl<'a> StreamState<'a> {
 
                 let redacted = redact_secret(hit.secret_value);
                 let snippet = redacted_line_snippet(&self.hunk.text, hit.anchor_byte, &all_secrets);
-                let fingerprint = compute_fingerprint(hit.spec.id, &rel_str, &redacted);
+                let legacy_fingerprint =
+                    Some(compute_fingerprint(hit.spec.id, &rel_str, &redacted));
                 let message = if short_hash.is_empty() {
                     format!("{} ({redacted}).", hit.spec.description)
                 } else {
@@ -218,7 +220,7 @@ impl<'a> StreamState<'a> {
                     end_line: Some(start.line),
                     snippet,
                     fingerprint,
-                    legacy_fingerprint: None,
+                    legacy_fingerprint,
                     reachable: None,
                     epss: None,
                     epss_percentile: None,

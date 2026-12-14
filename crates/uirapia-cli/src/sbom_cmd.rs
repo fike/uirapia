@@ -16,6 +16,22 @@ use crate::CliError;
 use crate::image_cmd::{resolve_default_advisory_db, resolve_default_baseline};
 use crate::pipeline::{ScanError, generate_workspace_sbom};
 
+const SBOM_USAGE: &str = "\
+Emit CycloneDX 1.6 SBOM or OpenVEX v0.2.0 statements.
+
+USAGE:
+    uirapia sbom [PATH] [OPTIONS]
+
+OPTIONS:
+    --image <ARCHIVE>          Inspect an OCI / Docker archive instead of a workspace path
+    -f, --format <FORMAT>      Output format: cyclonedx|cdx or openvex|vex (default: cyclonedx)
+    --with-vex                 Run reachability analysis and embed VEX statements in CycloneDX
+    --advisory-db <FILE>       Load custom offline advisory JSON database
+    --baseline <FILE>          Suppress findings via .uirapia-baseline.json or OpenVEX JSON
+    -o, --output <FILE>        Write output to <FILE> instead of stdout
+    -h, --help                 Print this help message
+";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SbomFormat {
     CycloneDx,
@@ -125,6 +141,9 @@ fn parse_sbom_args(args: &[String]) -> Result<SbomArgs, CliError> {
 }
 
 pub(crate) fn cmd_sbom(args: &[String], version: &str) -> Result<ExitCode, CliError> {
+    if crate::has_help_flag(args) {
+        return crate::write_help(SBOM_USAGE);
+    }
     let parsed = parse_sbom_args(args)?;
     let (workspace_name, report, loaded_baseline, units_scanned, unit_label) =
         if let Some(archive_path) = &parsed.image {

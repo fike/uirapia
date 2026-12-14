@@ -23,6 +23,48 @@ use crate::CliError;
 
 pub(crate) const DEFAULT_ADVISORY_CACHE_FILENAME: &str = ".uirapia-advisories.json";
 
+const ADVISORIES_USAGE: &str = "\
+Sync OSV.dev + EPSS/KEV advisories or inspect offline cache freshness.
+
+USAGE:
+    uirapia advisories <SUBCOMMAND> [OPTIONS]
+
+SUBCOMMANDS:
+    sync                       Query OSV.dev, EPSS, and CISA KEV and save .uirapia-advisories.json
+    status                     Inspect offline built-in + cached advisory catalog telemetry
+
+OPTIONS:
+    -h, --help                 Print this help message
+";
+
+const ADVISORIES_SYNC_USAGE: &str = "\
+Query OSV.dev, FIRST.org EPSS, and CISA KEV advisories for lockfiles or OCI archives.
+
+USAGE:
+    uirapia advisories sync [PATH] [OPTIONS]
+
+OPTIONS:
+    --image <ARCHIVE>          Query advisories for an OCI / Docker container archive
+    -o, --output <FILE|->      Destination cache path or `-` for stdout (default: .uirapia-advisories.json)
+    --api-url <URL>            Override OSV.dev batch query endpoint
+    --epss-url <URL>           Override FIRST.org EPSS endpoint
+    --kev-url <URL>            Override CISA KEV JSON catalog endpoint
+    --no-enrich                Skip FIRST.org EPSS and CISA KEV enrichment
+    -h, --help                 Print this help message
+";
+
+const ADVISORIES_STATUS_USAGE: &str = "\
+Inspect offline built-in and cached advisory catalog freshness.
+
+USAGE:
+    uirapia advisories status [PATH] [OPTIONS]
+
+OPTIONS:
+    --advisory-db <FILE>       Inspect a specific advisory JSON cache file
+    -f, --format <FORMAT>      Output format: text or json (default: text)
+    -h, --help                 Print this help message
+";
+
 #[derive(Debug)]
 struct SyncArgs {
     target: PathBuf,
@@ -225,6 +267,9 @@ pub(crate) fn compute_workspace_advisory_status(
 }
 
 fn cmd_advisories_status(args: &[String]) -> Result<ExitCode, CliError> {
+    if crate::has_help_flag(args) {
+        return crate::write_help(ADVISORIES_STATUS_USAGE);
+    }
     let parsed = parse_status_args(args)?;
     if !parsed.target.exists() {
         return Err(CliError::Usage(format!(
@@ -287,6 +332,12 @@ pub(crate) fn cmd_advisories(args: &[String]) -> Result<ExitCode, CliError> {
     };
     let rest = args.get(1..).unwrap_or(&[]);
     match subcmd {
+        "-h" | "--help" => crate::write_help(ADVISORIES_USAGE),
+        "help" => match rest.first().map(String::as_str) {
+            Some("sync") => crate::write_help(ADVISORIES_SYNC_USAGE),
+            Some("status") => crate::write_help(ADVISORIES_STATUS_USAGE),
+            _ => crate::write_help(ADVISORIES_USAGE),
+        },
         "sync" => cmd_advisories_sync(rest),
         "status" => cmd_advisories_status(rest),
         _ => Err(CliError::Usage(format!(
@@ -295,7 +346,59 @@ pub(crate) fn cmd_advisories(args: &[String]) -> Result<ExitCode, CliError> {
     }
 }
 
+fn write_sync_output(
+    output: Option<String>,
+    ws_root: &std::path::Path,
+    report: &uirapia_sca::OsvSyncReport,
+    source_label: &str,
+) -> Result<(), CliError> {
+    let json = serde_json::to_string_pretty(&report.advisories)
+        .map_err(|e| CliError::Engine(format!("failed serializing advisories JSON: {e}")))?;
+
+    if output.as_deref() == Some("-") {
+        let mut stdout = io::stdout().lock();
+        writeln!(stdout, "{json}").map_err(|e| CliError::Engine(format!("stdout error: {e}")))?;
+        let _ = writeln!(
+            io::stderr(),
+            "uirapia advisories sync: {} {source_label}, {} package(s) -> {} advisory record(s) ({} EPSS, {} KEV) written to stdout",
+            report.lockfiles_scanned,
+            report.unique_packages_queried,
+            report.advisories.len(),
+            report.epss_enriched_count,
+            report.kev_enriched_count
+        );
+    } else {
+        let dest = output.map_or_else(
+            || ws_root.join(DEFAULT_ADVISORY_CACHE_FILENAME),
+            PathBuf::from,
+        );
+        if let Some(parent) = dest.parent()
+            && !parent.as_os_str().is_empty()
+        {
+            fs::create_dir_all(parent).map_err(|e| {
+                CliError::Engine(format!("failed creating `{}`: {e}", parent.display()))
+            })?;
+        }
+        fs::write(&dest, format!("{json}\n"))
+            .map_err(|e| CliError::Engine(format!("failed writing `{}`: {e}", dest.display())))?;
+        let _ = writeln!(
+            io::stderr(),
+            "uirapia advisories sync: {} {source_label}, {} package(s) -> {} advisory record(s) ({} EPSS, {} KEV) saved to {}",
+            report.lockfiles_scanned,
+            report.unique_packages_queried,
+            report.advisories.len(),
+            report.epss_enriched_count,
+            report.kev_enriched_count,
+            dest.display()
+        );
+    }
+    Ok(())
+}
+
 fn cmd_advisories_sync(args: &[String]) -> Result<ExitCode, CliError> {
+    if crate::has_help_flag(args) {
+        return crate::write_help(ADVISORIES_SYNC_USAGE);
+    }
     let parsed = parse_sync_args(args)?;
 
     let sync_opts = AdvisorySyncOptions {
@@ -347,47 +450,7 @@ fn cmd_advisories_sync(args: &[String]) -> Result<ExitCode, CliError> {
         (ws_root, report, "lockfile(s)")
     };
 
-    let json = serde_json::to_string_pretty(&report.advisories)
-        .map_err(|e| CliError::Engine(format!("failed serializing advisories JSON: {e}")))?;
-
-    if parsed.output.as_deref() == Some("-") {
-        let mut stdout = io::stdout().lock();
-        writeln!(stdout, "{json}").map_err(|e| CliError::Engine(format!("stdout error: {e}")))?;
-        let _ = writeln!(
-            io::stderr(),
-            "uirapia advisories sync: {} {source_label}, {} package(s) -> {} advisory record(s) ({} EPSS, {} KEV) written to stdout",
-            report.lockfiles_scanned,
-            report.unique_packages_queried,
-            report.advisories.len(),
-            report.epss_enriched_count,
-            report.kev_enriched_count
-        );
-    } else {
-        let dest = parsed.output.map_or_else(
-            || ws_root.join(DEFAULT_ADVISORY_CACHE_FILENAME),
-            PathBuf::from,
-        );
-        if let Some(parent) = dest.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            fs::create_dir_all(parent).map_err(|e| {
-                CliError::Engine(format!("failed creating `{}`: {e}", parent.display()))
-            })?;
-        }
-        fs::write(&dest, format!("{json}\n"))
-            .map_err(|e| CliError::Engine(format!("failed writing `{}`: {e}", dest.display())))?;
-        let _ = writeln!(
-            io::stderr(),
-            "uirapia advisories sync: {} {source_label}, {} package(s) -> {} advisory record(s) ({} EPSS, {} KEV) saved to {}",
-            report.lockfiles_scanned,
-            report.unique_packages_queried,
-            report.advisories.len(),
-            report.epss_enriched_count,
-            report.kev_enriched_count,
-            dest.display()
-        );
-    }
-
+    write_sync_output(parsed.output, &ws_root, &report, source_label)?;
     Ok(ExitCode::SUCCESS)
 }
 

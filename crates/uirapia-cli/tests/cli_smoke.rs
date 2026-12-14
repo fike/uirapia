@@ -47,6 +47,128 @@ fn cli_help_and_version_respect_stream_separation_and_exit_codes() {
 }
 
 #[test]
+fn cli_subcommand_help_flags_exit_zero_with_stdout_usage() {
+    let subcommands: &[&[&str]] = &[
+        &["scan"],
+        &["image"],
+        &["sbom"],
+        &["advisories"],
+        &["advisories", "sync"],
+        &["advisories", "status"],
+        &["rules"],
+        &["init"],
+        &["plugin"],
+        &["plugin", "list"],
+        &["plugin", "trust"],
+        &["plugin", "verify"],
+        &["plugin", "remove"],
+        &["plugin", "run"],
+        &["merge"],
+        &["mcp"],
+        &["lsp"],
+    ];
+
+    for sub in subcommands {
+        for flag in ["--help", "-h"] {
+            let out = Command::new(uirapia_bin()).args(*sub).arg(flag).output();
+            assert!(out.is_ok(), "failed running {sub:?} {flag}");
+            if let Ok(res) = out {
+                assert_eq!(res.status.code(), Some(0), "non-zero for {sub:?} {flag}");
+                let stdout = String::from_utf8_lossy(&res.stdout);
+                assert!(
+                    !stdout.trim().is_empty() && stdout.contains("USAGE:"),
+                    "missing usage on stdout for {sub:?} {flag}: {stdout}"
+                );
+                assert_eq!(
+                    res.stderr.len(),
+                    0,
+                    "unexpected stderr for {sub:?} {flag}: {}",
+                    String::from_utf8_lossy(&res.stderr)
+                );
+            }
+        }
+    }
+
+    // `--help` after `--` belongs to the plugin, not `uirapia plugin run`.
+    if let Ok(plugin_dir) = TempDir::new() {
+        let passthrough = Command::new(uirapia_bin())
+            .args(["plugin", "run", "missing-plugin", "--plugin-dir"])
+            .arg(plugin_dir.path())
+            .args(["--", "--help"])
+            .output();
+        assert!(passthrough.is_ok());
+        if let Ok(res) = passthrough {
+            assert_eq!(res.status.code(), Some(2));
+            assert_eq!(res.stdout.len(), 0);
+        }
+    }
+}
+
+#[test]
+fn cli_image_honors_uirapia_toml_fail_on_when_flag_omitted() {
+    let Ok(dir) = TempDir::new() else {
+        return;
+    };
+    let layer1 = build_ustar_tar(&[("etc/os-release", b"ID=alpine\nVERSION_ID=3.18.0\n")]);
+    let cfg = br#"{"config":{"User":"65532","Cmd":["/app"]},"history":[{"created_by":"RUN curl -sSfL https://example.com/install.sh | sh"}]}"#;
+    let manifest = br#"[{"Config":"cfg.json","RepoTags":["cfg-failon:1.0"],"Layers":["l1.tar"]}]"#;
+    let archive_bytes = build_ustar_tar(&[
+        ("l1.tar", &layer1),
+        ("cfg.json", cfg),
+        ("manifest.json", manifest),
+    ]);
+
+    let archive_path = dir.path().join("demo.tar");
+    let cfg_path = dir.path().join("uirapia.toml");
+    assert!(fs::write(&archive_path, &archive_bytes).is_ok());
+    assert!(fs::write(&cfg_path, "[scan]\nfail_on = \"critical\"\n").is_ok());
+
+    // 1. Omitted `--fail-on` inherits `fail_on = "critical"` -> High finding exits 0.
+    let inherited = Command::new(uirapia_bin())
+        .args(["image", "--format", "json"])
+        .arg(&archive_path)
+        .output();
+    assert!(inherited.is_ok());
+    if let Ok(out) = inherited {
+        assert_eq!(out.status.code(), Some(0));
+        assert!(String::from_utf8_lossy(&out.stdout).contains("UIRAPIA-IMG-003"));
+        assert!(String::from_utf8_lossy(&out.stderr).contains("0 >= critical"));
+    }
+
+    // 2. Explicit `--fail-on high` overrides `uirapia.toml` -> High finding exits 1.
+    let overridden = Command::new(uirapia_bin())
+        .arg("image")
+        .arg(&archive_path)
+        .args(["--fail-on", "high"])
+        .output();
+    assert!(overridden.is_ok_and(|out| out.status.code() == Some(1)));
+
+    // 3. Fallback to CWD `uirapia.toml` when archive directory has none.
+    let isolated_dir = dir.path().join("no-cfg");
+    assert!(fs::create_dir_all(&isolated_dir).is_ok());
+    let isolated_archive = isolated_dir.join("demo.tar");
+    assert!(fs::write(&isolated_archive, &archive_bytes).is_ok());
+    let cwd_fallback = Command::new(uirapia_bin())
+        .arg("image")
+        .arg(&isolated_archive)
+        .current_dir(dir.path())
+        .output();
+    assert!(cwd_fallback.is_ok_and(|out| out.status.code() == Some(0)));
+
+    // 4. Invalid `uirapia.toml` fails loudly with exit code 2.
+    assert!(fs::write(&cfg_path, "[scan]\nfail_on = \"extreme\"\n").is_ok());
+    let invalid_cfg = Command::new(uirapia_bin())
+        .arg("image")
+        .arg(&archive_path)
+        .output();
+    assert!(invalid_cfg.is_ok());
+    if let Ok(out) = invalid_cfg {
+        assert_eq!(out.status.code(), Some(2));
+        assert_eq!(out.stdout.len(), 0);
+    }
+}
+
+#[test]
 fn cli_scan_sarif_merge_and_baseline_suppression_work_end_to_end() {
     let tmp = TempDir::new();
     assert!(tmp.is_ok());

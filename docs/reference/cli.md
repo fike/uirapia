@@ -41,7 +41,7 @@
 ## Container Image Flags (`uirapia image <ARCHIVE>`)
 
 - `<ARCHIVE>`: Path to `.tar`, `.tar.gz`, or `.tar.zst` OCI / `docker save` archive (streamed zero-disk in memory).
-- Supports `--format|-f <text|json|sarif|cyclonedx|cdx|openvex|vex>`, `--fail-on <SEVERITY>` (defaults to `high`; does not read workspace `uirapia.toml` `[scan].fail_on`), `--baseline <FILE>`, `--advisory-db <FILE>`, and `--output|-o <FILE>`.
+- Supports `--format|-f <text|json|sarif|cyclonedx|cdx|openvex|vex>`, `--fail-on <SEVERITY>` (defaults to `uirapia.toml` `[scan].fail_on` or `high`), `--baseline <FILE>`, `--advisory-db <FILE>`, and `--output|-o <FILE>`.
 
 ## SBOM & OpenVEX Flags (`uirapia sbom`)
 

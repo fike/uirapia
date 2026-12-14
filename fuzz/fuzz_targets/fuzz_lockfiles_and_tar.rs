@@ -9,7 +9,8 @@ use libfuzzer_sys::fuzz_target;
 use uirapia_core::{LineIndex, ScannedFile};
 use uirapia_sca::{
     collect_lockfile_components, compare_ecosystem_versions, fuzz_advisory_entries_json,
-    fuzz_osv_vuln_json, fuzz_tar_stream_bytes, parse_cvss_base_score, parse_semver_tuple,
+    fuzz_js_ts_imports, fuzz_osv_vuln_json, fuzz_tar_stream_bytes, parse_cvss_base_score,
+    parse_semver_tuple,
 };
 
 fuzz_target!(|data: &[u8]| {
@@ -29,6 +30,7 @@ fuzz_target!(|data: &[u8]| {
     let _ = compare_ecosystem_versions("deb", content, "1:1.2.11.dfsg-4");
     fuzz_osv_vuln_json(content);
     fuzz_advisory_entries_json(content);
+    fuzz_js_ts_imports(content);
 
     let files: Vec<ScannedFile> = [
         "Cargo.lock",

@@ -6,8 +6,10 @@
 //! - `cargo xtask sync-agents [--check]`: Projects `.agents/` single-source-of-truth definitions
 //!   into Antigravity, Claude Code, Cursor, GitHub Copilot, and VS Code/MCP adapter files, and
 //!   validates `AGENTS.md` size budgets + `SKILL.md` Apache-2.0 metadata.
-//! - `cargo xtask verify`: Runs `sync-agents --check`, SPDX Apache-2.0 header checks, `cargo fmt`,
-//!   `cargo clippy -- -D warnings`, `cargo test`, and `cargo deny` (when installed).
+//! - `cargo xtask changelog [--check | --version X.Y.Z [--date YYYY-MM-DD] [--dry-run]]`:
+//!   Validates conflict-free `changelog.d/` fragments and compiles them into `CHANGELOG.md`.
+//! - `cargo xtask verify`: Runs `sync-agents --check`, SPDX Apache-2.0 header checks, `changelog --check`,
+//!   `cargo fmt`, `cargo clippy -- -D warnings`, `cargo test`, and `cargo deny` (when installed).
 //! - `cargo xtask release-check [--tag vX.Y.Z]`: Enforces full pre-release doc, rule, MSRV,
 //!   binary size (`< 20 MiB`), corpus (`0` FP), `mdBook`/site, and `verify` readiness.
 //! - `cargo xtask build-site [--out <dir>]`: Assembles static site assets (`site/`) and compiles
@@ -15,6 +17,7 @@
 //! - `cargo xtask scorecard-local`: Runs a local `OpenSSF` Scorecard container audit over a clean
 //!   workspace snapshot and enforces target supply-chain check scores.
 
+mod changelog;
 mod release_check;
 mod scorecard;
 
@@ -527,6 +530,7 @@ fn run_cmd(root: &Path, program: &str, args: &[&str]) -> Result<(), String> {
 fn verify(root: &Path) -> Result<(), String> {
     sync_agents(root, true)?;
     check_spdx_headers(root)?;
+    changelog::check(root)?;
     run_cmd(root, "cargo", &["fmt", "--all", "--", "--check"])?;
     run_cmd(
         root,
@@ -762,6 +766,7 @@ fn main() -> ExitCode {
                 let check_only = args.iter().any(|a| a == "--check");
                 sync_agents(&root, check_only)
             }
+            Some("changelog") => changelog::run(&root, &args),
             Some("verify") => verify(&root),
             Some("release-check") => release_check::run(&root, &args),
             Some("build-site") => {
@@ -770,7 +775,7 @@ fn main() -> ExitCode {
             }
             Some("scorecard-local") => scorecard::run(&root),
             _ => Err(
-                "usage: cargo xtask <sync-agents [--check] | verify | release-check [--tag vX.Y.Z] | build-site [--out <dir>] | scorecard-local>"
+                "usage: cargo xtask <sync-agents [--check] | changelog [--check | --version X.Y.Z [--date YYYY-MM-DD] [--dry-run]] | verify | release-check [--tag vX.Y.Z] | build-site [--out <dir>] | scorecard-local>"
                     .to_string(),
             ),
         }

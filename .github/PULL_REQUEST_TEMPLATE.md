@@ -27,4 +27,4 @@ Closes #
 - [ ] Automated tests added for new functionality and regression tests added for bug fixes (`>= 80%` workspace statement coverage preserved)
 - [ ] Untrusted input boundaries, size/depth bounds, and paired `safe`/`unsafe` tests verified (`cargo run -p uirapia -- scan .` reports `0` findings)
 - [ ] Release binary footprint checked against the `< 20 MiB` budget (`cargo build --release -p uirapia`, when Rust code changed)
-- [ ] `CHANGELOG.md` (`## [Unreleased]`) and Diátaxis `docs/` updated where user-facing behavior changed
+- [ ] Conflict-free changelog fragment added in `changelog.d/<issue>.<category>.md` (or `N/A` for non-user-facing chores) and Diátaxis `docs/` updated where user-facing behavior changed

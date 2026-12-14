@@ -50,5 +50,5 @@ To guarantee that issue triage, PR merges, and new releases can resume within **
 
 ## 5. Release Management & Security Disclosure
 
-- **Versioning & Changelog:** Releases adhere to [Semantic Versioning 2.0.0](https://semver.org/) and document all user-visible changes in [`CHANGELOG.md`](./CHANGELOG.md), [`docs/reference/releases.md`](./docs/reference/releases.md), and [`ROADMAP.md`](./ROADMAP.md).
+- **Versioning & Changelog:** Releases adhere to [Semantic Versioning 2.0.0](https://semver.org/). User-visible PRs record conflict-free fragments in [`changelog.d/`](./changelog.d/README.md) compiled into [`CHANGELOG.md`](./CHANGELOG.md) at release time via `cargo xtask changelog`, alongside [`docs/reference/releases.md`](./docs/reference/releases.md) and [`ROADMAP.md`](./ROADMAP.md).
 - **Security Policy:** Vulnerability reports and Coordinated Vulnerability Disclosure (CVD) SLAs are governed by [`SECURITY.md`](./SECURITY.md), [`docs/security/assurance-case.md`](./docs/security/assurance-case.md), and [`docs/security/threat-model.md`](./docs/security/threat-model.md).

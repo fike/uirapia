@@ -180,8 +180,10 @@ fn check_cargo_and_version_parity(
     if !changelog.contains("## [Unreleased]") {
         return Err("CHANGELOG.md missing `## [Unreleased]` heading".to_string());
     }
+    crate::changelog::check(root)?;
 
     if let Some(tag) = expected_tag {
+        crate::changelog::ensure_no_pending_fragments(root)?;
         let ver = tag.strip_prefix('v').unwrap_or(tag);
         if pkg_version != ver {
             return Err(format!(

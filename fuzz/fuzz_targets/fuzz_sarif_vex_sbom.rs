@@ -11,7 +11,7 @@ use uirapia_core::{
     compute_fingerprint_v2, normalize_structural_token, parse_purl,
 };
 use uirapia_sarif::{
-    parse_cyclonedx_json, parse_openvex_json, parse_sarif_json, sarif_to_findings,
+    merge_sarif_logs, parse_cyclonedx_json, parse_openvex_json, parse_sarif_json, sarif_to_findings,
 };
 
 fuzz_target!(|data: &[u8]| {
@@ -24,6 +24,7 @@ fuzz_target!(|data: &[u8]| {
 
     if let Ok(log) = parse_sarif_json(raw) {
         let _ = sarif_to_findings(&log);
+        let _ = merge_sarif_logs(&[log.clone(), log], "0.3.0");
     }
     let _ = parse_cyclonedx_json(raw);
     let _ = parse_openvex_json(raw);

@@ -21,12 +21,166 @@ pub(crate) fn is_mcp_config_file(file: &ScannedFile) -> bool {
         return false;
     };
     let lower = name.to_ascii_lowercase();
-    if matches!(lower.as_str(), "mcp.json" | ".mcp.json" | "mcp_config.json") {
+    if matches!(
+        lower.as_str(),
+        "mcp.json"
+            | ".mcp.json"
+            | "mcp_config.json"
+            | "mcp.jsonc"
+            | ".mcp.jsonc"
+            | "opencode.json"
+            | "opencode.jsonc"
+            | "claude_desktop_config.json"
+    ) {
         return true;
     }
     lower
         .strip_suffix("json")
+        .or_else(|| lower.strip_suffix("jsonc"))
         .is_some_and(|stem| stem.ends_with(".mcp."))
+}
+
+fn copy_json_string_literal(input: &str, bytes: &[u8], start: usize, out: &mut Vec<u8>) -> usize {
+    out.push(b'"');
+    let mut i = start + 1;
+    while let Some(&b) = bytes.get(i) {
+        if b == b'\\' {
+            out.push(b'\\');
+            i += 1;
+            if let Some(ch) = input.get(i..).and_then(|s| s.chars().next()) {
+                let len = ch.len_utf8();
+                if let Some(slice) = bytes.get(i..i + len) {
+                    out.extend_from_slice(slice);
+                }
+                i += len;
+            }
+        } else if b == b'"' {
+            out.push(b'"');
+            return i + 1;
+        } else if b < 0x80 {
+            out.push(b);
+            i += 1;
+        } else if let Some(ch) = input.get(i..).and_then(|s| s.chars().next()) {
+            let len = ch.len_utf8();
+            if let Some(slice) = bytes.get(i..i + len) {
+                out.extend_from_slice(slice);
+            }
+            i += len;
+        } else {
+            out.push(b);
+            i += 1;
+        }
+    }
+    i
+}
+
+fn skip_line_comment(bytes: &[u8], start: usize, out: &mut Vec<u8>) -> usize {
+    out.extend_from_slice(b"  ");
+    let mut i = start + 2;
+    while let Some(&b) = bytes.get(i) {
+        if b == b'\r' {
+            out.push(b'\r');
+            i += 1;
+            if bytes.get(i) == Some(&b'\n') {
+                out.push(b'\n');
+                i += 1;
+            }
+            return i;
+        }
+        if b == b'\n' {
+            out.push(b'\n');
+            return i + 1;
+        }
+        out.push(b' ');
+        i += 1;
+    }
+    i
+}
+
+fn skip_block_comment(bytes: &[u8], start: usize, out: &mut Vec<u8>) -> usize {
+    out.extend_from_slice(b"  ");
+    let mut i = start + 2;
+    while let Some(&b) = bytes.get(i) {
+        if bytes.get(i..i + 2) == Some(b"*/") {
+            out.extend_from_slice(b"  ");
+            return i + 2;
+        }
+        if b == b'\r' || b == b'\n' {
+            out.push(b);
+        } else {
+            out.push(b' ');
+        }
+        i += 1;
+    }
+    i
+}
+
+/// Strips `//` line comments, `/* ... */` block comments, and trailing commas before `}` or `]`
+/// outside `JSON` string literals while preserving `\r` and `\n` line counts and byte offsets 1:1.
+pub fn strip_jsonc_preserving_lines(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    let mut pending_comma: Option<usize> = None;
+    let mut can_trail_comma = false;
+
+    while let Some(&b) = bytes.get(i) {
+        if b == b'"' {
+            pending_comma = None;
+            i = copy_json_string_literal(input, bytes, i, &mut out);
+            can_trail_comma = true;
+            continue;
+        }
+        if bytes.get(i..i + 2) == Some(b"//") {
+            i = skip_line_comment(bytes, i, &mut out);
+            continue;
+        }
+        if bytes.get(i..i + 2) == Some(b"/*") {
+            i = skip_block_comment(bytes, i, &mut out);
+            continue;
+        }
+        if matches!(b, b' ' | b'\t' | b'\r' | b'\n') {
+            out.push(b);
+            i += 1;
+            continue;
+        }
+        if b == b',' {
+            pending_comma = can_trail_comma.then_some(out.len());
+            can_trail_comma = false;
+            out.push(b',');
+            i += 1;
+            continue;
+        }
+        if matches!(b, b'}' | b']') {
+            if let Some(comma_idx) = pending_comma.take()
+                && let Some(slot) = out.get_mut(comma_idx)
+            {
+                *slot = b' ';
+            }
+            can_trail_comma = true;
+            out.push(b);
+            i += 1;
+            continue;
+        }
+        pending_comma = None;
+        can_trail_comma = !matches!(b, b'{' | b'[' | b':');
+        if b < 0x80 {
+            out.push(b);
+            i += 1;
+        } else if let Some(ch) = input.get(i..).and_then(|s| s.chars().next()) {
+            let len = ch.len_utf8();
+            if let Some(slice) = bytes.get(i..i + len) {
+                out.extend_from_slice(slice);
+            }
+            i += len;
+        } else {
+            out.push(b);
+            i += 1;
+        }
+    }
+
+    String::from_utf8(out)
+        .unwrap_or_else(|err| String::from_utf8_lossy(err.as_bytes()).into_owned())
 }
 
 pub(crate) fn is_agent_markdown_file(file: &ScannedFile) -> bool {
@@ -149,35 +303,170 @@ fn is_sensitive_env_key(key: &str) -> bool {
 
 fn is_hardcoded_env_literal(val: &str) -> bool {
     let trimmed = val.trim();
-    !trimmed.is_empty()
-        && !trimmed.starts_with('$')
-        && !trimmed.starts_with("{{")
-        && trimmed != "********"
-        && !trimmed.eq_ignore_ascii_case("redacted")
+    !(trimmed.is_empty()
+        || trimmed.starts_with('$')
+        || trimmed.starts_with("{{")
+        || (trimmed.starts_with("{env:") && trimmed.ends_with('}'))
+        || trimmed == "********"
+        || trimmed.eq_ignore_ascii_case("redacted"))
+}
+
+fn skip_json_string(input: &str, bytes: &[u8], start: usize) -> usize {
+    let mut i = start + 1;
+    while let Some(&b) = bytes.get(i) {
+        if b == b'\\' {
+            i += 1;
+            if let Some(ch) = input.get(i..).and_then(|s| s.chars().next()) {
+                i += ch.len_utf8();
+            }
+        } else if b == b'"' {
+            return i + 1;
+        } else if b < 0x80 {
+            i += 1;
+        } else if let Some(ch) = input.get(i..).and_then(|s| s.chars().next()) {
+            i += ch.len_utf8();
+        } else {
+            i += 1;
+        }
+    }
+    i
+}
+
+fn json_string_matches(raw_quoted: Option<&str>, target: &str) -> bool {
+    let Some(raw) = raw_quoted else {
+        return false;
+    };
+    let Some(inner) = raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')) else {
+        return false;
+    };
+    if !inner.contains('\\') {
+        return inner == target;
+    }
+    serde_json::from_str::<String>(raw).is_ok_and(|decoded| decoded == target)
+}
+
+fn find_direct_object_key(
+    cleaned: &str,
+    obj_start: usize,
+    target_key: &str,
+) -> Option<(usize, usize)> {
+    let bytes = cleaned.as_bytes();
+    let mut i = obj_start;
+    while bytes
+        .get(i)
+        .is_some_and(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+    {
+        i += 1;
+    }
+    if bytes.get(i) != Some(&b'{') {
+        return None;
+    }
+    i += 1;
+    let mut depth = 1usize;
+    while let Some(&b) = bytes.get(i) {
+        if b == b'"' {
+            let str_start = i;
+            let str_end = skip_json_string(cleaned, bytes, i);
+            if depth == 1 {
+                let mut colon = str_end;
+                while bytes
+                    .get(colon)
+                    .is_some_and(|c| matches!(c, b' ' | b'\t' | b'\r' | b'\n'))
+                {
+                    colon += 1;
+                }
+                if bytes.get(colon) == Some(&b':')
+                    && json_string_matches(cleaned.get(str_start..str_end), target_key)
+                {
+                    let mut val_off = colon + 1;
+                    while bytes
+                        .get(val_off)
+                        .is_some_and(|c| matches!(c, b' ' | b'\t' | b'\r' | b'\n'))
+                    {
+                        val_off += 1;
+                    }
+                    return Some((str_start, val_off));
+                }
+            }
+            i = str_end;
+        } else if b == b'{' || b == b'[' {
+            depth += 1;
+            i += 1;
+        } else if b == b'}' || b == b']' {
+            depth = depth.saturating_sub(1);
+            i += 1;
+            if depth == 0 {
+                return None;
+            }
+        } else if b < 0x80 {
+            i += 1;
+        } else if let Some(ch) = cleaned.get(i..).and_then(|s| s.chars().next()) {
+            i += ch.len_utf8();
+        } else {
+            i += 1;
+        }
+    }
+    None
+}
+
+fn find_key_value_offset(cleaned: &str, obj_start: usize, key: &str) -> usize {
+    find_direct_object_key(cleaned, obj_start, key).map_or_else(
+        || {
+            let needle = format!("\"{key}\"");
+            cleaned
+                .get(obj_start..)
+                .and_then(|s| s.find(&needle))
+                .map_or(obj_start, |off| obj_start + off)
+        },
+        |(_, val_off)| val_off,
+    )
+}
+
+fn extract_command_and_args(server_obj: &Map<String, Value>) -> (&str, Vec<&str>, bool) {
+    match server_obj.get("command") {
+        Some(Value::String(s)) => {
+            let args = server_obj
+                .get("args")
+                .and_then(Value::as_array)
+                .map(|arr| arr.iter().filter_map(Value::as_str).collect())
+                .unwrap_or_default();
+            (s.as_str(), args, false)
+        }
+        Some(Value::Array(arr)) => {
+            let cmd = arr.first().and_then(Value::as_str).unwrap_or("");
+            let args = arr
+                .get(1..)
+                .unwrap_or(&[])
+                .iter()
+                .filter_map(Value::as_str)
+                .collect();
+            (cmd, args, true)
+        }
+        _ => ("", Vec::new(), false),
+    }
 }
 
 fn audit_mcp_server_entry(
     file: &ScannedFile,
+    cleaned: &str,
+    container_offset: usize,
     server_name: &str,
     server_obj: &Map<String, Value>,
     findings: &mut Vec<Finding>,
 ) {
-    let server_needle = format!("\"{server_name}\"");
-    let server_offset = file.content.find(&server_needle).unwrap_or(0);
+    let server_val_offset = find_key_value_offset(cleaned, container_offset, server_name);
     let rel = file.rel_path_str();
 
-    let cmd = server_obj
-        .get("command")
-        .and_then(Value::as_str)
-        .unwrap_or("");
-    let args: Vec<&str> = server_obj
-        .get("args")
-        .and_then(Value::as_array)
-        .map(|arr| arr.iter().filter_map(Value::as_str).collect())
-        .unwrap_or_default();
-
+    let (cmd, args, is_array_cmd) = extract_command_and_args(server_obj);
     if let Some((tok, reason)) = detect_unpinned_or_unsafe_exec(cmd, &args) {
-        let pos = find_token_pos(&file.content, file, server_offset, tok);
+        let exec_offset = if is_array_cmd || (tok == cmd && !args.contains(&tok)) {
+            find_key_value_offset(cleaned, server_val_offset, "command")
+        } else if args.contains(&tok) {
+            find_key_value_offset(cleaned, server_val_offset, "args")
+        } else {
+            server_val_offset
+        };
+        let pos = find_token_pos(cleaned, file, exec_offset, tok);
         let snippet = file.line_index.sanitized_line(&file.content, pos.line);
         findings.push(Finding {
             rule_id: RULE_MCP_UNPINNED_EXEC.to_string(),
@@ -208,24 +497,23 @@ fn audit_mcp_server_entry(
         });
     }
 
-    if let Some(env_map) = server_obj.get("env").and_then(Value::as_object) {
-        audit_mcp_env_map(file, server_name, server_offset, env_map, findings);
+    for env_field in ["env", "environment"] {
+        if let Some(env_map) = server_obj.get(env_field).and_then(Value::as_object) {
+            let env_offset = find_key_value_offset(cleaned, server_val_offset, env_field);
+            audit_mcp_env_map(file, cleaned, server_name, env_offset, env_map, findings);
+        }
     }
 }
 
 fn audit_mcp_env_map(
     file: &ScannedFile,
+    cleaned: &str,
     server_name: &str,
-    server_offset: usize,
+    env_offset: usize,
     env_map: &Map<String, Value>,
     findings: &mut Vec<Finding>,
 ) {
     let rel = file.rel_path_str();
-    let env_offset = file
-        .content
-        .get(server_offset..)
-        .and_then(|s| s.find("\"env\""))
-        .map_or(server_offset, |off| server_offset + off);
 
     for (env_key, env_val) in env_map {
         let Some(val_str) = env_val.as_str() else {
@@ -234,7 +522,10 @@ fn audit_mcp_env_map(
         if !is_sensitive_env_key(env_key) || !is_hardcoded_env_literal(val_str) {
             continue;
         }
-        let pos = find_token_pos(&file.content, file, env_offset, env_key);
+        let pos = find_direct_object_key(cleaned, env_offset, env_key).map_or_else(
+            || find_token_pos(cleaned, file, env_offset, env_key),
+            |(key_off, _)| file.line_index.position_at_byte(cleaned, key_off),
+        );
         let masked = redact_secret(val_str.trim());
         let raw_line = file
             .line_index
@@ -279,17 +570,56 @@ fn audit_mcp_env_map(
     }
 }
 
+fn is_mcp_server_entry(obj: &Map<String, Value>) -> bool {
+    obj.contains_key("command")
+        || obj.contains_key("env")
+        || obj.contains_key("environment")
+        || obj.contains_key("url")
+        || obj.contains_key("type")
+}
+
 pub(crate) fn scan_mcp_config(file: &ScannedFile) -> Vec<Finding> {
-    let Ok(root) = serde_json::from_str::<Value>(&file.content) else {
+    let cleaned = strip_jsonc_preserving_lines(&file.content);
+    let Ok(root) = serde_json::from_str::<Value>(&cleaned) else {
         return Vec::new();
     };
+    let root_brace = cleaned.find('{').unwrap_or(0);
     let mut findings = Vec::new();
-    for container_key in ["mcpServers", "servers"] {
-        if let Some(servers) = root.get(container_key).and_then(Value::as_object) {
-            for (server_name, server_val) in servers {
-                if let Some(server_obj) = server_val.as_object() {
-                    audit_mcp_server_entry(file, server_name, server_obj, &mut findings);
+    for container_key in ["mcpServers", "servers", "mcp"] {
+        let Some(servers) = root.get(container_key).and_then(Value::as_object) else {
+            continue;
+        };
+        let container_offset = find_key_value_offset(&cleaned, root_brace, container_key);
+        for (server_name, server_val) in servers {
+            let Some(server_obj) = server_val.as_object() else {
+                continue;
+            };
+            if container_key == "mcp"
+                && server_name == "servers"
+                && !is_mcp_server_entry(server_obj)
+            {
+                let nested_offset = find_key_value_offset(&cleaned, container_offset, "servers");
+                for (nested_name, nested_val) in server_obj {
+                    if let Some(nested_obj) = nested_val.as_object() {
+                        audit_mcp_server_entry(
+                            file,
+                            &cleaned,
+                            nested_offset,
+                            nested_name,
+                            nested_obj,
+                            &mut findings,
+                        );
+                    }
                 }
+            } else {
+                audit_mcp_server_entry(
+                    file,
+                    &cleaned,
+                    container_offset,
+                    server_name,
+                    server_obj,
+                    &mut findings,
+                );
             }
         }
     }

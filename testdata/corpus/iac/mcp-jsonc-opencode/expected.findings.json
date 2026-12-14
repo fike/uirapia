@@ -1,0 +1,60 @@
+{
+  "license": "Apache-2.0",
+  "case": "iac-mcp-jsonc-opencode-claude",
+  "expected_findings": [
+    {
+      "file": "unsafe/.vscode/mcp.json",
+      "line": 16,
+      "cwe": "CWE-829",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe/.vscode/mcp.json",
+      "line": 19,
+      "cwe": "CWE-798",
+      "severity": "critical"
+    },
+    {
+      "file": "unsafe/opencode.jsonc",
+      "line": 18,
+      "cwe": "CWE-829",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe/opencode.jsonc",
+      "line": 21,
+      "cwe": "CWE-798",
+      "severity": "critical"
+    },
+    {
+      "file": "unsafe/claude_desktop_config.json",
+      "line": 5,
+      "cwe": "CWE-829",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe/claude_desktop_config.json",
+      "line": 7,
+      "cwe": "CWE-798",
+      "severity": "critical"
+    },
+    {
+      "file": "unsafe.mcp.jsonc",
+      "line": 6,
+      "cwe": "CWE-829",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe.mcp.jsonc",
+      "line": 8,
+      "cwe": "CWE-798",
+      "severity": "critical"
+    }
+  ],
+  "must_be_clean_files": [
+    "safe.mcp.jsonc",
+    "safe/.vscode/mcp.json",
+    "safe/opencode.jsonc",
+    "safe/claude_desktop_config.json"
+  ]
+}

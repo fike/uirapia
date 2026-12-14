@@ -261,7 +261,8 @@ fn severity_from_sarif_result(res: &SarifResult) -> Severity {
     }
     match res.level.trim().to_ascii_lowercase().as_str() {
         "error" => Severity::High,
-        "note" | "none" => Severity::Low,
+        "note" => Severity::Low,
+        "none" => Severity::Info,
         _ => Severity::Medium,
     }
 }
@@ -304,6 +305,25 @@ fn sarif_prop_str(res: &SarifResult, key: &str) -> Option<String> {
         .filter(|s| !s.is_empty())
 }
 
+fn sanitized_fingerprint(res: &SarifResult, key: &str) -> Option<String> {
+    res.partial_fingerprints
+        .get(key)
+        .map(|s| sanitize_snippet(s))
+        .filter(|s| !s.is_empty())
+}
+
+fn canonical_sarif_fingerprint(res: &SarifResult) -> Option<String> {
+    for key in ["uirapia/v2", "uirapia/v1", "primaryLocationLineHash"] {
+        if let Some(fp) = sanitized_fingerprint(res, key) {
+            return Some(fp);
+        }
+    }
+    res.partial_fingerprints.values().find_map(|s| {
+        let clean = sanitize_snippet(s);
+        (!clean.is_empty()).then_some(clean)
+    })
+}
+
 fn sarif_result_to_finding(
     res: &SarifResult,
     rule_cwe_map: &HashMap<&str, Option<CweId>>,
@@ -341,31 +361,15 @@ fn sarif_result_to_finding(
         .get(res.rule_id.as_str())
         .map(|h| sanitize_snippet(h))
         .filter(|s| !s.is_empty());
-    let v2_fp = res
-        .partial_fingerprints
-        .get("uirapia/v2")
-        .map(|s| sanitize_snippet(s))
-        .filter(|s| !s.is_empty());
-    let v1_fp = res
-        .partial_fingerprints
-        .get("uirapia/v1")
-        .map(|s| sanitize_snippet(s))
-        .filter(|s| !s.is_empty());
-    let fallback_fp = res.partial_fingerprints.values().find_map(|s| {
-        let clean = sanitize_snippet(s);
-        (!clean.is_empty()).then_some(clean)
+    let v2_fp = sanitized_fingerprint(res, "uirapia/v2");
+    let v1_fp = sanitized_fingerprint(res, "uirapia/v1");
+    let fingerprint = canonical_sarif_fingerprint(res).unwrap_or_else(|| {
+        compute_fingerprint(
+            &res.rule_id,
+            clean_uri,
+            &format!("{start_line}:{start_col}:{clean_msg}"),
+        )
     });
-    let fingerprint = v2_fp
-        .clone()
-        .or_else(|| v1_fp.clone())
-        .or(fallback_fp)
-        .unwrap_or_else(|| {
-            compute_fingerprint(
-                &res.rule_id,
-                clean_uri,
-                &format!("{start_line}:{start_col}:{clean_msg}"),
-            )
-        });
     let legacy_fingerprint = if v2_fp.is_some() {
         v1_fp.filter(|v1| v1 != &fingerprint)
     } else {
@@ -437,59 +441,134 @@ pub fn sarif_to_findings(log: &SarifLog) -> Vec<Finding> {
     out
 }
 
-/// Deduplicates and merges multiple SARIF 2.1.0 logs into a single consolidated run.
-pub fn merge_sarif_logs(logs: &[SarifLog], tool_version: &str) -> SarifLog {
-    let mut seen_rules = HashSet::new();
-    let mut merged_rules = Vec::new();
-    let mut seen_results = HashSet::new();
-    let mut merged_results = Vec::new();
+#[derive(Debug)]
+struct MergedDriverRun {
+    driver: SarifDriver,
+    seen_rules: HashSet<String>,
+    seen_results: HashSet<(String, String, String)>,
+    results: Vec<SarifResult>,
+}
 
-    for log in logs {
-        for run in &log.runs {
-            for rule in &run.tool.driver.rules {
-                if seen_rules.insert(rule.id.clone()) {
-                    merged_rules.push(rule.clone());
-                }
+impl MergedDriverRun {
+    fn new(driver_name: &str, src_driver: &SarifDriver) -> Self {
+        Self {
+            driver: SarifDriver {
+                name: driver_name.to_string(),
+                version: src_driver.version.clone(),
+                information_uri: src_driver.information_uri.clone(),
+                rules: Vec::new(),
+            },
+            seen_rules: HashSet::new(),
+            seen_results: HashSet::new(),
+            results: Vec::new(),
+        }
+    }
+
+    fn ingest_run(&mut self, run: &SarifRun, driver_name: &str) {
+        if self.driver.version.is_none() {
+            self.driver.version.clone_from(&run.tool.driver.version);
+        }
+        if self.driver.information_uri.is_none() {
+            self.driver
+                .information_uri
+                .clone_from(&run.tool.driver.information_uri);
+        }
+        for rule in &run.tool.driver.rules {
+            if self.seen_rules.insert(rule.id.clone()) {
+                self.driver.rules.push(rule.clone());
             }
-            for res in &run.results {
-                let loc_key = res.locations.first().map_or_else(String::new, |loc| {
-                    let uri = &loc.physical_location.artifact_location.uri;
-                    let (line, col) = loc
-                        .physical_location
-                        .region
-                        .as_ref()
-                        .map_or((0, 0), |r| (r.start_line, r.start_column.unwrap_or(0)));
-                    format!("{uri}:{line}:{col}")
-                });
-                let fp = res
-                    .partial_fingerprints
-                    .get("uirapia/v2")
-                    .or_else(|| res.partial_fingerprints.get("uirapia/v1"))
-                    .or_else(|| res.partial_fingerprints.values().next())
-                    .cloned()
-                    .unwrap_or_default();
-                let dedup_key = format!("{}|{loc_key}|{fp}", res.rule_id);
-                if seen_results.insert(dedup_key) {
-                    merged_results.push(res.clone());
-                }
+        }
+        for res in &run.results {
+            let loc_key = result_location_key(res);
+            let canonical_fp = canonical_sarif_fingerprint(res).unwrap_or_default();
+            let dedup_key = (res.rule_id.clone(), loc_key, canonical_fp);
+            if self.seen_results.insert(dedup_key) {
+                let mut cloned = res.clone();
+                cloned
+                    .properties
+                    .entry("sourceDriver".to_string())
+                    .or_insert_with(|| serde_json::json!(driver_name));
+                self.results.push(cloned);
             }
         }
     }
 
-    SarifLog {
-        schema: SARIF_SCHEMA_URL.to_string(),
-        version: SARIF_VERSION.to_string(),
-        runs: vec![SarifRun {
+    fn into_sarif_run(self) -> SarifRun {
+        SarifRun {
+            tool: SarifTool {
+                driver: self.driver,
+            },
+            results: self.results,
+        }
+    }
+}
+
+fn result_location_key(res: &SarifResult) -> String {
+    res.locations.first().map_or_else(String::new, |loc| {
+        let uri = &loc.physical_location.artifact_location.uri;
+        let (line, col) = loc
+            .physical_location
+            .region
+            .as_ref()
+            .map_or((0, 0), |r| (r.start_line, r.start_column.unwrap_or(0)));
+        format!("{uri}:{line}:{col}")
+    })
+}
+
+fn normalized_driver_identity(raw_name: &str) -> (String, String) {
+    let trimmed = raw_name.trim();
+    if trimmed.is_empty() {
+        ("unknown-tool".to_string(), "unknown-tool".to_string())
+    } else {
+        (trimmed.to_ascii_lowercase(), trimmed.to_string())
+    }
+}
+
+/// Deduplicates and merges multiple SARIF 2.1.0 logs while preserving per-driver rule namespaces.
+pub fn merge_sarif_logs(logs: &[SarifLog], tool_version: &str) -> SarifLog {
+    let mut bucket_index: HashMap<String, usize> = HashMap::new();
+    let mut buckets: Vec<MergedDriverRun> = Vec::new();
+
+    for log in logs {
+        for run in &log.runs {
+            let (driver_key, driver_name) = normalized_driver_identity(&run.tool.driver.name);
+            let idx = if let Some(&existing) = bucket_index.get(&driver_key) {
+                existing
+            } else {
+                let next_idx = buckets.len();
+                buckets.push(MergedDriverRun::new(&driver_name, &run.tool.driver));
+                bucket_index.insert(driver_key, next_idx);
+                next_idx
+            };
+            if let Some(bucket) = buckets.get_mut(idx) {
+                bucket.ingest_run(run, &driver_name);
+            }
+        }
+    }
+
+    let runs = if buckets.is_empty() {
+        vec![SarifRun {
             tool: SarifTool {
                 driver: SarifDriver {
                     name: "Uirapia SARIF Merger".to_string(),
                     version: Some(tool_version.to_string()),
                     information_uri: Some("https://github.com/fike/uirapia".to_string()),
-                    rules: merged_rules,
+                    rules: Vec::new(),
                 },
             },
-            results: merged_results,
-        }],
+            results: Vec::new(),
+        }]
+    } else {
+        buckets
+            .into_iter()
+            .map(MergedDriverRun::into_sarif_run)
+            .collect()
+    };
+
+    SarifLog {
+        schema: SARIF_SCHEMA_URL.to_string(),
+        version: SARIF_VERSION.to_string(),
+        runs,
     }
 }
 
@@ -836,5 +915,348 @@ mod tests {
         let log_b = findings_to_sarif(&[f_same_v2_diff_v1], &[], "0.3.0");
         let merged = merge_sarif_logs(&[log_a, log_b], "0.3.0");
         assert_eq!(merged.runs.first().map_or(0, |r| r.results.len()), 1);
+    }
+
+    fn test_rule(id: &str, desc: &str, help: &str, cwe: &str) -> SarifReportingDescriptor {
+        let mut properties = BTreeMap::new();
+        properties.insert("tags".to_string(), serde_json::json!(["security", cwe]));
+        SarifReportingDescriptor {
+            id: id.to_string(),
+            short_description: SarifMessage {
+                text: desc.to_string(),
+            },
+            help: Some(SarifMessage {
+                text: help.to_string(),
+            }),
+            properties,
+        }
+    }
+
+    fn test_result(
+        rule_id: &str,
+        level: &str,
+        line: usize,
+        fps: &[(&str, &str)],
+        properties: BTreeMap<String, serde_json::Value>,
+    ) -> SarifResult {
+        SarifResult {
+            rule_id: rule_id.to_string(),
+            level: level.to_string(),
+            message: SarifMessage {
+                text: "Diagnostic signal".to_string(),
+            },
+            locations: vec![SarifLocation {
+                physical_location: SarifPhysicalLocation {
+                    artifact_location: SarifArtifactLocation {
+                        uri: "src/db.py".to_string(),
+                    },
+                    region: Some(SarifRegion {
+                        start_line: line,
+                        start_column: Some(5),
+                        end_line: None,
+                        snippet: None,
+                    }),
+                },
+            }],
+            partial_fingerprints: fps
+                .iter()
+                .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
+                .collect(),
+            properties,
+        }
+    }
+
+    fn test_log(
+        driver_name: &str,
+        version: Option<&str>,
+        info_uri: Option<&str>,
+        rules: Vec<SarifReportingDescriptor>,
+        results: Vec<SarifResult>,
+    ) -> SarifLog {
+        SarifLog {
+            schema: SARIF_SCHEMA_URL.to_string(),
+            version: SARIF_VERSION.to_string(),
+            runs: vec![SarifRun {
+                tool: SarifTool {
+                    driver: SarifDriver {
+                        name: driver_name.to_string(),
+                        version: version.map(str::to_string),
+                        information_uri: info_uri.map(str::to_string),
+                        rules,
+                    },
+                },
+                results,
+            }],
+        }
+    }
+
+    #[test]
+    fn sarif_level_none_maps_to_info_and_note_to_low() {
+        let cases = [
+            ("none", None, Severity::Info),
+            (" None ", None, Severity::Info),
+            ("note", None, Severity::Low),
+            ("warning", None, Severity::Medium),
+            ("error", None, Severity::High),
+            ("none", Some("medium"), Severity::Medium),
+            ("error", Some("info"), Severity::Info),
+        ];
+
+        for (level, prop_sev, expected) in cases {
+            let mut props = BTreeMap::new();
+            if let Some(sev) = prop_sev {
+                props.insert("severity".to_string(), serde_json::json!(sev));
+            }
+            let log = test_log(
+                "plugin-tool",
+                Some("1.0.0"),
+                None,
+                Vec::new(),
+                vec![test_result("EXT-001", level, 3, &[], props)],
+            );
+            let findings = sarif_to_findings(&log);
+            assert_eq!(findings.len(), 1);
+            assert_eq!(findings.first().map(|f| f.severity), Some(expected));
+        }
+    }
+
+    fn sample_uirapia_logs() -> (SarifLog, SarifLog) {
+        let rule = test_rule(
+            "SQL-001",
+            "Uirapia SQL injection",
+            "Use parameterized queries",
+            "CWE-89",
+        );
+        let u1 = test_log(
+            "Uirapia",
+            Some("0.3.0"),
+            Some("https://github.com/fike/uirapia"),
+            vec![rule],
+            vec![test_result(
+                "SQL-001",
+                "error",
+                10,
+                &[
+                    ("uirapia/v2", "v2-u"),
+                    ("uirapia/v1", "v1-u-a"),
+                    ("primaryLocationLineHash", "h-u-a"),
+                    ("aaa", "lex-a"),
+                ],
+                BTreeMap::new(),
+            )],
+        );
+        let u2 = test_log(
+            "Uirapia",
+            Some("0.3.0"),
+            None,
+            Vec::new(),
+            vec![test_result(
+                "SQL-001",
+                "error",
+                10,
+                &[
+                    ("uirapia/v2", "v2-u"),
+                    ("uirapia/v1", "v1-u-b"),
+                    ("primaryLocationLineHash", "h-u-b"),
+                    ("aaa", "lex-b"),
+                ],
+                BTreeMap::new(),
+            )],
+        );
+        (u1, u2)
+    }
+
+    fn sample_external_logs() -> (SarifLog, SarifLog) {
+        let rule = test_rule(
+            "SQL-001",
+            "ExternalTool SQL rule",
+            "Sanitize SQL input",
+            "CWE-564",
+        );
+        let e1 = test_log(
+            "ExternalTool",
+            Some("2.4.1"),
+            Some("https://example.com/ext"),
+            vec![rule],
+            vec![
+                test_result(
+                    "SQL-001",
+                    "warning",
+                    10,
+                    &[
+                        ("primaryLocationLineHash", "ext-line-hash"),
+                        ("aaa", "ext-lex-1"),
+                    ],
+                    BTreeMap::new(),
+                ),
+                test_result(
+                    "SQL-001",
+                    "note",
+                    20,
+                    &[
+                        ("uirapia/v1", "ext-v1-shared"),
+                        ("primaryLocationLineHash", "ext-line-2a"),
+                        ("aaa", "ext-lex-2a"),
+                    ],
+                    BTreeMap::new(),
+                ),
+            ],
+        );
+        let e2 = test_log(
+            "ExternalTool",
+            Some("2.4.1"),
+            Some("https://example.com/ext"),
+            Vec::new(),
+            vec![
+                test_result(
+                    "SQL-001",
+                    "warning",
+                    10,
+                    &[
+                        ("primaryLocationLineHash", "ext-line-hash"),
+                        ("aaa", "ext-lex-99"),
+                    ],
+                    BTreeMap::new(),
+                ),
+                test_result(
+                    "SQL-001",
+                    "note",
+                    20,
+                    &[
+                        ("uirapia/v1", "ext-v1-shared"),
+                        ("primaryLocationLineHash", "ext-line-2b"),
+                        ("aaa", "ext-lex-2b"),
+                    ],
+                    BTreeMap::new(),
+                ),
+            ],
+        );
+        (e1, e2)
+    }
+
+    #[test]
+    fn merge_sarif_logs_preserves_multi_tool_drivers_rules_and_fingerprint_priority() {
+        let (u1, u2) = sample_uirapia_logs();
+        let (e1, e2) = sample_external_logs();
+        let merged = merge_sarif_logs(&[u1, e1, u2, e2], "0.3.0");
+        assert_eq!(merged.runs.len(), 2);
+        let run_u = merged.runs.first();
+        assert_eq!(run_u.map(|r| r.tool.driver.name.as_str()), Some("Uirapia"));
+        assert_eq!(
+            run_u
+                .and_then(|r| r.tool.driver.rules.first())
+                .map(|d| d.short_description.text.as_str()),
+            Some("Uirapia SQL injection")
+        );
+        assert_eq!(run_u.map_or(0, |r| r.results.len()), 1);
+        assert_eq!(
+            run_u
+                .and_then(|r| r.results.first())
+                .and_then(|res| res.properties.get("sourceDriver")),
+            Some(&serde_json::json!("Uirapia"))
+        );
+
+        let run_ext = merged.runs.get(1);
+        assert_eq!(
+            run_ext.map(|r| r.tool.driver.name.as_str()),
+            Some("ExternalTool")
+        );
+        assert_eq!(
+            run_ext.and_then(|r| r.tool.driver.version.as_deref()),
+            Some("2.4.1")
+        );
+        assert_eq!(
+            run_ext.and_then(|r| r.tool.driver.information_uri.as_deref()),
+            Some("https://example.com/ext")
+        );
+        assert_eq!(
+            run_ext
+                .and_then(|r| r.tool.driver.rules.first())
+                .map(|d| d.short_description.text.as_str()),
+            Some("ExternalTool SQL rule")
+        );
+        assert_eq!(run_ext.map_or(0, |r| r.results.len()), 2);
+        assert!(run_ext.is_some_and(|r| {
+            r.results.iter().all(|res| {
+                res.properties.get("sourceDriver") == Some(&serde_json::json!("ExternalTool"))
+            })
+        }));
+
+        let findings = sarif_to_findings(&merged);
+        assert_eq!(findings.len(), 3);
+        assert_eq!(findings.first().and_then(|f| f.cwe), CweId::new(89));
+        assert_eq!(
+            findings.first().and_then(|f| f.remediation.as_deref()),
+            Some("Use parameterized queries")
+        );
+        assert_eq!(findings.get(1).and_then(|f| f.cwe), CweId::new(564));
+        assert_eq!(
+            findings.get(1).and_then(|f| f.remediation.as_deref()),
+            Some("Sanitize SQL input")
+        );
+        assert_eq!(
+            findings.get(1).map(|f| f.fingerprint.as_str()),
+            Some("ext-line-hash")
+        );
+        assert_eq!(
+            findings.get(2).map(|f| f.fingerprint.as_str()),
+            Some("ext-v1-shared")
+        );
+    }
+
+    #[test]
+    fn merge_sarif_logs_empty_and_unknown_driver_defaults() {
+        let empty = merge_sarif_logs(&[], "0.3.0");
+        assert_eq!(empty.runs.len(), 1);
+        assert_eq!(
+            empty.runs.first().map(|r| r.tool.driver.name.as_str()),
+            Some("Uirapia SARIF Merger")
+        );
+        assert_eq!(
+            empty
+                .runs
+                .first()
+                .and_then(|r| r.tool.driver.version.as_deref()),
+            Some("0.3.0")
+        );
+
+        let mut existing_props = BTreeMap::new();
+        existing_props.insert(
+            "sourceDriver".to_string(),
+            serde_json::json!("PreservedTool"),
+        );
+        let log_empty_driver = test_log(
+            "   ",
+            None,
+            None,
+            Vec::new(),
+            vec![test_result(
+                "R-1",
+                "none",
+                5,
+                &[("zeta", "fp-z"), ("alpha", "fp-a")],
+                existing_props,
+            )],
+        );
+        let merged = merge_sarif_logs(&[log_empty_driver], "0.3.0");
+        assert_eq!(merged.runs.len(), 1);
+        assert_eq!(
+            merged.runs.first().map(|r| r.tool.driver.name.as_str()),
+            Some("unknown-tool")
+        );
+        assert_eq!(
+            merged
+                .runs
+                .first()
+                .and_then(|r| r.results.first())
+                .and_then(|res| res.properties.get("sourceDriver")),
+            Some(&serde_json::json!("PreservedTool"))
+        );
+        let findings = sarif_to_findings(&merged);
+        assert_eq!(findings.first().map(|f| f.severity), Some(Severity::Info));
+        assert_eq!(
+            findings.first().map(|f| f.fingerprint.as_str()),
+            Some("fp-a")
+        );
     }
 }

@@ -9,7 +9,7 @@ use aho_corasick::AhoCorasick;
 use tree_sitter::{Language, Node, Parser};
 use uirapia_core::{
     Confidence, CweId, EngineKind, Finding, RuleMetadata, ScannedFile, Severity,
-    compute_fingerprint,
+    compute_fingerprint, compute_fingerprint_v2, normalize_structural_token,
 };
 
 /// Maximum recursion depth when walking untrusted `Tree-sitter` ASTs to prevent stack exhaustion.
@@ -193,6 +193,113 @@ where
     })
 }
 
+fn extract_c_declarator_name<'a>(mut decl: Node<'a>, src: &'a str) -> &'a str {
+    for _ in 0..16 {
+        if let Some(inner) = decl.child_by_field_name("declarator") {
+            decl = inner;
+        } else {
+            break;
+        }
+    }
+    node_text(decl, src)
+}
+
+fn scope_segment(cur: Node<'_>, anchor: Node<'_>, src: &str) -> Option<String> {
+    let raw = match cur.kind() {
+        "function_definition" => cur
+            .child_by_field_name("name")
+            .map(|n| node_text(n, src))
+            .or_else(|| {
+                cur.child_by_field_name("declarator")
+                    .map(|d| extract_c_declarator_name(d, src))
+            })?,
+        "class_definition"
+        | "function_declaration"
+        | "function_expression"
+        | "generator_function_declaration"
+        | "generator_function"
+        | "method_definition"
+        | "class_declaration"
+        | "class"
+        | "method_declaration"
+        | "type_spec"
+        | "function_item"
+        | "struct_item"
+        | "enum_item"
+        | "trait_item"
+        | "mod_item"
+        | "constructor_declaration"
+        | "interface_declaration"
+        | "enum_declaration"
+        | "record_declaration"
+        | "trait_declaration"
+        | "namespace_definition"
+        | "class_specifier"
+        | "struct_specifier"
+        | "method"
+        | "singleton_method"
+        | "module" => cur.child_by_field_name("name").map(|n| node_text(n, src))?,
+        "impl_item" => cur.child_by_field_name("type").map(|n| node_text(n, src))?,
+        "variable_declarator" | "pair" => {
+            let val = cur.child_by_field_name("value")?;
+            let in_fn_val = matches!(
+                val.kind(),
+                "arrow_function" | "function_expression" | "function" | "generator_function"
+            ) && val.start_byte() <= anchor.start_byte()
+                && anchor.end_byte() <= val.end_byte();
+            if !in_fn_val {
+                return None;
+            }
+            let key_field = if cur.kind() == "pair" { "key" } else { "name" };
+            cur.child_by_field_name(key_field)
+                .map(|n| node_text(n, src))?
+        }
+        _ => return None,
+    };
+    let clean = normalize_structural_token(raw);
+    (!clean.is_empty()).then_some(clean)
+}
+
+/// Extracts a bounded enclosing scope path (e.g., `ClassName::method_name`) by walking
+/// ancestor CST nodes without referencing line numbers.
+pub(crate) fn enclosing_scope(node: Node<'_>, src: &str) -> String {
+    let mut parts = Vec::new();
+    let mut cur = node.parent();
+    for _ in 0..MAX_AST_DEPTH {
+        let Some(anc) = cur else {
+            break;
+        };
+        if let Some(seg) = scope_segment(anc, node, src) {
+            parts.push(seg);
+            if parts.len() >= 8 {
+                break;
+            }
+        }
+        cur = anc.parent();
+    }
+    if parts.is_empty() {
+        return "<module>".to_string();
+    }
+    parts.reverse();
+    parts.join("::")
+}
+
+/// Computes `(uirapia_v2, legacy_v1)` fingerprints for an anchored `Tree-sitter` AST node.
+pub(crate) fn compute_node_fingerprints(
+    file: &ScannedFile,
+    rule_id: &str,
+    rel_path: &str,
+    node: Node<'_>,
+    line_num: usize,
+) -> (String, String) {
+    let raw_node = node_text(node, &file.content);
+    let legacy_token = format!("{line_num}:{raw_node}");
+    let legacy_v1 = compute_fingerprint(rule_id, rel_path, &legacy_token);
+    let scope = enclosing_scope(node, &file.content);
+    let fp_v2 = compute_fingerprint_v2(rule_id, rel_path, &scope, raw_node, 0);
+    (fp_v2, legacy_v1)
+}
+
 /// Constructs a canonical [`Finding`] anchored at `node` with a sanitized preview and `SHA-256` fingerprint.
 pub(crate) fn make_finding(
     file: &ScannedFile,
@@ -213,9 +320,8 @@ pub(crate) fn make_finding(
     );
     let snippet = file.line_index.sanitized_line(&file.content, start.line);
     let rel_path = file.rel_path_str();
-    let raw_node = node_text(node, &file.content);
-    let structural_token = format!("{}:{raw_node}", start.line.get());
-    let fingerprint = compute_fingerprint(spec.id, &rel_path, &structural_token);
+    let (fingerprint, legacy_v1) =
+        compute_node_fingerprints(file, spec.id, &rel_path, node, start.line.get());
 
     Finding {
         rule_id: spec.id.to_string(),
@@ -231,6 +337,7 @@ pub(crate) fn make_finding(
         end_line,
         snippet,
         fingerprint,
+        legacy_fingerprint: Some(legacy_v1),
         reachable: Some(true),
         epss: None,
         epss_percentile: None,

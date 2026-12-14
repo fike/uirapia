@@ -250,6 +250,12 @@ fn scrub_plugin_finding(mut f: Finding) -> Finding {
     if let Some(snip) = f.snippet.take() {
         f.snippet = Some(sanitize_snippet(&uirapia_secrets::scrub_secrets(&snip)));
     }
+    if let Some(leg) = f.legacy_fingerprint.take() {
+        let clean = sanitize_snippet(&leg);
+        if !clean.is_empty() {
+            f.legacy_fingerprint = Some(clean);
+        }
+    }
     f
 }
 

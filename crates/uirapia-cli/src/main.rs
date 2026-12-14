@@ -624,6 +624,7 @@ mod tests {
             end_line: None,
             snippet: Some("os.system(cmd)".to_string()),
             fingerprint: "a".repeat(64),
+            legacy_fingerprint: None,
             reachable: Some(true),
             epss: None,
             epss_percentile: None,

@@ -980,6 +980,7 @@ name = "uirapia-iac"
 version = "0.2.1"
 dependencies = [
  "aho-corasick",
+ "proptest",
  "serde",
  "serde_json",
  "uirapia-core",
@@ -1017,6 +1018,7 @@ name = "uirapia-sast"
 version = "0.2.1"
 dependencies = [
  "aho-corasick",
+ "proptest",
  "serde",
  "serde_json",
  "tree-sitter",

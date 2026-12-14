@@ -1907,3 +1907,157 @@ fn cli_under_investigation_stays_blocking_and_purl_matching_isolates_ecosystems(
     );
     assert_eq!(cargo_scan.status.code(), Some(0));
 }
+
+fn scan_sarif_v2_v1_lines(root: &std::path::Path) -> (Vec<String>, Vec<String>, Vec<u64>) {
+    let out = Command::new(uirapia_bin())
+        .arg("scan")
+        .arg(root)
+        .args(["--format", "sarif", "--fail-on", "medium"])
+        .env("NO_COLOR", "1")
+        .output();
+    assert!(out.is_ok());
+    let Ok(res) = out else {
+        return (Vec::new(), Vec::new(), Vec::new());
+    };
+    assert_eq!(res.status.code(), Some(1));
+    let val: serde_json::Value =
+        serde_json::from_slice(&res.stdout).unwrap_or(serde_json::Value::Null);
+    let results = val
+        .pointer("/runs/0/results")
+        .and_then(serde_json::Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let v2 = results
+        .iter()
+        .filter_map(|r| r.pointer("/partialFingerprints/uirapia~1v2"))
+        .filter_map(serde_json::Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    let v1 = results
+        .iter()
+        .filter_map(|r| r.pointer("/partialFingerprints/uirapia~1v1"))
+        .filter_map(serde_json::Value::as_str)
+        .map(str::to_owned)
+        .collect();
+    let lines = results
+        .iter()
+        .filter_map(|r| r.pointer("/locations/0/physicalLocation/region/startLine"))
+        .filter_map(serde_json::Value::as_u64)
+        .collect();
+    (v2, v1, lines)
+}
+
+fn write_entries_baseline(bl_path: &std::path::Path, rule_id: &str, fps: &[String]) {
+    let entries: Vec<serde_json::Value> = fps
+        .iter()
+        .map(|fp| {
+            serde_json::json!({
+                "fingerprint": fp,
+                "rule_id": rule_id,
+                "status": "not_affected",
+                "justification": "Automated baseline entry for v2 fingerprint regression test"
+            })
+        })
+        .collect();
+    assert!(
+        fs::write(
+            bl_path,
+            serde_json::json!({ "entries": entries }).to_string()
+        )
+        .is_ok()
+    );
+}
+
+#[test]
+fn cli_v2_fingerprints_survive_line_shifts_with_v1_baseline_fallback() {
+    let tmp = TempDir::new();
+    assert!(tmp.is_ok());
+    let Ok(dir) = tmp else {
+        return;
+    };
+    let root = dir.path();
+
+    let py_body = "def run_task(user_input):\n    first = eval(user_input)\n    second = eval(user_input)\n    return first or second\n";
+    let docker_body = "FROM alpine:3.20 AS app\nENV NODE_TLS_REJECT_UNAUTHORIZED=0\nUSER root\n";
+    let k8s_body = "\
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: api
+spec:
+  template:
+    spec:
+      containers:
+        - name: web
+          image: ghcr.io/org/api@sha256:0123456789abcdef
+          securityContext:
+            privileged: true
+";
+    assert!(fs::write(root.join("app.py"), py_body).is_ok());
+    assert!(fs::write(root.join("Dockerfile"), docker_body).is_ok());
+    assert!(fs::write(root.join("deploy.yaml"), k8s_body).is_ok());
+
+    let (v2_fps1, v1_fps1, lines1) = scan_sarif_v2_v1_lines(root);
+    assert_eq!(v2_fps1.len(), 5);
+    assert_eq!(v1_fps1.len(), 5);
+    let unique_v2: std::collections::HashSet<&String> = v2_fps1.iter().collect();
+    assert_eq!(unique_v2.len(), 5);
+
+    let v1_bl = root.join("legacy-v1.baseline.json");
+    write_entries_baseline(&v1_bl, "UIRAPIA-LEGACY", &v1_fps1);
+
+    let check_suppressed = |bl_path: &std::path::Path| {
+        let out = Command::new(uirapia_bin())
+            .arg("scan")
+            .arg(root)
+            .args(["--baseline"])
+            .arg(bl_path)
+            .args(["--fail-on", "medium"])
+            .env("NO_COLOR", "1")
+            .output();
+        assert!(out.is_ok());
+        if let Ok(res) = out {
+            assert_eq!(res.status.code(), Some(0));
+        }
+    };
+    check_suppressed(&v1_bl);
+
+    let header = "# shifted comment\n".repeat(15);
+    assert!(fs::write(root.join("app.py"), format!("{header}{py_body}")).is_ok());
+    assert!(fs::write(root.join("Dockerfile"), format!("{header}{docker_body}")).is_ok());
+    assert!(fs::write(root.join("deploy.yaml"), format!("{header}{k8s_body}")).is_ok());
+
+    let (v2_fps2, v1_fps2, lines2) = scan_sarif_v2_v1_lines(root);
+    assert_eq!(v2_fps2, v2_fps1);
+    assert_ne!(v1_fps2, v1_fps1);
+    assert!(lines1.iter().zip(lines2.iter()).all(|(a, b)| *b == *a + 15));
+
+    let v2_bl = root.join("v2.baseline.json");
+    write_entries_baseline(&v2_bl, "UIRAPIA-V2", &v2_fps1);
+
+    let vex_stmts: Vec<serde_json::Value> = v2_fps1
+        .iter()
+        .map(|fp| {
+            serde_json::json!({
+                "status": "not_affected",
+                "justification": "vulnerable_code_not_in_execute_path",
+                "impact_statement": format!("Triaged structurally (uirapia fingerprint: {fp})")
+            })
+        })
+        .collect();
+    let vex_bl = root.join("v2.openvex.json");
+    assert!(
+        fs::write(
+            &vex_bl,
+            serde_json::json!({
+                "@context": "https://openvex.dev/ns/v0.2.0",
+                "statements": vex_stmts
+            })
+            .to_string()
+        )
+        .is_ok()
+    );
+
+    check_suppressed(&v2_bl);
+    check_suppressed(&vex_bl);
+}

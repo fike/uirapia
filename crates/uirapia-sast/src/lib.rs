@@ -79,6 +79,7 @@ pub fn scan_file_with_custom(file: &ScannedFile, custom: Option<&CustomRuleSet>)
         (a.start.line, a.start.column, &a.rule_id).cmp(&(b.start.line, b.start.column, &b.rule_id))
     });
     findings.dedup_by(|a, b| a.start == b.start && a.rule_id == b.rule_id);
+    uirapia_core::disambiguate_v2_fingerprints(&mut findings);
     findings
 }
 
@@ -530,5 +531,124 @@ query: (call) @finding
             CustomRuleSet::from_yaml_str(wrong_engine, Path::new("eng.yaml"))
                 .is_err_and(|e| e.contains("only `sast`"))
         );
+    }
+
+    #[test]
+    fn sast_builtin_v2_fingerprints_survive_line_shifts_preserve_v1_and_separate_duplicates() {
+        let base_py = "\
+def handle(x):
+    a = eval(x)
+    b = eval(x)
+    return a or b
+
+def other(x):
+    return eval(x)
+";
+        let shifted_py = format!("{}{base_py}", "# header comment\n".repeat(12));
+        let f_base = scan_file(&mem_file("app.py", base_py));
+        let f_shifted = scan_file(&mem_file("app.py", &shifted_py));
+        assert_eq!(f_base.len(), 3);
+        assert_eq!(f_shifted.len(), 3);
+
+        let base_fps: Vec<&str> = f_base.iter().map(|f| f.fingerprint.as_str()).collect();
+        let shift_fps: Vec<&str> = f_shifted.iter().map(|f| f.fingerprint.as_str()).collect();
+        assert_eq!(base_fps, shift_fps);
+        assert_ne!(base_fps.first(), base_fps.get(1));
+        assert_ne!(base_fps.get(1), base_fps.get(2));
+        assert_ne!(base_fps.first(), base_fps.get(2));
+        assert_ne!(
+            f_base.first().and_then(|f| f.legacy_fingerprint.as_deref()),
+            f_shifted
+                .first()
+                .and_then(|f| f.legacy_fingerprint.as_deref())
+        );
+
+        let expected_v1_first =
+            uirapia_core::compute_fingerprint("UIRAPIA-PY-003", "app.py", "2:eval(x)");
+        assert_eq!(
+            f_base.first().and_then(|f| f.legacy_fingerprint.as_deref()),
+            Some(expected_v1_first.as_str())
+        );
+
+        let js_base = "const handler = (src) => {\n  return eval(src);\n};\n";
+        let js_shift = format!("{}{js_base}", "// comment\n".repeat(7));
+        let js_b = scan_file(&mem_file("app.ts", js_base));
+        let js_s = scan_file(&mem_file("app.ts", &js_shift));
+        assert_eq!(js_b.len(), 1);
+        assert_eq!(js_s.len(), 1);
+        assert_eq!(
+            js_b.first().map(|f| &f.fingerprint),
+            js_s.first().map(|f| &f.fingerprint)
+        );
+        assert_ne!(
+            js_b.first().map(|f| &f.legacy_fingerprint),
+            js_s.first().map(|f| &f.legacy_fingerprint)
+        );
+
+        let go_base = "package main\nimport \"crypto/md5\"\nfunc hashIt() { _ = md5.New() }\n";
+        let go_shift = format!("package main\n{}", "// comment\n".repeat(9))
+            + "import \"crypto/md5\"\nfunc hashIt() { _ = md5.New() }\n";
+        assert_eq!(
+            scan_file(&mem_file("hash.go", go_base))
+                .first()
+                .map(|f| &f.fingerprint),
+            scan_file(&mem_file("hash.go", &go_shift))
+                .first()
+                .map(|f| &f.fingerprint)
+        );
+
+        let rs_base = "struct R;\nimpl R {\n  fn run(c: &str) { let _ = std::process::Command::new(\"sh\").arg(\"-c\").arg(c); }\n}\n";
+        let rs_shift = format!("{}{rs_base}", "// banner\n".repeat(8));
+        assert_eq!(
+            scan_file(&mem_file("runner.rs", rs_base))
+                .first()
+                .map(|f| &f.fingerprint),
+            scan_file(&mem_file("runner.rs", &rs_shift))
+                .first()
+                .map(|f| &f.fingerprint)
+        );
+
+        let c_base = "void call_it(char *s) { strcpy(dst, s); }\n";
+        let c_shift = format!("{}{c_base}", "// banner\n".repeat(6));
+        assert_eq!(
+            scan_file(&mem_file("mem.c", c_base))
+                .first()
+                .map(|f| &f.fingerprint),
+            scan_file(&mem_file("mem.c", &c_shift))
+                .first()
+                .map(|f| &f.fingerprint)
+        );
+    }
+
+    #[test]
+    fn sast_custom_yaml_v2_fingerprints_survive_line_shifts_and_preserve_v1() {
+        let custom_yaml = "\
+id: ORG-PY-EVAL-001
+languages: [python]
+severity: medium
+confidence: high
+cwe: CWE-94
+message: \"Banned custom_exec\"
+remediation: \"Remove custom_exec\"
+query: |
+  ((call function: (identifier) @fn (#eq? @fn \"custom_exec\")) @finding)
+";
+        let rules = CustomRuleSet::from_yaml_str(custom_yaml, Path::new("c.yaml"));
+        assert!(rules.is_ok());
+        if let Ok(set) = rules {
+            let py_c = "def work(v):\n    custom_exec(v)\n";
+            let py_c_shift = format!("{}{py_c}", "# note\n".repeat(10));
+            let c1 = scan_file_with_custom(&mem_file("c.py", py_c), Some(&set));
+            let c2 = scan_file_with_custom(&mem_file("c.py", &py_c_shift), Some(&set));
+            assert_eq!(c1.len(), 1);
+            assert_eq!(
+                c1.first().map(|f| &f.fingerprint),
+                c2.first().map(|f| &f.fingerprint)
+            );
+            assert_ne!(
+                c1.first().map(|f| &f.legacy_fingerprint),
+                c2.first().map(|f| &f.legacy_fingerprint)
+            );
+        }
     }
 }

@@ -237,6 +237,8 @@ pub struct Finding {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub snippet: Option<String>,
     pub fingerprint: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub legacy_fingerprint: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub reachable: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -354,7 +356,17 @@ impl LineIndex {
     }
 }
 
-/// Computes a deterministic SHA-256 hex fingerprint for deduplication and `OpenVEX` baselines.
+fn sha256_to_hex(digest: impl AsRef<[u8]>) -> String {
+    let bytes = digest.as_ref();
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        use std::fmt::Write as _;
+        let _ = write!(out, "{byte:02x}");
+    }
+    out
+}
+
+/// Computes a deterministic `uirapia/v1` `SHA-256` hex fingerprint for deduplication and `OpenVEX` baselines.
 pub fn compute_fingerprint(rule_id: &str, rel_path: &str, structural_token: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(rule_id.as_bytes());
@@ -362,13 +374,86 @@ pub fn compute_fingerprint(rule_id: &str, rel_path: &str, structural_token: &str
     hasher.update(rel_path.as_bytes());
     hasher.update(b":");
     hasher.update(structural_token.trim().as_bytes());
-    let digest = hasher.finalize();
-    let mut out = String::with_capacity(64);
-    for byte in digest {
-        use std::fmt::Write as _;
-        let _ = write!(out, "{byte:02x}");
+    sha256_to_hex(hasher.finalize())
+}
+
+/// Normalizes structural AST/IaC text for `uirapia/v2` fingerprints by collapsing whitespace runs
+/// into single spaces and capping output length cleanly at a UTF-8 boundary (`<= 512` bytes).
+pub fn normalize_structural_token(raw: &str) -> String {
+    const MAX_TOKEN_BYTES: usize = 512;
+    let mut out = String::new();
+    for part in raw.split_whitespace() {
+        let sep_len = usize::from(!out.is_empty());
+        if out.len() + sep_len >= MAX_TOKEN_BYTES {
+            break;
+        }
+        let remaining = MAX_TOKEN_BYTES.saturating_sub(out.len() + sep_len);
+        let chunk = if part.len() <= remaining {
+            part
+        } else {
+            let mut cut = remaining;
+            while cut > 0 && !part.is_char_boundary(cut) {
+                cut -= 1;
+            }
+            part.get(..cut).unwrap_or("")
+        };
+        if chunk.is_empty() {
+            break;
+        }
+        if !out.is_empty() {
+            out.push(' ');
+        }
+        out.push_str(chunk);
+        if chunk.len() < part.len() {
+            break;
+        }
     }
     out
+}
+
+/// Computes a line-shift-resilient `uirapia/v2` `SHA-256` hex fingerprint anchored on enclosing
+/// scope, normalized structural token text, and deterministic within-scope occurrence ordinal.
+pub fn compute_fingerprint_v2(
+    rule_id: &str,
+    rel_path: &str,
+    scope: &str,
+    structural_token: &str,
+    occurrence_ordinal: usize,
+) -> String {
+    let norm_scope = normalize_structural_token(scope);
+    let norm_tok = normalize_structural_token(structural_token);
+    let mut hasher = Sha256::new();
+    hasher.update(b"uirapia/v2\0");
+    hasher.update(rule_id.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(rel_path.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(norm_scope.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(norm_tok.as_bytes());
+    hasher.update(b"\0");
+    hasher.update(occurrence_ordinal.to_string().as_bytes());
+    sha256_to_hex(hasher.finalize())
+}
+
+/// Disambiguates duplicate identical `uirapia/v2` fingerprints within the same file/scope using
+/// deterministic source-order occurrence ordinals while leaving distinct findings untouched.
+pub fn disambiguate_v2_fingerprints(findings: &mut [Finding]) {
+    let mut seen_counts: HashMap<String, usize> = HashMap::with_capacity(findings.len());
+    for finding in findings {
+        let base_fp = finding.fingerprint.clone();
+        let entry = seen_counts.entry(base_fp).or_insert(0);
+        let ordinal = *entry;
+        *entry += 1;
+        if ordinal > 0 {
+            let mut hasher = Sha256::new();
+            hasher.update(b"uirapia/v2:ord\0");
+            hasher.update(finding.fingerprint.as_bytes());
+            hasher.update(b"\0");
+            hasher.update(ordinal.to_string().as_bytes());
+            finding.fingerprint = sha256_to_hex(hasher.finalize());
+        }
+    }
 }
 
 /// Streams `path` in `64 KiB` chunks into `SHA-256` and returns its lowercase 64-char hex digest.
@@ -392,13 +477,7 @@ pub fn sha256_file_hex(path: &Path) -> Result<String, String> {
             hasher.update(chunk);
         }
     }
-    let digest = hasher.finalize();
-    let mut out = String::with_capacity(64);
-    for byte in digest {
-        use std::fmt::Write as _;
-        let _ = write!(out, "{byte:02x}");
-    }
-    Ok(out)
+    Ok(sha256_to_hex(hasher.finalize()))
 }
 
 /// Validates a Uirapia external plugin name (`1..=48` chars of `[a-z0-9_-]`, starting with `[a-z0-9]`).
@@ -987,7 +1066,16 @@ impl Baseline {
         let active: Vec<Finding> = findings
             .into_iter()
             .filter_map(|mut f| {
-                if let Some(entry) = entry_by_fp.get(f.fingerprint.as_str()) {
+                let matched_entry =
+                    entry_by_fp
+                        .get(f.fingerprint.as_str())
+                        .copied()
+                        .or_else(|| {
+                            f.legacy_fingerprint
+                                .as_deref()
+                                .and_then(|legacy| entry_by_fp.get(legacy).copied())
+                        });
+                if let Some(entry) = matched_entry {
                     if is_suppressing_vex_status(&entry.status) {
                         return None;
                     }
@@ -1215,6 +1303,7 @@ mod tests {
             end_line: None,
             snippet: None,
             fingerprint: compute_fingerprint("UIRAPIA-SCA-001", "package-lock.json", "lodash"),
+            legacy_fingerprint: None,
             reachable: Some(false),
             epss: Some(0.1),
             epss_percentile: None,
@@ -1237,6 +1326,7 @@ mod tests {
             end_line: None,
             snippet: None,
             fingerprint: compute_fingerprint("UIRAPIA-SCA-001", "Cargo.lock", "openssl"),
+            legacy_fingerprint: None,
             reachable: Some(true),
             epss: Some(0.1),
             epss_percentile: None,
@@ -1279,6 +1369,7 @@ mod tests {
             end_line: None,
             snippet: None,
             fingerprint: fp,
+            legacy_fingerprint: None,
             reachable: Some(true),
             epss: None,
             epss_percentile: None,
@@ -1559,6 +1650,126 @@ dirs = ["rules/custom", "policies/sast.yaml"]
         assert!(without_rules.is_ok());
         if let Ok(cfg) = without_rules {
             assert_eq!(cfg.rules.dirs, Vec::<String>::new());
+        }
+    }
+
+    #[test]
+    fn fingerprint_v2_normalization_domain_separation_and_disambiguation() {
+        let collapsed = normalize_structural_token("  eval(\n\t  user_input  ) \r\n");
+        assert_eq!(collapsed, "eval( user_input )");
+
+        let with_emoji = format!("{}🦀trailing", "a".repeat(510));
+        let capped = normalize_structural_token(&with_emoji);
+        assert!(capped.len() <= 512);
+        assert_eq!(capped, "a".repeat(510));
+        assert!(!capped.ends_with(' '));
+
+        let v1 = compute_fingerprint("UIRAPIA-PY-003", "app.py", "10:eval(a, b)");
+        let v2_a = compute_fingerprint_v2("UIRAPIA-PY-003", "app.py", "handle", "eval(a, b)", 0);
+        let v2_ws = compute_fingerprint_v2(
+            "UIRAPIA-PY-003",
+            "app.py",
+            "  handle  ",
+            "eval(a,\n\t   b)",
+            0,
+        );
+        let v2_other_scope =
+            compute_fingerprint_v2("UIRAPIA-PY-003", "app.py", "other", "eval(a, b)", 0);
+        let v2_ord1 = compute_fingerprint_v2("UIRAPIA-PY-003", "app.py", "handle", "eval(a, b)", 1);
+
+        assert_eq!(v2_a.len(), 64);
+        assert!(
+            v2_a.bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+        );
+        assert_eq!(v2_a, v2_ws);
+        assert_ne!(v2_a, v1);
+        assert_ne!(v2_a, v2_other_scope);
+        assert_ne!(v2_a, v2_ord1);
+
+        let mut dup_list = vec![
+            make_test_finding("UIRAPIA-PY-003", "first", "app.py", v2_a.clone(), None),
+            make_test_finding("UIRAPIA-PY-003", "second", "app.py", v2_a.clone(), None),
+            make_test_finding("UIRAPIA-PY-003", "third", "app.py", v2_a.clone(), None),
+            make_test_finding(
+                "UIRAPIA-PY-003",
+                "other",
+                "app.py",
+                v2_other_scope.clone(),
+                None,
+            ),
+        ];
+        disambiguate_v2_fingerprints(&mut dup_list);
+        let fps: Vec<&str> = dup_list.iter().map(|f| f.fingerprint.as_str()).collect();
+        assert_eq!(fps.first().copied(), Some(v2_a.as_str()));
+        assert_eq!(fps.get(3).copied(), Some(v2_other_scope.as_str()));
+        assert_ne!(fps.first(), fps.get(1));
+        assert_ne!(fps.get(1), fps.get(2));
+        assert_ne!(fps.first(), fps.get(2));
+    }
+
+    #[test]
+    fn baseline_v2_primary_and_v1_legacy_fallback_work_across_json_and_openvex() {
+        let v2_suppressed =
+            compute_fingerprint_v2("UIRAPIA-PY-003", "app.py", "fn_a", "eval(x)", 0);
+        let v1_suppressed = compute_fingerprint("UIRAPIA-PY-003", "app.py", "5:eval(x)");
+        let v2_prec = compute_fingerprint_v2("UIRAPIA-PY-003", "app.py", "fn_b", "eval(y)", 0);
+        let v1_prec = compute_fingerprint("UIRAPIA-PY-003", "app.py", "12:eval(y)");
+
+        let json_bl = Baseline {
+            entries: vec![
+                BaselineEntry {
+                    fingerprint: v1_suppressed.clone(),
+                    rule_id: "UIRAPIA-PY-003".to_string(),
+                    status: "not_affected".to_string(),
+                    justification: "Legacy v1 entry".to_string(),
+                },
+                BaselineEntry {
+                    fingerprint: v1_prec.clone(),
+                    rule_id: "UIRAPIA-PY-003".to_string(),
+                    status: "not_affected".to_string(),
+                    justification: "Stale v1 suppression".to_string(),
+                },
+                BaselineEntry {
+                    fingerprint: v2_prec.clone(),
+                    rule_id: "UIRAPIA-PY-003".to_string(),
+                    status: "under_investigation".to_string(),
+                    justification: "Re-opened under v2".to_string(),
+                },
+            ],
+            vex_rules: Vec::new(),
+        };
+
+        let mut f_legacy_hit =
+            make_test_finding("UIRAPIA-PY-003", "a", "app.py", v2_suppressed.clone(), None);
+        f_legacy_hit.legacy_fingerprint = Some(v1_suppressed.clone());
+
+        let mut f_precedence =
+            make_test_finding("UIRAPIA-PY-003", "b", "app.py", v2_prec.clone(), None);
+        f_precedence.legacy_fingerprint = Some(v1_prec);
+
+        let (kept, suppressed) = json_bl.filter_findings(vec![f_legacy_hit.clone(), f_precedence]);
+        assert_eq!(suppressed, 1);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(
+            kept.first().and_then(|f| f.vex_status.as_deref()),
+            Some("under_investigation")
+        );
+
+        let vex_doc = serde_json::json!({
+            "@context": "https://openvex.dev/ns/v0.2.0",
+            "statements": [{
+                "vulnerability": { "name": "UIRAPIA-PY-003" },
+                "status": "fixed",
+                "status_notes": format!("Legacy remediation (uirapia fingerprint: {v1_suppressed})")
+            }]
+        });
+        let vex_bl = Baseline::from_json_str(&vex_doc.to_string());
+        assert!(vex_bl.is_ok());
+        if let Ok(bl) = vex_bl {
+            let (vex_kept, vex_suppressed) = bl.filter_findings(vec![f_legacy_hit]);
+            assert_eq!(vex_suppressed, 1);
+            assert_eq!(vex_kept.len(), 0);
         }
     }
 }

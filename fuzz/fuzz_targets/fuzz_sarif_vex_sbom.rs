@@ -8,7 +8,7 @@ use std::path::PathBuf;
 use libfuzzer_sys::fuzz_target;
 use uirapia_core::{
     Baseline, Confidence, CweId, EngineKind, Finding, Severity, SourcePosition, compute_fingerprint,
-    parse_purl,
+    compute_fingerprint_v2, normalize_structural_token, parse_purl,
 };
 use uirapia_sarif::{
     parse_cyclonedx_json, parse_openvex_json, parse_sarif_json, sarif_to_findings,
@@ -28,6 +28,8 @@ fuzz_target!(|data: &[u8]| {
     let _ = parse_cyclonedx_json(raw);
     let _ = parse_openvex_json(raw);
     let _ = parse_purl(raw);
+    let _ = normalize_structural_token(raw);
+    let _ = compute_fingerprint_v2("UIRAPIA-PY-001", "app.py", raw, raw, 0);
 
     if let Ok(baseline) = Baseline::from_json_str(raw) {
         for rule in &baseline.vex_rules {
@@ -53,7 +55,14 @@ fuzz_target!(|data: &[u8]| {
             start: SourcePosition::one(),
             end_line: None,
             snippet: None,
-            fingerprint: compute_fingerprint("UIRAPIA-SCA-001", "Cargo.lock", "openssl"),
+            fingerprint: compute_fingerprint_v2(
+                "UIRAPIA-SCA-001",
+                "Cargo.lock",
+                "Cargo.lock",
+                "openssl",
+                0,
+            ),
+            legacy_fingerprint: Some(compute_fingerprint("UIRAPIA-SCA-001", "Cargo.lock", "openssl")),
             reachable: Some(true),
             epss: None,
             epss_percentile: None,

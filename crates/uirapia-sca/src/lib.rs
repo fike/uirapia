@@ -24,16 +24,16 @@ use uirapia_core::{
 };
 
 pub use advisories::{
-    AdvisoryDbStatus, AdvisoryEntry, builtin_advisories, compare_ecosystem_versions,
-    inspect_advisory_cache, is_ecosystem_version_vulnerable, is_version_vulnerable,
-    parse_semver_tuple,
+    AdvisoryDbStatus, AdvisoryEntry, AdvisoryVersionRange, builtin_advisories,
+    compare_ecosystem_versions, fuzz_advisory_entries_json, inspect_advisory_cache,
+    is_ecosystem_version_vulnerable, is_version_vulnerable, parse_semver_tuple,
 };
 pub use cvss::parse_cvss_base_score;
 pub use epss_kev_sync::{AdvisorySyncOptions, DEFAULT_EPSS_API_URL, DEFAULT_KEV_FEED_URL};
 pub use lockfiles::is_lockfile_path;
 pub use oci_image::{ImageScanReport, scan_oci_image_archive_with_visitor};
 pub use osv_sync::{
-    DEFAULT_OSV_API_URL, OsvSyncReport, sync_image_osv_advisories,
+    DEFAULT_OSV_API_URL, OsvSyncReport, fuzz_osv_vuln_json, sync_image_osv_advisories,
     sync_image_osv_advisories_with_options, sync_osv_advisories, sync_osv_advisories_with_options,
 };
 pub use reachability::record_file_imports;
@@ -115,13 +115,15 @@ pub(crate) fn build_sca_finding_from_parts(
     } else {
         adv.summary.as_str()
     };
+    let effective_eco = adv.ecosystem.as_deref().unwrap_or(dep.ecosystem);
+    let fixed_ver = adv.effective_fixed_version(effective_eco, &dep.version);
     let message = format!(
-        "Vulnerable dependency `{}@{}` ({}{kev_tag}: {detail}; upgrade to >= `{}`; {reach_note})",
-        dep.name, dep.version, adv.cve, adv.fixed_version
+        "Vulnerable dependency `{}@{}` ({}{kev_tag}: {detail}; upgrade to >= `{fixed_ver}`; {reach_note})",
+        dep.name, dep.version, adv.cve
     );
     let remediation = Some(format!(
-        "Upgrade `{}` from `{}` to `{}` or newer to remediate {}.",
-        dep.name, dep.version, adv.fixed_version, adv.cve
+        "Upgrade `{}` from `{}` to `{fixed_ver}` or newer to remediate {}.",
+        dep.name, dep.version, adv.cve
     ));
     let token = format!("{}@{}@{}", dep.name, dep.version, adv.cve);
     let (_, _, purl) = build_purl(
@@ -253,10 +255,9 @@ impl ScaWatchBuilder {
         for dep in deps {
             for adv in advisories {
                 if matches_package(adv, dep.ecosystem, &dep.name)
-                    && is_ecosystem_version_vulnerable(
+                    && adv.matches_version(
                         adv.ecosystem.as_deref().unwrap_or(dep.ecosystem),
                         &dep.version,
-                        &adv.fixed_version,
                     )
                 {
                     matched.push((dep.clone(), adv.clone()));
@@ -415,12 +416,16 @@ impl ScaWatchPlan {
                         &hit.dep.version,
                         &hit.rel_path_str,
                     );
+                    let effective_eco = hit.adv.ecosystem.as_deref().unwrap_or(hit.dep.ecosystem);
                     vulns.push(SbomVulnerability {
                         id: hit.adv.cve.clone(),
                         purl,
                         package_name: hit.dep.name.clone(),
                         installed_version: hit.dep.version.clone(),
-                        fixed_version: hit.adv.fixed_version.clone(),
+                        fixed_version: hit
+                            .adv
+                            .effective_fixed_version(effective_eco, &hit.dep.version)
+                            .to_string(),
                         ecosystem: hit.dep.ecosystem.to_string(),
                         manifest_path: hit.rel_path_str.clone(),
                         severity: hit.adv.severity,
@@ -464,10 +469,9 @@ pub fn scan_lockfiles_with_imports(
         for dep in &deps {
             for adv in &advisories {
                 if matches_package(adv, dep.ecosystem, &dep.name)
-                    && is_ecosystem_version_vulnerable(
+                    && adv.matches_version(
                         adv.ecosystem.as_deref().unwrap_or(dep.ecosystem),
                         &dep.version,
-                        &adv.fixed_version,
                     )
                 {
                     let reachable = is_package_reachable(&dep.name, imported);
@@ -1252,5 +1256,72 @@ end
         let files = vec![mem_file("Cargo.lock", lock)];
         assert!(scan_lockfiles_with_imports(&files, &BTreeSet::new(), Some(tmp.path())).is_ok());
         assert!(ScaWatchBuilder::new(Some(tmp.path())).is_ok());
+    }
+
+    #[test]
+    fn monorepo_ranges_report_per_branch_fixes_in_watch_plan_and_sbom() {
+        let custom_json = r#"[{
+            "package": "axios",
+            "ecosystem": "npm",
+            "fixed_version": "1.16.0",
+            "ranges": [
+                {"introduced": "0.1.0", "fixed": "0.31.1"},
+                {"introduced": "1.0.0", "fixed": "1.16.0"}
+            ],
+            "cve": "CVE-2026-44494",
+            "severity": "high",
+            "epss": 0.25,
+            "kev": false,
+            "summary": "Branch-specific fix reporting"
+        }]"#;
+        let Ok(tmp) = NamedTempFile::new() else {
+            return;
+        };
+        assert!(std::fs::write(tmp.path(), custom_json).is_ok());
+
+        let files = vec![
+            mem_file(
+                "apps/patched/package-lock.json",
+                "{\n  \"packages\": {\n    \"node_modules/axios\": { \"version\": \"0.31.2\" }\n  }\n}\n",
+            ),
+            mem_file(
+                "apps/v0/package-lock.json",
+                "{\n  \"packages\": {\n    \"node_modules/axios\": { \"version\": \"0.30.0\" }\n  }\n}\n",
+            ),
+            mem_file(
+                "apps/v1/package-lock.json",
+                "{\n  \"packages\": {\n    \"node_modules/axios\": { \"version\": \"1.15.0\" }\n  }\n}\n",
+            ),
+            mem_file("apps/v0/index.js", "import axios from 'axios';\n"),
+        ];
+
+        let builder_res = ScaWatchBuilder::new_with_inventory(Some(tmp.path()), true);
+        assert!(builder_res.is_ok());
+        let Ok(mut builder) = builder_res else {
+            return;
+        };
+        for file in &files {
+            builder.ingest_lockfile(file);
+        }
+        let plan = builder.build();
+        for file in &files {
+            if !is_lockfile(file) {
+                plan.observe_source_file(file);
+            }
+        }
+        let (findings, sbom) = plan.finish_with_sbom();
+        assert_eq!(findings.len(), 2);
+        assert_eq!(sbom.vulnerabilities.len(), 2);
+        assert!(
+            sbom.vulnerabilities
+                .iter()
+                .any(|v| { v.installed_version == "0.30.0" && v.fixed_version == "0.31.1" })
+        );
+        assert!(
+            sbom.vulnerabilities
+                .iter()
+                .any(|v| { v.installed_version == "1.15.0" && v.fixed_version == "1.16.0" })
+        );
+        assert!(!findings.iter().any(|f| f.message.contains("0.31.2")));
     }
 }

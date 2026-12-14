@@ -15,7 +15,7 @@ use uirapia_core::{CweId, ScannedFile, Severity};
 use ureq::Agent;
 
 use crate::advisories::{
-    AdvisoryEntry, compare_ecosystem_versions, is_ecosystem_version_vulnerable,
+    AdvisoryEntry, AdvisoryVersionRange, compare_ecosystem_versions, normalize_pep503_name,
 };
 use crate::cvss::{cvss_score_to_severity, parse_cvss_base_score};
 use crate::epss_kev_sync::{
@@ -28,6 +28,7 @@ use crate::lockfiles::{is_lockfile, parse_lockfile};
 pub const DEFAULT_OSV_API_URL: &str = "https://api.osv.dev/v1";
 
 const MAX_QUERY_BATCH_SIZE: usize = 500;
+const MAX_EXACT_VERSION_RANGES: usize = 512;
 const HYDRATE_WORKER_THREADS: usize = 6;
 const UNPATCHED_SENTINEL_VERSION: &str = "999999.0.0";
 
@@ -117,9 +118,21 @@ struct OsvDbSpecific {
 }
 
 #[derive(Debug, Deserialize, Default)]
+struct OsvAffectedPackage {
+    #[serde(default)]
+    ecosystem: String,
+    #[serde(default)]
+    name: String,
+}
+
+#[derive(Debug, Deserialize, Default)]
 struct OsvAffected {
     #[serde(default)]
+    package: Option<OsvAffectedPackage>,
+    #[serde(default)]
     ranges: Vec<OsvRange>,
+    #[serde(default)]
+    versions: Vec<String>,
     #[serde(default)]
     severity: Vec<OsvSeverityEntry>,
     #[serde(default)]
@@ -130,6 +143,8 @@ struct OsvAffected {
 
 #[derive(Debug, Deserialize, Default)]
 struct OsvRange {
+    #[serde(default, rename = "type")]
+    range_type: String,
     #[serde(default)]
     events: Vec<OsvEvent>,
 }
@@ -137,7 +152,11 @@ struct OsvRange {
 #[derive(Debug, Deserialize, Default)]
 struct OsvEvent {
     #[serde(default)]
+    introduced: Option<String>,
+    #[serde(default)]
     fixed: Option<String>,
+    #[serde(default)]
+    last_affected: Option<String>,
 }
 
 fn map_osv_ecosystem(local_eco: &str) -> Option<&'static str> {
@@ -330,7 +349,10 @@ fn parse_severity_entry_score(entry: &OsvSeverityEntry) -> Option<f64> {
     parse_cvss_base_score(raw)
 }
 
-fn parse_osv_severity(vuln: &OsvVulnerability) -> Severity {
+fn parse_osv_severity_for_affected(
+    vuln: &OsvVulnerability,
+    matched_affected: &[&OsvAffected],
+) -> Severity {
     if let Some(sev) = qualitative_severity(&vuln.database_specific.severity) {
         return sev;
     }
@@ -344,8 +366,7 @@ fn parse_osv_severity(vuln: &OsvVulnerability) -> Severity {
         return cvss_score_to_severity(score);
     }
 
-    if let Some(score) = vuln
-        .affected
+    if let Some(score) = matched_affected
         .iter()
         .flat_map(|aff| aff.severity.iter())
         .filter_map(parse_severity_entry_score)
@@ -354,8 +375,7 @@ fn parse_osv_severity(vuln: &OsvVulnerability) -> Severity {
         return cvss_score_to_severity(score);
     }
 
-    if let Some(sev) = vuln
-        .affected
+    if let Some(sev) = matched_affected
         .iter()
         .flat_map(|aff| {
             [
@@ -377,6 +397,12 @@ fn parse_osv_severity(vuln: &OsvVulnerability) -> Severity {
     Severity::Medium
 }
 
+#[cfg_attr(not(test), allow(dead_code))]
+fn parse_osv_severity(vuln: &OsvVulnerability) -> Severity {
+    let all: Vec<&OsvAffected> = vuln.affected.iter().collect();
+    parse_osv_severity_for_affected(vuln, &all)
+}
+
 fn parse_osv_cwe(vuln: &OsvVulnerability) -> Option<CweId> {
     for raw in &vuln.database_specific.cwe_ids {
         if let Some(digits) = raw.trim().strip_prefix("CWE-")
@@ -389,40 +415,271 @@ fn parse_osv_cwe(vuln: &OsvVulnerability) -> Option<CweId> {
     None
 }
 
+fn split_eco_release(eco: &str) -> (&str, Option<&str>) {
+    match eco.split_once(':') {
+        Some((base, rel)) if !rel.trim().is_empty() => (base.trim(), Some(rel.trim())),
+        _ => (eco.trim(), None),
+    }
+}
+
+fn osv_ecosystem_matches(aff_eco: &str, target_osv_eco: &str, target_local_eco: &str) -> bool {
+    let aff_trimmed = aff_eco.trim();
+    if aff_trimmed.is_empty() {
+        return true;
+    }
+    if aff_trimmed.eq_ignore_ascii_case(target_osv_eco)
+        || aff_trimmed.eq_ignore_ascii_case(target_local_eco)
+    {
+        return true;
+    }
+    let (a_base, a_rel) = split_eco_release(aff_trimmed);
+    for candidate in [target_osv_eco, target_local_eco] {
+        let (t_base, t_rel) = split_eco_release(candidate);
+        if a_base.eq_ignore_ascii_case(t_base) && (a_rel.is_none() || t_rel.is_none()) {
+            return true;
+        }
+    }
+    false
+}
+
+fn osv_package_name_matches(aff_name: &str, target: &QueryTarget) -> bool {
+    let norm_aff = aff_name.trim();
+    if norm_aff.is_empty() {
+        return false;
+    }
+    if norm_aff.eq_ignore_ascii_case(&target.osv_name)
+        || norm_aff.eq_ignore_ascii_case(&target.local_name)
+    {
+        return true;
+    }
+    if target.local_ecosystem.eq_ignore_ascii_case("pypi")
+        || target.osv_ecosystem.eq_ignore_ascii_case("pypi")
+    {
+        let p_aff = normalize_pep503_name(norm_aff);
+        return p_aff == normalize_pep503_name(&target.osv_name)
+            || p_aff == normalize_pep503_name(&target.local_name);
+    }
+    if target.local_ecosystem.eq_ignore_ascii_case("cargo")
+        || target.osv_ecosystem.eq_ignore_ascii_case("crates.io")
+    {
+        let c_aff = norm_aff.to_ascii_lowercase().replace('_', "-");
+        return c_aff == target.osv_name.to_ascii_lowercase().replace('_', "-")
+            || c_aff == target.local_name.to_ascii_lowercase().replace('_', "-");
+    }
+    false
+}
+
+fn affected_matches_target(aff: &OsvAffected, target: &QueryTarget) -> bool {
+    let Some(pkg) = &aff.package else {
+        return true;
+    };
+    osv_ecosystem_matches(
+        &pkg.ecosystem,
+        &target.osv_ecosystem,
+        &target.local_ecosystem,
+    ) && osv_package_name_matches(&pkg.name, target)
+}
+
+fn pick_earlier_introduced(ecosystem: &str, prev: &str, next: &str) -> String {
+    if prev == "0" || next == "0" {
+        return "0".to_string();
+    }
+    if compare_ecosystem_versions(ecosystem, next, prev) == std::cmp::Ordering::Less {
+        next.to_string()
+    } else {
+        prev.to_string()
+    }
+}
+
+fn push_unique_range(out: &mut Vec<AdvisoryVersionRange>, range: AdvisoryVersionRange) {
+    if !out.contains(&range) {
+        out.push(range);
+    }
+}
+
+fn extract_ranges_from_range_obj(
+    rng: &OsvRange,
+    ecosystem: &str,
+    out: &mut Vec<AdvisoryVersionRange>,
+) {
+    if rng.range_type.trim().eq_ignore_ascii_case("GIT") {
+        return;
+    }
+    let mut current_introduced: Option<String> = None;
+    for ev in &rng.events {
+        if let Some(raw_intro) = ev
+            .introduced
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            current_introduced = Some(match current_introduced.take() {
+                Some(prev) => pick_earlier_introduced(ecosystem, &prev, raw_intro),
+                None => raw_intro.to_string(),
+            });
+        }
+        let fixed = ev
+            .fixed
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        let last_affected = ev
+            .last_affected
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+        if fixed.is_some() || last_affected.is_some() {
+            let introduced = current_introduced.take();
+            push_unique_range(
+                out,
+                AdvisoryVersionRange {
+                    introduced,
+                    fixed,
+                    last_affected,
+                },
+            );
+        }
+    }
+    if let Some(intro) = current_introduced.take() {
+        push_unique_range(
+            out,
+            AdvisoryVersionRange {
+                introduced: Some(intro),
+                fixed: None,
+                last_affected: None,
+            },
+        );
+    }
+}
+
+fn extract_ranges_from_affected(
+    affected: &[&OsvAffected],
+    ecosystem: &str,
+    installed_ver: &str,
+) -> (Vec<AdvisoryVersionRange>, bool) {
+    let mut all_ranges = Vec::new();
+    let inst_trimmed = installed_ver.trim();
+
+    for aff in affected {
+        let mut aff_ranges = Vec::new();
+        for rng in &aff.ranges {
+            extract_ranges_from_range_obj(rng, ecosystem, &mut aff_ranges);
+        }
+        if aff_ranges.is_empty() && !aff.versions.is_empty() {
+            if !inst_trimmed.is_empty() && aff.versions.iter().any(|v| v.trim() == inst_trimmed) {
+                push_unique_range(
+                    &mut aff_ranges,
+                    AdvisoryVersionRange {
+                        introduced: Some(inst_trimmed.to_string()),
+                        fixed: None,
+                        last_affected: Some(inst_trimmed.to_string()),
+                    },
+                );
+            }
+            for raw_ver in &aff.versions {
+                if aff_ranges.len() >= MAX_EXACT_VERSION_RANGES {
+                    break;
+                }
+                let ver = raw_ver.trim();
+                if ver.is_empty() {
+                    continue;
+                }
+                push_unique_range(
+                    &mut aff_ranges,
+                    AdvisoryVersionRange {
+                        introduced: Some(ver.to_string()),
+                        fixed: None,
+                        last_affected: Some(ver.to_string()),
+                    },
+                );
+            }
+        }
+        for range in aff_ranges {
+            push_unique_range(&mut all_ranges, range);
+        }
+    }
+
+    let saw_constraint = !all_ranges.is_empty();
+    (all_ranges, saw_constraint)
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
 fn select_fixed_version(
     vuln: &OsvVulnerability,
     ecosystem: &str,
     installed_ver: &str,
 ) -> (String, bool) {
-    let mut candidates: Vec<String> = Vec::new();
-    for aff in &vuln.affected {
-        for rng in &aff.ranges {
-            for ev in &rng.events {
-                if let Some(fixed) = &ev.fixed
-                    && is_ecosystem_version_vulnerable(ecosystem, installed_ver, fixed)
-                {
-                    candidates.push(fixed.clone());
-                }
-            }
-        }
-    }
-    candidates.sort_by(|a, b| compare_ecosystem_versions(ecosystem, a, b));
-    if let Some(best) = candidates.into_iter().next() {
-        (best, true)
+    let all: Vec<&OsvAffected> = vuln.affected.iter().collect();
+    let (ranges, _) = extract_ranges_from_affected(&all, ecosystem, installed_ver);
+    let best = ranges
+        .iter()
+        .filter(|range| range.contains_version(ecosystem, installed_ver))
+        .filter_map(|range| {
+            range
+                .fixed
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+        })
+        .min_by(|a, b| compare_ecosystem_versions(ecosystem, a, b))
+        .map(str::to_string);
+    if let Some(fix) = best {
+        (fix, true)
     } else {
         (UNPATCHED_SENTINEL_VERSION.to_string(), false)
     }
 }
 
-fn build_advisory_entry(target: &QueryTarget, vuln: &OsvVulnerability) -> AdvisoryEntry {
+fn build_advisory_entry(target: &QueryTarget, vuln: &OsvVulnerability) -> Option<AdvisoryEntry> {
+    let matched_affected: Vec<&OsvAffected> = vuln
+        .affected
+        .iter()
+        .filter(|aff| affected_matches_target(aff, target))
+        .collect();
+    if !vuln.affected.is_empty() && matched_affected.is_empty() {
+        return None;
+    }
+
+    let (ranges, saw_constraint) = extract_ranges_from_affected(
+        &matched_affected,
+        &target.local_ecosystem,
+        &target.local_version,
+    );
+    let (fixed_version, has_fix) = if saw_constraint {
+        let matching_ranges: Vec<&AdvisoryVersionRange> = ranges
+            .iter()
+            .filter(|range| range.contains_version(&target.local_ecosystem, &target.local_version))
+            .collect();
+        if matching_ranges.is_empty() {
+            return None;
+        }
+        let best_fix = matching_ranges
+            .iter()
+            .filter_map(|range| {
+                range
+                    .fixed
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+            .min_by(|a, b| compare_ecosystem_versions(&target.local_ecosystem, a, b))
+            .map(str::to_string);
+        match best_fix {
+            Some(fix) => (fix, true),
+            None => (UNPATCHED_SENTINEL_VERSION.to_string(), false),
+        }
+    } else {
+        (UNPATCHED_SENTINEL_VERSION.to_string(), false)
+    };
+
     let cve = vuln
         .aliases
         .iter()
         .find(|a| a.starts_with("CVE-"))
         .cloned()
         .unwrap_or_else(|| vuln.id.clone());
-    let (fixed_version, has_fix) =
-        select_fixed_version(vuln, &target.local_ecosystem, &target.local_version);
     let raw_summary = if vuln.summary.trim().is_empty() {
         vuln.details.lines().next().unwrap_or("OSV advisory").trim()
     } else {
@@ -435,17 +692,58 @@ fn build_advisory_entry(target: &QueryTarget, vuln: &OsvVulnerability) -> Adviso
         format!("{clean_summary} (no upstream fix version published yet)")
     };
 
-    AdvisoryEntry {
+    Some(AdvisoryEntry {
         package: target.local_name.clone(),
         ecosystem: Some(target.local_ecosystem.clone()),
         fixed_version,
+        ranges,
         cve,
         cwe: parse_osv_cwe(vuln),
-        severity: parse_osv_severity(vuln),
+        severity: parse_osv_severity_for_affected(vuln, &matched_affected),
         epss: 0.0,
         epss_percentile: None,
         kev: false,
         summary,
+    })
+}
+
+/// Bounded fuzz entry point exercising `OSV` vulnerability JSON deserialization, `affected`
+/// package/ecosystem filtering, and interval matching across untrusted payloads.
+pub fn fuzz_osv_vuln_json(raw_json: &str) {
+    let Ok(vuln) = serde_json::from_str::<OsvVulnerability>(raw_json) else {
+        return;
+    };
+    let targets = [
+        QueryTarget {
+            local_ecosystem: "cargo".to_string(),
+            osv_ecosystem: "crates.io".to_string(),
+            local_name: "demo".to_string(),
+            osv_name: "demo".to_string(),
+            local_version: "1.2.3".to_string(),
+            osv_version: "1.2.3".to_string(),
+        },
+        QueryTarget {
+            local_ecosystem: "npm".to_string(),
+            osv_ecosystem: "npm".to_string(),
+            local_name: "axios".to_string(),
+            osv_name: "axios".to_string(),
+            local_version: "0.31.2".to_string(),
+            osv_version: "0.31.2".to_string(),
+        },
+        QueryTarget {
+            local_ecosystem: "Debian:12".to_string(),
+            osv_ecosystem: "Debian:12".to_string(),
+            local_name: "openssl".to_string(),
+            osv_name: "openssl".to_string(),
+            local_version: "1:1.2.11.dfsg-2".to_string(),
+            osv_version: "1:1.2.11.dfsg-2".to_string(),
+        },
+    ];
+    for target in &targets {
+        if let Some(entry) = build_advisory_entry(target, &vuln) {
+            let _ = entry.matches_version(&target.local_ecosystem, &target.local_version);
+            let _ = entry.effective_fixed_version(&target.local_ecosystem, &target.local_version);
+        }
     }
 }
 
@@ -572,7 +870,8 @@ fn execute_osv_sync(
 
     let hydrated = hydrate_vulnerabilities(&agent, &base_url, &unique_ids)?;
     let mut seen_entries = BTreeSet::new();
-    let mut advisories = Vec::new();
+    let mut ranged_entry_idx: BTreeMap<(String, String, String), usize> = BTreeMap::new();
+    let mut advisories: Vec<AdvisoryEntry> = Vec::new();
 
     for (target_idx, ids) in batch_hits {
         let Some(target) = targets.get(target_idx) else {
@@ -582,7 +881,38 @@ fn execute_osv_sync(
             let Some(vuln) = hydrated.get(&id) else {
                 continue;
             };
-            let entry = build_advisory_entry(target, vuln);
+            let Some(mut entry) = build_advisory_entry(target, vuln) else {
+                continue;
+            };
+            if !entry.ranges.is_empty() {
+                let ranged_key = (
+                    entry.ecosystem.clone().unwrap_or_default(),
+                    entry.package.clone(),
+                    entry.cve.clone(),
+                );
+                if let Some(&idx) = ranged_entry_idx.get(&ranged_key)
+                    && let Some(existing) = advisories.get_mut(idx)
+                {
+                    for range in entry.ranges.drain(..) {
+                        if !existing.ranges.contains(&range) {
+                            existing.ranges.push(range);
+                        }
+                    }
+                    if compare_ecosystem_versions(
+                        &target.local_ecosystem,
+                        &entry.fixed_version,
+                        &existing.fixed_version,
+                    ) == std::cmp::Ordering::Less
+                    {
+                        existing.fixed_version = entry.fixed_version;
+                    }
+                    continue;
+                }
+                let idx = advisories.len();
+                ranged_entry_idx.insert(ranged_key, idx);
+                advisories.push(entry);
+                continue;
+            }
             let dedup_key = (
                 entry.ecosystem.clone().unwrap_or_default(),
                 entry.package.clone(),
@@ -1026,5 +1356,227 @@ mod tests {
                 Some("2.0.0")
             );
         }
+    }
+
+    fn npm_target(name: &str, ver: &str) -> QueryTarget {
+        QueryTarget {
+            local_ecosystem: "npm".to_string(),
+            osv_ecosystem: "npm".to_string(),
+            local_name: name.to_string(),
+            osv_name: name.to_string(),
+            local_version: ver.to_string(),
+            osv_version: ver.to_string(),
+        }
+    }
+
+    #[test]
+    fn build_advisory_entry_filters_packages_and_disjoint_branch_intervals() {
+        let multi_branch = parse_test_vuln(
+            r#"{
+                "id":"GHSA-ax1",
+                "aliases":["CVE-2026-44494"],
+                "summary":"Multi-branch SSRF",
+                "affected":[{
+                    "package":{"ecosystem":"npm","name":"axios"},
+                    "ranges":[{"type":"SEMVER","events":[
+                        {"introduced":"0.1.0"},{"fixed":"0.31.1"},
+                        {"introduced":"1.0.0"},{"fixed":"1.16.0"}
+                    ]}]
+                }]
+            }"#,
+        );
+        assert!(build_advisory_entry(&npm_target("axios", "0.31.2"), &multi_branch).is_none());
+        let v0 = build_advisory_entry(&npm_target("axios", "0.30.0"), &multi_branch);
+        assert!(v0.is_some());
+        if let Some(entry) = v0 {
+            assert_eq!(entry.fixed_version, "0.31.1");
+            assert_eq!(entry.ranges.len(), 2);
+        }
+        let v1 = build_advisory_entry(&npm_target("axios", "1.15.0"), &multi_branch);
+        assert!(v1.is_some());
+        if let Some(entry) = v1 {
+            assert_eq!(entry.fixed_version, "1.16.0");
+            assert_eq!(entry.ranges.len(), 2);
+        }
+
+        let multi_pkg = parse_test_vuln(
+            r#"{
+                "id":"GHSA-shared",
+                "aliases":["CVE-2026-50000"],
+                "summary":"Shared advisory",
+                "affected":[
+                    {
+                        "package":{"ecosystem":"npm","name":"other-pkg"},
+                        "ecosystem_specific":{"severity":"CRITICAL"},
+                        "ranges":[{"type":"SEMVER","events":[{"introduced":"0"},{"fixed":"9.9.9"}]}]
+                    },
+                    {
+                        "package":{"ecosystem":"PyPI","name":"axios"},
+                        "ecosystem_specific":{"severity":"HIGH"},
+                        "ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"},{"fixed":"8.8.8"}]}]
+                    },
+                    {
+                        "package":{"ecosystem":"npm","name":"axios"},
+                        "ecosystem_specific":{"severity":"LOW"},
+                        "ranges":[{"type":"SEMVER","events":[{"introduced":"1.0.0"},{"fixed":"1.2.0"}]}]
+                    }
+                ]
+            }"#,
+        );
+        let filtered = build_advisory_entry(&npm_target("axios", "1.1.0"), &multi_pkg);
+        assert!(filtered.is_some());
+        if let Some(entry) = filtered {
+            assert_eq!(entry.fixed_version, "1.2.0");
+            assert_eq!(entry.severity, Severity::Low);
+            assert_eq!(entry.ranges.len(), 1);
+        }
+        assert!(build_advisory_entry(&npm_target("unrelated", "1.0.0"), &multi_pkg).is_none());
+
+        let deb_vuln = parse_test_vuln(
+            r#"{"id":"DEB-11","affected":[{"package":{"ecosystem":"Debian:11","name":"openssl"},"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"0"},{"fixed":"1.1.1w-0+deb11u2"}]}]}]}"#,
+        );
+        let deb12_target = QueryTarget {
+            local_ecosystem: "Debian:12".to_string(),
+            osv_ecosystem: "Debian:12".to_string(),
+            local_name: "openssl".to_string(),
+            osv_name: "openssl".to_string(),
+            local_version: "3.0.10-1~deb12u1".to_string(),
+            osv_version: "3.0.10-1~deb12u1".to_string(),
+        };
+        assert!(build_advisory_entry(&deb12_target, &deb_vuln).is_none());
+    }
+
+    #[test]
+    fn osv_range_parser_handles_git_last_affected_versions_unpatched_and_normalization() {
+        let git_plus_versions = parse_test_vuln(
+            r#"{
+                "id":"PYSEC-2026-10",
+                "summary":"Git ignored, exact versions enforced",
+                "affected":[{
+                    "package":{"ecosystem":"PyPI","name":"zope.interface"},
+                    "ranges":[{"type":"GIT","events":[{"introduced":"deadbeef"},{"fixed":"cafebabe"}]}],
+                    "versions":["5.4.0","5.4.1"]
+                }]
+            }"#,
+        );
+        let py_hit = QueryTarget {
+            local_ecosystem: "pypi".to_string(),
+            osv_ecosystem: "PyPI".to_string(),
+            local_name: "zope_interface".to_string(),
+            osv_name: "zope-interface".to_string(),
+            local_version: "5.4.1".to_string(),
+            osv_version: "5.4.1".to_string(),
+        };
+        let py_miss = QueryTarget {
+            local_version: "5.5.0".to_string(),
+            osv_version: "5.5.0".to_string(),
+            ..py_hit.clone()
+        };
+        assert!(build_advisory_entry(&py_hit, &git_plus_versions).is_some());
+        assert!(build_advisory_entry(&py_miss, &git_plus_versions).is_none());
+
+        let last_aff_vuln = parse_test_vuln(
+            r#"{"id":"GHSA-last","affected":[{"package":{"ecosystem":"npm","name":"demo"},"ranges":[{"type":"SEMVER","events":[{"introduced":"1.0.0"},{"last_affected":"1.5.2"}]}]}]}"#,
+        );
+        let la_hit = build_advisory_entry(&npm_target("demo", "1.5.2"), &last_aff_vuln);
+        assert!(la_hit.is_some());
+        if let Some(entry) = la_hit {
+            assert_eq!(entry.fixed_version, UNPATCHED_SENTINEL_VERSION);
+            assert!(entry.summary.contains("no upstream fix version"));
+            assert!(entry.matches_version("npm", "1.0.0"));
+            assert!(!entry.matches_version("npm", "1.5.3"));
+        }
+        assert!(build_advisory_entry(&npm_target("demo", "1.5.3"), &last_aff_vuln).is_none());
+
+        let open_cargo = parse_test_vuln(
+            r#"{"id":"RUSTSEC-open","affected":[{"package":{"ecosystem":"crates.io","name":"serde_json"},"ranges":[{"type":"SEMVER","events":[{"introduced":"1.0.50"}]}]}]}"#,
+        );
+        let cargo_target = QueryTarget {
+            local_ecosystem: "cargo".to_string(),
+            osv_ecosystem: "crates.io".to_string(),
+            local_name: "serde-json".to_string(),
+            osv_name: "serde-json".to_string(),
+            local_version: "1.0.60".to_string(),
+            osv_version: "1.0.60".to_string(),
+        };
+        assert!(build_advisory_entry(&cargo_target, &open_cargo).is_some());
+    }
+
+    fn spawn_monorepo_mock_osv_server(listener: TcpListener) -> thread::JoinHandle<()> {
+        thread::spawn(move || {
+            for _ in 0..2 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut buf = [0u8; 8192];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(buf.get(..n).unwrap_or(&[]));
+                let body = if req.starts_with("POST /v1/querybatch") {
+                    r#"{"results":[{"vulns":[{"id":"GHSA-mono"}]},{"vulns":[{"id":"GHSA-mono"}]},{"vulns":[{"id":"GHSA-mono"}]}]}"#
+                } else {
+                    r#"{"id":"GHSA-mono","aliases":["CVE-2026-44494"],"summary":"Monorepo multi-branch SSRF","severity":[{"type":"CVSS_V3","score":"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N"}],"affected":[{"package":{"ecosystem":"npm","name":"other-pkg"},"ranges":[{"type":"SEMVER","events":[{"introduced":"0"},{"fixed":"9.9.9"}]}]},{"package":{"ecosystem":"npm","name":"axios"},"ranges":[{"type":"SEMVER","events":[{"introduced":"0.1.0"},{"fixed":"0.31.1"},{"introduced":"1.0.0"},{"fixed":"1.16.0"}]}]}]}"#
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        })
+    }
+
+    #[test]
+    fn sync_osv_monorepo_merges_branches_excludes_patched_and_roundtrips_scan() {
+        let Ok(listener) = TcpListener::bind("127.0.0.1:0") else {
+            return;
+        };
+        let Ok(addr) = listener.local_addr() else {
+            return;
+        };
+        let handle = spawn_monorepo_mock_osv_server(listener);
+        let lock_clean = "{\n  \"packages\": {\n    \"node_modules/axios\": { \"version\": \"0.31.2\" }\n  }\n}\n";
+        let lock_v0 = "{\n  \"packages\": {\n    \"node_modules/axios\": { \"version\": \"0.30.0\" }\n  }\n}\n";
+        let lock_v1 = "{\n  \"packages\": {\n    \"node_modules/axios\": { \"version\": \"1.15.0\" }\n  }\n}\n";
+        let files = vec![
+            mem_file("apps/patched/package-lock.json", lock_clean),
+            mem_file("apps/v0/package-lock.json", lock_v0),
+            mem_file("apps/v1/package-lock.json", lock_v1),
+        ];
+        let url = format!("http://{addr}/v1");
+        let sync_res = sync_osv_advisories(&files, Some(&url));
+        let _ = handle.join();
+        assert!(sync_res.is_ok(), "sync failed: {sync_res:?}");
+        let Ok(sync_report) = sync_res else { return };
+        assert_eq!(sync_report.advisories.len(), 1);
+        if let Some(adv) = sync_report.advisories.first() {
+            assert_eq!(adv.ranges.len(), 2);
+            assert_eq!(adv.severity, Severity::High);
+        }
+
+        let Ok(tmp) = tempfile::NamedTempFile::new() else {
+            return;
+        };
+        let encoded = serde_json::to_string_pretty(&sync_report.advisories).unwrap_or_default();
+        assert!(std::fs::write(tmp.path(), encoded).is_ok());
+
+        let scan_res = crate::scan_workspace(&files, Some(tmp.path()));
+        assert!(scan_res.is_ok());
+        let findings = scan_res.unwrap_or_default();
+        assert_eq!(findings.len(), 2);
+        assert!(
+            !findings
+                .iter()
+                .any(|f| f.path.ends_with("patched/package-lock.json"))
+        );
+        assert!(
+            findings.iter().any(|f| {
+                f.path.ends_with("v0/package-lock.json") && f.message.contains("0.31.1")
+            })
+        );
+        assert!(
+            findings.iter().any(|f| {
+                f.path.ends_with("v1/package-lock.json") && f.message.contains("1.16.0")
+            })
+        );
     }
 }

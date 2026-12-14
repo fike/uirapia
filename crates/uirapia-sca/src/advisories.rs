@@ -11,13 +11,94 @@ use std::time::SystemTime;
 use serde::{Deserialize, Serialize};
 use uirapia_core::{CweId, Severity, format_unix_utc_rfc3339};
 
-/// Security advisory entry matching vulnerable versions strictly below `fixed_version`.
+/// Inclusive/exclusive version interval representing one affected release branch of an
+/// advisory (`OSV` `introduced`, `fixed`, and `last_affected` events).
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+pub struct AdvisoryVersionRange {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub introduced: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fixed: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_affected: Option<String>,
+}
+
+impl AdvisoryVersionRange {
+    /// Returns `true` when `installed` lies inside this `[introduced, fixed)` /
+    /// `[introduced, last_affected]` interval using ecosystem-aware ordering.
+    pub fn contains_version(&self, ecosystem: &str, installed: &str) -> bool {
+        let inst_trimmed = installed.trim();
+        if inst_trimmed.is_empty() {
+            return false;
+        }
+        if !is_os_ecosystem(ecosystem) && parse_semver(inst_trimmed).is_none() {
+            return false;
+        }
+
+        let intro = self
+            .introduced
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let fixed = self
+            .fixed
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        let last = self
+            .last_affected
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+
+        if intro.is_none() && fixed.is_none() && last.is_none() {
+            return false;
+        }
+
+        if let Some(intro_ver) = intro
+            && intro_ver != "0"
+        {
+            let Some(ord) = compare_versions_checked(ecosystem, inst_trimmed, intro_ver) else {
+                return false;
+            };
+            if ord == std::cmp::Ordering::Less {
+                return false;
+            }
+        }
+
+        if let Some(fix_ver) = fixed {
+            let Some(ord) = compare_versions_checked(ecosystem, inst_trimmed, fix_ver) else {
+                return false;
+            };
+            if ord != std::cmp::Ordering::Less {
+                return false;
+            }
+        }
+
+        if let Some(last_ver) = last {
+            let Some(ord) = compare_versions_checked(ecosystem, inst_trimmed, last_ver) else {
+                return false;
+            };
+            if ord == std::cmp::Ordering::Greater {
+                return false;
+            }
+        }
+
+        true
+    }
+}
+
+/// Security advisory entry matching vulnerable versions across `ranges`, or strictly below
+/// `fixed_version` when `ranges` is empty (`v0.2.x` schema).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct AdvisoryEntry {
     pub package: String,
     #[serde(default)]
     pub ecosystem: Option<String>,
+    #[serde(default)]
     pub fixed_version: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub ranges: Vec<AdvisoryVersionRange>,
     pub cve: String,
     #[serde(default)]
     pub cwe: Option<CweId>,
@@ -28,6 +109,39 @@ pub struct AdvisoryEntry {
     pub kev: bool,
     #[serde(default)]
     pub summary: String,
+}
+
+impl AdvisoryEntry {
+    /// Returns `true` when `installed` matches any affected interval in `self.ranges`,
+    /// or strictly precedes `self.fixed_version` when `self.ranges` is empty.
+    pub fn matches_version(&self, ecosystem: &str, installed: &str) -> bool {
+        if self.ranges.is_empty() {
+            return is_ecosystem_version_vulnerable(ecosystem, installed, &self.fixed_version);
+        }
+        self.ranges
+            .iter()
+            .any(|range| range.contains_version(ecosystem, installed))
+    }
+
+    /// Selects the lowest `fixed` version across intervals containing `installed`, falling back
+    /// to `self.fixed_version` for legacy entries or unpatched intervals.
+    pub fn effective_fixed_version(&self, ecosystem: &str, installed: &str) -> &str {
+        if self.ranges.is_empty() {
+            return &self.fixed_version;
+        }
+        self.ranges
+            .iter()
+            .filter(|range| range.contains_version(ecosystem, installed))
+            .filter_map(|range| {
+                range
+                    .fixed
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+            })
+            .min_by(|a, b| compare_ecosystem_versions(ecosystem, a, b))
+            .unwrap_or(&self.fixed_version)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,6 +212,32 @@ pub fn parse_semver_tuple(raw: &str) -> Option<(u64, u64, u64)> {
     parse_semver(raw).map(|v| v.tuple)
 }
 
+fn compare_parsed_semver(pa: &ParsedSemver, pb: &ParsedSemver) -> std::cmp::Ordering {
+    pa.tuple
+        .cmp(&pb.tuple)
+        .then_with(|| pa.subpatch.cmp(&pb.subpatch))
+        .then_with(|| match (&pa.prerelease, &pb.prerelease) {
+            (None, None) => std::cmp::Ordering::Equal,
+            (Some(_), None) => std::cmp::Ordering::Less,
+            (None, Some(_)) => std::cmp::Ordering::Greater,
+            (Some(ap), Some(bp)) => ap.cmp(bp),
+        })
+}
+
+fn compare_versions_checked(ecosystem: &str, a: &str, b: &str) -> Option<std::cmp::Ordering> {
+    let ta = a.trim();
+    let tb = b.trim();
+    if ta.is_empty() || tb.is_empty() {
+        return None;
+    }
+    if is_os_ecosystem(ecosystem) {
+        return Some(compare_os_version(ta, tb));
+    }
+    let pa = parse_semver(ta)?;
+    let pb = parse_semver(tb)?;
+    Some(compare_parsed_semver(&pa, &pb))
+}
+
 /// Returns `true` when `installed` is strictly older than `fixed_version`.
 pub fn is_version_vulnerable(installed: &str, fixed_version: &str) -> bool {
     let Some(inst) = parse_semver(installed) else {
@@ -106,17 +246,7 @@ pub fn is_version_vulnerable(installed: &str, fixed_version: &str) -> bool {
     let Some(fixed) = parse_semver(fixed_version) else {
         return false;
     };
-    if inst.tuple != fixed.tuple {
-        return inst.tuple < fixed.tuple;
-    }
-    if inst.subpatch != fixed.subpatch {
-        return inst.subpatch < fixed.subpatch;
-    }
-    match (&inst.prerelease, &fixed.prerelease) {
-        (Some(_), None) => true,
-        (Some(ip), Some(fp)) => ip < fp,
-        _ => false,
-    }
+    compare_parsed_semver(&inst, &fixed) == std::cmp::Ordering::Less
 }
 
 fn cwe(num: u32) -> Option<CweId> {
@@ -140,16 +270,7 @@ pub fn compare_ecosystem_versions(ecosystem: &str, a: &str, b: &str) -> std::cmp
         return compare_os_version(a, b);
     }
     match (parse_semver(a), parse_semver(b)) {
-        (Some(pa), Some(pb)) => pa
-            .tuple
-            .cmp(&pb.tuple)
-            .then_with(|| pa.subpatch.cmp(&pb.subpatch))
-            .then_with(|| match (&pa.prerelease, &pb.prerelease) {
-                (None, None) => std::cmp::Ordering::Equal,
-                (Some(_), None) => std::cmp::Ordering::Less,
-                (None, Some(_)) => std::cmp::Ordering::Greater,
-                (Some(ap), Some(bp)) => ap.cmp(bp),
-            }),
+        (Some(pa), Some(pb)) => compare_parsed_semver(&pa, &pb),
         _ => a.cmp(b),
     }
 }
@@ -272,6 +393,7 @@ fn npm_advisories() -> Vec<AdvisoryEntry> {
             package: "lodash".to_string(),
             ecosystem: Some("npm".to_string()),
             fixed_version: "4.17.21".to_string(),
+            ranges: Vec::new(),
             cve: "CVE-2021-23337".to_string(),
             cwe: cwe(94),
             severity: Severity::High,
@@ -284,6 +406,7 @@ fn npm_advisories() -> Vec<AdvisoryEntry> {
             package: "axios".to_string(),
             ecosystem: Some("npm".to_string()),
             fixed_version: "0.28.0".to_string(),
+            ranges: Vec::new(),
             cve: "CVE-2023-45857".to_string(),
             cwe: cwe(359),
             severity: Severity::Medium,
@@ -296,6 +419,7 @@ fn npm_advisories() -> Vec<AdvisoryEntry> {
             package: "xlsx".to_string(),
             ecosystem: Some("npm".to_string()),
             fixed_version: "0.19.3".to_string(),
+            ranges: Vec::new(),
             cve: "CVE-2023-30533".to_string(),
             cwe: cwe(1321),
             severity: Severity::High,
@@ -308,6 +432,7 @@ fn npm_advisories() -> Vec<AdvisoryEntry> {
             package: "@grpc/grpc-js".to_string(),
             ecosystem: Some("npm".to_string()),
             fixed_version: "1.14.4".to_string(),
+            ranges: Vec::new(),
             cve: "CVE-2026-48068".to_string(),
             cwe: cwe(400),
             severity: Severity::High,
@@ -320,6 +445,7 @@ fn npm_advisories() -> Vec<AdvisoryEntry> {
             package: "@apollo/server".to_string(),
             ecosystem: Some("npm".to_string()),
             fixed_version: "5.4.0".to_string(),
+            ranges: Vec::new(),
             cve: "CVE-2026-23897".to_string(),
             cwe: cwe(400),
             severity: Severity::High,
@@ -337,6 +463,7 @@ fn pypi_advisories() -> Vec<AdvisoryEntry> {
             package: "PyYAML".to_string(),
             ecosystem: Some("pypi".to_string()),
             fixed_version: "5.4".to_string(),
+            ranges: Vec::new(),
             cve: "CVE-2020-14343".to_string(),
             cwe: cwe(20),
             severity: Severity::Critical,
@@ -349,6 +476,7 @@ fn pypi_advisories() -> Vec<AdvisoryEntry> {
             package: "requests".to_string(),
             ecosystem: Some("pypi".to_string()),
             fixed_version: "2.31.0".to_string(),
+            ranges: Vec::new(),
             cve: "CVE-2023-32681".to_string(),
             cwe: cwe(200),
             severity: Severity::Medium,
@@ -362,6 +490,7 @@ fn pypi_advisories() -> Vec<AdvisoryEntry> {
             package: "urllib3".to_string(),
             ecosystem: Some("pypi".to_string()),
             fixed_version: "2.0.7".to_string(),
+            ranges: Vec::new(),
             cve: "CVE-2023-45803".to_string(),
             cwe: cwe(200),
             severity: Severity::Medium,
@@ -374,6 +503,7 @@ fn pypi_advisories() -> Vec<AdvisoryEntry> {
             package: "ecdsa".to_string(),
             ecosystem: Some("pypi".to_string()),
             fixed_version: "0.20.0".to_string(),
+            ranges: Vec::new(),
             cve: "CVE-2024-23342".to_string(),
             cwe: cwe(203),
             severity: Severity::Medium,
@@ -387,6 +517,7 @@ fn pypi_advisories() -> Vec<AdvisoryEntry> {
             package: "pillow".to_string(),
             ecosystem: Some("pypi".to_string()),
             fixed_version: "10.0.1".to_string(),
+            ranges: Vec::new(),
             cve: "CVE-2023-4863".to_string(),
             cwe: cwe(787),
             severity: Severity::Critical,
@@ -404,6 +535,7 @@ fn systems_advisories() -> Vec<AdvisoryEntry> {
             package: "openssl".to_string(),
             ecosystem: Some("cargo".to_string()),
             fixed_version: "0.10.55".to_string(),
+            ranges: Vec::new(),
             cve: "CVE-2023-2650".to_string(),
             cwe: cwe(400),
             severity: Severity::High,
@@ -416,6 +548,7 @@ fn systems_advisories() -> Vec<AdvisoryEntry> {
             package: "jwt-go".to_string(),
             ecosystem: Some("go".to_string()),
             fixed_version: "4.0.0".to_string(),
+            ranges: Vec::new(),
             cve: "CVE-2020-26160".to_string(),
             cwe: cwe(287),
             severity: Severity::High,
@@ -428,6 +561,7 @@ fn systems_advisories() -> Vec<AdvisoryEntry> {
             package: "quinn-proto".to_string(),
             ecosystem: Some("cargo".to_string()),
             fixed_version: "0.11.15".to_string(),
+            ranges: Vec::new(),
             cve: "CVE-2026-25800".to_string(),
             cwe: cwe(400),
             severity: Severity::High,
@@ -441,6 +575,7 @@ fn systems_advisories() -> Vec<AdvisoryEntry> {
             package: "bytes".to_string(),
             ecosystem: Some("cargo".to_string()),
             fixed_version: "1.11.1".to_string(),
+            ranges: Vec::new(),
             cve: "CVE-2026-25541".to_string(),
             cwe: cwe(190),
             severity: Severity::High,
@@ -453,6 +588,7 @@ fn systems_advisories() -> Vec<AdvisoryEntry> {
             package: "grpc".to_string(),
             ecosystem: Some("go".to_string()),
             fixed_version: "1.79.3".to_string(),
+            ranges: Vec::new(),
             cve: "CVE-2026-33186".to_string(),
             cwe: cwe(285),
             severity: Severity::Critical,
@@ -466,6 +602,7 @@ fn systems_advisories() -> Vec<AdvisoryEntry> {
             package: "crypto".to_string(),
             ecosystem: Some("go".to_string()),
             fixed_version: "0.52.0".to_string(),
+            ranges: Vec::new(),
             cve: "CVE-2026-42508".to_string(),
             cwe: cwe(287),
             severity: Severity::Critical,
@@ -479,6 +616,7 @@ fn systems_advisories() -> Vec<AdvisoryEntry> {
             package: "compress".to_string(),
             ecosystem: Some("go".to_string()),
             fixed_version: "1.18.7".to_string(),
+            ranges: Vec::new(),
             cve: "CVE-2026-63209".to_string(),
             cwe: cwe(787),
             severity: Severity::High,
@@ -497,6 +635,7 @@ fn maven_advisories() -> Vec<AdvisoryEntry> {
             package: "log4j-core".to_string(),
             ecosystem: Some("maven".to_string()),
             fixed_version: "2.17.1".to_string(),
+            ranges: Vec::new(),
             cve: "CVE-2021-44228".to_string(),
             cwe: cwe(502),
             severity: Severity::Critical,
@@ -509,6 +648,7 @@ fn maven_advisories() -> Vec<AdvisoryEntry> {
             package: "commons-text".to_string(),
             ecosystem: Some("maven".to_string()),
             fixed_version: "1.10.0".to_string(),
+            ranges: Vec::new(),
             cve: "CVE-2022-42889".to_string(),
             cwe: cwe(94),
             severity: Severity::Critical,
@@ -522,6 +662,7 @@ fn maven_advisories() -> Vec<AdvisoryEntry> {
             package: "spring-beans".to_string(),
             ecosystem: Some("maven".to_string()),
             fixed_version: "5.3.18".to_string(),
+            ranges: Vec::new(),
             cve: "CVE-2022-22965".to_string(),
             cwe: cwe(94),
             severity: Severity::Critical,
@@ -534,6 +675,7 @@ fn maven_advisories() -> Vec<AdvisoryEntry> {
             package: "snakeyaml".to_string(),
             ecosystem: Some("maven".to_string()),
             fixed_version: "2.0.0".to_string(),
+            ranges: Vec::new(),
             cve: "CVE-2022-1471".to_string(),
             cwe: cwe(502),
             severity: Severity::High,
@@ -546,6 +688,7 @@ fn maven_advisories() -> Vec<AdvisoryEntry> {
             package: "jackson-databind".to_string(),
             ecosystem: Some("maven".to_string()),
             fixed_version: "2.13.5".to_string(),
+            ranges: Vec::new(),
             cve: "CVE-2022-42003".to_string(),
             cwe: cwe(502),
             severity: Severity::High,
@@ -563,6 +706,7 @@ fn packagist_advisories() -> Vec<AdvisoryEntry> {
             package: "facade/ignition".to_string(),
             ecosystem: Some("packagist".to_string()),
             fixed_version: "2.5.2".to_string(),
+            ranges: Vec::new(),
             cve: "CVE-2021-3129".to_string(),
             cwe: cwe(94),
             severity: Severity::Critical,
@@ -576,6 +720,7 @@ fn packagist_advisories() -> Vec<AdvisoryEntry> {
             package: "guzzlehttp/guzzle".to_string(),
             ecosystem: Some("packagist".to_string()),
             fixed_version: "7.4.5".to_string(),
+            ranges: Vec::new(),
             cve: "CVE-2022-31090".to_string(),
             cwe: cwe(200),
             severity: Severity::High,
@@ -588,6 +733,7 @@ fn packagist_advisories() -> Vec<AdvisoryEntry> {
             package: "firebase/php-jwt".to_string(),
             ecosystem: Some("packagist".to_string()),
             fixed_version: "6.0.0".to_string(),
+            ranges: Vec::new(),
             cve: "CVE-2021-46743".to_string(),
             cwe: cwe(347),
             severity: Severity::High,
@@ -601,6 +747,7 @@ fn packagist_advisories() -> Vec<AdvisoryEntry> {
             package: "twig/twig".to_string(),
             ecosystem: Some("packagist".to_string()),
             fixed_version: "3.4.3".to_string(),
+            ranges: Vec::new(),
             cve: "CVE-2022-39261".to_string(),
             cwe: cwe(22),
             severity: Severity::High,
@@ -614,6 +761,7 @@ fn packagist_advisories() -> Vec<AdvisoryEntry> {
             package: "symfony/http-kernel".to_string(),
             ecosystem: Some("packagist".to_string()),
             fixed_version: "6.0.20".to_string(),
+            ranges: Vec::new(),
             cve: "CVE-2022-24894".to_string(),
             cwe: cwe(200),
             severity: Severity::High,
@@ -631,6 +779,7 @@ fn cpp_advisories() -> Vec<AdvisoryEntry> {
             package: "libwebp".to_string(),
             ecosystem: Some("cpp".to_string()),
             fixed_version: "1.3.2".to_string(),
+            ranges: Vec::new(),
             cve: "CVE-2023-4863".to_string(),
             cwe: cwe(787),
             severity: Severity::Critical,
@@ -643,6 +792,7 @@ fn cpp_advisories() -> Vec<AdvisoryEntry> {
             package: "zlib".to_string(),
             ecosystem: Some("cpp".to_string()),
             fixed_version: "1.2.12".to_string(),
+            ranges: Vec::new(),
             cve: "CVE-2022-37434".to_string(),
             cwe: cwe(787),
             severity: Severity::Critical,
@@ -655,6 +805,7 @@ fn cpp_advisories() -> Vec<AdvisoryEntry> {
             package: "expat".to_string(),
             ecosystem: Some("cpp".to_string()),
             fixed_version: "2.4.5".to_string(),
+            ranges: Vec::new(),
             cve: "CVE-2022-25235".to_string(),
             cwe: cwe(190),
             severity: Severity::Critical,
@@ -667,6 +818,7 @@ fn cpp_advisories() -> Vec<AdvisoryEntry> {
             package: "curl".to_string(),
             ecosystem: Some("cpp".to_string()),
             fixed_version: "8.4.0".to_string(),
+            ranges: Vec::new(),
             cve: "CVE-2023-38545".to_string(),
             cwe: cwe(787),
             severity: Severity::Critical,
@@ -684,6 +836,7 @@ fn rubygems_advisories() -> Vec<AdvisoryEntry> {
             package: "actionpack".to_string(),
             ecosystem: Some("rubygems".to_string()),
             fixed_version: "6.0.3.7".to_string(),
+            ranges: Vec::new(),
             cve: "CVE-2021-22885".to_string(),
             cwe: cwe(200),
             severity: Severity::High,
@@ -697,6 +850,7 @@ fn rubygems_advisories() -> Vec<AdvisoryEntry> {
             package: "nokogiri".to_string(),
             ecosystem: Some("rubygems".to_string()),
             fixed_version: "1.13.4".to_string(),
+            ranges: Vec::new(),
             cve: "CVE-2022-24836".to_string(),
             cwe: cwe(400),
             severity: Severity::High,
@@ -709,6 +863,7 @@ fn rubygems_advisories() -> Vec<AdvisoryEntry> {
             package: "puma".to_string(),
             ecosystem: Some("rubygems".to_string()),
             fixed_version: "5.6.4".to_string(),
+            ranges: Vec::new(),
             cve: "CVE-2022-23634".to_string(),
             cwe: cwe(444),
             severity: Severity::High,
@@ -722,6 +877,7 @@ fn rubygems_advisories() -> Vec<AdvisoryEntry> {
             package: "rack".to_string(),
             ecosystem: Some("rubygems".to_string()),
             fixed_version: "2.2.3.1".to_string(),
+            ranges: Vec::new(),
             cve: "CVE-2022-30122".to_string(),
             cwe: cwe(400),
             severity: Severity::High,
@@ -734,6 +890,7 @@ fn rubygems_advisories() -> Vec<AdvisoryEntry> {
             package: "rubyzip".to_string(),
             ecosystem: Some("rubygems".to_string()),
             fixed_version: "1.3.0".to_string(),
+            ranges: Vec::new(),
             cve: "CVE-2019-16892".to_string(),
             cwe: cwe(22),
             severity: Severity::High,
@@ -746,6 +903,7 @@ fn rubygems_advisories() -> Vec<AdvisoryEntry> {
             package: "doorkeeper".to_string(),
             ecosystem: Some("rubygems".to_string()),
             fixed_version: "5.9.1".to_string(),
+            ranges: Vec::new(),
             cve: "CVE-2026-115472".to_string(),
             cwe: cwe(285),
             severity: Severity::High,
@@ -759,6 +917,7 @@ fn rubygems_advisories() -> Vec<AdvisoryEntry> {
             package: "rails-html-sanitizer".to_string(),
             ecosystem: Some("rubygems".to_string()),
             fixed_version: "1.7.2".to_string(),
+            ranges: Vec::new(),
             cve: "CVE-2026-128069".to_string(),
             cwe: cwe(79),
             severity: Severity::High,
@@ -777,6 +936,7 @@ fn os_advisories() -> Vec<AdvisoryEntry> {
             package: "zlib1g".to_string(),
             ecosystem: Some("deb".to_string()),
             fixed_version: "1:1.2.11.dfsg-4".to_string(),
+            ranges: Vec::new(),
             cve: "CVE-2018-25032".to_string(),
             cwe: cwe(787),
             severity: Severity::High,
@@ -789,6 +949,7 @@ fn os_advisories() -> Vec<AdvisoryEntry> {
             package: "libexpat1".to_string(),
             ecosystem: Some("deb".to_string()),
             fixed_version: "2.4.5-1".to_string(),
+            ranges: Vec::new(),
             cve: "CVE-2022-25235".to_string(),
             cwe: cwe(787),
             severity: Severity::Critical,
@@ -802,6 +963,7 @@ fn os_advisories() -> Vec<AdvisoryEntry> {
             package: "busybox".to_string(),
             ecosystem: Some("apk".to_string()),
             fixed_version: "1.34.1-r5".to_string(),
+            ranges: Vec::new(),
             cve: "CVE-2022-28391".to_string(),
             cwe: cwe(94),
             severity: Severity::Critical,
@@ -847,6 +1009,23 @@ pub(crate) fn load_advisories(custom_path: Option<&Path>) -> Result<Vec<Advisory
     Ok(all)
 }
 
+pub(crate) fn normalize_pep503_name(name: &str) -> String {
+    let mut out = String::with_capacity(name.len());
+    let mut prev_dash = false;
+    for ch in name.trim().chars() {
+        if matches!(ch, '-' | '_' | '.') {
+            if !prev_dash {
+                out.push('-');
+                prev_dash = true;
+            }
+        } else {
+            out.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        }
+    }
+    out
+}
+
 pub(crate) fn matches_package_with_distro(
     advisory: &AdvisoryEntry,
     ecosystem: &str,
@@ -864,12 +1043,24 @@ pub(crate) fn matches_package_with_distro(
     if advisory.package.eq_ignore_ascii_case(dep_name) {
         return true;
     }
-    if ecosystem == "pypi" {
-        let norm_adv = advisory.package.to_ascii_lowercase().replace('_', "-");
-        let norm_dep = dep_name.to_ascii_lowercase().replace('_', "-");
-        return norm_adv == norm_dep;
+    if ecosystem.eq_ignore_ascii_case("pypi") {
+        return normalize_pep503_name(&advisory.package) == normalize_pep503_name(dep_name);
     }
     false
+}
+
+/// Bounded fuzz entry point exercising [`AdvisoryEntry`] JSON deserialization and version
+/// interval evaluation across untrusted payloads.
+pub fn fuzz_advisory_entries_json(raw_json: &str) {
+    let Ok(entries) = serde_json::from_str::<Vec<AdvisoryEntry>>(raw_json) else {
+        return;
+    };
+    for entry in entries.iter().take(64) {
+        let eco = entry.ecosystem.as_deref().unwrap_or("npm");
+        let _ = entry.matches_version(eco, "1.2.3");
+        let _ = entry.effective_fixed_version(eco, "1.2.3");
+        let _ = entry.matches_version("deb", "1:1.2.11.dfsg-2");
+    }
 }
 
 pub(crate) fn matches_package(advisory: &AdvisoryEntry, ecosystem: &str, dep_name: &str) -> bool {
@@ -1071,6 +1262,7 @@ mod tests {
             package: "serde".to_string(),
             ecosystem: Some("cargo".to_string()),
             fixed_version: "1.0.210".to_string(),
+            ranges: Vec::new(),
             cve: "CVE-2099-0001".to_string(),
             cwe: cwe(20),
             severity: Severity::High,
@@ -1105,5 +1297,144 @@ mod tests {
         assert!(corrupt.sync_recommended);
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn advisory_entry_ranges_evaluate_multi_branch_last_affected_and_unpatched() {
+        let multi = AdvisoryEntry {
+            package: "axios".to_string(),
+            ecosystem: Some("npm".to_string()),
+            fixed_version: "1.16.0".to_string(),
+            ranges: vec![
+                AdvisoryVersionRange {
+                    introduced: Some("0.1.0".to_string()),
+                    fixed: Some("0.31.1".to_string()),
+                    last_affected: None,
+                },
+                AdvisoryVersionRange {
+                    introduced: Some("1.0.0".to_string()),
+                    fixed: Some("1.16.0".to_string()),
+                    last_affected: None,
+                },
+            ],
+            cve: "CVE-2026-44494".to_string(),
+            cwe: cwe(1321),
+            severity: Severity::High,
+            epss: 0.1,
+            epss_percentile: None,
+            kev: false,
+            summary: "Multi-branch fix".to_string(),
+        };
+        assert!(!multi.matches_version("npm", "0.0.9"));
+        assert!(multi.matches_version("npm", "0.1.0"));
+        assert!(multi.matches_version("npm", "0.30.0"));
+        assert_eq!(multi.effective_fixed_version("npm", "0.30.0"), "0.31.1");
+        assert!(!multi.matches_version("npm", "0.31.1"));
+        assert!(!multi.matches_version("npm", "0.31.2"));
+        assert!(!multi.matches_version("npm", "0.99.0"));
+        assert!(multi.matches_version("npm", "1.0.0"));
+        assert!(multi.matches_version("npm", "1.15.9"));
+        assert_eq!(multi.effective_fixed_version("npm", "1.15.9"), "1.16.0");
+        assert!(!multi.matches_version("npm", "1.16.0"));
+
+        let last_aff = AdvisoryVersionRange {
+            introduced: Some("1.0.0".to_string()),
+            fixed: None,
+            last_affected: Some("1.5.2".to_string()),
+        };
+        assert!(!last_aff.contains_version("npm", "0.9.9"));
+        assert!(last_aff.contains_version("npm", "1.0.0"));
+        assert!(last_aff.contains_version("npm", "1.5.2"));
+        assert!(!last_aff.contains_version("npm", "1.5.3"));
+
+        let unpatched = AdvisoryVersionRange {
+            introduced: Some("2.0.0".to_string()),
+            fixed: None,
+            last_affected: None,
+        };
+        assert!(!unpatched.contains_version("cargo", "1.9.9"));
+        assert!(unpatched.contains_version("cargo", "2.0.0"));
+        assert!(unpatched.contains_version("cargo", "2.4.1"));
+
+        let zero_intro = AdvisoryVersionRange {
+            introduced: Some("0".to_string()),
+            fixed: Some("1.0.0".to_string()),
+            last_affected: None,
+        };
+        assert!(zero_intro.contains_version("npm", "0.0.0-alpha.1"));
+        assert!(!zero_intro.contains_version("npm", "workspace:*"));
+        assert!(!zero_intro.contains_version("npm", ""));
+
+        let empty = AdvisoryVersionRange {
+            introduced: None,
+            fixed: None,
+            last_affected: None,
+        };
+        assert!(!empty.contains_version("npm", "1.0.0"));
+    }
+
+    #[test]
+    fn legacy_advisory_json_without_ranges_remains_compatible() {
+        let legacy_json = r#"[{
+            "package": "lodash",
+            "ecosystem": "npm",
+            "fixed_version": "4.17.21",
+            "cve": "CVE-2021-23337",
+            "severity": "high",
+            "epss": 0.01,
+            "kev": false,
+            "summary": "Legacy schema"
+        }]"#;
+        let parsed: Vec<AdvisoryEntry> = serde_json::from_str(legacy_json).unwrap_or_default();
+        assert_eq!(parsed.len(), 1);
+        if let Some(entry) = parsed.first() {
+            assert_eq!(entry.ranges.len(), 0);
+            assert!(entry.matches_version("npm", "4.17.20"));
+            assert!(!entry.matches_version("npm", "4.17.21"));
+            assert_eq!(entry.effective_fixed_version("npm", "4.17.20"), "4.17.21");
+        }
+
+        let range_only_json = r#"[{
+            "package": "demo",
+            "ecosystem": "pypi",
+            "ranges": [{"introduced": "1.0.0", "last_affected": "1.2.0"}],
+            "cve": "CVE-2099-0002",
+            "severity": "medium",
+            "epss": 0.0,
+            "kev": false
+        }]"#;
+        let ranged: Vec<AdvisoryEntry> = serde_json::from_str(range_only_json).unwrap_or_default();
+        assert_eq!(ranged.len(), 1);
+        if let Some(entry) = ranged.first() {
+            assert_eq!(entry.ranges.len(), 1);
+            assert!(entry.matches_version("pypi", "1.2.0"));
+            assert!(!entry.matches_version("pypi", "1.2.1"));
+        }
+    }
+
+    #[test]
+    fn advisory_ranges_support_os_epochs_tildes_and_pep503_names() {
+        let deb_entry = AdvisoryEntry {
+            package: "zope.interface".to_string(),
+            ecosystem: Some("pypi".to_string()),
+            fixed_version: "1:1.2.11.dfsg-4".to_string(),
+            ranges: vec![AdvisoryVersionRange {
+                introduced: Some("1:1.2.11.dfsg-1".to_string()),
+                fixed: Some("1:1.2.11.dfsg-4".to_string()),
+                last_affected: None,
+            }],
+            cve: "CVE-2099-0003".to_string(),
+            cwe: cwe(787),
+            severity: Severity::High,
+            epss: 0.0,
+            epss_percentile: None,
+            kev: false,
+            summary: "OS and PEP503 range check".to_string(),
+        };
+        assert!(matches_package(&deb_entry, "pypi", "zope_interface"));
+        assert!(matches_package(&deb_entry, "pypi", "ZOPE-Interface"));
+        assert!(!deb_entry.matches_version("deb", "1:1.2.11.dfsg-0"));
+        assert!(deb_entry.matches_version("deb", "1:1.2.11.dfsg-2"));
+        assert!(!deb_entry.matches_version("deb", "1:1.2.11.dfsg-4"));
     }
 }

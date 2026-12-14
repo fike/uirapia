@@ -13,9 +13,7 @@ use uirapia_core::{
     compute_fingerprint, decode_text_bytes,
 };
 
-use crate::advisories::{
-    AdvisoryEntry, is_ecosystem_version_vulnerable, load_advisories, matches_package_with_distro,
-};
+use crate::advisories::{AdvisoryEntry, load_advisories, matches_package_with_distro};
 use crate::build_sca_finding_from_parts;
 use crate::lockfiles::{ParsedDependency, is_lockfile_path, parse_lockfile};
 use crate::tar_stream::{TarReader, is_tar_header_block, open_decompressed_stream, read_up_to};
@@ -627,8 +625,7 @@ fn evaluate_image_packages(
                     continue;
                 }
                 let effective_eco = adv.ecosystem.as_deref().unwrap_or(dep.ecosystem);
-                if !is_ecosystem_version_vulnerable(effective_eco, &dep.version, &adv.fixed_version)
-                {
+                if !adv.matches_version(effective_eco, &dep.version) {
                     continue;
                 }
                 if !seen_vulns.insert((purl.clone(), adv.cve.clone())) {
@@ -654,7 +651,9 @@ fn evaluate_image_packages(
                     purl: purl.clone(),
                     package_name: dep.name.clone(),
                     installed_version: dep.version.clone(),
-                    fixed_version: adv.fixed_version.clone(),
+                    fixed_version: adv
+                        .effective_fixed_version(effective_eco, &dep.version)
+                        .to_string(),
                     ecosystem: dep.ecosystem.to_string(),
                     manifest_path: manifest_path.clone(),
                     severity: adv.severity,

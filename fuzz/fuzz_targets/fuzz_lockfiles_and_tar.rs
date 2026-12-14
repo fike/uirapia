@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use libfuzzer_sys::fuzz_target;
 use uirapia_core::{LineIndex, ScannedFile};
 use uirapia_sca::{
-    collect_lockfile_components, compare_ecosystem_versions, fuzz_tar_stream_bytes,
-    parse_cvss_base_score, parse_semver_tuple,
+    collect_lockfile_components, compare_ecosystem_versions, fuzz_advisory_entries_json,
+    fuzz_osv_vuln_json, fuzz_tar_stream_bytes, parse_cvss_base_score, parse_semver_tuple,
 };
 
 fuzz_target!(|data: &[u8]| {
@@ -27,6 +27,8 @@ fuzz_target!(|data: &[u8]| {
     let _ = parse_cvss_base_score(&format!("CVSS:3.1/{content}"));
     let _ = parse_cvss_base_score(&format!("CVSS:4.0/{content}"));
     let _ = compare_ecosystem_versions("deb", content, "1:1.2.11.dfsg-4");
+    fuzz_osv_vuln_json(content);
+    fuzz_advisory_entries_json(content);
 
     let files: Vec<ScannedFile> = [
         "Cargo.lock",

@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-SUMEX-001
+license: Apache-2.0
+engine: iac
+languages:
+  - typescript
+  - sumex
+severity: high
+confidence: high
+cwe: CWE-78
+owasp: "A03:2021-Injection"
+message: "Sumex pipeline step invokes a shell interpreter (`sh`/`bash`/`pwsh`/`cmd -c`) or `curl|sh` pipe instead of direct `argv` isolation."
+remediation: "Pass explicit executable and argument elements in `command: [...]` (or `commands`) without invoking a shell `-c` wrapper or remote pipe-to-shell."
+references:
+  - "https://cwe.mitre.org/data/definitions/78.html"

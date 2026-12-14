@@ -32,6 +32,7 @@ fuzz_target!(|data: &[u8]| {
         "opencode.jsonc",
         "claude_desktop_config.json",
         "SKILL.md",
+        ".sumex/pipeline.ts",
     ] {
         let file = ScannedFile {
             abs_path: PathBuf::from(rel),

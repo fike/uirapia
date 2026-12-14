@@ -776,6 +776,8 @@ dependencies = [
  "aho-corasick",
  "serde",
  "serde_json",
+ "tree-sitter",
+ "tree-sitter-typescript",
  "uirapia-core",
 ]
 

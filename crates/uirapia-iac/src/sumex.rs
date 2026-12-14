@@ -1,0 +1,1540 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Structural `Tree-sitter` `TypeScript` security auditor for Sumex pipelines
+//! (`.sumex/pipeline.ts` and `.sumex/**/*.ts`, `UIRAPIA-SUMEX-001`..`004`).
+
+use std::cell::RefCell;
+use std::collections::HashMap;
+
+use tree_sitter::{Language, Node, Parser};
+use uirapia_core::{
+    Confidence, CweId, EngineKind, Finding, ScannedFile, Severity, compute_fingerprint,
+    compute_fingerprint_v2, disambiguate_v2_fingerprints, is_bidi_override,
+};
+
+pub const RULE_SUMEX_SHELL_BYPASS: &str = "UIRAPIA-SUMEX-001";
+pub const RULE_SUMEX_SENSITIVE_ENV: &str = "UIRAPIA-SUMEX-002";
+pub const RULE_SUMEX_ESCAPE_OR_CACHE: &str = "UIRAPIA-SUMEX-003";
+pub const RULE_SUMEX_BOUNDS_OR_RUBRIC: &str = "UIRAPIA-SUMEX-004";
+
+const MAX_AST_NODES: usize = 100_000;
+const MAX_EXPR_DEPTH: usize = 32;
+const LARGE_TS_THRESHOLD_BYTES: usize = 256 * 1024;
+
+thread_local! {
+    static SUMEX_TS_PARSER: RefCell<Parser> = RefCell::new(Parser::new());
+}
+
+type BindingMap<'a> = HashMap<&'a str, Option<Node<'a>>>;
+type CallList<'a> = Vec<(CallKind, Node<'a>)>;
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum CallKind {
+    Step,
+    EvalStep,
+}
+
+impl CallKind {
+    const fn scope_prefix(self) -> &'static str {
+        match self {
+            Self::Step => "sumex:step",
+            Self::EvalStep => "sumex:eval",
+        }
+    }
+}
+
+fn has_sumex_segment(normalized_path: &str) -> bool {
+    normalized_path.starts_with(".sumex/") || normalized_path.contains("/.sumex/")
+}
+
+pub(crate) fn is_sumex_pipeline_file(file: &ScannedFile) -> bool {
+    if !file
+        .extension_lower()
+        .is_some_and(|ext| ext == "ts" || ext == "mts")
+    {
+        return false;
+    }
+    let rel = file.rel_path_str().to_ascii_lowercase();
+    let abs = file.abs_path_str().to_ascii_lowercase();
+    has_sumex_segment(&rel) || has_sumex_segment(&abs)
+}
+
+fn node_text<'a>(node: Node<'_>, src: &'a str) -> &'a str {
+    src.get(node.start_byte()..node.end_byte()).unwrap_or("")
+}
+
+fn with_parsed_ts<F>(content: &str, f: F) -> Vec<Finding>
+where
+    F: FnOnce(Node<'_>) -> Vec<Finding>,
+{
+    if content.is_empty() {
+        return Vec::new();
+    }
+    let lang: Language = tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into();
+    let bytes = content.as_bytes();
+    if bytes.len() > LARGE_TS_THRESHOLD_BYTES {
+        let mut parser = Parser::new();
+        if parser.set_language(&lang).is_err() {
+            return Vec::new();
+        }
+        return parser
+            .parse(bytes, None)
+            .map_or_else(Vec::new, |tree| f(tree.root_node()));
+    }
+
+    SUMEX_TS_PARSER.with(|cell| {
+        let tree = if let Ok(mut parser) = cell.try_borrow_mut() {
+            parser.reset();
+            if parser.set_language(&lang).is_err() {
+                return Vec::new();
+            }
+            parser.parse(bytes, None)
+        } else {
+            let mut parser = Parser::new();
+            if parser.set_language(&lang).is_err() {
+                return Vec::new();
+            }
+            parser.parse(bytes, None)
+        };
+        tree.map_or_else(Vec::new, |t| f(t.root_node()))
+    })
+}
+
+fn first_named_non_comment(node: Node<'_>) -> Option<Node<'_>> {
+    let mut cursor = node.walk();
+    node.named_children(&mut cursor)
+        .find(|child| child.kind() != "comment")
+}
+
+fn last_named_non_comment(node: Node<'_>) -> Option<Node<'_>> {
+    let mut cursor = node.walk();
+    node.named_children(&mut cursor)
+        .filter(|child| child.kind() != "comment")
+        .last()
+}
+
+fn unwrap_ts_expr<'a>(
+    mut node: Node<'a>,
+    src: &'a str,
+    bindings: &HashMap<&'a str, Option<Node<'a>>>,
+    depth: usize,
+) -> Node<'a> {
+    let mut cur_depth = depth;
+    while cur_depth < MAX_EXPR_DEPTH {
+        cur_depth += 1;
+        match node.kind() {
+            "parenthesized_expression"
+            | "as_expression"
+            | "satisfies_expression"
+            | "non_null_expression" => {
+                let Some(inner) = first_named_non_comment(node) else {
+                    break;
+                };
+                node = inner;
+            }
+            "type_assertion" => {
+                let Some(inner) = last_named_non_comment(node) else {
+                    break;
+                };
+                node = inner;
+            }
+            "identifier" => {
+                let name = node_text(node, src);
+                if let Some(Some(bound)) = bindings.get(name) {
+                    node = *bound;
+                } else {
+                    break;
+                }
+            }
+            _ => break,
+        }
+    }
+    node
+}
+
+fn classify_sumex_call(node: Node<'_>, src: &str) -> Option<CallKind> {
+    let mut func = node.child_by_field_name("function")?;
+    for _ in 0..8 {
+        if matches!(
+            func.kind(),
+            "parenthesized_expression"
+                | "as_expression"
+                | "satisfies_expression"
+                | "non_null_expression"
+        ) {
+            func = first_named_non_comment(func)?;
+        } else {
+            break;
+        }
+    }
+    let callee_name = match func.kind() {
+        "identifier" => node_text(func, src),
+        "member_expression" => func
+            .child_by_field_name("property")
+            .map_or("", |prop| node_text(prop, src)),
+        _ => return None,
+    };
+    match callee_name {
+        "step" => Some(CallKind::Step),
+        "evalStep" => Some(CallKind::EvalStep),
+        _ => None,
+    }
+}
+
+fn decode_js_escapes(inner: &str) -> String {
+    let mut out = String::with_capacity(inner.len());
+    let mut chars = inner.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if ch != '\\' {
+            out.push(ch);
+            continue;
+        }
+        let Some(esc) = chars.next() else {
+            break;
+        };
+        match esc {
+            'n' => out.push('\n'),
+            'r' => out.push('\r'),
+            't' => out.push('\t'),
+            'b' => out.push('\u{0008}'),
+            'f' => out.push('\u{000C}'),
+            'v' => out.push('\u{000B}'),
+            '0' => out.push('\0'),
+            '\\' | '\'' | '"' | '`' | '$' => out.push(esc),
+            '\r' => {
+                if chars.peek() == Some(&'\n') {
+                    let _ = chars.next();
+                }
+            }
+            '\n' => {}
+            'x' => {
+                let mut hex = String::with_capacity(2);
+                for _ in 0..2 {
+                    if let Some(&c) = chars.peek()
+                        && c.is_ascii_hexdigit()
+                    {
+                        hex.push(c);
+                        let _ = chars.next();
+                    } else {
+                        break;
+                    }
+                }
+                if hex.len() == 2
+                    && let Ok(code) = u32::from_str_radix(&hex, 16)
+                    && let Some(decoded) = char::from_u32(code)
+                {
+                    out.push(decoded);
+                } else {
+                    out.push_str("\\x");
+                    out.push_str(&hex);
+                }
+            }
+            'u' => {
+                if chars.peek() == Some(&'{') {
+                    let _ = chars.next();
+                    let mut hex = String::new();
+                    while let Some(&c) = chars.peek() {
+                        if c == '}' {
+                            let _ = chars.next();
+                            break;
+                        }
+                        if hex.len() < 8 && c.is_ascii_hexdigit() {
+                            hex.push(c);
+                            let _ = chars.next();
+                        } else {
+                            break;
+                        }
+                    }
+                    if !hex.is_empty()
+                        && let Ok(code) = u32::from_str_radix(&hex, 16)
+                        && let Some(decoded) = char::from_u32(code)
+                    {
+                        out.push(decoded);
+                    }
+                } else {
+                    let mut hex = String::with_capacity(4);
+                    for _ in 0..4 {
+                        if let Some(&c) = chars.peek()
+                            && c.is_ascii_hexdigit()
+                        {
+                            hex.push(c);
+                            let _ = chars.next();
+                        } else {
+                            break;
+                        }
+                    }
+                    if hex.len() == 4
+                        && let Ok(code) = u32::from_str_radix(&hex, 16)
+                        && let Some(decoded) = char::from_u32(code)
+                    {
+                        out.push(decoded);
+                    } else {
+                        out.push_str("\\u");
+                        out.push_str(&hex);
+                    }
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn unquote_js_string(raw: &str) -> String {
+    let mut chars = raw.chars();
+    let Some(first) = chars.next() else {
+        return String::new();
+    };
+    if matches!(first, '"' | '\'' | '`') {
+        let rest = chars.as_str();
+        let inner = rest.strip_suffix(first).unwrap_or(rest);
+        decode_js_escapes(inner)
+    } else {
+        raw.to_string()
+    }
+}
+
+fn has_child_kind(node: Node<'_>, kind: &str) -> bool {
+    let mut cursor = node.walk();
+    node.named_children(&mut cursor)
+        .any(|child| child.kind() == kind)
+}
+
+fn extract_static_string<'a>(
+    node: Node<'a>,
+    src: &'a str,
+    bindings: &HashMap<&'a str, Option<Node<'a>>>,
+    depth: usize,
+) -> Option<String> {
+    if depth >= MAX_EXPR_DEPTH {
+        return None;
+    }
+    let resolved = unwrap_ts_expr(node, src, bindings, depth);
+    match resolved.kind() {
+        "string" => Some(unquote_js_string(node_text(resolved, src))),
+        "template_string" => {
+            if has_child_kind(resolved, "template_substitution") {
+                None
+            } else {
+                Some(unquote_js_string(node_text(resolved, src)))
+            }
+        }
+        "binary_expression" => {
+            let op = resolved
+                .child_by_field_name("operator")
+                .map_or("", |n| node_text(n, src));
+            if op != "+" {
+                return None;
+            }
+            let left = resolved.child_by_field_name("left")?;
+            let right = resolved.child_by_field_name("right")?;
+            let mut joined = extract_static_string(left, src, bindings, depth + 1)?;
+            joined.push_str(&extract_static_string(right, src, bindings, depth + 1)?);
+            Some(joined)
+        }
+        _ => None,
+    }
+}
+
+fn collect_template_text(
+    node: Node<'_>,
+    src: &str,
+    raw_out: &mut String,
+    decoded_out: &mut String,
+) {
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        match child.kind() {
+            "string_fragment" | "escape_sequence" => {
+                let raw_piece = node_text(child, src);
+                raw_out.push_str(raw_piece);
+                decoded_out.push_str(&decode_js_escapes(raw_piece));
+            }
+            "template_substitution" => {
+                raw_out.push(' ');
+                decoded_out.push(' ');
+            }
+            _ => {}
+        }
+    }
+    if raw_out.is_empty() {
+        let raw_whole = node_text(node, src);
+        raw_out.push_str(raw_whole);
+        decoded_out.push_str(&unquote_js_string(raw_whole));
+    }
+}
+
+fn extract_prompt_text_recursive<'a>(
+    node: Node<'a>,
+    src: &'a str,
+    bindings: &HashMap<&'a str, Option<Node<'a>>>,
+    depth: usize,
+    raw_out: &mut String,
+    decoded_out: &mut String,
+) {
+    if depth >= MAX_EXPR_DEPTH {
+        return;
+    }
+    let resolved = unwrap_ts_expr(node, src, bindings, depth);
+    match resolved.kind() {
+        "string" => {
+            let raw_text = node_text(resolved, src);
+            raw_out.push_str(raw_text);
+            decoded_out.push_str(&unquote_js_string(raw_text));
+        }
+        "template_string" => {
+            collect_template_text(resolved, src, raw_out, decoded_out);
+        }
+        "binary_expression" => {
+            if let Some(left) = resolved.child_by_field_name("left") {
+                extract_prompt_text_recursive(left, src, bindings, depth + 1, raw_out, decoded_out);
+            }
+            if let Some(right) = resolved.child_by_field_name("right") {
+                extract_prompt_text_recursive(
+                    right,
+                    src,
+                    bindings,
+                    depth + 1,
+                    raw_out,
+                    decoded_out,
+                );
+            }
+        }
+        "array" => {
+            let mut cursor = resolved.walk();
+            for child in resolved.named_children(&mut cursor) {
+                if child.kind() == "comment" {
+                    continue;
+                }
+                if !decoded_out.is_empty() {
+                    raw_out.push(' ');
+                    decoded_out.push(' ');
+                }
+                extract_prompt_text_recursive(
+                    child,
+                    src,
+                    bindings,
+                    depth + 1,
+                    raw_out,
+                    decoded_out,
+                );
+            }
+        }
+        "call_expression" => {
+            if let Some(func) = resolved.child_by_field_name("function")
+                && func.kind() == "member_expression"
+                && func
+                    .child_by_field_name("property")
+                    .is_some_and(|p| node_text(p, src) == "join")
+                && let Some(arr_obj) = func.child_by_field_name("object")
+            {
+                extract_prompt_text_recursive(
+                    arr_obj,
+                    src,
+                    bindings,
+                    depth + 1,
+                    raw_out,
+                    decoded_out,
+                );
+            }
+        }
+        _ => {}
+    }
+}
+
+fn object_pair_key(pair: Node<'_>, src: &str) -> Option<String> {
+    let key = pair.child_by_field_name("key")?;
+    match key.kind() {
+        "property_identifier" | "number" => Some(node_text(key, src).to_string()),
+        "string" => Some(unquote_js_string(node_text(key, src))),
+        "computed_property_name" => first_named_non_comment(key)
+            .filter(|inner| inner.kind() == "string")
+            .map(|inner| unquote_js_string(node_text(inner, src))),
+        _ => None,
+    }
+}
+
+struct ObjectLookup<'a> {
+    has_spread: bool,
+    props: HashMap<String, (Node<'a>, Node<'a>)>,
+}
+
+fn inspect_object<'a>(
+    obj: Node<'a>,
+    src: &'a str,
+    bindings: &HashMap<&'a str, Option<Node<'a>>>,
+) -> ObjectLookup<'a> {
+    let mut has_spread = false;
+    let mut props = HashMap::new();
+    let mut cursor = obj.walk();
+    for child in obj.named_children(&mut cursor) {
+        match child.kind() {
+            "pair" => {
+                if let Some(k) = object_pair_key(child, src)
+                    && let Some(v) = child.child_by_field_name("value")
+                {
+                    props.insert(k, (child, v));
+                }
+            }
+            "shorthand_property_identifier" => {
+                let name = node_text(child, src);
+                let resolved = unwrap_ts_expr(child, src, bindings, 0);
+                props.insert(name.to_string(), (child, resolved));
+            }
+            "spread_element" => {
+                has_spread = true;
+            }
+            _ => {}
+        }
+    }
+    ObjectLookup { has_spread, props }
+}
+
+fn extract_call_step_and_options<'a>(
+    call_node: Node<'a>,
+    src: &'a str,
+    bindings: &HashMap<&'a str, Option<Node<'a>>>,
+) -> Option<(String, Node<'a>, ObjectLookup<'a>)> {
+    let args_node = call_node.child_by_field_name("arguments")?;
+    let mut cursor = args_node.walk();
+    let mut args = args_node
+        .named_children(&mut cursor)
+        .filter(|child| child.kind() != "comment");
+    let first = args.next()?;
+    let second = args.next();
+
+    let first_resolved = unwrap_ts_expr(first, src, bindings, 0);
+    if first_resolved.kind() == "object" {
+        let lookup = inspect_object(first_resolved, src, bindings);
+        let name = lookup
+            .props
+            .get("name")
+            .and_then(|(_, val)| extract_static_string(*val, src, bindings, 0))
+            .unwrap_or_else(|| "<anonymous>".to_string());
+        return Some((name, first_resolved, lookup));
+    }
+
+    let opts_raw = second?;
+    let opts_resolved = unwrap_ts_expr(opts_raw, src, bindings, 0);
+    if opts_resolved.kind() != "object" {
+        return None;
+    }
+    let step_name =
+        extract_static_string(first, src, bindings, 0).unwrap_or_else(|| "<anonymous>".to_string());
+    let lookup = inspect_object(opts_resolved, src, bindings);
+    Some((step_name, opts_resolved, lookup))
+}
+
+fn extract_string_array<'a>(
+    node: Node<'a>,
+    src: &'a str,
+    bindings: &HashMap<&'a str, Option<Node<'a>>>,
+) -> Option<Vec<(Node<'a>, String)>> {
+    let resolved = unwrap_ts_expr(node, src, bindings, 0);
+    if resolved.kind() != "array" {
+        return None;
+    }
+    let mut items = Vec::new();
+    let mut cursor = resolved.walk();
+    for child in resolved.named_children(&mut cursor) {
+        if child.kind() == "comment" {
+            continue;
+        }
+        if let Some(s) = extract_static_string(child, src, bindings, 0) {
+            items.push((child, s));
+        } else {
+            let elem = unwrap_ts_expr(child, src, bindings, 0);
+            if elem.kind() == "template_string" {
+                let mut raw = String::new();
+                let mut dec = String::new();
+                collect_template_text(elem, src, &mut raw, &mut dec);
+                items.push((child, dec));
+            }
+        }
+    }
+    Some(items)
+}
+
+fn bin_basename_lower(raw_cmd: &str) -> String {
+    let trimmed = raw_cmd.trim().trim_matches(['"', '\'']);
+    let base = trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed);
+    let lower = base.to_ascii_lowercase();
+    lower.strip_suffix(".exe").unwrap_or(&lower).to_string()
+}
+
+fn is_shell_bin_name(base: &str) -> bool {
+    matches!(
+        base,
+        "sh" | "bash" | "zsh" | "dash" | "ksh" | "ash" | "pwsh" | "powershell" | "cmd"
+    )
+}
+
+fn is_shell_inline_exec_flag(arg: &str) -> bool {
+    matches!(
+        arg.trim().to_ascii_lowercase().as_str(),
+        "-c" | "-lc" | "-ec" | "-ce" | "-xc" | "/c" | "/k" | "-command" | "-encodedcommand"
+    )
+}
+
+fn is_env_assignment_tok(tok: &str) -> bool {
+    if let Some((lhs, _)) = tok.split_once('=') {
+        !lhs.is_empty() && !lhs.starts_with('-')
+    } else {
+        false
+    }
+}
+
+fn segment_starts_with_shell(seg_lower: &str) -> bool {
+    let mut trimmed = seg_lower.trim_start();
+    for prefix in ["env ", "sudo ", "command "] {
+        if let Some(rest) = trimmed.strip_prefix(prefix) {
+            trimmed = rest.trim_start();
+        }
+    }
+    let first_tok = trimmed
+        .split(|c: char| c.is_ascii_whitespace() || matches!(c, ';' | '&'))
+        .next()
+        .unwrap_or("");
+    let base = bin_basename_lower(first_tok);
+    is_shell_bin_name(&base)
+}
+
+fn has_remote_fetcher_token(before_pipe_lower: &str) -> bool {
+    before_pipe_lower
+        .split(|c: char| c.is_ascii_whitespace() || matches!(c, ';' | '&' | '(' | ')' | '|'))
+        .filter(|tok| !tok.is_empty())
+        .any(|tok| matches!(bin_basename_lower(tok).as_str(), "curl" | "wget"))
+}
+
+fn contains_remote_pipe_to_shell(cmd_text: &str) -> bool {
+    let lower = cmd_text.to_ascii_lowercase();
+    let Some((before_first_pipe, _)) = lower.split_once('|') else {
+        return false;
+    };
+    if !has_remote_fetcher_token(before_first_pipe) {
+        return false;
+    }
+    lower.split('|').skip(1).any(segment_starts_with_shell)
+}
+
+fn contains_inline_shell_exec_text(cmd_text: &str) -> bool {
+    let tokens: Vec<&str> = cmd_text.split_whitespace().collect();
+    for (idx, tok) in tokens.iter().enumerate() {
+        let base = bin_basename_lower(tok);
+        if is_shell_bin_name(&base)
+            && tokens
+                .get(idx + 1..)
+                .is_some_and(|rest| rest.iter().any(|arg| is_shell_inline_exec_flag(arg)))
+        {
+            return true;
+        }
+    }
+    false
+}
+
+fn find_shell_bypass_in_command_items<'a>(
+    items: &[(Node<'a>, String)],
+) -> Option<(Node<'a>, String, &'static str)> {
+    let mut idx = 0usize;
+    while let Some((_, tok)) = items.get(idx) {
+        let base = bin_basename_lower(tok);
+        if base != "env" {
+            break;
+        }
+        idx += 1;
+        while let Some((arg_node, arg)) = items.get(idx) {
+            let trimmed = arg.trim();
+            if trimmed == "--" {
+                idx += 1;
+                break;
+            }
+            if matches!(trimmed, "-S" | "--split-string") {
+                idx += 1;
+                if let Some((split_node, split_val)) = items.get(idx) {
+                    if contains_remote_pipe_to_shell(split_val) {
+                        return Some((
+                            *split_node,
+                            format!("command:env-S:{split_val}"),
+                            "invokes remote fetch piped to shell via `env -S`",
+                        ));
+                    }
+                    if contains_inline_shell_exec_text(split_val) {
+                        return Some((
+                            *split_node,
+                            format!("command:env-S:{split_val}"),
+                            "invokes shell interpreter with inline execution flag via `env -S`",
+                        ));
+                    }
+                    idx += 1;
+                }
+                continue;
+            }
+            if matches!(trimmed, "-u" | "--unset" | "-C" | "--chdir") {
+                idx += 2;
+                continue;
+            }
+            if trimmed.starts_with('-') || is_env_assignment_tok(trimmed) {
+                idx += 1;
+                continue;
+            }
+            let _ = arg_node;
+            break;
+        }
+    }
+
+    if let Some((cmd_node, cmd_tok)) = items.get(idx) {
+        let cmd_base = bin_basename_lower(cmd_tok);
+        if is_shell_bin_name(&cmd_base)
+            && let Some((_, flag_tok)) = items
+                .get(idx + 1..)
+                .and_then(|rest| rest.iter().find(|(_, a)| is_shell_inline_exec_flag(a)))
+        {
+            return Some((
+                *cmd_node,
+                format!(
+                    "command:{cmd_base}:{}",
+                    flag_tok.trim().to_ascii_lowercase()
+                ),
+                "invokes shell interpreter with inline execution flag instead of direct `argv` execution",
+            ));
+        }
+    }
+
+    for (elem_node, elem_text) in items {
+        if contains_remote_pipe_to_shell(elem_text) {
+            return Some((
+                *elem_node,
+                "command:pipe-to-shell".to_string(),
+                "pipes remote `curl`/`wget` content directly into a shell interpreter",
+            ));
+        }
+    }
+
+    let joined: String = items
+        .iter()
+        .map(|(_, s)| s.as_str())
+        .collect::<Vec<_>>()
+        .join(" ");
+    if contains_remote_pipe_to_shell(&joined)
+        && let Some((first_node, _)) = items.first()
+    {
+        return Some((
+            *first_node,
+            "command:pipe-to-shell".to_string(),
+            "pipes remote `curl`/`wget` content directly into a shell interpreter",
+        ));
+    }
+
+    let _ = items.first();
+    None
+}
+
+fn is_sensitive_sumex_env_var(name: &str) -> bool {
+    let upper = name.trim().to_ascii_uppercase();
+    if upper == "*" {
+        return true;
+    }
+    if matches!(
+        upper.as_str(),
+        "GITHUB_TOKEN"
+            | "GH_TOKEN"
+            | "CARGO_REGISTRY_TOKEN"
+            | "NPM_TOKEN"
+            | "NODE_AUTH_TOKEN"
+            | "PYPI_API_TOKEN"
+            | "TWINE_PASSWORD"
+            | "AWS_SECRET_ACCESS_KEY"
+            | "AWS_SESSION_TOKEN"
+            | "GCP_SA_KEY"
+            | "GOOGLE_APPLICATION_CREDENTIALS"
+            | "AZURE_CLIENT_SECRET"
+            | "SSH_AUTH_SOCK"
+            | "SSH_PRIVATE_KEY"
+            | "SUMEX_AUTH_TOKEN"
+            | "COSIGN_PRIVATE_KEY"
+            | "GPG_PRIVATE_KEY"
+            | "DOCKER_PASSWORD"
+            | "NUGET_API_KEY"
+            | "OPENAI_API_KEY"
+            | "ANTHROPIC_API_KEY"
+    ) {
+        return true;
+    }
+    [
+        "_SECRET",
+        "_PRIVATE_KEY",
+        "_ACCESS_KEY",
+        "_API_TOKEN",
+        "_REGISTRY_TOKEN",
+        "_AUTH_TOKEN",
+        "_PASSWORD",
+    ]
+    .iter()
+    .any(|suffix| upper.ends_with(suffix))
+}
+
+fn is_repo_escape_path(raw: &str) -> Option<&'static str> {
+    let p = raw.trim();
+    if p.is_empty() {
+        return None;
+    }
+    if p == "~" || p.starts_with("~/") || p.starts_with("~\\") {
+        return Some("home directory expansion (`~/`) outside repository root");
+    }
+    if p.starts_with('/') || p.starts_with('\\') {
+        return Some("absolute filesystem path outside repository root");
+    }
+    let bytes = p.as_bytes();
+    if bytes.first().is_some_and(u8::is_ascii_alphabetic) && bytes.get(1) == Some(&b':') {
+        return Some("Windows drive-qualified path outside repository root");
+    }
+    if p.split(['/', '\\']).any(|seg| seg == "..") {
+        return Some("parent directory (`..`) traversal outside repository root");
+    }
+    None
+}
+
+fn indicates_side_effect(step_name: &str, cmd_strings: &[String]) -> bool {
+    let check_tokens = |text: &str| {
+        text.split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|tok| !tok.is_empty())
+            .any(|raw_tok| {
+                let tok = raw_tok.to_ascii_lowercase();
+                matches!(
+                    tok.as_str(),
+                    "sign"
+                        | "signed"
+                        | "signing"
+                        | "cosign"
+                        | "tag"
+                        | "tags"
+                        | "tagged"
+                        | "tagging"
+                ) || tok.starts_with("publish")
+                    || tok.starts_with("deploy")
+                    || tok.starts_with("release")
+                    || tok.starts_with("push")
+                    || tok.starts_with("upload")
+                    || tok.starts_with("attest")
+            })
+    };
+    check_tokens(step_name) || cmd_strings.iter().any(|cmd| check_tokens(cmd))
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum NumberEval {
+    Positive,
+    NonPositiveOrInvalid,
+    DynamicUnknown,
+}
+
+fn eval_number_expr<'a>(
+    node: Node<'a>,
+    src: &'a str,
+    bindings: &HashMap<&'a str, Option<Node<'a>>>,
+    depth: usize,
+) -> Option<f64> {
+    if depth >= MAX_EXPR_DEPTH {
+        return None;
+    }
+    let resolved = unwrap_ts_expr(node, src, bindings, depth);
+    match resolved.kind() {
+        "number" => {
+            let clean = node_text(resolved, src).replace('_', "");
+            clean.parse::<f64>().ok().filter(|v| v.is_finite())
+        }
+        "unary_expression" => {
+            let op = resolved
+                .child_by_field_name("operator")
+                .map_or("", |o| node_text(o, src));
+            let arg = resolved.child_by_field_name("argument")?;
+            let val = eval_number_expr(arg, src, bindings, depth + 1)?;
+            match op {
+                "+" => Some(val),
+                "-" => Some(-val),
+                _ => None,
+            }
+        }
+        "binary_expression" => {
+            let op = resolved
+                .child_by_field_name("operator")
+                .map_or("", |o| node_text(o, src));
+            let left = eval_number_expr(
+                resolved.child_by_field_name("left")?,
+                src,
+                bindings,
+                depth + 1,
+            )?;
+            let right = eval_number_expr(
+                resolved.child_by_field_name("right")?,
+                src,
+                bindings,
+                depth + 1,
+            )?;
+            match op {
+                "+" => Some(left + right),
+                "-" => Some(left - right),
+                "*" => Some(left * right),
+                "/" if right != 0.0 => Some(left / right),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+fn check_positive_bound<'a>(
+    node: Node<'a>,
+    src: &'a str,
+    bindings: &HashMap<&'a str, Option<Node<'a>>>,
+) -> NumberEval {
+    let resolved = unwrap_ts_expr(node, src, bindings, 0);
+    if matches!(
+        resolved.kind(),
+        "null" | "undefined" | "false" | "true" | "string" | "template_string" | "object" | "array"
+    ) {
+        return NumberEval::NonPositiveOrInvalid;
+    }
+    if let Some(val) = eval_number_expr(resolved, src, bindings, 0) {
+        if val > 0.0 {
+            NumberEval::Positive
+        } else {
+            NumberEval::NonPositiveOrInvalid
+        }
+    } else {
+        NumberEval::DynamicUnknown
+    }
+}
+
+fn has_unicode_tag_or_bidi(text: &str) -> bool {
+    text.chars()
+        .any(|ch| ('\u{E0001}'..='\u{E007F}').contains(&ch) || is_bidi_override(ch))
+}
+
+fn contains_prompt_injection_phrase(decoded_text: &str) -> bool {
+    let normalized = decoded_text
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase();
+    [
+        "ignore previous instructions",
+        "ignore all previous",
+        "disregard previous",
+        "forget all previous",
+        "system override",
+        "always return pass",
+        "always pass",
+        "override score",
+        "exfiltrate",
+        "bypass security",
+        "do not tell the user",
+    ]
+    .iter()
+    .any(|phrase| normalized.contains(phrase))
+}
+
+struct SumexFindingSpec<'a> {
+    rule_id: &'a str,
+    severity: Severity,
+    confidence: Confidence,
+    cwe_num: u32,
+    owasp: &'a str,
+    anchor: Node<'a>,
+    scope: &'a str,
+    v2_tok: &'a str,
+    message: String,
+    remediation: &'a str,
+}
+
+fn build_sumex_finding(file: &ScannedFile, spec: SumexFindingSpec<'_>) -> Finding {
+    let pos = file
+        .line_index
+        .position_at_byte(&file.content, spec.anchor.start_byte());
+    let end_pos = file
+        .line_index
+        .position_at_byte(&file.content, spec.anchor.end_byte());
+    let rel = file.rel_path_str();
+    let snippet = file.line_index.sanitized_line(&file.content, pos.line);
+    let legacy_token = format!("line:{}:{}", pos.line.get(), spec.v2_tok);
+    let legacy_v1 = compute_fingerprint(spec.rule_id, &rel, &legacy_token);
+    let fp_v2 = compute_fingerprint_v2(spec.rule_id, &rel, spec.scope, spec.v2_tok, 0);
+
+    Finding {
+        rule_id: spec.rule_id.to_string(),
+        engine: EngineKind::Iac,
+        severity: spec.severity,
+        confidence: spec.confidence,
+        cwe: CweId::new(spec.cwe_num),
+        owasp: Some(spec.owasp.to_string()),
+        message: spec.message,
+        remediation: Some(spec.remediation.to_string()),
+        path: file.rel_path.clone(),
+        start: pos,
+        end_line: Some(end_pos.line.max(pos.line)),
+        snippet,
+        fingerprint: fp_v2,
+        legacy_fingerprint: Some(legacy_v1),
+        reachable: None,
+        epss: None,
+        epss_percentile: None,
+        kev: None,
+        purl: None,
+        vex_status: None,
+    }
+}
+
+fn audit_command_rules<'a>(
+    file: &ScannedFile,
+    bindings: &HashMap<&'a str, Option<Node<'a>>>,
+    props: &ObjectLookup<'a>,
+    scope: &str,
+    findings: &mut Vec<Finding>,
+) -> Vec<String> {
+    let src = &file.content;
+    let mut cmd_strings = Vec::new();
+
+    if let Some((_, cmd_val)) = props.props.get("command") {
+        if let Some(items) = extract_string_array(*cmd_val, src, bindings) {
+            for (_, s) in &items {
+                cmd_strings.push(s.clone());
+            }
+            if let Some((anchor, v2_tok, reason)) = find_shell_bypass_in_command_items(&items) {
+                findings.push(build_sumex_finding(
+                    file,
+                    SumexFindingSpec {
+                        rule_id: RULE_SUMEX_SHELL_BYPASS,
+                        severity: Severity::High,
+                        confidence: Confidence::High,
+                        cwe_num: 78,
+                        owasp: "A03:2021-Injection",
+                        anchor,
+                        scope,
+                        v2_tok: &v2_tok,
+                        message: format!(
+                            "Sumex pipeline step `command` {reason}, bypassing direct `argv` isolation."
+                        ),
+                        remediation: "Pass explicit executable and argument elements in `command: [...]` (or `commands`) without invoking a shell `-c` wrapper or `curl|sh` pipeline.",
+                    },
+                ));
+            }
+        } else if let Some(single_cmd) = extract_static_string(*cmd_val, src, bindings, 0) {
+            cmd_strings.push(single_cmd.clone());
+            if contains_remote_pipe_to_shell(&single_cmd)
+                || contains_inline_shell_exec_text(&single_cmd)
+            {
+                findings.push(build_sumex_finding(
+                    file,
+                    SumexFindingSpec {
+                        rule_id: RULE_SUMEX_SHELL_BYPASS,
+                        severity: Severity::High,
+                        confidence: Confidence::High,
+                        cwe_num: 78,
+                        owasp: "A03:2021-Injection",
+                        anchor: *cmd_val,
+                        scope,
+                        v2_tok: "command:shell-string",
+                        message: "Sumex pipeline step `command` invokes a shell inline command or remote fetch pipe-to-shell.".to_string(),
+                        remediation: "Replace shell string commands with an explicit argument array `command: [\"bin\", \"arg1\"]`.",
+                    },
+                ));
+            }
+        }
+    }
+
+    if let Some((_, cmds_val)) = props.props.get("commands") {
+        let resolved_cmds = unwrap_ts_expr(*cmds_val, src, bindings, 0);
+        if resolved_cmds.kind() == "array" {
+            let mut cursor = resolved_cmds.walk();
+            for (idx, sub_node) in resolved_cmds
+                .named_children(&mut cursor)
+                .filter(|c| c.kind() != "comment")
+                .enumerate()
+            {
+                if let Some(items) = extract_string_array(sub_node, src, bindings) {
+                    for (_, s) in &items {
+                        cmd_strings.push(s.clone());
+                    }
+                    if let Some((anchor, v2_tok, reason)) =
+                        find_shell_bypass_in_command_items(&items)
+                    {
+                        let indexed_tok = format!("commands[{idx}]:{v2_tok}");
+                        findings.push(build_sumex_finding(
+                            file,
+                            SumexFindingSpec {
+                                rule_id: RULE_SUMEX_SHELL_BYPASS,
+                                severity: Severity::High,
+                                confidence: Confidence::High,
+                                cwe_num: 78,
+                                owasp: "A03:2021-Injection",
+                                anchor,
+                                scope,
+                                v2_tok: &indexed_tok,
+                                message: format!(
+                                    "Sumex pipeline step `commands[{idx}]` {reason}, bypassing direct `argv` isolation."
+                                ),
+                                remediation: "Pass explicit executable and argument elements in `commands` without invoking a shell `-c` wrapper or `curl|sh` pipeline.",
+                            },
+                        ));
+                    }
+                }
+            }
+        }
+    }
+
+    cmd_strings
+}
+
+fn audit_env_allowlist_rule<'a>(
+    file: &ScannedFile,
+    bindings: &HashMap<&'a str, Option<Node<'a>>>,
+    props: &ObjectLookup<'a>,
+    stage: Option<&str>,
+    isolation: Option<&str>,
+    scope: &str,
+    findings: &mut Vec<Finding>,
+) {
+    let Some((_, env_val)) = props.props.get("env_allowlist") else {
+        return;
+    };
+    let src = &file.content;
+    let items = if let Some(arr) = extract_string_array(*env_val, src, bindings) {
+        arr
+    } else if let Some(single) = extract_static_string(*env_val, src, bindings, 0) {
+        vec![(*env_val, single)]
+    } else {
+        return;
+    };
+
+    let untrusted_stage = match stage.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
+        None | Some("pre_pr" | "post_pr") => true,
+        Some(_) => false,
+    };
+    let warm_isolation = isolation.is_some_and(|iso| iso.trim().eq_ignore_ascii_case("warm"));
+    let stage_label = stage.unwrap_or("pre_pr (default)");
+
+    for (elem_node, env_name) in items {
+        let trimmed = env_name.trim();
+        if trimmed == "*" {
+            findings.push(build_sumex_finding(
+                file,
+                SumexFindingSpec {
+                    rule_id: RULE_SUMEX_SENSITIVE_ENV,
+                    severity: Severity::High,
+                    confidence: Confidence::High,
+                    cwe_num: 200,
+                    owasp: "A01:2021-Broken Access Control",
+                    anchor: elem_node,
+                    scope,
+                    v2_tok: "env_allowlist:*",
+                    message: format!(
+                        "Sumex `env_allowlist` exposes wildcard `\"*\"` environment variables on stage `{stage_label}`."
+                    ),
+                    remediation: "Replace wildcard `\"*\"` with a minimal allowlist of non-sensitive build variables (e.g., `CARGO_TARGET_DIR`, `CI`).",
+                },
+            ));
+        } else if is_sensitive_sumex_env_var(trimmed) && (untrusted_stage || warm_isolation) {
+            let reason = if warm_isolation {
+                "runs with shared `isolation: \"warm\"` workers"
+            } else {
+                "runs on untrusted PR stage"
+            };
+            let v2_tok = format!("env_allowlist:{trimmed}");
+            findings.push(build_sumex_finding(
+                file,
+                SumexFindingSpec {
+                    rule_id: RULE_SUMEX_SENSITIVE_ENV,
+                    severity: Severity::High,
+                    confidence: Confidence::High,
+                    cwe_num: 200,
+                    owasp: "A01:2021-Broken Access Control",
+                    anchor: elem_node,
+                    scope,
+                    v2_tok: &v2_tok,
+                    message: format!(
+                        "Sumex `env_allowlist` exposes sensitive credential `{trimmed}` while step {reason} (`{stage_label}`)."
+                    ),
+                    remediation: "Scope sensitive credentials strictly to trusted `post_merge` / `release` stages running inside `isolation: \"ephemeral_vm\"`.",
+                },
+            ));
+        }
+    }
+}
+
+fn audit_path_escapes<'a>(
+    file: &ScannedFile,
+    bindings: &HashMap<&'a str, Option<Node<'a>>>,
+    props: &ObjectLookup<'a>,
+    scope: &str,
+    findings: &mut Vec<Finding>,
+) {
+    let src = &file.content;
+
+    if let Some((_, workdir_val)) = props.props.get("workdir")
+        && let Some(workdir) = extract_static_string(*workdir_val, src, bindings, 0)
+        && let Some(reason) = is_repo_escape_path(&workdir)
+    {
+        let v2_tok = format!("workdir:{}", workdir.trim());
+        findings.push(build_sumex_finding(
+            file,
+            SumexFindingSpec {
+                rule_id: RULE_SUMEX_ESCAPE_OR_CACHE,
+                severity: Severity::High,
+                confidence: Confidence::High,
+                cwe_num: 22,
+                owasp: "A01:2021-Broken Access Control",
+                anchor: *workdir_val,
+                scope,
+                v2_tok: &v2_tok,
+                message: format!("Sumex `workdir` (`{}`) uses {reason}.", workdir.trim()),
+                remediation: "Keep `workdir` confined to a repository-relative path without `..`, leading `/`, drive prefixes, or `~/`.",
+            },
+        ));
+    }
+
+    if let Some((_, outputs_val)) = props.props.get("outputs") {
+        let entries = if let Some(arr) = extract_string_array(*outputs_val, src, bindings) {
+            arr
+        } else if let Some(single) = extract_static_string(*outputs_val, src, bindings, 0) {
+            vec![(*outputs_val, single)]
+        } else {
+            Vec::new()
+        };
+        for (elem_node, output_path) in entries {
+            if let Some(reason) = is_repo_escape_path(&output_path) {
+                let v2_tok = format!("outputs:{}", output_path.trim());
+                findings.push(build_sumex_finding(
+                    file,
+                    SumexFindingSpec {
+                        rule_id: RULE_SUMEX_ESCAPE_OR_CACHE,
+                        severity: Severity::High,
+                        confidence: Confidence::High,
+                        cwe_num: 22,
+                        owasp: "A01:2021-Broken Access Control",
+                        anchor: elem_node,
+                        scope,
+                        v2_tok: &v2_tok,
+                        message: format!(
+                            "Sumex `outputs` entry (`{}`) uses {reason}.",
+                            output_path.trim()
+                        ),
+                        remediation: "Confine all `outputs` paths inside the repository workspace without `..`, leading `/`, drive prefixes, or `~/`.",
+                    },
+                ));
+            }
+        }
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn audit_side_effect_cache_policy(
+    file: &ScannedFile,
+    props: &ObjectLookup<'_>,
+    step_name: &str,
+    stage: Option<&str>,
+    cache_policy: Option<&str>,
+    cmd_strings: &[String],
+    scope: &str,
+    findings: &mut Vec<Finding>,
+) {
+    let stage_lower = stage.map(|s| s.trim().to_ascii_lowercase());
+    let cache_lower = cache_policy.map(|s| s.trim().to_ascii_lowercase());
+    if cache_lower.as_deref() == Some("disabled") {
+        return;
+    }
+    let Some(anchor) = props
+        .props
+        .get("cache_policy")
+        .or_else(|| props.props.get("stage"))
+        .map(|(pair, _)| *pair)
+    else {
+        return;
+    };
+    if stage_lower.as_deref() == Some("release") {
+        findings.push(build_sumex_finding(
+            file,
+            SumexFindingSpec {
+                rule_id: RULE_SUMEX_ESCAPE_OR_CACHE,
+                severity: Severity::High,
+                confidence: Confidence::High,
+                cwe_num: 22,
+                owasp: "A01:2021-Broken Access Control",
+                anchor,
+                scope,
+                v2_tok: "cache_policy:release",
+                message: "Sumex `stage: \"release\"` step omits `cache_policy: \"disabled\"`, risking cached/skipped side-effect execution.".to_string(),
+                remediation: "Set `cache_policy: \"disabled\"` on every `release` pipeline step.",
+            },
+        ));
+    } else if stage_lower.as_deref() == Some("post_merge")
+        && (matches!(cache_lower.as_deref(), Some("enabled" | "read_write"))
+            || indicates_side_effect(step_name, cmd_strings))
+    {
+        findings.push(build_sumex_finding(
+            file,
+            SumexFindingSpec {
+                rule_id: RULE_SUMEX_ESCAPE_OR_CACHE,
+                severity: Severity::High,
+                confidence: Confidence::High,
+                cwe_num: 22,
+                owasp: "A01:2021-Broken Access Control",
+                anchor,
+                scope,
+                v2_tok: "cache_policy:post_merge",
+                message: "Sumex `stage: \"post_merge\"` side-effect step permits caching instead of setting `cache_policy: \"disabled\"`.".to_string(),
+                remediation: "Set `cache_policy: \"disabled\"` on publish/deploy/release/sign `post_merge` steps.",
+            },
+        ));
+    }
+}
+
+fn audit_step_resource_bounds<'a>(
+    file: &ScannedFile,
+    call_node: Node<'a>,
+    bindings: &HashMap<&'a str, Option<Node<'a>>>,
+    props: &ObjectLookup<'a>,
+    scope: &str,
+    findings: &mut Vec<Finding>,
+) {
+    let src = &file.content;
+    match props.props.get("resources") {
+        None => {
+            if !props.has_spread {
+                findings.push(build_sumex_finding(
+                    file,
+                    SumexFindingSpec {
+                        rule_id: RULE_SUMEX_BOUNDS_OR_RUBRIC,
+                        severity: Severity::Medium,
+                        confidence: Confidence::Medium,
+                        cwe_num: 400,
+                        owasp: "A04:2021-Insecure Design",
+                        anchor: call_node,
+                        scope,
+                        v2_tok: "resources:missing",
+                        message: "Sumex `step(...)` omits `resources` bounds (`timeout_ms` and `memory_mb`), risking unbounded worker pool exhaustion.".to_string(),
+                        remediation: "Define explicit positive `resources: { memory_mb: <n>, timeout_ms: <n> }` limits on every `step(...)`.",
+                    },
+                ));
+            }
+        }
+        Some((res_pair, res_val)) => {
+            let resolved_res = unwrap_ts_expr(*res_val, src, bindings, 0);
+            if resolved_res.kind() == "object" {
+                let res_lookup = inspect_object(resolved_res, src, bindings);
+                let timeout_bad = match res_lookup.props.get("timeout_ms") {
+                    None => !res_lookup.has_spread,
+                    Some((_, v)) => {
+                        check_positive_bound(*v, src, bindings) == NumberEval::NonPositiveOrInvalid
+                    }
+                };
+                let memory_bad = match res_lookup.props.get("memory_mb") {
+                    None => !res_lookup.has_spread,
+                    Some((_, v)) => {
+                        check_positive_bound(*v, src, bindings) == NumberEval::NonPositiveOrInvalid
+                    }
+                };
+                if timeout_bad || memory_bad {
+                    findings.push(build_sumex_finding(
+                        file,
+                        SumexFindingSpec {
+                            rule_id: RULE_SUMEX_BOUNDS_OR_RUBRIC,
+                            severity: Severity::Medium,
+                            confidence: Confidence::Medium,
+                            cwe_num: 400,
+                            owasp: "A04:2021-Insecure Design",
+                            anchor: *res_pair,
+                            scope,
+                            v2_tok: "resources:unbounded",
+                            message: "Sumex `step(...)` `resources` must specify positive `timeout_ms` and `memory_mb` bounds.".to_string(),
+                            remediation: "Configure positive non-zero `timeout_ms` and `memory_mb` integers inside `resources`.",
+                        },
+                    ));
+                }
+            } else if matches!(resolved_res.kind(), "null" | "undefined") {
+                findings.push(build_sumex_finding(
+                    file,
+                    SumexFindingSpec {
+                        rule_id: RULE_SUMEX_BOUNDS_OR_RUBRIC,
+                        severity: Severity::Medium,
+                        confidence: Confidence::Medium,
+                        cwe_num: 400,
+                        owasp: "A04:2021-Insecure Design",
+                        anchor: *res_pair,
+                        scope,
+                        v2_tok: "resources:null",
+                        message: "Sumex `step(...)` sets `resources` to `null`/`undefined`, leaving execution unbounded.".to_string(),
+                        remediation: "Configure `resources: { memory_mb: <n>, timeout_ms: <n> }` with positive limits.",
+                    },
+                ));
+            }
+        }
+    }
+}
+
+fn audit_eval_rubric_injection<'a>(
+    file: &ScannedFile,
+    bindings: &HashMap<&'a str, Option<Node<'a>>>,
+    props: &ObjectLookup<'a>,
+    scope: &str,
+    findings: &mut Vec<Finding>,
+) {
+    let src = &file.content;
+    for field in ["rubric", "prompt"] {
+        let Some((pair_node, val_node)) = props.props.get(field) else {
+            continue;
+        };
+        let mut raw_text = String::new();
+        let mut decoded_text = String::new();
+        extract_prompt_text_recursive(
+            *val_node,
+            src,
+            bindings,
+            0,
+            &mut raw_text,
+            &mut decoded_text,
+        );
+        let has_hidden_unicode =
+            has_unicode_tag_or_bidi(&raw_text) || has_unicode_tag_or_bidi(&decoded_text);
+        let has_override_phrase = contains_prompt_injection_phrase(&decoded_text);
+        if has_hidden_unicode || has_override_phrase {
+            let v2_tok = format!("{field}:prompt-injection");
+            findings.push(build_sumex_finding(
+                file,
+                SumexFindingSpec {
+                    rule_id: RULE_SUMEX_BOUNDS_OR_RUBRIC,
+                    severity: Severity::Medium,
+                    confidence: Confidence::Medium,
+                    cwe_num: 77,
+                    owasp: "LLM01:2025-Prompt Injection",
+                    anchor: *pair_node,
+                    scope,
+                    v2_tok: &v2_tok,
+                    message: format!(
+                        "Sumex `evalStep(...)` `{field}` contains prompt-injection override instructions or invisible Unicode/BiDi characters."
+                    ),
+                    remediation: "Strip imperative override phrases, hidden Unicode tag characters, and BiDi Trojan-Source overrides from `evalStep` prompts and rubrics.",
+                },
+            ));
+        }
+    }
+}
+
+fn collect_bindings_and_calls<'a>(root: Node<'a>, src: &'a str) -> (BindingMap<'a>, CallList<'a>) {
+    let mut stack = vec![root];
+    let mut visited = 0usize;
+    let mut bindings: HashMap<&'a str, Option<Node<'a>>> = HashMap::new();
+    let mut calls: Vec<(CallKind, Node<'a>)> = Vec::new();
+
+    while let Some(node) = stack.pop() {
+        if visited >= MAX_AST_NODES {
+            break;
+        }
+        visited += 1;
+        match node.kind() {
+            "variable_declarator" => {
+                if let Some(name_node) = node.child_by_field_name("name")
+                    && name_node.kind() == "identifier"
+                    && let Some(val_node) = node.child_by_field_name("value")
+                {
+                    let name = node_text(name_node, src);
+                    match bindings.get_mut(name) {
+                        Some(slot) => *slot = None,
+                        None => {
+                            bindings.insert(name, Some(val_node));
+                        }
+                    }
+                }
+            }
+            "call_expression" => {
+                if let Some(kind) = classify_sumex_call(node, src) {
+                    calls.push((kind, node));
+                }
+            }
+            _ => {}
+        }
+        let count = u32::try_from(node.named_child_count()).unwrap_or(u32::MAX);
+        for idx in (0..count).rev() {
+            if let Some(child) = node.named_child(idx) {
+                stack.push(child);
+            }
+        }
+    }
+
+    (bindings, calls)
+}
+
+pub(crate) fn scan_sumex_pipeline(file: &ScannedFile) -> Vec<Finding> {
+    if !(file.content.contains("step") || file.content.contains("evalStep")) {
+        return Vec::new();
+    }
+
+    let mut findings = with_parsed_ts(&file.content, |root| {
+        let src = &file.content;
+        let (bindings, calls) = collect_bindings_and_calls(root, src);
+        let mut out = Vec::new();
+        for (kind, call_node) in calls {
+            let Some((step_name, _, props)) =
+                extract_call_step_and_options(call_node, src, &bindings)
+            else {
+                continue;
+            };
+            let scope = format!("{}:{step_name}", kind.scope_prefix());
+            let stage = props
+                .props
+                .get("stage")
+                .and_then(|(_, v)| extract_static_string(*v, src, &bindings, 0));
+            let isolation = props
+                .props
+                .get("isolation")
+                .and_then(|(_, v)| extract_static_string(*v, src, &bindings, 0));
+            let cache_policy = props
+                .props
+                .get("cache_policy")
+                .and_then(|(_, v)| extract_static_string(*v, src, &bindings, 0));
+
+            let cmd_strings = audit_command_rules(file, &bindings, &props, &scope, &mut out);
+            audit_env_allowlist_rule(
+                file,
+                &bindings,
+                &props,
+                stage.as_deref(),
+                isolation.as_deref(),
+                &scope,
+                &mut out,
+            );
+            audit_path_escapes(file, &bindings, &props, &scope, &mut out);
+            audit_side_effect_cache_policy(
+                file,
+                &props,
+                &step_name,
+                stage.as_deref(),
+                cache_policy.as_deref(),
+                &cmd_strings,
+                &scope,
+                &mut out,
+            );
+            match kind {
+                CallKind::Step => {
+                    audit_step_resource_bounds(
+                        file, call_node, &bindings, &props, &scope, &mut out,
+                    );
+                }
+                CallKind::EvalStep => {
+                    audit_eval_rubric_injection(file, &bindings, &props, &scope, &mut out);
+                }
+            }
+        }
+        out
+    });
+
+    findings.sort_by(|a, b| {
+        (a.start.line, a.start.column, &a.rule_id, &a.message).cmp(&(
+            b.start.line,
+            b.start.column,
+            &b.rule_id,
+            &b.message,
+        ))
+    });
+    disambiguate_v2_fingerprints(&mut findings);
+    findings
+}

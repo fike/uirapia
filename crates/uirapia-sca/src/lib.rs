@@ -5,6 +5,7 @@
 //! workspace source reachability analyzer.
 
 mod advisories;
+mod cvss;
 mod epss_kev_sync;
 mod js_lockfiles;
 mod lockfiles;
@@ -23,9 +24,11 @@ use uirapia_core::{
 };
 
 pub use advisories::{
-    AdvisoryDbStatus, AdvisoryEntry, builtin_advisories, inspect_advisory_cache,
-    is_ecosystem_version_vulnerable, is_version_vulnerable, parse_semver_tuple,
+    AdvisoryDbStatus, AdvisoryEntry, builtin_advisories, compare_ecosystem_versions,
+    inspect_advisory_cache, is_ecosystem_version_vulnerable, is_version_vulnerable,
+    parse_semver_tuple,
 };
+pub use cvss::parse_cvss_base_score;
 pub use epss_kev_sync::{AdvisorySyncOptions, DEFAULT_EPSS_API_URL, DEFAULT_KEV_FEED_URL};
 pub use lockfiles::is_lockfile_path;
 pub use oci_image::{ImageScanReport, scan_oci_image_archive_with_visitor};
@@ -250,7 +253,11 @@ impl ScaWatchBuilder {
         for dep in deps {
             for adv in advisories {
                 if matches_package(adv, dep.ecosystem, &dep.name)
-                    && is_version_vulnerable(&dep.version, &adv.fixed_version)
+                    && is_ecosystem_version_vulnerable(
+                        adv.ecosystem.as_deref().unwrap_or(dep.ecosystem),
+                        &dep.version,
+                        &adv.fixed_version,
+                    )
                 {
                     matched.push((dep.clone(), adv.clone()));
                 }
@@ -457,7 +464,11 @@ pub fn scan_lockfiles_with_imports(
         for dep in &deps {
             for adv in &advisories {
                 if matches_package(adv, dep.ecosystem, &dep.name)
-                    && is_version_vulnerable(&dep.version, &adv.fixed_version)
+                    && is_ecosystem_version_vulnerable(
+                        adv.ecosystem.as_deref().unwrap_or(dep.ecosystem),
+                        &dep.version,
+                        &adv.fixed_version,
+                    )
                 {
                     let reachable = is_package_reachable(&dep.name, imported);
                     let finding = build_sca_finding(file, dep, adv, reachable);
@@ -1201,5 +1212,45 @@ end
                 .iter()
                 .any(|f| f.message.contains("CVE-2022-25235"))
         );
+    }
+
+    #[test]
+    fn ecosystem_version_comparison_handles_ordering_and_watch_builder() {
+        assert_eq!(
+            compare_ecosystem_versions("deb", "1:1.2.11.dfsg-4", "1:1.2.11.dfsg-10"),
+            std::cmp::Ordering::Less
+        );
+        assert_eq!(
+            compare_ecosystem_versions("Debian:12", "3.0.13-1~deb12u1", "3.0.13-1"),
+            std::cmp::Ordering::Less
+        );
+        assert_eq!(
+            compare_ecosystem_versions("apk", "1.3.1-r5", "1.3.1-r10"),
+            std::cmp::Ordering::Less
+        );
+        assert_eq!(
+            compare_ecosystem_versions("npm", "2.0.0-alpha.1", "2.0.0"),
+            std::cmp::Ordering::Less
+        );
+
+        let custom_json = r#"[{
+            "package": "openssl",
+            "ecosystem": "Debian:12",
+            "fixed_version": "1:3.0.13-1~deb12u2",
+            "cve": "CVE-2026-9001",
+            "severity": "critical",
+            "epss": 0.9,
+            "kev": true,
+            "summary": "Epoch/tilde fix"
+        }]"#;
+        let Ok(tmp) = NamedTempFile::new() else {
+            return;
+        };
+        assert!(std::fs::write(tmp.path(), custom_json).is_ok());
+
+        let lock = "[[package]]\nname = \"serde\"\nversion = \"1.0.0\"\n";
+        let files = vec![mem_file("Cargo.lock", lock)];
+        assert!(scan_lockfiles_with_imports(&files, &BTreeSet::new(), Some(tmp.path())).is_ok());
+        assert!(ScaWatchBuilder::new(Some(tmp.path())).is_ok());
     }
 }

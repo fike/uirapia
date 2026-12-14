@@ -14,7 +14,10 @@ use serde::{Deserialize, Serialize};
 use uirapia_core::{CweId, ScannedFile, Severity};
 use ureq::Agent;
 
-use crate::advisories::{AdvisoryEntry, is_version_vulnerable, parse_semver};
+use crate::advisories::{
+    AdvisoryEntry, compare_ecosystem_versions, is_ecosystem_version_vulnerable,
+};
+use crate::cvss::{cvss_score_to_severity, parse_cvss_base_score};
 use crate::epss_kev_sync::{
     AdvisorySyncOptions, MAX_OSV_RESPONSE_BYTES, enrich_advisories_with_epss_and_kev,
     read_bounded_body, resolve_sync_urls,
@@ -117,6 +120,12 @@ struct OsvDbSpecific {
 struct OsvAffected {
     #[serde(default)]
     ranges: Vec<OsvRange>,
+    #[serde(default)]
+    severity: Vec<OsvSeverityEntry>,
+    #[serde(default)]
+    ecosystem_specific: serde_json::Value,
+    #[serde(default)]
+    database_specific: serde_json::Value,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -300,33 +309,71 @@ fn hydrate_vulnerabilities(
     Ok(results?.into_iter().collect())
 }
 
-fn parse_osv_severity(vuln: &OsvVulnerability) -> Severity {
-    match vuln
-        .database_specific
-        .severity
-        .trim()
-        .to_ascii_uppercase()
-        .as_str()
+fn qualitative_severity(raw: &str) -> Option<Severity> {
+    match raw.trim().to_ascii_uppercase().as_str() {
+        "CRITICAL" => Some(Severity::Critical),
+        "HIGH" | "IMPORTANT" => Some(Severity::High),
+        "MODERATE" | "MEDIUM" => Some(Severity::Medium),
+        "LOW" | "NEGLIGIBLE" | "UNIMPORTANT" => Some(Severity::Low),
+        _ => None,
+    }
+}
+
+fn parse_severity_entry_score(entry: &OsvSeverityEntry) -> Option<f64> {
+    let raw = entry.score.trim();
+    if let Ok(num) = raw.parse::<f64>()
+        && num.is_finite()
+        && (0.0..=10.0).contains(&num)
     {
-        "CRITICAL" => return Severity::Critical,
-        "HIGH" => return Severity::High,
-        "MODERATE" | "MEDIUM" => return Severity::Medium,
-        "LOW" => return Severity::Low,
-        _ => {}
+        return Some(num);
     }
-    for s in &vuln.severity {
-        if let Ok(score) = s.score.trim().parse::<f64>() {
-            return if score >= 9.0 {
-                Severity::Critical
-            } else if score >= 7.0 {
-                Severity::High
-            } else if score >= 4.0 {
-                Severity::Medium
-            } else {
-                Severity::Low
-            };
-        }
+    parse_cvss_base_score(raw)
+}
+
+fn parse_osv_severity(vuln: &OsvVulnerability) -> Severity {
+    if let Some(sev) = qualitative_severity(&vuln.database_specific.severity) {
+        return sev;
     }
+
+    if let Some(score) = vuln
+        .severity
+        .iter()
+        .filter_map(parse_severity_entry_score)
+        .reduce(f64::max)
+    {
+        return cvss_score_to_severity(score);
+    }
+
+    if let Some(score) = vuln
+        .affected
+        .iter()
+        .flat_map(|aff| aff.severity.iter())
+        .filter_map(parse_severity_entry_score)
+        .reduce(f64::max)
+    {
+        return cvss_score_to_severity(score);
+    }
+
+    if let Some(sev) = vuln
+        .affected
+        .iter()
+        .flat_map(|aff| {
+            [
+                aff.ecosystem_specific
+                    .get("severity")
+                    .and_then(serde_json::Value::as_str),
+                aff.database_specific
+                    .get("severity")
+                    .and_then(serde_json::Value::as_str),
+            ]
+        })
+        .flatten()
+        .filter_map(qualitative_severity)
+        .max()
+    {
+        return sev;
+    }
+
     Severity::Medium
 }
 
@@ -342,26 +389,24 @@ fn parse_osv_cwe(vuln: &OsvVulnerability) -> Option<CweId> {
     None
 }
 
-fn select_fixed_version(vuln: &OsvVulnerability, installed_ver: &str) -> (String, bool) {
+fn select_fixed_version(
+    vuln: &OsvVulnerability,
+    ecosystem: &str,
+    installed_ver: &str,
+) -> (String, bool) {
     let mut candidates: Vec<String> = Vec::new();
     for aff in &vuln.affected {
         for rng in &aff.ranges {
             for ev in &rng.events {
                 if let Some(fixed) = &ev.fixed
-                    && is_version_vulnerable(installed_ver, fixed)
+                    && is_ecosystem_version_vulnerable(ecosystem, installed_ver, fixed)
                 {
                     candidates.push(fixed.clone());
                 }
             }
         }
     }
-    candidates.sort_by(|a, b| match (parse_semver(a), parse_semver(b)) {
-        (Some(pa), Some(pb)) => pa
-            .tuple
-            .cmp(&pb.tuple)
-            .then_with(|| pa.subpatch.cmp(&pb.subpatch)),
-        _ => a.cmp(b),
-    });
+    candidates.sort_by(|a, b| compare_ecosystem_versions(ecosystem, a, b));
     if let Some(best) = candidates.into_iter().next() {
         (best, true)
     } else {
@@ -376,7 +421,8 @@ fn build_advisory_entry(target: &QueryTarget, vuln: &OsvVulnerability) -> Adviso
         .find(|a| a.starts_with("CVE-"))
         .cloned()
         .unwrap_or_else(|| vuln.id.clone());
-    let (fixed_version, has_fix) = select_fixed_version(vuln, &target.local_version);
+    let (fixed_version, has_fix) =
+        select_fixed_version(vuln, &target.local_ecosystem, &target.local_version);
     let raw_summary = if vuln.summary.trim().is_empty() {
         vuln.details.lines().next().unwrap_or("OSV advisory").trim()
     } else {
@@ -846,6 +892,138 @@ mod tests {
             assert_eq!(
                 report.advisories.first().map(|a| a.cve.as_str()),
                 Some("CVE-2026-48068")
+            );
+        }
+    }
+
+    fn parse_test_vuln(json: &str) -> OsvVulnerability {
+        serde_json::from_str(json).unwrap_or_else(|_| OsvVulnerability {
+            id: "ERR".to_string(),
+            aliases: Vec::new(),
+            summary: String::new(),
+            details: String::new(),
+            severity: Vec::new(),
+            database_specific: OsvDbSpecific::default(),
+            affected: Vec::new(),
+        })
+    }
+
+    #[test]
+    fn parse_osv_severity_handles_cvss_v3_v4_numeric_max_and_ecosystem_fallback() {
+        let rustsec = parse_test_vuln(
+            r#"{"id":"RUSTSEC-2026-0001","severity":[{"score":"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}]}"#,
+        );
+        assert_eq!(parse_osv_severity(&rustsec), Severity::Critical);
+
+        let pysec = parse_test_vuln(
+            r#"{"id":"PYSEC-2026-0001","severity":[{"score":"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:N/A:N"}]}"#,
+        );
+        assert_eq!(parse_osv_severity(&pysec), Severity::High);
+
+        let go_v4_crit = parse_test_vuln(
+            r#"{"id":"GO-2026-9001","severity":[{"score":"CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N"}]}"#,
+        );
+        assert_eq!(parse_osv_severity(&go_v4_crit), Severity::Critical);
+
+        let v4_low = parse_test_vuln(
+            r#"{"id":"GO-2026-9002","severity":[{"score":"CVSS:4.0/AV:P/AC:H/AT:P/PR:H/UI:A/VC:L/VI:N/VA:N/SC:N/SI:N/SA:N"}]}"#,
+        );
+        assert_eq!(parse_osv_severity(&v4_low), Severity::Low);
+
+        let numeric_float = parse_test_vuln(r#"{"id":"OSV-NUM","severity":[{"score":"8.2"}]}"#);
+        assert_eq!(parse_osv_severity(&numeric_float), Severity::High);
+
+        let multi_max = parse_test_vuln(
+            r#"{"id":"OSV-MAX","severity":[{"score":"3.1"},{"score":"CVSS:4.0/AV:N/AC:L/AT:N/PR:N/UI:N/VC:H/VI:H/VA:H/SC:N/SI:N/SA:N"}]}"#,
+        );
+        assert_eq!(parse_osv_severity(&multi_max), Severity::Critical);
+
+        let eco_fallback = parse_test_vuln(
+            r#"{"id":"OSV-ECO","affected":[{"ecosystem_specific":{"severity":"CRITICAL"}}]}"#,
+        );
+        assert_eq!(parse_osv_severity(&eco_fallback), Severity::Critical);
+
+        let hostile_non_str = parse_test_vuln(
+            r#"{"id":"OSV-BAD","affected":[{"ecosystem_specific":{"severity":123},"database_specific":{"severity":["HIGH"]}}]}"#,
+        );
+        assert_eq!(parse_osv_severity(&hostile_non_str), Severity::Medium);
+    }
+
+    #[test]
+    fn select_fixed_version_honors_ecosystem_ordering_for_debian_epochs_tildes_and_alpine() {
+        let deb_epoch = parse_test_vuln(
+            r#"{"id":"DEB-1","affected":[{"ranges":[{"events":[{"fixed":"1:1.2.11.dfsg-1"},{"fixed":"1:1.2.11.dfsg-10"},{"fixed":"1:1.2.11.dfsg-4"}]}]}]}"#,
+        );
+        assert_eq!(
+            select_fixed_version(&deb_epoch, "Debian:12", "1:1.2.11.dfsg-2"),
+            ("1:1.2.11.dfsg-4".to_string(), true)
+        );
+        assert_eq!(
+            select_fixed_version(&deb_epoch, "deb", "1:1.2.11.dfsg-10"),
+            (UNPATCHED_SENTINEL_VERSION.to_string(), false)
+        );
+
+        let deb_tilde = parse_test_vuln(
+            r#"{"id":"DEB-2","affected":[{"ranges":[{"events":[{"fixed":"3.0.13-1~deb12u0"},{"fixed":"3.0.13-1~deb12u2"}]}]}]}"#,
+        );
+        assert_eq!(
+            select_fixed_version(&deb_tilde, "Debian:12", "3.0.13-1~deb12u1"),
+            ("3.0.13-1~deb12u2".to_string(), true)
+        );
+
+        let apk_rev = parse_test_vuln(
+            r#"{"id":"APK-1","affected":[{"ranges":[{"events":[{"fixed":"1.3.1-r0"},{"fixed":"1.3.1-r10"},{"fixed":"1.3.1-r5"}]}]}]}"#,
+        );
+        assert_eq!(
+            select_fixed_version(&apk_rev, "Alpine:v3.20", "1.3.1-r1"),
+            ("1.3.1-r5".to_string(), true)
+        );
+    }
+
+    #[test]
+    fn syncs_rustsec_critical_cvss_vector_without_downgrade_to_medium() {
+        let Ok(listener) = TcpListener::bind("127.0.0.1:0") else {
+            return;
+        };
+        let Ok(addr) = listener.local_addr() else {
+            return;
+        };
+        let handle = thread::spawn(move || {
+            for _ in 0..2 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(buf.get(..n).unwrap_or(&[]));
+                let body = if req.starts_with("POST /v1/querybatch") {
+                    r#"{"results":[{"vulns":[{"id":"RUSTSEC-2026-0001"}]}]}"#
+                } else {
+                    r#"{"id":"RUSTSEC-2026-0001","aliases":["CVE-2026-0001"],"summary":"Critical RCE","severity":[{"type":"CVSS_V3","score":"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}],"affected":[{"ranges":[{"events":[{"fixed":"2.0.0"}]}]}]}"#
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let cargo_lock = "[[package]]\nname = \"demo-crate\"\nversion = \"1.5.0\"\n";
+        let files = vec![mem_file("Cargo.lock", cargo_lock)];
+        let url = format!("http://{addr}/v1");
+        let res = sync_osv_advisories(&files, Some(&url));
+        let _ = handle.join();
+        assert!(res.is_ok());
+        if let Ok(report) = res {
+            assert_eq!(report.advisories.len(), 1);
+            assert_eq!(
+                report.advisories.first().map(|a| a.severity),
+                Some(Severity::Critical)
+            );
+            assert_eq!(
+                report.advisories.first().map(|a| a.fixed_version.as_str()),
+                Some("2.0.0")
             );
         }
     }

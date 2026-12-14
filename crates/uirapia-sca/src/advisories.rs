@@ -123,6 +123,37 @@ fn cwe(num: u32) -> Option<CweId> {
     CweId::new(num)
 }
 
+fn is_os_ecosystem(ecosystem: &str) -> bool {
+    let lower = ecosystem.trim().to_ascii_lowercase();
+    matches!(lower.as_str(), "apk" | "deb")
+        || lower.starts_with("alpine")
+        || lower.starts_with("wolfi")
+        || lower.starts_with("chainguard")
+        || lower.starts_with("debian")
+        || lower.starts_with("ubuntu")
+}
+
+/// Compares two package version strings using ecosystem-aware ordering (`dpkg`/`apk` epoch + `~`
+/// rules for OS packages, `SemVer` tuple/subpatch/pre-release ordering otherwise).
+pub fn compare_ecosystem_versions(ecosystem: &str, a: &str, b: &str) -> std::cmp::Ordering {
+    if is_os_ecosystem(ecosystem) {
+        return compare_os_version(a, b);
+    }
+    match (parse_semver(a), parse_semver(b)) {
+        (Some(pa), Some(pb)) => pa
+            .tuple
+            .cmp(&pb.tuple)
+            .then_with(|| pa.subpatch.cmp(&pb.subpatch))
+            .then_with(|| match (&pa.prerelease, &pb.prerelease) {
+                (None, None) => std::cmp::Ordering::Equal,
+                (Some(_), None) => std::cmp::Ordering::Less,
+                (None, Some(_)) => std::cmp::Ordering::Greater,
+                (Some(ap), Some(bp)) => ap.cmp(bp),
+            }),
+        _ => a.cmp(b),
+    }
+}
+
 /// Returns `true` when `installed` is strictly older than `fixed_version` using ecosystem-aware
 /// ordering (`dpkg`/`apk` epoch + `~`/revision rules for OS packages, `SemVer` otherwise).
 pub fn is_ecosystem_version_vulnerable(
@@ -130,14 +161,7 @@ pub fn is_ecosystem_version_vulnerable(
     installed: &str,
     fixed_version: &str,
 ) -> bool {
-    let lower = ecosystem.trim().to_ascii_lowercase();
-    if matches!(lower.as_str(), "apk" | "deb")
-        || lower.starts_with("alpine")
-        || lower.starts_with("wolfi")
-        || lower.starts_with("chainguard")
-        || lower.starts_with("debian")
-        || lower.starts_with("ubuntu")
-    {
+    if is_os_ecosystem(ecosystem) {
         return compare_os_version(installed, fixed_version) == std::cmp::Ordering::Less;
     }
     is_version_vulnerable(installed, fixed_version)

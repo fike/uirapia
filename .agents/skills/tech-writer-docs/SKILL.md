@@ -30,7 +30,7 @@ license: Apache-2.0
 
 4. **Keep Navigation & Cross-Links Synchronized:**
    - Register every new or renamed documentation page in both `docs/README.md` and `docs/SUMMARY.md` so GitHub browsing and `mdBook` (`/docs/`) never diverge.
-   - When cutting or documenting a release, update `CHANGELOG.md`, `docs/reference/releases.md`, and the `#releases` section and `.logo-version` badges in `site/index.html` and `site/404.html` together.
+   - When cutting or documenting a release, compile `changelog.d/` fragments into `CHANGELOG.md` (`cargo xtask changelog --version X.Y.Z`), and update `docs/reference/releases.md` and the `#releases` section and `.logo-version` badges in `site/index.html` and `site/404.html` together.
    - Verify no broken relative links (including `../` links inside `docs/`) exist across `docs/` or `site/`.
 
 5. **Enforce Web Accessibility, Modern Web Guidance & Visual Verification (`site/` & `site/mdbook/`):**
@@ -38,7 +38,7 @@ license: Apache-2.0
    - Preserve `<meta name="color-scheme" content="light dark">`, single-row scrollable `focusgroup` tabs, semantic `<caption>` inside every `.data-table`, `<h2>` inside `<dialog>`, `@container` responsive tables, declarative copy controls (`command="--copy"` targeting runnable commands only, never sample output), root-scoped `/uirapia/...` paths in `site/404.html`, and `--mono-font` override in `site/mdbook/theme/uirapia-book.css`.
    - Never use `.innerHTML`, `.outerHTML`, `eval()`, `new Function()`, external CDN URLs (`http://`/`https://`), or `@latest` in `site/scripts/` or `site/mdbook/theme/`.
    - Keep `PRODUCT.md`, `DESIGN.md`, and `.impeccable/surfaces/site-index-html.md` synchronized whenever metrics, tabs, or UI components change.
-   - Follow **Tag-Driven Release Parity**: when adding features between releases, document them in `CHANGELOG.md` (`[Unreleased]`) and `docs/`, and cut a patch/minor release tag before deploying landing-page claims that require a newer published binary.
+   - Follow **Tag-Driven Release Parity**: when adding features between releases, record user-visible changes as fragments in `changelog.d/<issue>.<category>.md` (compiled into `CHANGELOG.md` at release time via `cargo xtask changelog`) alongside `docs/`, and cut a patch/minor release tag before deploying landing-page claims that require a newer published binary.
    - When `impeccable` and Chromium are installed locally, run `impeccable detect --json` over `site/` and `.site-dist/docs/` and inspect `impeccable shot` renders across mobile (`390x844`), narrow desktop (`900x800`), and desktop (`1280x800`).
 
 6. **Build & Verify Before Finishing:**

@@ -7,6 +7,20 @@ export default definePipeline({
   schedule: { cron: "20 14 * * 0" },
   steps: [
     // Wave 1 — Fast Static & Supply-Chain Gates
+    step("changelog-check", {
+      command: ["cargo", "xtask", "changelog", "--check"],
+      inputs: [
+        "Cargo.toml",
+        "Cargo.lock",
+        "CHANGELOG.md",
+        "changelog.d/**/*",
+        "xtask/Cargo.toml",
+        "xtask/**/*.rs",
+      ],
+      env_allowlist: ["CARGO_TARGET_DIR"],
+      distiller: "cargo",
+      resources: { vcpus: 2, memory_mb: 2048, timeout_ms: 120000 },
+    }),
     step("sync-agents-check", {
       command: ["cargo", "xtask", "sync-agents", "--check"],
       inputs: [
@@ -208,6 +222,7 @@ export default definePipeline({
         "Cargo.toml",
         "Cargo.lock",
         "uirapia.toml",
+        "changelog.d/**/*",
         "crates/**/Cargo.toml",
         "crates/**/*.rs",
         "crates/**/assets/**/*",
@@ -258,6 +273,7 @@ export default definePipeline({
         "Cargo.lock",
         "README.md",
         "CHANGELOG.md",
+        "changelog.d/**/*",
         "xtask/Cargo.toml",
         "xtask/**/*.rs",
         "crates/**/Cargo.toml",

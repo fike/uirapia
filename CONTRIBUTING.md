@@ -47,7 +47,10 @@ This checks:
 3. Unit, integration, and corpus precision tests (`cargo test --workspace`)
 4. Multi-agent configuration parity (`cargo xtask sync-agents --check`)
 5. SPDX Apache-2.0 headers (`.rs`, `Cargo.toml`, and `.sumex/pipeline.ts`) & `AGENTS.md` token/byte budget limits
-6. Supply-chain & license policy verification (`cargo deny check` when `cargo-deny` is installed)
+6. Conflict-free changelog fragments (`cargo xtask changelog --check` across [`changelog.d/`](./changelog.d/README.md)) and `CHANGELOG.md` `[Unreleased]` syntax
+7. Supply-chain & license policy verification (`cargo deny check` when `cargo-deny` is installed)
+
+For user-visible changes between releases, add a fragment under `changelog.d/<issue>.<category>.md` (`added`, `changed`, `deprecated`, `removed`, `fixed`, or `security`) rather than editing [`CHANGELOG.md`](./CHANGELOG.md) directly; maintainers compile fragments via `cargo xtask changelog --version X.Y.Z` when cutting a release.
 
 For documentation navigation ([`docs/README.md`](./docs/README.md)) and release preparation, also run `cargo xtask release-check` (or `cargo xtask release-check --tag vX.Y.Z` on the release-cut branch) following the [Pre-Release Readiness Checklist](./docs/reference/releases.md#4-pre-release-readiness-checklist). To audit OpenSSF Scorecard checks against a clean local repository snapshot (requires Docker), run `cargo xtask scorecard-local`.
 

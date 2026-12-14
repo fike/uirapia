@@ -1247,9 +1247,11 @@ mod tests {
         let (kept, suppressed) = bl.filter_findings(vec![lodash, openssl]);
         assert_eq!(suppressed, 1);
         assert_eq!(kept.len(), 1);
-        assert!(kept.first().is_some_and(|f| {
-            f.message.contains("openssl") && f.vex_status.as_deref() == Some("affected")
-        }));
+        assert!(kept.first().is_some_and(|f| f.message.contains("openssl")));
+        assert_eq!(
+            kept.first().and_then(|f| f.vex_status.as_deref()),
+            Some("affected")
+        );
     }
 
     fn make_test_finding(

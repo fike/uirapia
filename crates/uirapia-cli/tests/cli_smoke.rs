@@ -1794,3 +1794,116 @@ fn cli_git_test_helper_isolates_from_hostile_global_gitconfig() {
         "isolated tag failed: {isolated_tag:?}"
     );
 }
+
+fn scan_with_openvex_statement(
+    root: &std::path::Path,
+    file_name: &str,
+    product_purl: &str,
+    status: &str,
+    extra_key: &str,
+    extra_val: &str,
+    format: &str,
+) -> std::process::Output {
+    let vex_path = root.join(file_name);
+    let doc = serde_json::json!({
+        "@context": "https://openvex.dev/ns/v0.2.0",
+        "statements": [{
+            "vulnerability": { "name": "CVE-2023-2650" },
+            "products": [{ "@id": product_purl }],
+            "status": status,
+            extra_key: extra_val,
+        }]
+    });
+    assert!(fs::write(&vex_path, doc.to_string()).is_ok());
+    let out = Command::new(uirapia_bin())
+        .args(["scan", "--baseline"])
+        .arg(&vex_path)
+        .args(["--fail-on", "high", "--format", format])
+        .arg(root)
+        .output();
+    assert!(out.is_ok(), "scan failed: {out:?}");
+    out.unwrap_or_else(|_| std::process::Output {
+        status: std::process::ExitStatus::default(),
+        stdout: Vec::new(),
+        stderr: Vec::new(),
+    })
+}
+
+#[test]
+fn cli_under_investigation_stays_blocking_and_purl_matching_isolates_ecosystems() {
+    let Ok(dir) = tempfile::tempdir() else {
+        return;
+    };
+    let root = dir.path();
+    assert!(fs::write(root.join(".git"), "").is_ok());
+    assert!(
+        fs::write(
+            root.join("Cargo.lock"),
+            "[[package]]\nname = \"openssl\"\nversion = \"0.10.50\"\n",
+        )
+        .is_ok()
+    );
+    assert!(fs::create_dir_all(root.join("src")).is_ok());
+    assert!(
+        fs::write(
+            root.join("src/lib.rs"),
+            "use openssl::ssl::SslConnector;\npub fn init() {}\n",
+        )
+        .is_ok()
+    );
+
+    let json_out = scan_with_openvex_statement(
+        root,
+        "under-investigation.openvex.json",
+        "pkg:cargo/openssl@0.10.50",
+        "under_investigation",
+        "status_notes",
+        "Analyzing ASN.1 parser usage",
+        "json",
+    );
+    assert_eq!(json_out.status.code(), Some(1));
+    let val: serde_json::Value =
+        serde_json::from_slice(&json_out.stdout).unwrap_or(serde_json::Value::Null);
+    let findings = val.as_array().cloned().unwrap_or_default();
+    assert_eq!(findings.len(), 1);
+    assert!(findings.iter().any(|f| {
+        f.get("vex_status").and_then(serde_json::Value::as_str) == Some("under_investigation")
+            && f.get("purl")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|p| p.starts_with("pkg:cargo/openssl@"))
+    }));
+
+    let text_out = scan_with_openvex_statement(
+        root,
+        "under-investigation.openvex.json",
+        "pkg:cargo/openssl@0.10.50",
+        "under_investigation",
+        "status_notes",
+        "Analyzing ASN.1 parser usage",
+        "text",
+    );
+    assert_eq!(text_out.status.code(), Some(1));
+    assert!(String::from_utf8_lossy(&text_out.stdout).contains("[vex: under_investigation]"));
+
+    let deb_scan = scan_with_openvex_statement(
+        root,
+        "deb-openssl.openvex.json",
+        "pkg:deb/debian/openssl@0.10.50",
+        "not_affected",
+        "justification",
+        "vulnerable_code_not_in_execute_path",
+        "text",
+    );
+    assert_eq!(deb_scan.status.code(), Some(1));
+
+    let cargo_scan = scan_with_openvex_statement(
+        root,
+        "cargo-openssl.openvex.json",
+        "pkg:cargo/openssl@0.10.50",
+        "not_affected",
+        "justification",
+        "vulnerable_code_not_in_execute_path",
+        "text",
+    );
+    assert_eq!(cargo_scan.status.code(), Some(0));
+}

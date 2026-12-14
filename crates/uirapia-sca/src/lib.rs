@@ -121,6 +121,13 @@ pub(crate) fn build_sca_finding_from_parts(
         dep.name, dep.version, adv.fixed_version, adv.cve
     ));
     let token = format!("{}@{}@{}", dep.name, dep.version, adv.cve);
+    let (_, _, purl) = build_purl(
+        dep.ecosystem,
+        &dep.name,
+        dep.osv_package.as_deref(),
+        &dep.version,
+        rel_path_str,
+    );
 
     Finding {
         rule_id: RULE_SCA_VULNERABLE_DEP.to_string(),
@@ -140,6 +147,8 @@ pub(crate) fn build_sca_finding_from_parts(
         epss: Some(adv.epss),
         epss_percentile: adv.epss_percentile,
         kev: Some(adv.kev),
+        purl: Some(purl),
+        vex_status: None,
     }
 }
 

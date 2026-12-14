@@ -222,6 +222,8 @@ impl<'a> StreamState<'a> {
                     epss: None,
                     epss_percentile: None,
                     kev: None,
+                    purl: None,
+                    vex_status: None,
                 });
             }
         }

@@ -119,9 +119,13 @@ fn write_text_report(findings: &[Finding], out: &mut dyn Write, color: bool) -> 
     for f in findings {
         let badge = format_severity_badge(f.severity, color);
         let cwe_str = f.cwe.map_or_else(String::new, |c| format!(" ({c})"));
+        let vex_str = f
+            .vex_status
+            .as_deref()
+            .map_or_else(String::new, |v| format!(" [vex: {v}]"));
         writeln!(
             out,
-            "{badge} {}{cwe_str} {}:{}:{} — {}",
+            "{badge} {}{cwe_str}{vex_str} {}:{}:{} — {}",
             f.rule_id,
             f.path.display(),
             f.start.line,
@@ -624,6 +628,8 @@ mod tests {
             epss: None,
             epss_percentile: None,
             kev: None,
+            purl: None,
+            vex_status: None,
         };
         let mut buf = Vec::new();
         assert!(write_text_report(&[sample], &mut buf, false).is_ok());

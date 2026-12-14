@@ -558,6 +558,8 @@ fn build_redacted_findings(file: &ScannedFile, hits: &[RawSecretHit<'_>]) -> Vec
                 epss: None,
                 epss_percentile: None,
                 kev: None,
+                purl: None,
+                vex_status: None,
             }
         })
         .collect();

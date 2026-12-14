@@ -201,6 +201,8 @@ fn audit_mcp_server_entry(
             epss: None,
             epss_percentile: None,
             kev: None,
+            purl: None,
+            vex_status: None,
         });
     }
 
@@ -268,6 +270,8 @@ fn audit_mcp_env_map(
             epss: None,
             epss_percentile: None,
             kev: None,
+            purl: None,
+            vex_status: None,
         });
     }
 }
@@ -345,6 +349,8 @@ fn push_prompt_injection_finding(
         epss: None,
         epss_percentile: None,
         kev: None,
+        purl: None,
+        vex_status: None,
     });
 }
 

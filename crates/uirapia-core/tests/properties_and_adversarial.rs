@@ -9,8 +9,9 @@ use std::os::unix::fs as unix_fs;
 use proptest::prelude::*;
 use tempfile::TempDir;
 use uirapia_core::{
-    LineIndex, WalkConfig, collect_workspace_files, is_probably_binary, redact_secret,
-    sanitize_snippet,
+    Baseline, Confidence, CweId, EngineKind, Finding, LineIndex, Severity, SourcePosition,
+    WalkConfig, collect_workspace_files, compute_fingerprint, is_probably_binary, parse_purl,
+    redact_secret, sanitize_snippet,
 };
 
 proptest! {
@@ -45,6 +46,71 @@ proptest! {
         let masked = redact_secret(&secret);
         prop_assert!(masked.contains("****"));
         prop_assert_ne!(masked, secret);
+    }
+
+    #[test]
+    fn prop_parse_purl_never_panics_on_arbitrary_strings(raw in ".*") {
+        if let Some(parsed) = parse_purl(&raw) {
+            prop_assert!(!parsed.purl_type.is_empty());
+            prop_assert!(!parsed.name.is_empty());
+        }
+    }
+
+    #[test]
+    fn prop_openvex_rule_isolates_distinct_ecosystems_and_namespaces(
+        ns_a in "[a-z][a-z0-9-]{1,12}",
+        ns_b in "[a-z][a-z0-9-]{1,12}",
+        pkg in "[a-z][a-z0-9-]{1,12}",
+        ver in "[0-9]{1,2}\\.[0-9]{1,2}\\.[0-9]{1,2}",
+    ) {
+        prop_assume!(ns_a != ns_b);
+        let rule_purl = format!("pkg:golang/{ns_a}/{pkg}@{ver}");
+        let same_purl = format!("pkg:golang/{ns_a}/{pkg}@{ver}");
+        let other_ns_purl = format!("pkg:golang/{ns_b}/{pkg}@{ver}");
+        let other_eco_purl = format!("pkg:cargo/{pkg}@{ver}");
+
+        let openvex = serde_json::json!({
+            "@context": "https://openvex.dev/ns/v0.2.0",
+            "statements": [{
+                "vulnerability": { "name": "CVE-2025-0001" },
+                "products": [{ "@id": rule_purl }],
+                "status": "not_affected",
+                "justification": "vulnerable_code_not_in_execute_path"
+            }]
+        });
+        let Ok(bl) = Baseline::from_json_str(&openvex.to_string()) else {
+            return Err(TestCaseError::fail("valid openvex json must parse"));
+        };
+
+        let mk = |purl: &str| Finding {
+            rule_id: "UIRAPIA-SCA-001".to_string(),
+            engine: EngineKind::Sca,
+            severity: Severity::High,
+            confidence: Confidence::High,
+            cwe: CweId::new(1395),
+            owasp: None,
+            message: format!("Vulnerable dependency `{pkg}@{ver}` (CVE-2025-0001: test)"),
+            remediation: None,
+            path: std::path::PathBuf::from("go.mod"),
+            start: SourcePosition::one(),
+            end_line: None,
+            snippet: None,
+            fingerprint: compute_fingerprint("UIRAPIA-SCA-001", "go.mod", purl),
+            reachable: Some(true),
+            epss: None,
+            epss_percentile: None,
+            kev: None,
+            purl: Some(purl.to_string()),
+            vex_status: None,
+        };
+
+        let (kept_same, sup_same) = bl.filter_findings(vec![mk(&same_purl)]);
+        prop_assert_eq!(sup_same, 1);
+        prop_assert!(kept_same.is_empty());
+
+        let (kept_diff, sup_diff) = bl.filter_findings(vec![mk(&other_ns_purl), mk(&other_eco_purl)]);
+        prop_assert_eq!(sup_diff, 0);
+        prop_assert_eq!(kept_diff.len(), 2);
     }
 }
 

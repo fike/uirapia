@@ -565,6 +565,8 @@ mod tests {
                     epss: None,
                     epss_percentile: None,
                     kev: None,
+                    purl: None,
+                    vex_status: None,
                 });
             }
         }
@@ -693,6 +695,8 @@ mod tests {
                     epss: None,
                     epss_percentile: None,
                     kev: None,
+                    purl: None,
+                    vex_status: None,
                 });
             }
         }

@@ -123,19 +123,12 @@ fn find_baseline_override(
             entry.justification.clone(),
         ));
     }
-    let pkg_lower = vuln.package_name.to_ascii_lowercase();
     for rule in &bl.vex_rules {
-        if rule.vuln_id == vuln.id {
-            let pkg_ok = rule.pkg_name.as_ref().is_none_or(|p| {
-                let p_low = p.to_ascii_lowercase();
-                p_low == pkg_lower || pkg_lower.ends_with(&format!("/{p_low}"))
-            });
-            if pkg_ok {
-                return Some((
-                    normalize_openvex_status(&rule.status),
-                    rule.justification.clone(),
-                ));
-            }
+        if rule.vuln_id == vuln.id && rule.matches_purl(&vuln.purl) {
+            return Some((
+                normalize_openvex_status(&rule.status),
+                rule.justification.clone(),
+            ));
         }
     }
     None
@@ -549,5 +542,83 @@ mod tests {
                 Some(fp.as_str())
             );
         }
+    }
+
+    #[test]
+    fn build_openvex_document_isolates_baseline_overrides_by_full_purl() {
+        let openvex_override = r#"{
+          "@context": "https://openvex.dev/ns/v0.2.0",
+          "statements": [
+            {
+              "vulnerability": { "name": "CVE-2023-2650" },
+              "products": [{ "@id": "pkg:cargo/openssl@0.10.50" }],
+              "status": "not_affected",
+              "justification": "vulnerable_code_not_in_execute_path"
+            },
+            {
+              "vulnerability": { "name": "CVE-2024-9999" },
+              "products": [{ "@id": "pkg:golang/org-a/auth" }],
+              "status": "not_affected",
+              "justification": "vulnerable_code_not_in_execute_path"
+            }
+          ]
+        }"#;
+        let parsed = Baseline::from_json_str(openvex_override);
+        assert!(parsed.is_ok());
+        let Ok(bl) = parsed else { return };
+
+        let report = SbomReport {
+            components: Vec::new(),
+            vulnerabilities: vec![
+                SbomVulnerability {
+                    id: "CVE-2023-2650".to_string(),
+                    purl: "pkg:deb/debian/openssl@0.10.50".to_string(),
+                    package_name: "openssl".to_string(),
+                    installed_version: "0.10.50".to_string(),
+                    fixed_version: "0.10.55".to_string(),
+                    ecosystem: "deb".to_string(),
+                    manifest_path: "var/lib/dpkg/status".to_string(),
+                    severity: uirapia_core::Severity::High,
+                    cwe: None,
+                    summary: "Debian openssl".to_string(),
+                    reachable: true,
+                    epss: 0.1,
+                    epss_percentile: None,
+                    kev: false,
+                    fingerprint: "1".repeat(64),
+                },
+                SbomVulnerability {
+                    id: "CVE-2024-9999".to_string(),
+                    purl: "pkg:golang/org-b/auth@v1.0.0".to_string(),
+                    package_name: "org-b/auth".to_string(),
+                    installed_version: "v1.0.0".to_string(),
+                    fixed_version: "v1.2.0".to_string(),
+                    ecosystem: "go".to_string(),
+                    manifest_path: "go.mod".to_string(),
+                    severity: uirapia_core::Severity::High,
+                    cwe: None,
+                    summary: "Other namespace auth".to_string(),
+                    reachable: true,
+                    epss: 0.1,
+                    epss_percentile: None,
+                    kev: false,
+                    fingerprint: "2".repeat(64),
+                },
+            ],
+        };
+
+        let doc = build_openvex_document(
+            "repo",
+            &report,
+            Some(&bl),
+            "0.3.0",
+            Some("2026-12-14T00:00:00Z"),
+        );
+        assert_eq!(doc.statements.len(), 2);
+        assert!(
+            doc.statements.iter().all(|s| s.status == "affected"),
+            "cross-ecosystem/namespace rules must not override reachable vulns: {:?}",
+            doc.statements
+        );
     }
 }

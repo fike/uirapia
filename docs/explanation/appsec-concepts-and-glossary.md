@@ -96,7 +96,7 @@ Official Uirapia releases (`v0.2.0+`) publish two independent cryptographic proo
 
 ---
 
-## 4. Roadmap Standards Glossary (`v0.3.0`)
+## 4. Roadmap Standards Glossary (`v0.4.0`)
 
 The [Project Roadmap](./roadmap.md) tracks several emerging 2026–2027 AppSec standards:
 

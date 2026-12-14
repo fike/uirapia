@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 use aho_corasick::AhoCorasick;
 use uirapia_core::{
     Confidence, CweId, EngineKind, Finding, ScannedFile, Severity, SourcePosition,
-    compute_fingerprint,
+    compute_fingerprint, compute_fingerprint_v2, disambiguate_v2_fingerprints,
 };
 
 use crate::cicd_docker::is_github_workflow_file;
@@ -77,7 +77,7 @@ impl RbacRuleAcc {
         self.esc_verb = None;
     }
 
-    fn flush(&mut self, file: &ScannedFile, findings: &mut Vec<Finding>) {
+    fn flush(&mut self, file: &ScannedFile, doc_scope: &str, findings: &mut Vec<Finding>) {
         if !self.is_active() {
             return;
         }
@@ -88,40 +88,53 @@ impl RbacRuleAcc {
         if wild_verb && wild_res {
             push_k8s_finding(
                 file,
-                RULE_K8S_RBAC_WILDCARD_OR_ESC,
-                Severity::High,
-                269,
-                line_no,
-                "rbac-wildcard",
-                "Kubernetes RBAC role grants wildcard verbs (`*`) on wildcard resources (`*`)."
-                    .to_string(),
-                "Scope `rules[*].resources` and `rules[*].verbs` to the minimum required API resources and actions.",
+                K8sFindingSpec {
+                    rule_id: RULE_K8S_RBAC_WILDCARD_OR_ESC,
+                    severity: Severity::High,
+                    cwe_num: 269,
+                    line_no,
+                    scope: doc_scope,
+                    v1_detail: "rbac-wildcard",
+                    v2_token: "rbac-wildcard",
+                    message: "Kubernetes RBAC role grants wildcard verbs (`*`) on wildcard resources (`*`)."
+                        .to_string(),
+                    remediation: "Scope `rules[*].resources` and `rules[*].verbs` to the minimum required API resources and actions.",
+                },
                 findings,
             );
         } else if wild_verb && secrets_res {
             push_k8s_finding(
                 file,
-                RULE_K8S_RBAC_WILDCARD_OR_ESC,
-                Severity::High,
-                269,
-                line_no,
-                "rbac-secrets-wildcard",
-                "Kubernetes RBAC role grants wildcard verbs (`*`) on `secrets`.".to_string(),
-                "Restrict Secret access to named `resourceNames` and read-only verbs only where strictly necessary.",
+                K8sFindingSpec {
+                    rule_id: RULE_K8S_RBAC_WILDCARD_OR_ESC,
+                    severity: Severity::High,
+                    cwe_num: 269,
+                    line_no,
+                    scope: doc_scope,
+                    v1_detail: "rbac-secrets-wildcard",
+                    v2_token: "rbac-secrets-wildcard",
+                    message: "Kubernetes RBAC role grants wildcard verbs (`*`) on `secrets`."
+                        .to_string(),
+                    remediation: "Restrict Secret access to named `resourceNames` and read-only verbs only where strictly necessary.",
+                },
                 findings,
             );
         } else if let Some(verb) = self.esc_verb {
             push_k8s_finding(
                 file,
-                RULE_K8S_RBAC_WILDCARD_OR_ESC,
-                Severity::High,
-                269,
-                line_no,
-                verb,
-                format!(
-                    "Kubernetes RBAC role grants privilege-escalation verb `{verb}` in `rules`."
-                ),
-                "Remove `escalate`, `bind`, and `impersonate` verbs from non-cluster-admin RBAC roles.",
+                K8sFindingSpec {
+                    rule_id: RULE_K8S_RBAC_WILDCARD_OR_ESC,
+                    severity: Severity::High,
+                    cwe_num: 269,
+                    line_no,
+                    scope: doc_scope,
+                    v1_detail: verb,
+                    v2_token: verb,
+                    message: format!(
+                        "Kubernetes RBAC role grants privilege-escalation verb `{verb}` in `rules`."
+                    ),
+                    remediation: "Remove `escalate`, `bind`, and `impersonate` verbs from non-cluster-admin RBAC roles.",
+                },
                 findings,
             );
         }
@@ -424,41 +437,45 @@ fn push_frame<'a>(stack: &mut Vec<YamlFrame<'a>>, indent: usize, key: &'a str) {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn push_k8s_finding(
-    file: &ScannedFile,
-    rule_id: &str,
+struct K8sFindingSpec<'a> {
+    rule_id: &'a str,
     severity: Severity,
     cwe_num: u32,
     line_no: usize,
-    fp_detail: &str,
+    scope: &'a str,
+    v1_detail: &'a str,
+    v2_token: &'a str,
     message: String,
-    remediation: &str,
-    findings: &mut Vec<Finding>,
-) {
-    let pos = SourcePosition::from_1_based(line_no, 1);
+    remediation: &'a str,
+}
+
+fn push_k8s_finding(file: &ScannedFile, spec: K8sFindingSpec<'_>, findings: &mut Vec<Finding>) {
+    let pos = SourcePosition::from_1_based(spec.line_no, 1);
     let rel = file.rel_path_str();
     let snippet = file.line_index.sanitized_line(&file.content, pos.line);
-    let fp_token = format!("line:{line_no}:{fp_detail}");
-    let owasp = match cwe_num {
+    let v1_token = format!("line:{}:{}", spec.line_no, spec.v1_detail);
+    let legacy_v1 = compute_fingerprint(spec.rule_id, &rel, &v1_token);
+    let fp_v2 = compute_fingerprint_v2(spec.rule_id, &rel, spec.scope, spec.v2_token, 0);
+    let owasp = match spec.cwe_num {
         269 => "A01:2021-Broken Access Control",
         829 => "A08:2021-Software and Data Integrity Failures",
         _ => "A05:2021-Security Misconfiguration",
     };
     findings.push(Finding {
-        rule_id: rule_id.to_string(),
+        rule_id: spec.rule_id.to_string(),
         engine: EngineKind::Iac,
-        severity,
+        severity: spec.severity,
         confidence: Confidence::High,
-        cwe: CweId::new(cwe_num),
+        cwe: CweId::new(spec.cwe_num),
         owasp: Some(owasp.to_string()),
-        message,
-        remediation: Some(remediation.to_string()),
+        message: spec.message,
+        remediation: Some(spec.remediation.to_string()),
         path: file.rel_path.clone(),
         start: pos,
         end_line: Some(pos.line),
         snippet,
-        fingerprint: compute_fingerprint(rule_id, &rel, &fp_token),
+        fingerprint: fp_v2,
+        legacy_fingerprint: Some(legacy_v1),
         reachable: None,
         epss: None,
         epss_percentile: None,
@@ -508,6 +525,7 @@ fn update_rbac_acc_from_scalar(acc: &mut RbacRuleAcc, parent_key: &str, item: &s
 fn eval_workload_key_value(
     file: &ScannedFile,
     stack: &[YamlFrame<'_>],
+    scope: &str,
     key: &str,
     val: &str,
     line_no: usize,
@@ -523,14 +541,19 @@ fn eval_workload_key_value(
     if in_sec_ctx && key == "privileged" && scalar.eq_ignore_ascii_case("true") {
         push_k8s_finding(
             file,
-            RULE_K8S_PRIVILEGED_OR_CAPS,
-            Severity::Critical,
-            250,
-            line_no,
-            "privileged-true",
-            "Container runs in `privileged: true` mode with full host kernel capabilities."
-                .to_string(),
-            "Set `securityContext.privileged: false` and grant only specific unprivileged capabilities.",
+            K8sFindingSpec {
+                rule_id: RULE_K8S_PRIVILEGED_OR_CAPS,
+                severity: Severity::Critical,
+                cwe_num: 250,
+                line_no,
+                scope,
+                v1_detail: "privileged-true",
+                v2_token: "privileged-true",
+                message:
+                    "Container runs in `privileged: true` mode with full host kernel capabilities."
+                        .to_string(),
+                remediation: "Set `securityContext.privileged: false` and grant only specific unprivileged capabilities.",
+            },
             findings,
         );
     } else if in_sec_ctx && key == "add" && parent_key == "capabilities" && val.starts_with('[') {
@@ -538,15 +561,19 @@ fn eval_workload_key_value(
             if let Some(cap) = is_dangerous_capability(item) {
                 push_k8s_finding(
                     file,
-                    RULE_K8S_PRIVILEGED_OR_CAPS,
-                    Severity::Critical,
-                    250,
-                    line_no,
-                    cap,
-                    format!(
-                        "Container grants dangerous Linux capability `{cap}` in `securityContext.capabilities.add`."
-                    ),
-                    "Drop `ALL` Linux capabilities (`capabilities.drop: [\"ALL\"]`) and avoid `SYS_ADMIN`/`ALL`/`NET_ADMIN`.",
+                    K8sFindingSpec {
+                        rule_id: RULE_K8S_PRIVILEGED_OR_CAPS,
+                        severity: Severity::Critical,
+                        cwe_num: 250,
+                        line_no,
+                        scope,
+                        v1_detail: cap,
+                        v2_token: cap,
+                        message: format!(
+                            "Container grants dangerous Linux capability `{cap}` in `securityContext.capabilities.add`."
+                        ),
+                        remediation: "Drop `ALL` Linux capabilities (`capabilities.drop: [\"ALL\"]`) and avoid `SYS_ADMIN`/`ALL`/`NET_ADMIN`.",
+                    },
                     findings,
                 );
                 break;
@@ -557,32 +584,47 @@ fn eval_workload_key_value(
     {
         push_k8s_finding(
             file,
-            RULE_K8S_HOST_NAMESPACE_OR_PATH,
-            Severity::High,
-            250,
-            line_no,
-            key,
-            format!("Kubernetes workload enables host namespace sharing via `{key}: true`."),
-            "Disable `hostNetwork`, `hostPID`, and `hostIPC` unless strictly required for a hardened system DaemonSet.",
+            K8sFindingSpec {
+                rule_id: RULE_K8S_HOST_NAMESPACE_OR_PATH,
+                severity: Severity::High,
+                cwe_num: 250,
+                line_no,
+                scope,
+                v1_detail: key,
+                v2_token: key,
+                message: format!(
+                    "Kubernetes workload enables host namespace sharing via `{key}: true`."
+                ),
+                remediation: "Disable `hostNetwork`, `hostPID`, and `hostIPC` unless strictly required for a hardened system DaemonSet.",
+            },
             findings,
         );
     } else if key == "path"
         && parent_key == "hostPath"
         && let Some(sev) = is_sensitive_host_path(val)
     {
+        let v2_tok = format!("hostPath:{scalar}");
         push_k8s_finding(
             file,
-            RULE_K8S_HOST_NAMESPACE_OR_PATH,
-            sev,
-            250,
-            line_no,
-            "hostPath",
-            format!("Kubernetes workload mounts sensitive host path `{scalar}` via `hostPath`."),
-            "Avoid mounting host root, Docker/containerd sockets, or `/etc`/`/proc` via `hostPath`; use isolated `emptyDir` or CSI volumes.",
+            K8sFindingSpec {
+                rule_id: RULE_K8S_HOST_NAMESPACE_OR_PATH,
+                severity: sev,
+                cwe_num: 250,
+                line_no,
+                scope,
+                v1_detail: "hostPath",
+                v2_token: &v2_tok,
+                message: format!(
+                    "Kubernetes workload mounts sensitive host path `{scalar}` via `hostPath`."
+                ),
+                remediation: "Avoid mounting host root, Docker/containerd sockets, or `/etc`/`/proc` via `hostPath`; use isolated `emptyDir` or CSI volumes.",
+            },
             findings,
         );
     } else {
-        eval_sec_ctx_and_image(file, stack, in_sec_ctx, key, val, scalar, line_no, findings);
+        eval_sec_ctx_and_image(
+            file, stack, scope, in_sec_ctx, key, val, scalar, line_no, findings,
+        );
     }
 }
 
@@ -590,6 +632,7 @@ fn eval_workload_key_value(
 fn eval_sec_ctx_and_image(
     file: &ScannedFile,
     stack: &[YamlFrame<'_>],
+    scope: &str,
     in_sec_ctx: bool,
     key: &str,
     raw_val: &str,
@@ -600,53 +643,71 @@ fn eval_sec_ctx_and_image(
     if in_sec_ctx && key == "runAsUser" && scalar == "0" {
         push_k8s_finding(
             file,
-            RULE_K8S_ROOT_OR_PRIV_ESC,
-            Severity::High,
-            250,
-            line_no,
-            "runAsUser-0",
-            "Container `securityContext` explicitly sets `runAsUser: 0` (UID root).".to_string(),
-            "Run containers as a non-zero UID (`runAsUser: 65532` and `runAsNonRoot: true`).",
+            K8sFindingSpec {
+                rule_id: RULE_K8S_ROOT_OR_PRIV_ESC,
+                severity: Severity::High,
+                cwe_num: 250,
+                line_no,
+                scope,
+                v1_detail: "runAsUser-0",
+                v2_token: "runAsUser-0",
+                message: "Container `securityContext` explicitly sets `runAsUser: 0` (UID root)."
+                    .to_string(),
+                remediation: "Run containers as a non-zero UID (`runAsUser: 65532` and `runAsNonRoot: true`).",
+            },
             findings,
         );
     } else if in_sec_ctx && key == "runAsNonRoot" && scalar.eq_ignore_ascii_case("false") {
         push_k8s_finding(
             file,
-            RULE_K8S_ROOT_OR_PRIV_ESC,
-            Severity::Medium,
-            250,
-            line_no,
-            "runAsNonRoot-false",
-            "Container `securityContext` explicitly disables root enforcement (`runAsNonRoot: false`).".to_string(),
-            "Set `securityContext.runAsNonRoot: true` and specify a non-root user ID.",
+            K8sFindingSpec {
+                rule_id: RULE_K8S_ROOT_OR_PRIV_ESC,
+                severity: Severity::Medium,
+                cwe_num: 250,
+                line_no,
+                scope,
+                v1_detail: "runAsNonRoot-false",
+                v2_token: "runAsNonRoot-false",
+                message: "Container `securityContext` explicitly disables root enforcement (`runAsNonRoot: false`).".to_string(),
+                remediation: "Set `securityContext.runAsNonRoot: true` and specify a non-root user ID.",
+            },
             findings,
         );
     } else if in_sec_ctx && key == "allowPrivilegeEscalation" && scalar.eq_ignore_ascii_case("true")
     {
         push_k8s_finding(
             file,
-            RULE_K8S_ROOT_OR_PRIV_ESC,
-            Severity::Medium,
-            250,
-            line_no,
-            "allowPrivilegeEscalation-true",
-            "Container `securityContext` allows privilege escalation (`allowPrivilegeEscalation: true`).".to_string(),
-            "Set `securityContext.allowPrivilegeEscalation: false`.",
+            K8sFindingSpec {
+                rule_id: RULE_K8S_ROOT_OR_PRIV_ESC,
+                severity: Severity::Medium,
+                cwe_num: 250,
+                line_no,
+                scope,
+                v1_detail: "allowPrivilegeEscalation-true",
+                v2_token: "allowPrivilegeEscalation-true",
+                message: "Container `securityContext` allows privilege escalation (`allowPrivilegeEscalation: true`).".to_string(),
+                remediation: "Set `securityContext.allowPrivilegeEscalation: false`.",
+            },
             findings,
         );
     } else if key == "image"
         && path_in_container_list(stack)
         && let Some(reason) = is_unpinned_container_image(raw_val)
     {
+        let v2_tok = format!("unpinned-image:{scalar}");
         push_k8s_finding(
             file,
-            RULE_K8S_UNPINNED_IMAGE,
-            Severity::Medium,
-            829,
-            line_no,
-            "unpinned-image",
-            format!("Container `image` `{scalar}` {reason}."),
-            "Pin workload container images to an immutable release tag and `@sha256:` digest.",
+            K8sFindingSpec {
+                rule_id: RULE_K8S_UNPINNED_IMAGE,
+                severity: Severity::Medium,
+                cwe_num: 829,
+                line_no,
+                scope,
+                v1_detail: "unpinned-image",
+                v2_token: &v2_tok,
+                message: format!("Container `image` `{scalar}` {reason}."),
+                remediation: "Pin workload container images to an immutable release tag and `@sha256:` digest.",
+            },
             findings,
         );
     }
@@ -655,6 +716,8 @@ fn eval_sec_ctx_and_image(
 struct K8sScanState<'a> {
     is_helm_ctx: bool,
     doc_kind: Option<&'a str>,
+    doc_name: Option<&'a str>,
+    doc_namespace: Option<&'a str>,
     stack: Vec<YamlFrame<'a>>,
     block_parent_indent: Option<usize>,
     rbac: RbacRuleAcc,
@@ -665,15 +728,50 @@ impl<'a> K8sScanState<'a> {
         Self {
             is_helm_ctx,
             doc_kind: None,
+            doc_name: None,
+            doc_namespace: None,
             stack: Vec::with_capacity(16),
             block_parent_indent: None,
             rbac: RbacRuleAcc::default(),
         }
     }
 
+    fn doc_header_scope(&self) -> String {
+        let kind = self
+            .doc_kind
+            .unwrap_or(if self.is_helm_ctx { "Helm" } else { "Doc" });
+        match (self.doc_namespace, self.doc_name) {
+            (Some(ns), Some(name)) => format!("{kind}/{ns}/{name}"),
+            (None, Some(name)) => format!("{kind}/{name}"),
+            (Some(ns), None) => format!("{kind}/{ns}"),
+            (None, None) => kind.to_string(),
+        }
+    }
+
+    fn current_scope(&self) -> String {
+        let header = self.doc_header_scope();
+        if self.stack.is_empty() {
+            return header;
+        }
+        let path = self
+            .stack
+            .iter()
+            .map(|f| f.key)
+            .collect::<Vec<_>>()
+            .join(".");
+        format!("{header}:{path}")
+    }
+
+    fn rbac_scope(&self) -> String {
+        format!("{}:rules", self.doc_header_scope())
+    }
+
     fn reset_doc(&mut self, file: &ScannedFile, findings: &mut Vec<Finding>) {
-        self.rbac.flush(file, findings);
+        let rbac_scope = self.rbac_scope();
+        self.rbac.flush(file, &rbac_scope, findings);
         self.doc_kind = None;
+        self.doc_name = None;
+        self.doc_namespace = None;
         self.stack.clear();
         self.block_parent_indent = None;
     }
@@ -709,7 +807,8 @@ impl<'a> K8sScanState<'a> {
         findings: &mut Vec<Finding>,
     ) {
         if self.is_rbac_active() && self.stack.last().is_some_and(|f| f.key == "rules") {
-            self.rbac.flush(file, findings);
+            let rbac_scope = self.rbac_scope();
+            self.rbac.flush(file, &rbac_scope, findings);
             self.rbac.rule_indent = leading;
             self.rbac.reset_item(line_no);
         } else if self.is_rbac_active()
@@ -721,17 +820,22 @@ impl<'a> K8sScanState<'a> {
             && path_ends_with_caps_add(&self.stack)
             && let Some(cap) = is_dangerous_capability(after_dash)
         {
+            let scope = self.current_scope();
             push_k8s_finding(
                 file,
-                RULE_K8S_PRIVILEGED_OR_CAPS,
-                Severity::Critical,
-                250,
-                line_no,
-                cap,
-                format!(
-                    "Container grants dangerous Linux capability `{cap}` in `securityContext.capabilities.add`."
-                ),
-                "Drop `ALL` Linux capabilities (`capabilities.drop: [\"ALL\"]`) and avoid `SYS_ADMIN`/`ALL`/`NET_ADMIN`.",
+                K8sFindingSpec {
+                    rule_id: RULE_K8S_PRIVILEGED_OR_CAPS,
+                    severity: Severity::Critical,
+                    cwe_num: 250,
+                    line_no,
+                    scope: &scope,
+                    v1_detail: cap,
+                    v2_token: cap,
+                    message: format!(
+                        "Container grants dangerous Linux capability `{cap}` in `securityContext.capabilities.add`."
+                    ),
+                    remediation: "Drop `ALL` Linux capabilities (`capabilities.drop: [\"ALL\"]`) and avoid `SYS_ADMIN`/`ALL`/`NET_ADMIN`.",
+                },
                 findings,
             );
         }
@@ -778,7 +882,8 @@ impl<'a> K8sScanState<'a> {
             && (leading < self.rbac.rule_indent
                 || (leading == self.rbac.rule_indent && !trimmed.starts_with('-')))
         {
-            self.rbac.flush(file, findings);
+            let rbac_scope = self.rbac_scope();
+            self.rbac.flush(file, &rbac_scope, findings);
         }
 
         let (is_seq, after_dash, effective_indent) = if let Some(rest) = trimmed.strip_prefix("- ")
@@ -811,9 +916,21 @@ impl<'a> K8sScanState<'a> {
 
         if leading == 0 && key == "kind" && !val.is_empty() {
             self.doc_kind = Some(unquote_yaml_scalar(val));
+        } else if !is_seq
+            && self.stack.len() == 1
+            && self.stack.first().is_some_and(|f| f.key == "metadata")
+            && !val.is_empty()
+            && !starts_block_scalar(val)
+        {
+            if key == "name" {
+                self.doc_name = Some(unquote_yaml_scalar(val));
+            } else if key == "namespace" {
+                self.doc_namespace = Some(unquote_yaml_scalar(val));
+            }
         }
         if self.is_workload_active() && !val.is_empty() && !starts_block_scalar(val) {
-            eval_workload_key_value(file, &self.stack, key, val, line_no, findings);
+            let scope = self.current_scope();
+            eval_workload_key_value(file, &self.stack, &scope, key, val, line_no, findings);
         }
         if starts_block_scalar(val) {
             self.block_parent_indent = Some(stack_indent);
@@ -843,5 +960,9 @@ pub(crate) fn scan_k8s_or_helm_yaml(file: &ScannedFile) -> Vec<Finding> {
         state.process_line(file, idx + 1, line, &mut findings);
     }
     state.reset_doc(file, &mut findings);
+    findings.sort_by(|a, b| {
+        (a.start.line, a.start.column, &a.rule_id).cmp(&(b.start.line, b.start.column, &b.rule_id))
+    });
+    disambiguate_v2_fingerprints(&mut findings);
     findings
 }

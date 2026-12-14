@@ -218,6 +218,7 @@ impl<'a> StreamState<'a> {
                     end_line: Some(start.line),
                     snippet,
                     fingerprint,
+                    legacy_fingerprint: None,
                     reachable: None,
                     epss: None,
                     epss_percentile: None,

@@ -143,6 +143,7 @@ pub(crate) fn build_sca_finding_from_parts(
         end_line: Some(dep.pos.line),
         snippet,
         fingerprint: compute_fingerprint(RULE_SCA_VULNERABLE_DEP, rel_path_str, &token),
+        legacy_fingerprint: None,
         reachable: Some(reachable),
         epss: Some(adv.epss),
         epss_percentile: adv.epss_percentile,

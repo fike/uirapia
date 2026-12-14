@@ -34,7 +34,7 @@
 - `--diff <GIT_REF>`: Restrict working-tree scan to files changed relative to `<GIT_REF>`; when paired with `--git-history`, limits history traversal to `<GIT_REF>..HEAD`.
 - `--git-history`: Stream `git log -p -U0` in bounded `64 KiB` / `256 KiB` buffers to detect secrets committed in past revisions (including deleted files).
 - `--max-commits <N>`: Maximum commits inspected by `--git-history` (default `500`; `0` inspects full commit history).
-- `--baseline <FILE>`: Suppress findings via `.uirapia-baseline.json` (auto-discovered at repo root) or an `OpenVEX v0.2.0` JSON-LD document. Statuses `not_affected` and `fixed` suppress matching 64-hex fingerprints (and exact `(type, namespace, name, version)` `purl` matches in `OpenVEX`); `under_investigation` and `affected` remain active and blocking with `vex_status` annotations.
+- `--baseline <FILE>`: Suppress findings via `.uirapia-baseline.json` (auto-discovered at repo root) or an `OpenVEX v0.2.0` JSON-LD document. Statuses `not_affected` and `fixed` suppress matching 64-hex fingerprints (matching canonical `uirapia/v2` structural fingerprints for SAST/IaC with automatic `uirapia/v1` legacy fallback for `v0.2.x` baselines, and exact `(type, namespace, name, version)` `purl` matches in `OpenVEX`); `under_investigation` and `affected` remain active and blocking with `vex_status` annotations.
 - `--advisory-db <FILE>`: Load a custom offline OSV advisory JSON database.
 - `--rules <PATH>`: Load declarative YAML `Tree-sitter` custom SAST rule manifests from a `.yaml`/`.yml` file or directory (repeatable; runs on the shared single-pass CST alongside `[rules].dirs`; allows paths outside workspace root while rejecting symlinks).
 

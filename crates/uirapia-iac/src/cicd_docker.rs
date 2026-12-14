@@ -5,7 +5,7 @@
 
 use uirapia_core::{
     Confidence, CweId, EngineKind, Finding, ScannedFile, Severity, SourcePosition,
-    compute_fingerprint,
+    compute_fingerprint, compute_fingerprint_v2, disambiguate_v2_fingerprints,
 };
 
 pub const RULE_GHA_UNPINNED_ACTION: &str = "UIRAPIA-GHA-001";
@@ -104,19 +104,51 @@ fn is_gha_step_sibling_key(trimmed: &str) -> bool {
     .any(|prefix| trimmed.starts_with(prefix))
 }
 
+fn gha_scope(current_job: Option<&str>, current_step_id: Option<&str>) -> String {
+    match (current_job, current_step_id) {
+        (Some(job), Some(step_id)) => format!("job:{job}/step:{step_id}"),
+        (Some(job), None) => format!("job:{job}"),
+        (None, Some(step_id)) => format!("workflow/step:{step_id}"),
+        (None, None) => "workflow".to_string(),
+    }
+}
+
+fn parse_gha_job_key(trimmed: &str) -> Option<&str> {
+    let before_comment = trimmed.split('#').next().unwrap_or("").trim_end();
+    let job_key = before_comment.strip_suffix(':')?;
+    let clean = job_key.trim().trim_matches(['"', '\'']);
+    (!clean.is_empty() && !clean.contains(char::is_whitespace)).then_some(clean)
+}
+
+fn parse_gha_scalar_key<'a>(step_trimmed: &'a str, key_prefix: &str) -> Option<&'a str> {
+    let rhs = step_trimmed.strip_prefix(key_prefix)?;
+    let clean = rhs
+        .split('#')
+        .next()
+        .unwrap_or("")
+        .trim()
+        .trim_matches(['"', '\'']);
+    (!clean.is_empty()).then_some(clean)
+}
+
+#[allow(clippy::too_many_arguments)]
 fn emit_gha_finding(
     file: &ScannedFile,
     rule_id: &str,
     severity: Severity,
     cwe_num: u32,
     line_no: usize,
+    scope: &str,
     message: String,
     remediation: &str,
 ) -> Finding {
     let pos = SourcePosition::from_1_based(line_no, 1);
     let rel = file.rel_path_str();
     let snippet = file.line_index.sanitized_line(&file.content, pos.line);
-    let token = snippet.clone().unwrap_or_else(|| format!("line:{line_no}"));
+    let v1_token = snippet.clone().unwrap_or_else(|| format!("line:{line_no}"));
+    let legacy_v1 = compute_fingerprint(rule_id, &rel, &v1_token);
+    let v2_tok = snippet.as_deref().unwrap_or(rule_id);
+    let fp_v2 = compute_fingerprint_v2(rule_id, &rel, scope, v2_tok, 0);
     let owasp = if cwe_num == 78 {
         "A03:2021-Injection"
     } else {
@@ -135,7 +167,8 @@ fn emit_gha_finding(
         start: pos,
         end_line: Some(pos.line),
         snippet,
-        fingerprint: compute_fingerprint(rule_id, &rel, &token),
+        fingerprint: fp_v2,
+        legacy_fingerprint: Some(legacy_v1),
         reachable: None,
         epss: None,
         epss_percentile: None,
@@ -145,7 +178,12 @@ fn emit_gha_finding(
     }
 }
 
-fn check_gha_uses_line(file: &ScannedFile, step_trimmed: &str, line_no: usize) -> Option<Finding> {
+fn check_gha_uses_line(
+    file: &ScannedFile,
+    step_trimmed: &str,
+    line_no: usize,
+    scope: &str,
+) -> Option<Finding> {
     let rhs = step_trimmed.strip_prefix("uses:")?;
     let clean = rhs
         .split('#')
@@ -167,6 +205,7 @@ fn check_gha_uses_line(file: &ScannedFile, step_trimmed: &str, line_no: usize) -
             Severity::Medium,
             829,
             line_no,
+            scope,
             format!(
                 "GitHub Action `{action_repo}` is referenced by mutable ref `@{git_ref}` instead of a full commit SHA or version tag."
             ),
@@ -180,6 +219,10 @@ pub(crate) fn scan_github_workflow(file: &ScannedFile) -> Vec<Finding> {
     let mut findings = Vec::new();
     // `(parent_indent, dash_key_indent)` when inside a multi-line `run:` block.
     let mut in_run_block: Option<(usize, Option<usize>)> = None;
+    let mut jobs_block_indent: Option<usize> = None;
+    let mut job_key_indent: Option<usize> = None;
+    let mut current_job: Option<String> = None;
+    let mut current_step_id: Option<String> = None;
 
     for (idx, raw_line) in file.content.lines().enumerate() {
         let line_no = idx + 1;
@@ -195,12 +238,14 @@ pub(crate) fn scan_github_workflow(file: &ScannedFile) -> Vec<Finding> {
                 in_run_block = None;
             } else {
                 if has_untrusted_gha_event_expr(raw_line) {
+                    let scope = gha_scope(current_job.as_deref(), current_step_id.as_deref());
                     findings.push(emit_gha_finding(
                         file,
                         RULE_GHA_SCRIPT_INJECTION,
                         Severity::High,
                         78,
                         line_no,
+                        &scope,
                         "Untrusted `${{ github.event.* }}` context interpolated directly inside `run:` shell script.".to_string(),
                         "Bind `${{ github.event.* }}` to a step `env:` variable and reference `\"$ENV_VAR\"` inside `run:`.",
                     ));
@@ -214,7 +259,37 @@ pub(crate) fn scan_github_workflow(file: &ScannedFile) -> Vec<Finding> {
             None => (trimmed, false),
         };
 
-        if let Some(finding) = check_gha_uses_line(file, step_trimmed, line_no) {
+        if !is_seq_item {
+            if trimmed == "jobs:" {
+                jobs_block_indent = Some(indent);
+                job_key_indent = None;
+                current_job = None;
+                current_step_id = None;
+            } else if let Some(ji) = jobs_block_indent {
+                if indent <= ji {
+                    jobs_block_indent = None;
+                    job_key_indent = None;
+                    current_job = None;
+                    current_step_id = None;
+                } else if (job_key_indent.is_none() || job_key_indent == Some(indent))
+                    && let Some(job_name) = parse_gha_job_key(trimmed)
+                    && !is_gha_step_sibling_key(trimmed)
+                {
+                    job_key_indent = Some(indent);
+                    current_job = Some(job_name.to_string());
+                    current_step_id = None;
+                }
+            }
+        } else if is_gha_step_sibling_key(step_trimmed) || step_trimmed.starts_with("run:") {
+            current_step_id = None;
+        }
+
+        if let Some(id_val) = parse_gha_scalar_key(step_trimmed, "id:") {
+            current_step_id = Some(id_val.to_string());
+        }
+
+        let scope = gha_scope(current_job.as_deref(), current_step_id.as_deref());
+        if let Some(finding) = check_gha_uses_line(file, step_trimmed, line_no, &scope) {
             findings.push(finding);
         } else if let Some(rhs) = step_trimmed.strip_prefix("run:") {
             let inline_script = rhs.trim();
@@ -225,6 +300,7 @@ pub(crate) fn scan_github_workflow(file: &ScannedFile) -> Vec<Finding> {
                     Severity::High,
                     78,
                     line_no,
+                    &scope,
                     "Untrusted `${{ github.event.* }}` context interpolated directly inside `run:` shell command.".to_string(),
                     "Bind `${{ github.event.* }}` to a step `env:` variable and reference `\"$ENV_VAR\"` inside `run:`.",
                 ));
@@ -239,6 +315,7 @@ pub(crate) fn scan_github_workflow(file: &ScannedFile) -> Vec<Finding> {
             }
         }
     }
+    disambiguate_v2_fingerprints(&mut findings);
     findings
 }
 
@@ -268,9 +345,73 @@ fn detect_dockerfile_tls_bypass(line: &str) -> Option<&'static str> {
     None
 }
 
+fn parse_from_stage_scope<'a>(
+    mut tokens: impl Iterator<Item = &'a str>,
+    stage_idx: usize,
+) -> String {
+    let mut stage_alias: Option<&str> = None;
+    while let Some(tok) = tokens.next() {
+        if tok.eq_ignore_ascii_case("AS")
+            && let Some(alias) = tokens.next()
+        {
+            stage_alias = Some(alias);
+            break;
+        }
+    }
+    stage_alias.map_or_else(
+        || format!("stage:{stage_idx}"),
+        |alias| format!("stage:{alias}"),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn build_dockerfile_finding(
+    file: &ScannedFile,
+    rel: &str,
+    rule_id: &str,
+    severity: Severity,
+    cwe_num: u32,
+    owasp: &str,
+    line_no: usize,
+    message: String,
+    remediation: &str,
+    v1_token: &str,
+    stage_scope: &str,
+    v2_token: &str,
+) -> Finding {
+    let pos = SourcePosition::from_1_based(line_no, 1);
+    let snippet = file.line_index.sanitized_line(&file.content, pos.line);
+    let legacy_v1 = compute_fingerprint(rule_id, rel, v1_token);
+    let fp_v2 = compute_fingerprint_v2(rule_id, rel, stage_scope, v2_token, 0);
+    Finding {
+        rule_id: rule_id.to_string(),
+        engine: EngineKind::Iac,
+        severity,
+        confidence: Confidence::High,
+        cwe: CweId::new(cwe_num),
+        owasp: Some(owasp.to_string()),
+        message,
+        remediation: Some(remediation.to_string()),
+        path: file.rel_path.clone(),
+        start: pos,
+        end_line: Some(pos.line),
+        snippet,
+        fingerprint: fp_v2,
+        legacy_fingerprint: Some(legacy_v1),
+        reachable: None,
+        epss: None,
+        epss_percentile: None,
+        kev: None,
+        purl: None,
+        vex_status: None,
+    }
+}
+
 pub(crate) fn scan_dockerfile(file: &ScannedFile) -> Vec<Finding> {
     let mut findings = Vec::new();
-    let mut last_user: Option<(usize, String)> = None;
+    let mut stage_idx: usize = 0;
+    let mut current_stage = "stage:0".to_string();
+    let mut last_user: Option<(usize, String, String)> = None;
     let rel = file.rel_path_str();
 
     for (idx, raw_line) in file.content.lines().enumerate() {
@@ -280,86 +421,57 @@ pub(crate) fn scan_dockerfile(file: &ScannedFile) -> Vec<Finding> {
             continue;
         }
         if let Some(reason) = detect_dockerfile_tls_bypass(trimmed) {
-            let pos = SourcePosition::from_1_based(line_no, 1);
-            let snippet = file.line_index.sanitized_line(&file.content, pos.line);
-            findings.push(Finding {
-                rule_id: RULE_DOCKER_TLS_BYPASS.to_string(),
-                engine: EngineKind::Iac,
-                severity: Severity::High,
-                confidence: Confidence::High,
-                cwe: CweId::new(295),
-                owasp: Some("A02:2021-Cryptographic Failures".to_string()),
-                message: format!("Dockerfile {reason}."),
-                remediation: Some(
-                    "Enforce HTTPS with system/custom CA certificates instead of disabling TLS verification."
-                        .to_string(),
-                ),
-                path: file.rel_path.clone(),
-                start: pos,
-                end_line: Some(pos.line),
-                snippet,
-                fingerprint: compute_fingerprint(
-                    RULE_DOCKER_TLS_BYPASS,
-                    &rel,
-                    &format!("{line_no}:{reason}"),
-                ),
-                reachable: None,
-                epss: None,
-                epss_percentile: None,
-                kev: None,
-                purl: None,
-                vex_status: None,
-            });
+            findings.push(build_dockerfile_finding(
+                file,
+                &rel,
+                RULE_DOCKER_TLS_BYPASS,
+                Severity::High,
+                295,
+                "A02:2021-Cryptographic Failures",
+                line_no,
+                format!("Dockerfile {reason}."),
+                "Enforce HTTPS with system/custom CA certificates instead of disabling TLS verification.",
+                &format!("{line_no}:{reason}"),
+                &current_stage,
+                trimmed,
+            ));
         }
 
         let mut tokens = trimmed.split_whitespace();
         let first_kw = tokens.next();
         if first_kw.is_some_and(|kw| kw.eq_ignore_ascii_case("FROM")) {
+            stage_idx += 1;
+            current_stage = parse_from_stage_scope(tokens, stage_idx);
             last_user = None;
         } else if first_kw.is_some_and(|kw| kw.eq_ignore_ascii_case("USER"))
             && let Some(user_arg) = tokens.next()
         {
             let clean = user_arg.trim_matches(['"', '\'']);
             let user_only = clean.split(':').next().unwrap_or(clean);
-            last_user = Some((line_no, user_only.to_string()));
+            last_user = Some((line_no, user_only.to_string(), current_stage.clone()));
         }
     }
 
-    if let Some((line_no, user_name)) = last_user
+    if let Some((line_no, user_name, stage_scope)) = last_user
         && (user_name.eq_ignore_ascii_case("root") || user_name == "0")
     {
-        let pos = SourcePosition::from_1_based(line_no, 1);
-        let snippet = file.line_index.sanitized_line(&file.content, pos.line);
-        findings.push(Finding {
-            rule_id: RULE_DOCKER_ROOT_USER.to_string(),
-            engine: EngineKind::Iac,
-            severity: Severity::Medium,
-            confidence: Confidence::High,
-            cwe: CweId::new(250),
-            owasp: Some("A05:2021-Security Misconfiguration".to_string()),
-            message: format!(
+        findings.push(build_dockerfile_finding(
+            file,
+            &rel,
+            RULE_DOCKER_ROOT_USER,
+            Severity::Medium,
+            250,
+            "A05:2021-Security Misconfiguration",
+            line_no,
+            format!(
                 "Final `USER` directive in Dockerfile explicitly runs container as privileged `{user_name}`."
             ),
-            remediation: Some(
-                "Create a dedicated unprivileged user (`USER nonroot` or `USER 65532:65532`) for the final runtime stage."
-                    .to_string(),
-            ),
-            path: file.rel_path.clone(),
-            start: pos,
-            end_line: Some(pos.line),
-            snippet,
-            fingerprint: compute_fingerprint(
-                RULE_DOCKER_ROOT_USER,
-                &rel,
-                &format!("{line_no}:{user_name}"),
-            ),
-            reachable: None,
-            epss: None,
-            epss_percentile: None,
-            kev: None,
-            purl: None,
-            vex_status: None,
-        });
+            "Create a dedicated unprivileged user (`USER nonroot` or `USER 65532:65532`) for the final runtime stage.",
+            &format!("{line_no}:{user_name}"),
+            &stage_scope,
+            &format!("USER {user_name}"),
+        ));
     }
+    disambiguate_v2_fingerprints(&mut findings);
     findings
 }

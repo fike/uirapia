@@ -10,6 +10,7 @@ use aho_corasick::AhoCorasick;
 use serde_json::Value;
 use uirapia_core::{
     Confidence, CweId, EngineKind, Finding, ScannedFile, Severity, compute_fingerprint,
+    compute_fingerprint_v2, disambiguate_v2_fingerprints,
 };
 
 pub const RULE_TF_OPEN_INGRESS: &str = "UIRAPIA-TF-001";
@@ -670,9 +671,15 @@ fn unescape_hcl_str(raw: &str) -> String {
     out
 }
 
+#[derive(Clone, Copy)]
+struct TfEvalCtx<'a> {
+    file: &'a ScannedFile,
+    scope: &'a str,
+}
+
 #[allow(clippy::too_many_arguments)]
 fn push_tf_finding(
-    file: &ScannedFile,
+    ctx: &TfEvalCtx<'_>,
     rule_id: &str,
     severity: Severity,
     cwe_num: u32,
@@ -682,10 +689,18 @@ fn push_tf_finding(
     remediation: &str,
     findings: &mut Vec<Finding>,
 ) {
-    let pos = file.line_index.position_at_byte(&file.content, byte_offset);
-    let rel = file.rel_path_str();
-    let snippet = file.line_index.sanitized_line(&file.content, pos.line);
-    let fp_token = format!("line:{}:{fp_detail}", pos.line.get());
+    let pos = ctx
+        .file
+        .line_index
+        .position_at_byte(&ctx.file.content, byte_offset);
+    let rel = ctx.file.rel_path_str();
+    let snippet = ctx
+        .file
+        .line_index
+        .sanitized_line(&ctx.file.content, pos.line);
+    let v1_token = format!("line:{}:{fp_detail}", pos.line.get());
+    let legacy_v1 = compute_fingerprint(rule_id, &rel, &v1_token);
+    let fp_v2 = compute_fingerprint_v2(rule_id, &rel, ctx.scope, fp_detail, 0);
     let owasp = match cwe_num {
         732 | 269 => "A01:2021-Broken Access Control",
         311 | 319 | 295 => "A02:2021-Cryptographic Failures",
@@ -700,11 +715,12 @@ fn push_tf_finding(
         owasp: Some(owasp.to_string()),
         message,
         remediation: Some(remediation.to_string()),
-        path: file.rel_path.clone(),
+        path: ctx.file.rel_path.clone(),
         start: pos,
         end_line: Some(pos.line),
         snippet,
-        fingerprint: compute_fingerprint(rule_id, &rel, &fp_token),
+        fingerprint: fp_v2,
+        legacy_fingerprint: Some(legacy_v1),
         reachable: None,
         epss: None,
         epss_percentile: None,
@@ -770,7 +786,7 @@ fn parse_port_token_range(tok: &str) -> Option<(i64, i64)> {
 }
 
 fn check_aws_sg(
-    file: &ScannedFile,
+    ctx: &TfEvalCtx<'_>,
     res_type: &str,
     res_name: &str,
     block: &TfBlock<'_>,
@@ -785,7 +801,7 @@ fn check_aws_sg(
                 && let Some((sev, port_desc)) = eval_aws_ports(ingress)
             {
                 push_tf_finding(
-                    file,
+                    ctx,
                     RULE_TF_OPEN_INGRESS,
                     sev,
                     284,
@@ -813,7 +829,7 @@ fn check_aws_sg(
             && let Some((sev, port_desc)) = eval_aws_ports(block)
         {
             push_tf_finding(
-                file,
+                ctx,
                 RULE_TF_OPEN_INGRESS,
                 sev,
                 284,
@@ -839,7 +855,7 @@ fn check_aws_sg(
             && let Some((sev, port_desc)) = eval_aws_ports(block)
         {
             push_tf_finding(
-                file,
+                ctx,
                 RULE_TF_OPEN_INGRESS,
                 sev,
                 284,
@@ -856,7 +872,7 @@ fn check_aws_sg(
 }
 
 fn check_gcp_firewall(
-    file: &ScannedFile,
+    ctx: &TfEvalCtx<'_>,
     res_name: &str,
     block: &TfBlock<'_>,
     findings: &mut Vec<Finding>,
@@ -886,7 +902,7 @@ fn check_gcp_firewall(
         };
         if let Some((sev, desc)) = exposed {
             push_tf_finding(
-                file,
+                ctx,
                 RULE_TF_OPEN_INGRESS,
                 sev,
                 284,
@@ -902,7 +918,7 @@ fn check_gcp_firewall(
 }
 
 fn check_azure_nsr(
-    file: &ScannedFile,
+    ctx: &TfEvalCtx<'_>,
     res_name: &str,
     rule_block: &TfBlock<'_>,
     findings: &mut Vec<Finding>,
@@ -939,7 +955,7 @@ fn check_azure_nsr(
         });
     if let Some((sev, desc)) = port_hit {
         push_tf_finding(
-            file,
+            ctx,
             RULE_TF_OPEN_INGRESS,
             sev,
             284,
@@ -953,7 +969,7 @@ fn check_azure_nsr(
 }
 
 fn eval_tf_001_ingress(
-    file: &ScannedFile,
+    ctx: &TfEvalCtx<'_>,
     res_type: &str,
     res_name: &str,
     block: &TfBlock<'_>,
@@ -963,13 +979,13 @@ fn eval_tf_001_ingress(
         "aws_security_group"
         | "aws_security_group_rule"
         | "aws_vpc_security_group_ingress_rule" => {
-            check_aws_sg(file, res_type, res_name, block, findings);
+            check_aws_sg(ctx, res_type, res_name, block, findings);
         }
-        "google_compute_firewall" => check_gcp_firewall(file, res_name, block, findings),
-        "azurerm_network_security_rule" => check_azure_nsr(file, res_name, block, findings),
+        "google_compute_firewall" => check_gcp_firewall(ctx, res_name, block, findings),
+        "azurerm_network_security_rule" => check_azure_nsr(ctx, res_name, block, findings),
         "azurerm_network_security_group" => {
             for rule in block.children_named("security_rule") {
-                check_azure_nsr(file, res_name, rule, findings);
+                check_azure_nsr(ctx, res_name, rule, findings);
             }
         }
         _ => {}
@@ -977,7 +993,7 @@ fn eval_tf_001_ingress(
 }
 
 fn eval_tf_002_aws_and_gcp_public(
-    file: &ScannedFile,
+    ctx: &TfEvalCtx<'_>,
     res_type: &str,
     res_name: &str,
     block: &TfBlock<'_>,
@@ -994,7 +1010,7 @@ fn eval_tf_002_aws_and_gcp_public(
                     Severity::High
                 };
                 push_tf_finding(
-                    file,
+                    ctx,
                     RULE_TF_PUBLIC_STORAGE_OR_DB,
                     sev,
                     732,
@@ -1015,7 +1031,7 @@ fn eval_tf_002_aws_and_gcp_public(
             ] {
                 if let Some((false, off)) = block.attr_bool(flag) {
                     push_tf_finding(
-                        file,
+                        ctx,
                         RULE_TF_PUBLIC_STORAGE_OR_DB,
                         Severity::High,
                         732,
@@ -1032,7 +1048,7 @@ fn eval_tf_002_aws_and_gcp_public(
         "aws_db_instance" | "aws_rds_cluster" => {
             if let Some((true, off)) = block.attr_bool("publicly_accessible") {
                 push_tf_finding(
-                    file,
+                    ctx,
                     RULE_TF_PUBLIC_STORAGE_OR_DB,
                     Severity::High,
                     732,
@@ -1053,7 +1069,7 @@ fn eval_tf_002_aws_and_gcp_public(
                         .any(|m| matches!(m.trim(), "allUsers" | "allAuthenticatedUsers"))
                 {
                     push_tf_finding(
-                        file,
+                        ctx,
                         RULE_TF_PUBLIC_STORAGE_OR_DB,
                         Severity::Critical,
                         732,
@@ -1074,7 +1090,7 @@ fn eval_tf_002_aws_and_gcp_public(
 }
 
 fn eval_tf_002_public_exposure(
-    file: &ScannedFile,
+    ctx: &TfEvalCtx<'_>,
     res_type: &str,
     res_name: &str,
     block: &TfBlock<'_>,
@@ -1087,7 +1103,7 @@ fn eval_tf_002_public_exposure(
         ] {
             if let Some((true, off)) = block.attr_bool(flag) {
                 push_tf_finding(
-                    file,
+                    ctx,
                     RULE_TF_PUBLIC_STORAGE_OR_DB,
                     Severity::High,
                     732,
@@ -1108,7 +1124,7 @@ fn eval_tf_002_public_exposure(
                 || access_type.eq_ignore_ascii_case("container"))
         {
             push_tf_finding(
-                file,
+                ctx,
                 RULE_TF_PUBLIC_STORAGE_OR_DB,
                 Severity::High,
                 732,
@@ -1122,12 +1138,12 @@ fn eval_tf_002_public_exposure(
             );
         }
     } else {
-        eval_tf_002_aws_and_gcp_public(file, res_type, res_name, block, findings);
+        eval_tf_002_aws_and_gcp_public(ctx, res_type, res_name, block, findings);
     }
 }
 
 fn eval_tf_003_aws_encryption(
-    file: &ScannedFile,
+    ctx: &TfEvalCtx<'_>,
     res_type: &str,
     res_name: &str,
     block: &TfBlock<'_>,
@@ -1139,7 +1155,7 @@ fn eval_tf_003_aws_encryption(
                 || block.attr_entry("snapshot_identifier").is_some();
             if let Some((false, off)) = block.attr_bool("storage_encrypted") {
                 push_tf_finding(
-                    file,
+                    ctx,
                     RULE_TF_UNENCRYPTED_AT_REST,
                     Severity::High,
                     311,
@@ -1153,7 +1169,7 @@ fn eval_tf_003_aws_encryption(
                 );
             } else if block.attr_entry("storage_encrypted").is_none() && !is_replica {
                 push_tf_finding(
-                    file,
+                    ctx,
                     RULE_TF_UNENCRYPTED_AT_REST,
                     Severity::High,
                     311,
@@ -1169,7 +1185,7 @@ fn eval_tf_003_aws_encryption(
             let from_snap = block.attr_entry("snapshot_id").is_some();
             if let Some((false, off)) = block.attr_bool("encrypted") {
                 push_tf_finding(
-                    file,
+                    ctx,
                     RULE_TF_UNENCRYPTED_AT_REST,
                     Severity::High,
                     311,
@@ -1183,7 +1199,7 @@ fn eval_tf_003_aws_encryption(
                 );
             } else if block.attr_entry("encrypted").is_none() && !from_snap {
                 push_tf_finding(
-                    file,
+                    ctx,
                     RULE_TF_UNENCRYPTED_AT_REST,
                     Severity::High,
                     311,
@@ -1198,7 +1214,7 @@ fn eval_tf_003_aws_encryption(
         "aws_ebs_encryption_by_default" => {
             if let Some((false, off)) = block.attr_bool("enabled") {
                 push_tf_finding(
-                    file,
+                    ctx,
                     RULE_TF_UNENCRYPTED_AT_REST,
                     Severity::High,
                     311,
@@ -1215,7 +1231,7 @@ fn eval_tf_003_aws_encryption(
 }
 
 fn eval_tf_003_encryption(
-    file: &ScannedFile,
+    ctx: &TfEvalCtx<'_>,
     res_type: &str,
     res_name: &str,
     block: &TfBlock<'_>,
@@ -1226,7 +1242,7 @@ fn eval_tf_003_encryption(
             for enc in block.children_named("encryption_settings") {
                 if let Some((false, off)) = enc.attr_bool("enabled") {
                     push_tf_finding(
-                        file,
+                        ctx,
                         RULE_TF_UNENCRYPTED_AT_REST,
                         Severity::High,
                         311,
@@ -1244,7 +1260,7 @@ fn eval_tf_003_encryption(
         "azurerm_storage_account" => {
             if let Some((false, off)) = block.attr_bool("infrastructure_encryption_enabled") {
                 push_tf_finding(
-                    file,
+                    ctx,
                     RULE_TF_UNENCRYPTED_AT_REST,
                     Severity::High,
                     311,
@@ -1263,7 +1279,7 @@ fn eval_tf_003_encryption(
                 for ip_cfg in settings.children_named("ip_configuration") {
                     if let Some((false, off)) = ip_cfg.attr_bool("require_ssl") {
                         push_tf_finding(
-                            file,
+                            ctx,
                             RULE_TF_UNENCRYPTED_AT_REST,
                             Severity::High,
                             311,
@@ -1277,7 +1293,7 @@ fn eval_tf_003_encryption(
                 }
             }
         }
-        _ => eval_tf_003_aws_encryption(file, res_type, res_name, block, findings),
+        _ => eval_tf_003_aws_encryption(ctx, res_type, res_name, block, findings),
     }
 }
 
@@ -1368,7 +1384,7 @@ fn check_iam_tf_obj(entries: &[(Cow<'_, str>, TfVal<'_>, usize)]) -> bool {
 }
 
 fn eval_tf_004_iam(
-    file: &ScannedFile,
+    ctx: &TfEvalCtx<'_>,
     is_data: bool,
     res_type: &str,
     res_name: &str,
@@ -1389,7 +1405,7 @@ fn eval_tf_004_iam(
                 .is_some_and(|(v, _)| val_has_wildcard_resource(v));
             if act_hit && res_hit {
                 push_tf_finding(
-                    file,
+                    ctx,
                     RULE_TF_IAM_WILDCARD,
                     Severity::High,
                     269,
@@ -1420,7 +1436,7 @@ fn eval_tf_004_iam(
         };
         if hit {
             push_tf_finding(
-                file,
+                ctx,
                 RULE_TF_IAM_WILDCARD,
                 Severity::High,
                 269,
@@ -1451,7 +1467,7 @@ fn eval_tf_004_iam(
         });
         if role.trim() == "roles/owner" || (role.trim() == "roles/editor" && public_member) {
             push_tf_finding(
-                file,
+                ctx,
                 RULE_TF_IAM_WILDCARD,
                 Severity::High,
                 269,
@@ -1493,7 +1509,7 @@ fn is_legacy_aws_ssl_policy(policy: &str) -> bool {
 }
 
 fn eval_tf_005_aws_cloudfront(
-    file: &ScannedFile,
+    ctx: &TfEvalCtx<'_>,
     res_name: &str,
     block: &TfBlock<'_>,
     findings: &mut Vec<Finding>,
@@ -1506,7 +1522,7 @@ fn eval_tf_005_aws_cloudfront(
             )
         {
             push_tf_finding(
-                file,
+                ctx,
                 RULE_TF_INSECURE_TLS_OR_HTTP,
                 Severity::Medium,
                 319,
@@ -1523,7 +1539,7 @@ fn eval_tf_005_aws_cloudfront(
 }
 
 fn eval_tf_005_aws_tls(
-    file: &ScannedFile,
+    ctx: &TfEvalCtx<'_>,
     res_type: &str,
     res_name: &str,
     block: &TfBlock<'_>,
@@ -1536,7 +1552,7 @@ fn eval_tf_005_aws_tls(
                 && !lb_listener_redirects_to_https(block)
             {
                 push_tf_finding(
-                    file,
+                    ctx,
                     RULE_TF_INSECURE_TLS_OR_HTTP,
                     Severity::Medium,
                     319,
@@ -1553,7 +1569,7 @@ fn eval_tf_005_aws_tls(
                 && is_legacy_aws_ssl_policy(policy)
             {
                 push_tf_finding(
-                    file,
+                    ctx,
                     RULE_TF_INSECURE_TLS_OR_HTTP,
                     Severity::Medium,
                     319,
@@ -1573,7 +1589,7 @@ fn eval_tf_005_aws_tls(
                     && proto.eq_ignore_ascii_case("http")
                 {
                     push_tf_finding(
-                        file,
+                        ctx,
                         RULE_TF_INSECURE_TLS_OR_HTTP,
                         Severity::Medium,
                         319,
@@ -1593,7 +1609,7 @@ fn eval_tf_005_aws_tls(
                 && sec_pol.eq_ignore_ascii_case("TLS_1_0")
             {
                 push_tf_finding(
-                    file,
+                    ctx,
                     RULE_TF_INSECURE_TLS_OR_HTTP,
                     Severity::Medium,
                     319,
@@ -1606,14 +1622,14 @@ fn eval_tf_005_aws_tls(
             }
         }
         "aws_cloudfront_distribution" => {
-            eval_tf_005_aws_cloudfront(file, res_name, block, findings);
+            eval_tf_005_aws_cloudfront(ctx, res_name, block, findings);
         }
         _ => {}
     }
 }
 
 fn eval_tf_005_tls(
-    file: &ScannedFile,
+    ctx: &TfEvalCtx<'_>,
     res_type: &str,
     res_name: &str,
     block: &TfBlock<'_>,
@@ -1624,7 +1640,7 @@ fn eval_tf_005_tls(
             for flag in ["https_traffic_only_enabled", "enable_https_traffic_only"] {
                 if let Some((false, off)) = block.attr_bool(flag) {
                     push_tf_finding(
-                        file,
+                        ctx,
                         RULE_TF_INSECURE_TLS_OR_HTTP,
                         Severity::Medium,
                         319,
@@ -1643,7 +1659,7 @@ fn eval_tf_005_tls(
                 && (tls.eq_ignore_ascii_case("TLS1_0") || tls.eq_ignore_ascii_case("TLS1_1"))
             {
                 push_tf_finding(
-                    file,
+                    ctx,
                     RULE_TF_INSECURE_TLS_OR_HTTP,
                     Severity::Medium,
                     319,
@@ -1662,7 +1678,7 @@ fn eval_tf_005_tls(
                 && (tls.eq_ignore_ascii_case("TLS_1_0") || tls.eq_ignore_ascii_case("TLS_1_1"))
             {
                 push_tf_finding(
-                    file,
+                    ctx,
                     RULE_TF_INSECURE_TLS_OR_HTTP,
                     Severity::Medium,
                     319,
@@ -1676,7 +1692,7 @@ fn eval_tf_005_tls(
                 );
             }
         }
-        _ => eval_tf_005_aws_tls(file, res_type, res_name, block, findings),
+        _ => eval_tf_005_aws_tls(ctx, res_type, res_name, block, findings),
     }
 }
 
@@ -1688,15 +1704,23 @@ fn evaluate_tf_resource(
     block: &TfBlock<'_>,
     findings: &mut Vec<Finding>,
 ) {
+    let scope = format!(
+        "{}.{res_type}.{res_name}",
+        if is_data { "data" } else { "resource" }
+    );
+    let ctx = TfEvalCtx {
+        file,
+        scope: &scope,
+    };
     if is_data {
-        eval_tf_004_iam(file, true, res_type, res_name, block, findings);
+        eval_tf_004_iam(&ctx, true, res_type, res_name, block, findings);
         return;
     }
-    eval_tf_001_ingress(file, res_type, res_name, block, findings);
-    eval_tf_002_public_exposure(file, res_type, res_name, block, findings);
-    eval_tf_003_encryption(file, res_type, res_name, block, findings);
-    eval_tf_004_iam(file, false, res_type, res_name, block, findings);
-    eval_tf_005_tls(file, res_type, res_name, block, findings);
+    eval_tf_001_ingress(&ctx, res_type, res_name, block, findings);
+    eval_tf_002_public_exposure(&ctx, res_type, res_name, block, findings);
+    eval_tf_003_encryption(&ctx, res_type, res_name, block, findings);
+    eval_tf_004_iam(&ctx, false, res_type, res_name, block, findings);
+    eval_tf_005_tls(&ctx, res_type, res_name, block, findings);
 }
 
 fn json_to_tf_val(val: &Value, off: usize, depth: usize) -> TfVal<'_> {
@@ -1918,5 +1942,9 @@ pub(crate) fn scan_terraform(file: &ScannedFile) -> Vec<Finding> {
     } else {
         scan_tf_hcl(file, &mut findings);
     }
+    findings.sort_by(|a, b| {
+        (a.start.line, a.start.column, &a.rule_id).cmp(&(b.start.line, b.start.column, &b.rule_id))
+    });
+    disambiguate_v2_fingerprints(&mut findings);
     findings
 }

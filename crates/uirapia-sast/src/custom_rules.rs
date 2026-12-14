@@ -11,11 +11,10 @@ use std::sync::Arc;
 use aho_corasick::AhoCorasick;
 use tree_sitter::{Language, Node, Query, QueryCursor, StreamingIterator};
 use uirapia_core::{
-    Confidence, CweId, EngineKind, Finding, RuleMetadata, ScannedFile, Severity,
-    compute_fingerprint, sanitize_snippet,
+    Confidence, CweId, EngineKind, Finding, RuleMetadata, ScannedFile, Severity, sanitize_snippet,
 };
 
-use crate::common::{build_prefilter, node_text, prefilter_matches};
+use crate::common::{build_prefilter, compute_node_fingerprints, prefilter_matches};
 use crate::yaml_manifest::{MAX_RULE_FILE_BYTES, RawYamlRule, parse_yaml_rule_manifests};
 
 /// Maximum compiled custom rules allowed per session to bound startup and memory.
@@ -731,9 +730,8 @@ fn build_custom_finding(
             .line,
     );
     let snippet = file.line_index.sanitized_line(&file.content, start.line);
-    let raw_node = node_text(node, &file.content);
-    let structural_token = format!("{}:{raw_node}", start.line.get());
-    let fingerprint = compute_fingerprint(&meta.id, rel_path, &structural_token);
+    let (fingerprint, legacy_v1) =
+        compute_node_fingerprints(file, &meta.id, rel_path, node, start.line.get());
 
     Finding {
         rule_id: meta.id.clone(),
@@ -749,6 +747,7 @@ fn build_custom_finding(
         end_line,
         snippet,
         fingerprint,
+        legacy_fingerprint: Some(legacy_v1),
         reachable: Some(true),
         epss: None,
         epss_percentile: None,

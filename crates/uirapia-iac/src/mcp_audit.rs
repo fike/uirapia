@@ -8,7 +8,8 @@ use std::collections::BTreeSet;
 use serde_json::{Map, Value};
 use uirapia_core::{
     Confidence, CweId, EngineKind, Finding, ScannedFile, Severity, SourcePosition,
-    compute_fingerprint, is_bidi_override, redact_secret, sanitize_snippet,
+    compute_fingerprint, compute_fingerprint_v2, disambiguate_v2_fingerprints, is_bidi_override,
+    redact_secret, sanitize_snippet,
 };
 
 pub const RULE_MCP_UNPINNED_EXEC: &str = "UIRAPIA-MCP-001";
@@ -197,6 +198,7 @@ fn audit_mcp_server_entry(
             end_line: Some(pos.line),
             snippet,
             fingerprint: compute_fingerprint(RULE_MCP_UNPINNED_EXEC, &rel, server_name),
+            legacy_fingerprint: None,
             reachable: None,
             epss: None,
             epss_percentile: None,
@@ -266,6 +268,7 @@ fn audit_mcp_env_map(
             end_line: Some(pos.line),
             snippet: Some(safe_snippet),
             fingerprint: compute_fingerprint(RULE_MCP_HARDCODED_SECRET, &rel, &token),
+            legacy_fingerprint: None,
             reachable: None,
             epss: None,
             epss_percentile: None,
@@ -328,6 +331,9 @@ fn push_prompt_injection_finding(
     let rel = file.rel_path_str();
     let token = format!("line:{}", pos.line.get());
     let snippet = file.line_index.sanitized_line(&file.content, pos.line);
+    let legacy_v1 = compute_fingerprint(RULE_MCP_PROMPT_INJECTION, &rel, &token);
+    let v2_tok = snippet.as_deref().unwrap_or(reason);
+    let fp_v2 = compute_fingerprint_v2(RULE_MCP_PROMPT_INJECTION, &rel, reason, v2_tok, 0);
     findings.push(Finding {
         rule_id: RULE_MCP_PROMPT_INJECTION.to_string(),
         engine: EngineKind::Iac,
@@ -344,7 +350,8 @@ fn push_prompt_injection_finding(
         start: pos,
         end_line: Some(pos.line),
         snippet,
-        fingerprint: compute_fingerprint(RULE_MCP_PROMPT_INJECTION, &rel, &token),
+        fingerprint: fp_v2,
+        legacy_fingerprint: Some(legacy_v1),
         reachable: None,
         epss: None,
         epss_percentile: None,
@@ -423,5 +430,9 @@ pub(crate) fn scan_agent_markdown(file: &ScannedFile) -> Vec<Finding> {
             );
         }
     }
+    findings.sort_by(|a, b| {
+        (a.start.line, a.start.column, &a.rule_id).cmp(&(b.start.line, b.start.column, &b.rule_id))
+    });
+    disambiguate_v2_fingerprints(&mut findings);
     findings
 }

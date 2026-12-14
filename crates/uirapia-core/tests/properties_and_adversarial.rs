@@ -96,6 +96,7 @@ proptest! {
             end_line: None,
             snippet: None,
             fingerprint: compute_fingerprint("UIRAPIA-SCA-001", "go.mod", purl),
+            legacy_fingerprint: None,
             reachable: Some(true),
             epss: None,
             epss_percentile: None,

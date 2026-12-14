@@ -167,7 +167,9 @@ pub fn findings_to_sarif(
         .iter()
         .map(|f| {
             let mut fingerprints = BTreeMap::new();
-            fingerprints.insert("uirapia/v1".to_string(), f.fingerprint.clone());
+            fingerprints.insert("uirapia/v2".to_string(), f.fingerprint.clone());
+            let v1_fp = f.legacy_fingerprint.as_ref().unwrap_or(&f.fingerprint);
+            fingerprints.insert("uirapia/v1".to_string(), v1_fp.clone());
 
             let mut props = BTreeMap::new();
             props.insert("engine".to_string(), serde_json::json!(f.engine));
@@ -339,12 +341,24 @@ fn sarif_result_to_finding(
         .get(res.rule_id.as_str())
         .map(|h| sanitize_snippet(h))
         .filter(|s| !s.is_empty());
-    let fingerprint = res
+    let v2_fp = res
+        .partial_fingerprints
+        .get("uirapia/v2")
+        .map(|s| sanitize_snippet(s))
+        .filter(|s| !s.is_empty());
+    let v1_fp = res
         .partial_fingerprints
         .get("uirapia/v1")
-        .or_else(|| res.partial_fingerprints.values().next())
-        .filter(|s| !s.trim().is_empty())
-        .cloned()
+        .map(|s| sanitize_snippet(s))
+        .filter(|s| !s.is_empty());
+    let fallback_fp = res.partial_fingerprints.values().find_map(|s| {
+        let clean = sanitize_snippet(s);
+        (!clean.is_empty()).then_some(clean)
+    });
+    let fingerprint = v2_fp
+        .clone()
+        .or_else(|| v1_fp.clone())
+        .or(fallback_fp)
         .unwrap_or_else(|| {
             compute_fingerprint(
                 &res.rule_id,
@@ -352,6 +366,11 @@ fn sarif_result_to_finding(
                 &format!("{start_line}:{start_col}:{clean_msg}"),
             )
         });
+    let legacy_fingerprint = if v2_fp.is_some() {
+        v1_fp.filter(|v1| v1 != &fingerprint)
+    } else {
+        None
+    };
 
     Finding {
         rule_id: res.rule_id.clone(),
@@ -367,6 +386,7 @@ fn sarif_result_to_finding(
         end_line,
         snippet,
         fingerprint,
+        legacy_fingerprint,
         reachable: res
             .properties
             .get("reachable")
@@ -443,8 +463,9 @@ pub fn merge_sarif_logs(logs: &[SarifLog], tool_version: &str) -> SarifLog {
                 });
                 let fp = res
                     .partial_fingerprints
-                    .values()
-                    .next()
+                    .get("uirapia/v2")
+                    .or_else(|| res.partial_fingerprints.get("uirapia/v1"))
+                    .or_else(|| res.partial_fingerprints.values().next())
                     .cloned()
                     .unwrap_or_default();
                 let dedup_key = format!("{}|{loc_key}|{fp}", res.rule_id);
@@ -497,6 +518,7 @@ mod tests {
             end_line: None,
             snippet: Some("subprocess.check_output(cmd, shell=True)".to_string()),
             fingerprint: compute_fingerprint("UIRAPIA-PY-001", "app.py", "line7"),
+            legacy_fingerprint: None,
             reachable: Some(true),
             epss: Some(0.12),
             epss_percentile: Some(0.95),
@@ -533,6 +555,7 @@ mod tests {
             end_line: None,
             snippet: None,
             fingerprint: compute_fingerprint("UIRAPIA-SCA-001", "Cargo.lock", "openssl"),
+            legacy_fingerprint: None,
             reachable: Some(true),
             epss: Some(0.01),
             epss_percentile: None,
@@ -708,5 +731,110 @@ mod tests {
             assert_eq!(f.snippet.as_deref(), Some("acl = public-read"));
             assert_eq!(f.remediation.as_deref(), Some("Enable block public access"));
         }
+    }
+
+    #[test]
+    fn sarif_dual_v2_and_v1_fingerprints_roundtrip_and_deduplicate() {
+        let v2_fp = uirapia_core::compute_fingerprint_v2(
+            "UIRAPIA-PY-003",
+            "app.py",
+            "handle",
+            "eval(x)",
+            0,
+        );
+        let v1_fp = compute_fingerprint("UIRAPIA-PY-003", "app.py", "7:eval(x)");
+        let f_dual = Finding {
+            rule_id: "UIRAPIA-PY-003".to_string(),
+            engine: EngineKind::Sast,
+            severity: Severity::High,
+            confidence: Confidence::High,
+            cwe: CweId::new(95),
+            owasp: Some("A03:2021".to_string()),
+            message: "Dynamic eval".to_string(),
+            remediation: None,
+            path: PathBuf::from("app.py"),
+            start: SourcePosition::from_1_based(7, 5),
+            end_line: None,
+            snippet: Some("eval(x)".to_string()),
+            fingerprint: v2_fp.clone(),
+            legacy_fingerprint: Some(v1_fp.clone()),
+            reachable: Some(true),
+            epss: None,
+            epss_percentile: None,
+            kev: None,
+            purl: None,
+            vex_status: None,
+        };
+        let log_a = findings_to_sarif(std::slice::from_ref(&f_dual), &[], "0.3.0");
+        let fps = log_a
+            .runs
+            .first()
+            .and_then(|r| r.results.first())
+            .map(|res| &res.partial_fingerprints);
+        assert_eq!(
+            fps.and_then(|m| m.get("uirapia/v2")).map(String::as_str),
+            Some(v2_fp.as_str())
+        );
+        assert_eq!(
+            fps.and_then(|m| m.get("uirapia/v1")).map(String::as_str),
+            Some(v1_fp.as_str())
+        );
+
+        let rt = sarif_to_findings(&log_a);
+        assert_eq!(
+            rt.first().map(|f| f.fingerprint.as_str()),
+            Some(v2_fp.as_str())
+        );
+        assert_eq!(
+            rt.first().and_then(|f| f.legacy_fingerprint.as_deref()),
+            Some(v1_fp.as_str())
+        );
+
+        // Legacy v0.2.x SARIF lacking `uirapia/v2` falls back cleanly to `uirapia/v1`.
+        let legacy_sarif = parse_sarif_json(&format!(
+            r#"{{
+              "version": "2.1.0",
+              "runs": [{{
+                "tool": {{ "driver": {{ "name": "Uirapia", "rules": [] }} }},
+                "results": [{{
+                  "ruleId": "UIRAPIA-PY-003",
+                  "level": "error",
+                  "message": {{ "text": "Dynamic eval" }},
+                  "locations": [{{
+                    "physicalLocation": {{
+                      "artifactLocation": {{ "uri": "app.py" }},
+                      "region": {{ "startLine": 7, "startColumn": 5 }}
+                    }}
+                  }}],
+                  "partialFingerprints": {{ "uirapia/v1": "{v1_fp}" }}
+                }}]
+              }}]
+            }}"#
+        ));
+        assert!(legacy_sarif.is_ok());
+        if let Ok(parsed_legacy) = legacy_sarif {
+            let legacy_findings = sarif_to_findings(&parsed_legacy);
+            assert_eq!(
+                legacy_findings.first().map(|f| f.fingerprint.as_str()),
+                Some(v1_fp.as_str())
+            );
+            assert_eq!(
+                legacy_findings
+                    .first()
+                    .and_then(|f| f.legacy_fingerprint.as_deref()),
+                None
+            );
+        }
+
+        // Duplicate results sharing `uirapia/v2` deduplicate cleanly during merge even when `v1` differs.
+        let mut f_same_v2_diff_v1 = f_dual;
+        f_same_v2_diff_v1.legacy_fingerprint = Some(compute_fingerprint(
+            "UIRAPIA-PY-003",
+            "app.py",
+            "99:eval(x)",
+        ));
+        let log_b = findings_to_sarif(&[f_same_v2_diff_v1], &[], "0.3.0");
+        let merged = merge_sarif_logs(&[log_a, log_b], "0.3.0");
+        assert_eq!(merged.runs.first().map_or(0, |r| r.results.len()), 1);
     }
 }

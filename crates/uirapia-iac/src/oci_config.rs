@@ -207,6 +207,7 @@ impl<'a> OciScanCtx<'a> {
             end_line: Some(start.line),
             snippet: Some(sanitize_snippet(issue.snippet_raw)),
             fingerprint,
+            legacy_fingerprint: None,
             reachable: None,
             epss: None,
             epss_percentile: None,

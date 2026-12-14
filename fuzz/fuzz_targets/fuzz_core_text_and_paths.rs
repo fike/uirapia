@@ -8,9 +8,9 @@ use std::path::PathBuf;
 
 use libfuzzer_sys::fuzz_target;
 use uirapia_core::{
-    LineIndex, ScannedFile, compute_secret_fingerprint_v2, decode_text_bytes, is_probably_binary,
-    redact_secret, sanitize_snippet, validate_finding_fingerprint, validate_git_ref,
-    validate_plugin_name,
+    LineIndex, ScannedFile, apply_lsp_utf16_change, compute_secret_fingerprint_v2,
+    decode_text_bytes, is_probably_binary, redact_secret, sanitize_snippet,
+    validate_finding_fingerprint, validate_git_ref, validate_plugin_name,
 };
 use uirapia_secrets::{scan_file, scrub_secrets};
 
@@ -27,6 +27,18 @@ fuzz_target!(|data: &[u8]| {
         if let Some(line_one) = NonZeroUsize::new(1) {
             let _ = index.sanitized_line(&decoded, line_one);
         }
+        let sl = data.first().copied().map_or(0, usize::from);
+        let sc = data.get(1).copied().map_or(0, usize::from);
+        let el = data.get(2).copied().map_or(0, usize::from);
+        let ec = data.get(3).copied().map_or(0, usize::from);
+        let split_byte = decoded
+            .char_indices()
+            .nth(decoded.chars().count() / 2)
+            .map_or(0, |(idx, _)| idx);
+        let target_text = decoded.get(split_byte..).unwrap_or(&decoded);
+        let replacement = decoded.get(..split_byte).unwrap_or("");
+        let _ = apply_lsp_utf16_change(target_text, sl, sc, el, ec, replacement);
+        let _ = apply_lsp_utf16_change(&decoded, sl % 8, sc % 16, el % 8, ec % 16, replacement);
         let _ = sanitize_snippet(&decoded);
         let _ = redact_secret(&decoded);
         let _ = scrub_secrets(&decoded);

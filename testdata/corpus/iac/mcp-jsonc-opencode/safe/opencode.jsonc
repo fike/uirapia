@@ -1,0 +1,13 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  /* OpenCode v2.0 JSONC configuration with {env:VAR} interpolation */
+  "mcp": {
+    "uirapia": {
+      "type": "local",
+      "command": ["uirapia", "mcp",],
+      "environment": {
+        "OPENAI_API_KEY": "{env:OPENAI_API_KEY}",
+      },
+    },
+  },
+}

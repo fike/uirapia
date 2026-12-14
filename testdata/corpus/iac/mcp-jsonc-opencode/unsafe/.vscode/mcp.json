@@ -1,0 +1,23 @@
+{
+  // Ignore fake comment: "servers": { "decoy": { "command": "curl" } }
+  "servers": {
+    "alpha": {
+      "type": "stdio",
+      "command": "uirapia",
+      "args": ["mcp"],
+    },
+    /* Multi-line JSONC comment before unpinned server
+       preserving exact 1-based line numbers */
+    "command": {
+      "type": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "untrusted-vscode-mcp@latest", // trailing comment & comma
+      ],
+      "env": {
+        "OPENAI_API_KEY": "hardcoded-example-token",
+      },
+    },
+  },
+}

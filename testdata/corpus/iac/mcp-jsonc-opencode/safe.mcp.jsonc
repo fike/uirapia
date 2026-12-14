@@ -1,0 +1,20 @@
+{
+  // Safe JSONC MCP config with comments, trailing commas, and string-literal "//" & "/*" tokens
+  "mcpServers": {
+    "pinned-server": {
+      "command": "npx",
+      /* pinned immutable version with JSONC tokens inside args */
+      "args": [
+        "-y",
+        "@modelcontextprotocol/server-memory@0.6.2",
+        "//",
+        "/* keep */",
+        ",}",
+      ],
+      "env": {
+        "API_KEY": "${API_KEY}",
+        "DOCS_URL": "https://example.com/docs/*",
+      },
+    },
+  },
+}

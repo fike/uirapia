@@ -1,0 +1,12 @@
+{
+  // Standalone *.mcp.jsonc with trailing commas and unpinned npx -y without @latest
+  "mcpServers": {
+    "unpinned-jsonc": {
+      "command": "npx",
+      "args": ["-y", "unpinned-jsonc-pkg",],
+      "env": {
+        "SECRET_TOKEN": "hardcoded-example-token",
+      },
+    },
+  },
+}

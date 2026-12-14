@@ -31,7 +31,7 @@
 
 - `--format <text|json|sarif|cyclonedx|cdx|openvex|vex>` (or `-f`): Select output format (default `text`).
 - `--fail-on <info|low|medium|high|critical>`: Minimum finding severity triggering exit code `1` (default `high`).
-- `--diff <GIT_REF>`: Restrict working-tree scan to files changed relative to `<GIT_REF>`; when paired with `--git-history`, limits history traversal to `<GIT_REF>..HEAD`.
+- `--diff <GIT_REF>`: Restrict working-tree SAST, Secrets, and IaC scanning to tracked files changed relative to `<GIT_REF>` plus untracked non-ignored files (`git ls-files --others --exclude-standard`); when changed lockfiles introduce active SCA watches, untouched workspace source files are observed strictly for import reachability (without emitting non-diff SAST/Secrets/IaC findings), and when paired with `--git-history`, limits history traversal to `<GIT_REF>..HEAD`.
 - `--git-history`: Stream `git log -p -U0` in bounded `64 KiB` / `256 KiB` buffers to detect secrets committed in past revisions (including deleted files).
 - `--max-commits <N>`: Maximum commits inspected by `--git-history` (default `500`; `0` inspects full commit history).
 - `--baseline <FILE>`: Suppress findings via `.uirapia-baseline.json` (auto-discovered at repo root) or an `OpenVEX v0.2.0` JSON-LD document. Statuses `not_affected` and `fixed` suppress matching 64-hex fingerprints (matching canonical `uirapia/v2` structural fingerprints for SAST/IaC with automatic `uirapia/v1` legacy fallback for `v0.2.x` baselines, and exact `(type, namespace, name, version)` `purl` matches in `OpenVEX`); `under_investigation` and `affected` remain active and blocking with `vex_status` annotations.

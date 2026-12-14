@@ -4,6 +4,7 @@
 //! Go, Java, PHP, C/C++, and Ruby application files.
 
 use std::collections::BTreeSet;
+use std::path::Path;
 
 use uirapia_core::ScannedFile;
 
@@ -98,6 +99,34 @@ fn emit_joined_normalized<F: FnMut(&str)>(prefix: &str, sep: &str, suffix: &str,
     emit(&norm);
 }
 
+fn extension_ecosystem_bit(ext: &str) -> u8 {
+    if ext.len() > 8 || !ext.is_ascii() {
+        return 0;
+    }
+    let mut lower = [0u8; 8];
+    for (dst, &src) in lower.iter_mut().zip(ext.as_bytes()) {
+        *dst = src.to_ascii_lowercase();
+    }
+    match lower.get(..ext.len()).unwrap_or(&[]) {
+        b"rs" => ECO_CARGO,
+        b"py" => ECO_PYPI,
+        b"js" | b"ts" | b"tsx" | b"jsx" | b"mjs" | b"cjs" => ECO_NPM,
+        b"go" => ECO_GO,
+        b"java" => ECO_MAVEN,
+        b"php" | b"phtml" | b"php5" | b"inc" => ECO_PACKAGIST,
+        b"c" | b"h" | b"cc" | b"cpp" | b"cxx" | b"hpp" | b"hh" | b"hxx" => ECO_CPP,
+        b"rb" | b"rake" | b"ru" => ECO_RUBYGEMS,
+        _ => 0,
+    }
+}
+
+pub(crate) fn path_ecosystem_bit(rel_path: &Path) -> u8 {
+    rel_path
+        .extension()
+        .and_then(|s| s.to_str())
+        .map_or(0, extension_ecosystem_bit)
+}
+
 /// Visits normalized imported package identifiers from `file` when its language matches
 /// `active_ecosystems_mask`.
 pub(crate) fn visit_file_imports<F: FnMut(&str)>(
@@ -111,40 +140,19 @@ pub(crate) fn visit_file_imports<F: FnMut(&str)>(
     let Some(ext) = file.extension_str() else {
         return;
     };
-    if ext.len() > 8 || !ext.is_ascii() {
+    let bit = extension_ecosystem_bit(ext);
+    if (active_ecosystems_mask & bit) == 0 {
         return;
     }
-    let mut lower = [0u8; 8];
-    for (dst, &src) in lower.iter_mut().zip(ext.as_bytes()) {
-        *dst = src.to_ascii_lowercase();
-    }
-    match lower.get(..ext.len()).unwrap_or(&[]) {
-        b"rs" if (active_ecosystems_mask & ECO_CARGO) != 0 => {
-            scan_rust_imports(&file.content, emit);
-        }
-        b"py" if (active_ecosystems_mask & ECO_PYPI) != 0 => {
-            scan_python_imports(&file.content, emit);
-        }
-        b"js" | b"ts" | b"tsx" | b"jsx" | b"mjs" | b"cjs"
-            if (active_ecosystems_mask & ECO_NPM) != 0 =>
-        {
-            scan_js_ts_imports(&file.content, emit);
-        }
-        b"go" if (active_ecosystems_mask & ECO_GO) != 0 => {
-            scan_go_imports(&file.content, emit);
-        }
-        b"java" if (active_ecosystems_mask & ECO_MAVEN) != 0 => {
-            scan_java_imports(&file.content, emit);
-        }
-        b"php" | b"phtml" | b"php5" | b"inc" if (active_ecosystems_mask & ECO_PACKAGIST) != 0 => {
-            scan_php_imports(&file.content, emit);
-        }
-        b"c" | b"h" | b"cc" | b"cpp" | b"cxx" | b"hpp" | b"hh" | b"hxx"
-            if (active_ecosystems_mask & ECO_CPP) != 0 =>
-        {
-            scan_cpp_includes(&file.content, emit);
-        }
-        b"rb" | b"rake" | b"ru" if (active_ecosystems_mask & ECO_RUBYGEMS) != 0 => {
+    match bit {
+        ECO_CARGO => scan_rust_imports(&file.content, emit),
+        ECO_PYPI => scan_python_imports(&file.content, emit),
+        ECO_NPM => scan_js_ts_imports(&file.content, emit),
+        ECO_GO => scan_go_imports(&file.content, emit),
+        ECO_MAVEN => scan_java_imports(&file.content, emit),
+        ECO_PACKAGIST => scan_php_imports(&file.content, emit),
+        ECO_CPP => scan_cpp_includes(&file.content, emit),
+        ECO_RUBYGEMS => {
             if file
                 .file_name_str()
                 .is_some_and(|n| n.eq_ignore_ascii_case("puma.rb"))

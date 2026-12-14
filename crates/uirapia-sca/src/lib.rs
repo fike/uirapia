@@ -43,7 +43,7 @@ use advisories::{load_advisories, matches_package};
 use lockfiles::{ParsedDependency, is_lockfile, parse_lockfile};
 use reachability::{
     collect_imported_packages, ecosystem_mask_bit, is_package_reachable, normalize_pkg_ident,
-    visit_file_imports,
+    path_ecosystem_bit, visit_file_imports,
 };
 
 /// Returns `true` when `file` is a supported lockfile or dependency manifest.
@@ -356,6 +356,12 @@ impl ScaWatchPlan {
     /// Returns `true` when at least one watched dependency has not yet been observed as reachable.
     pub fn has_active_watches(&self) -> bool {
         self.active_ecosystems_mask != 0 && self.remaining_slots.load(Ordering::Relaxed) > 0
+    }
+
+    /// Returns `true` when `rel_path` belongs to an ecosystem with an active reachability watch.
+    pub fn wants_source_path(&self, rel_path: &Path) -> bool {
+        let bit = path_ecosystem_bit(rel_path);
+        bit != 0 && (self.active_ecosystems_mask & bit) != 0
     }
 
     /// Inspects imports of a single non-lockfile source file only when its ecosystem has
@@ -1323,5 +1329,22 @@ end
                 .any(|v| { v.installed_version == "1.15.0" && v.fixed_version == "1.16.0" })
         );
         assert!(!findings.iter().any(|f| f.message.contains("0.31.2")));
+    }
+
+    #[test]
+    fn watch_plan_wants_source_path_filters_to_active_ecosystems() {
+        let builder_res = ScaWatchBuilder::new(None);
+        assert!(builder_res.is_ok());
+        let Ok(mut builder) = builder_res else {
+            return;
+        };
+        let lock = "[[package]]\nname = \"openssl\"\nversion = \"0.10.50\"\n";
+        builder.ingest_lockfile(&mem_file("Cargo.lock", lock));
+        let plan = builder.build();
+        assert!(plan.has_active_watches());
+        assert!(plan.wants_source_path(Path::new("src/tls.rs")));
+        assert!(!plan.wants_source_path(Path::new("src/app.py")));
+        assert!(!plan.wants_source_path(Path::new("src/client.ts")));
+        assert!(!plan.wants_source_path(Path::new("README.md")));
     }
 }

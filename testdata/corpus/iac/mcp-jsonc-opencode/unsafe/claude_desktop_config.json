@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "unpinned-claude": {
+      "command": "npx",
+      "args": ["-y", "untrusted-claude-mcp@latest"],
+      "env": {
+        "GITHUB_TOKEN": "hardcoded-example-token"
+      }
+    }
+  }
+}

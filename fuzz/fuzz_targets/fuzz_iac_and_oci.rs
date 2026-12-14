@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 
 use libfuzzer_sys::fuzz_target;
 use uirapia_core::{LineIndex, ScannedFile};
-use uirapia_iac::{scan_file, scan_oci_image_config};
+use uirapia_iac::{scan_file, scan_oci_image_config, strip_jsonc_preserving_lines};
 
 fuzz_target!(|data: &[u8]| {
     if data.len() > 65_536 {
@@ -18,6 +18,7 @@ fuzz_target!(|data: &[u8]| {
     };
 
     let _ = scan_oci_image_config(Path::new("config.json"), content);
+    let _ = strip_jsonc_preserving_lines(content);
     let _ = uirapia_sast::CustomRuleSet::from_yaml_str(content, Path::new("fuzz.yaml"));
 
     for rel in [
@@ -26,6 +27,10 @@ fuzz_target!(|data: &[u8]| {
         "Dockerfile",
         ".github/workflows/ci.yml",
         "mcp.json",
+        ".vscode/mcp.json",
+        ".mcp.jsonc",
+        "opencode.jsonc",
+        "claude_desktop_config.json",
         "SKILL.md",
     ] {
         let file = ScannedFile {

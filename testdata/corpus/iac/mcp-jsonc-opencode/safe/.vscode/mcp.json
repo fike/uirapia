@@ -1,0 +1,10 @@
+{
+  // VS Code JSONC MCP configuration
+  "servers": {
+    "uirapia": {
+      "type": "stdio",
+      "command": "uirapia",
+      "args": ["mcp",], // trailing comma inside array
+    },
+  },
+}

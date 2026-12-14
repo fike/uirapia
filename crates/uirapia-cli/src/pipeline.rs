@@ -411,6 +411,37 @@ fn scan_non_sca_engines(
     local
 }
 
+fn observe_untouched_workspace_imports(
+    canonical_root: &Path,
+    reach_cfg: &WalkConfig,
+    max_file_bytes: u64,
+    seen_source_rels: &HashSet<PathBuf>,
+    sca_plan: &uirapia_sca::ScaWatchPlan,
+) -> Result<(), ScanError> {
+    if !sca_plan.has_active_watches() {
+        return Ok(());
+    }
+    let (_ws_root, all_ws_paths) =
+        discover_workspace_candidates(canonical_root, reach_cfg).map_err(ScanError::Engine)?;
+    all_ws_paths
+        .into_par_iter()
+        .for_each(|(abs_path, rel_path)| {
+            if !sca_plan.has_active_watches()
+                || uirapia_sca::is_lockfile_path(&rel_path)
+                || seen_source_rels.contains(&rel_path)
+                || !sca_plan.wants_source_path(&rel_path)
+            {
+                return;
+            }
+            if let Some(file) =
+                load_scanned_file(canonical_root, &abs_path, rel_path, max_file_bytes)
+            {
+                sca_plan.observe_source_file(&file);
+            }
+        });
+    Ok(())
+}
+
 fn stream_scan_candidates(
     canonical_root: &Path,
     candidate_paths: Vec<(PathBuf, PathBuf)>,
@@ -418,6 +449,7 @@ fn stream_scan_candidates(
     advisory_db_path: Option<&Path>,
     collect_sbom: bool,
     custom_rules: &uirapia_sast::CustomRuleSet,
+    diff_reachability_cfg: Option<&WalkConfig>,
 ) -> Result<StreamAcc, ScanError> {
     let mut lockfile_paths = Vec::new();
     let mut source_paths = Vec::with_capacity(candidate_paths.len());
@@ -429,6 +461,13 @@ fn stream_scan_candidates(
         }
     }
     lockfile_paths.sort_by(|a, b| a.1.cmp(&b.1));
+    let has_changed_lockfiles = !lockfile_paths.is_empty();
+    let seen_source_rels: HashSet<PathBuf> =
+        if diff_reachability_cfg.is_some() && has_changed_lockfiles {
+            source_paths.iter().map(|(_, rel)| rel.clone()).collect()
+        } else {
+            HashSet::new()
+        };
 
     let mut sca_builder =
         uirapia_sca::ScaWatchBuilder::new_with_inventory(advisory_db_path, collect_sbom)
@@ -466,6 +505,18 @@ fn stream_scan_candidates(
             left.findings.append(&mut right.findings);
             left
         });
+
+    if let Some(reach_cfg) = diff_reachability_cfg
+        && has_changed_lockfiles
+    {
+        observe_untouched_workspace_imports(
+            canonical_root,
+            reach_cfg,
+            max_file_bytes,
+            &seen_source_rels,
+            &sca_plan,
+        )?;
+    }
 
     acc.files_scanned += lockfile_acc.files_scanned;
     acc.findings.append(&mut lockfile_acc.findings);
@@ -536,7 +587,10 @@ fn prepare_target(
     };
     let (canonical_root, candidate_paths) = discover_workspace_candidates(target, &walk_cfg)
         .map_err(|err| {
-            if err.contains("invalid git ref") || err.contains("`git diff` failed") {
+            if err.contains("invalid git ref")
+                || err.contains("`git diff` failed")
+                || err.contains("`git ls-files` failed")
+            {
                 ScanError::ConfigOrInput(err)
             } else {
                 ScanError::Engine(err)
@@ -582,6 +636,12 @@ pub(crate) fn execute_scan(inv: &ScanInvocation) -> Result<ScanReport, ScanError
         &inv.custom_rule_paths,
     )?;
 
+    let diff_reach_cfg = inv.diff_ref.is_some().then(|| WalkConfig {
+        max_file_bytes: prep.max_file_bytes,
+        git_diff_ref: None,
+        exclude_prefixes: prep.exclude_prefixes.clone(),
+    });
+
     let acc = stream_scan_candidates(
         &prep.canonical_root,
         prep.candidate_paths,
@@ -589,6 +649,7 @@ pub(crate) fn execute_scan(inv: &ScanInvocation) -> Result<ScanReport, ScanError
         prep.resolved_advisory_db.as_deref(),
         inv.collect_sbom,
         &custom_rules,
+        diff_reach_cfg.as_ref(),
     )?;
     let files_scanned = acc.files_scanned;
     let mut all_findings = acc.findings;

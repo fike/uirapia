@@ -819,10 +819,21 @@ pub fn validate_git_ref(git_ref: &str) -> Result<&str, String> {
     Ok(trimmed)
 }
 
-/// Queries `git -c core.quotepath=false -c core.fsmonitor=false diff --name-only --relative <git_ref> --` safely.
+fn parse_git_path_lines(stdout: &[u8], out: &mut HashSet<PathBuf>) {
+    let text = String::from_utf8_lossy(stdout);
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if !trimmed.is_empty() {
+            out.insert(PathBuf::from(trimmed));
+        }
+    }
+}
+
+/// Queries tracked changes (`git diff --name-only --relative <git_ref>`) unioned with untracked
+/// non-ignored working-tree files (`git ls-files --others --exclude-standard`) safely.
 pub fn git_changed_rel_paths(scan_dir: &Path, git_ref: &str) -> Result<HashSet<PathBuf>, String> {
     let trimmed_ref = validate_git_ref(git_ref)?;
-    let output = Command::new("git")
+    let diff_out = Command::new("git")
         .args([
             "--no-pager",
             "-c",
@@ -838,18 +849,33 @@ pub fn git_changed_rel_paths(scan_dir: &Path, git_ref: &str) -> Result<HashSet<P
         .current_dir(scan_dir)
         .output()
         .map_err(|err| format!("failed invoking `git diff`: {err}"))?;
-    if !output.status.success() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
+    if !diff_out.status.success() {
+        let stderr = String::from_utf8_lossy(&diff_out.stderr);
         return Err(format!("`git diff` failed: {}", stderr.trim()));
     }
-    let stdout = String::from_utf8_lossy(&output.stdout);
     let mut set = HashSet::new();
-    for line in stdout.lines() {
-        let trimmed = line.trim();
-        if !trimmed.is_empty() {
-            set.insert(PathBuf::from(trimmed));
-        }
+    parse_git_path_lines(&diff_out.stdout, &mut set);
+
+    let untracked_out = Command::new("git")
+        .args([
+            "--no-pager",
+            "-c",
+            "core.quotepath=false",
+            "-c",
+            "core.fsmonitor=false",
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "--",
+        ])
+        .current_dir(scan_dir)
+        .output()
+        .map_err(|err| format!("failed invoking `git ls-files`: {err}"))?;
+    if !untracked_out.status.success() {
+        let stderr = String::from_utf8_lossy(&untracked_out.stderr);
+        return Err(format!("`git ls-files` failed: {}", stderr.trim()));
     }
+    parse_git_path_lines(&untracked_out.stdout, &mut set);
     Ok(set)
 }
 
@@ -1770,6 +1796,67 @@ dirs = ["rules/custom", "policies/sast.yaml"]
             let (vex_kept, vex_suppressed) = bl.filter_findings(vec![f_legacy_hit]);
             assert_eq!(vex_suppressed, 1);
             assert_eq!(vex_kept.len(), 0);
+        }
+    }
+
+    fn run_isolated_git(dir: &Path, args: &[&str]) {
+        let null_cfg = if cfg!(windows) { "NUL" } else { "/dev/null" };
+        let out = Command::new("git")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_CONFIG_GLOBAL", null_cfg)
+            .env_remove("GIT_DIR")
+            .env_remove("GIT_WORK_TREE")
+            .args(["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"])
+            .args(args)
+            .current_dir(dir)
+            .output();
+        assert!(
+            out.as_ref().is_ok_and(|o| o.status.success()),
+            "git {args:?} failed: {out:?}"
+        );
+    }
+
+    #[test]
+    fn git_changed_rel_paths_includes_untracked_files_and_respects_gitignore() {
+        let Ok(tmp) = tempfile::tempdir() else {
+            return;
+        };
+        let root = tmp.path();
+        run_isolated_git(root, &["init", "-q"]);
+        run_isolated_git(root, &["config", "user.email", "ci@uirapia.dev"]);
+        run_isolated_git(root, &["config", "user.name", "Uirapia CI"]);
+
+        assert!(fs::create_dir_all(root.join("apps/api")).is_ok());
+        assert!(fs::create_dir_all(root.join("ignored_dir")).is_ok());
+        assert!(fs::write(root.join(".gitignore"), "ignored.py\nignored_dir/\n").is_ok());
+        assert!(fs::write(root.join("README.md"), "# docs\n").is_ok());
+        assert!(fs::write(root.join("apps/api/existing.py"), "x = 1\n").is_ok());
+        run_isolated_git(root, &["add", "."]);
+        run_isolated_git(root, &["commit", "-q", "-m", "chore: initial commit"]);
+
+        assert!(fs::write(root.join("apps/api/existing.py"), "x = 2\n").is_ok());
+        assert!(fs::write(root.join("new_root.py"), "eval(user_input)\n").is_ok());
+        assert!(fs::write(root.join("apps/api/new_nested.py"), "eval(user_input)\n").is_ok());
+        assert!(fs::write(root.join("ignored.py"), "eval(user_input)\n").is_ok());
+        assert!(fs::write(root.join("ignored_dir/secret.py"), "eval(user_input)\n").is_ok());
+
+        let changed = git_changed_rel_paths(root, "HEAD");
+        assert!(changed.is_ok(), "git_changed_rel_paths failed: {changed:?}");
+        if let Ok(paths) = changed {
+            assert!(paths.contains(&PathBuf::from("apps/api/existing.py")));
+            assert!(paths.contains(&PathBuf::from("new_root.py")));
+            assert!(paths.contains(&PathBuf::from("apps/api/new_nested.py")));
+            assert!(!paths.contains(&PathBuf::from("README.md")));
+            assert!(!paths.contains(&PathBuf::from("ignored.py")));
+            assert!(!paths.contains(&PathBuf::from("ignored_dir/secret.py")));
+        }
+
+        let sub = git_changed_rel_paths(&root.join("apps/api"), "HEAD");
+        assert!(sub.is_ok(), "sub git_changed_rel_paths failed: {sub:?}");
+        if let Ok(paths) = sub {
+            assert!(paths.contains(&PathBuf::from("existing.py")));
+            assert!(paths.contains(&PathBuf::from("new_nested.py")));
+            assert!(!paths.contains(&PathBuf::from("new_root.py")));
         }
     }
 }

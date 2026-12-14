@@ -2061,3 +2061,165 @@ spec:
     check_suppressed(&v2_bl);
     check_suppressed(&vex_bl);
 }
+
+#[test]
+fn cli_diff_scans_untracked_files_before_git_add_and_respects_gitignore() {
+    use std::process::Stdio;
+
+    let Ok(dir) = tempfile::tempdir() else {
+        return;
+    };
+    let root = dir.path();
+    run_git(root, &["init", "-q"]);
+    run_git(root, &["config", "user.email", "ci@uirapia.dev"]);
+    run_git(root, &["config", "user.name", "Uirapia CI"]);
+
+    let tok = concat!("AKIA", "8M3N5P7R9T1V3X5Z");
+    assert!(fs::write(root.join(".gitignore"), "ignored_secret.py\n").is_ok());
+    assert!(fs::write(root.join("clean.py"), "def ok():\n    return 1\n").is_ok());
+    run_git(root, &["add", "."]);
+    run_git(root, &["commit", "-q", "-m", "chore: clean baseline"]);
+
+    // Untracked non-ignored file created prior to `git add` plus a `.gitignore`-excluded file.
+    assert!(
+        fs::write(
+            root.join("new_leak.py"),
+            format!("KEY = \"{tok}\"\ndef run(u):\n    return eval(u)\n")
+        )
+        .is_ok()
+    );
+    assert!(fs::write(root.join("ignored_secret.py"), format!("KEY = \"{tok}\"\n")).is_ok());
+
+    let diff_out = Command::new(uirapia_bin())
+        .args(["scan", "--diff", "HEAD", "--format", "json"])
+        .arg(root)
+        .output();
+    assert!(diff_out.is_ok());
+    if let Ok(out) = diff_out {
+        assert_eq!(out.status.code(), Some(1));
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.contains("new_leak.py"));
+        assert!(stdout.contains("UIRAPIA-SEC-001"));
+        assert!(stdout.contains("UIRAPIA-PY-003"));
+        assert!(!stdout.contains("ignored_secret.py"));
+    }
+
+    let Ok(mut child) = Command::new(uirapia_bin())
+        .arg("mcp")
+        .current_dir(root)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+    else {
+        return;
+    };
+    let reqs = concat!(
+        "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n",
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"uirapia_scan\",\"arguments\":{\"path\":\".\",\"diff_ref\":\"HEAD\"}}}\n"
+    );
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(reqs.as_bytes());
+    }
+    if let Ok(mcp_out) = child.wait_with_output() {
+        assert!(mcp_out.status.success());
+        let stdout = String::from_utf8_lossy(&mcp_out.stdout);
+        assert!(stdout.contains("new_leak.py"));
+        assert!(!stdout.contains("ignored_secret.py"));
+    }
+}
+
+#[test]
+fn cli_diff_lockfile_only_change_preserves_workspace_reachability_without_leaking_untouched_findings()
+ {
+    let Ok(dir) = tempfile::tempdir() else {
+        return;
+    };
+    let root = dir.path();
+    run_git(root, &["init", "-q"]);
+    run_git(root, &["config", "user.email", "ci@uirapia.dev"]);
+    run_git(root, &["config", "user.name", "Uirapia CI"]);
+
+    assert!(fs::create_dir_all(root.join("src")).is_ok());
+    let pre_tok = concat!("AKIA", "2B4D6F8H0J2L4N6P");
+    assert!(
+        fs::write(
+            root.join("src/tls.rs"),
+            format!("use openssl::ssl::SslConnector;\npub const PRE: &str = \"{pre_tok}\";\n")
+        )
+        .is_ok()
+    );
+    assert!(fs::write(root.join("src/client.ts"), "import axios from \"axios\";\n").is_ok());
+    assert!(
+        fs::write(
+            root.join("src/legacy.py"),
+            "def f(u):\n    return eval(u)\n"
+        )
+        .is_ok()
+    );
+    assert!(
+        fs::write(
+            root.join("Cargo.lock"),
+            "[[package]]\nname = \"openssl\"\nversion = \"0.10.64\"\n"
+        )
+        .is_ok()
+    );
+    let safe_npm = "{\n  \"name\": \"app\",\n  \"packages\": {\n    \"node_modules/axios\": { \"version\": \"1.7.0\" },\n    \"node_modules/lodash\": { \"version\": \"4.17.21\" }\n  }\n}\n";
+    assert!(fs::write(root.join("package-lock.json"), safe_npm).is_ok());
+    run_git(root, &["add", "."]);
+    run_git(
+        root,
+        &["commit", "-q", "-m", "chore: initial lockfiles and sources"],
+    );
+
+    // Modify ONLY lockfiles; all source files (`src/*.rs`, `src/*.ts`, `src/*.py`) stay untouched.
+    assert!(
+        fs::write(
+            root.join("Cargo.lock"),
+            "[[package]]\nname = \"openssl\"\nversion = \"0.10.50\"\n"
+        )
+        .is_ok()
+    );
+    let vuln_npm = "{\n  \"name\": \"app\",\n  \"packages\": {\n    \"node_modules/axios\": { \"version\": \"0.27.2\" },\n    \"node_modules/lodash\": { \"version\": \"4.17.20\" }\n  }\n}\n";
+    assert!(fs::write(root.join("package-lock.json"), vuln_npm).is_ok());
+
+    let diff_out = Command::new(uirapia_bin())
+        .args(["scan", "--diff", "HEAD", "--format", "json"])
+        .arg(root)
+        .output();
+    assert!(diff_out.is_ok());
+    let Ok(out) = diff_out else { return };
+    assert_eq!(out.status.code(), Some(1));
+    let parsed: serde_json::Value =
+        serde_json::from_slice(&out.stdout).unwrap_or(serde_json::Value::Null);
+    let findings = parsed.as_array();
+    assert!(findings.is_some());
+    let Some(items) = findings else { return };
+    assert_eq!(
+        items.len(),
+        3,
+        "expected only 3 SCA findings, got: {items:#?}"
+    );
+
+    let check_finding = |pkg: &str, expected_reach: bool, expected_conf: &str| {
+        let hit = items.iter().find(|f| {
+            f.get("rule_id").and_then(serde_json::Value::as_str) == Some("UIRAPIA-SCA-001")
+                && f.get("message")
+                    .and_then(serde_json::Value::as_str)
+                    .is_some_and(|m| m.contains(pkg))
+        });
+        assert!(hit.is_some(), "missing SCA finding for `{pkg}`");
+        if let Some(f) = hit {
+            assert_eq!(
+                f.get("reachable").and_then(serde_json::Value::as_bool),
+                Some(expected_reach)
+            );
+            assert_eq!(
+                f.get("confidence").and_then(serde_json::Value::as_str),
+                Some(expected_conf)
+            );
+        }
+    };
+    check_finding("openssl@0.10.50", true, "high");
+    check_finding("axios@0.27.2", true, "high");
+    check_finding("lodash@4.17.20", false, "low");
+}

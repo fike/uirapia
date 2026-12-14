@@ -1,0 +1,87 @@
+{
+  "license": "Apache-2.0",
+  "case": "iac-sumex-pipeline",
+  "expected_findings": [
+    {
+      "file": "unsafe/.sumex/unsafe.pipeline.ts",
+      "line": 9,
+      "cwe": "CWE-78",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe/.sumex/unsafe.pipeline.ts",
+      "line": 13,
+      "cwe": "CWE-78",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe/.sumex/unsafe.pipeline.ts",
+      "line": 18,
+      "cwe": "CWE-200",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe/.sumex/unsafe.pipeline.ts",
+      "line": 26,
+      "cwe": "CWE-200",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe/.sumex/unsafe.pipeline.ts",
+      "line": 34,
+      "cwe": "CWE-200",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe/.sumex/unsafe.pipeline.ts",
+      "line": 39,
+      "cwe": "CWE-22",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe/.sumex/unsafe.pipeline.ts",
+      "line": 40,
+      "cwe": "CWE-22",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe/.sumex/unsafe.pipeline.ts",
+      "line": 45,
+      "cwe": "CWE-22",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe/.sumex/unsafe.pipeline.ts",
+      "line": 51,
+      "cwe": "CWE-22",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe/.sumex/unsafe.pipeline.ts",
+      "line": 55,
+      "cwe": "CWE-400",
+      "severity": "medium"
+    },
+    {
+      "file": "unsafe/.sumex/unsafe.pipeline.ts",
+      "line": 60,
+      "cwe": "CWE-400",
+      "severity": "medium"
+    },
+    {
+      "file": "unsafe/.sumex/unsafe.pipeline.ts",
+      "line": 63,
+      "cwe": "CWE-77",
+      "severity": "medium"
+    },
+    {
+      "file": "unsafe/.sumex/unsafe.pipeline.ts",
+      "line": 66,
+      "cwe": "CWE-77",
+      "severity": "medium"
+    }
+  ],
+  "must_be_clean_files": [
+    "safe/.sumex/safe.pipeline.ts"
+  ]
+}

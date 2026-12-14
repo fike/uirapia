@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-SUMEX-002
+license: Apache-2.0
+engine: iac
+languages:
+  - typescript
+  - sumex
+severity: high
+confidence: high
+cwe: CWE-200
+owasp: "A01:2021-Broken Access Control"
+message: "Sumex `env_allowlist` exposes sensitive tokens or wildcard `\"*\"` on untrusted PR stages or shared `isolation: \"warm\"` workers."
+remediation: "Remove wildcard `\"*\"` and restrict sensitive credentials strictly to trusted `post_merge`/`release` stages running in `isolation: \"ephemeral_vm\"`."
+references:
+  - "https://cwe.mitre.org/data/definitions/200.html"

@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-SUMEX-004
+license: Apache-2.0
+engine: iac
+languages:
+  - typescript
+  - sumex
+severity: medium
+confidence: medium
+cwe: CWE-400
+owasp: "LLM01:2025-Prompt Injection"
+message: "Sumex `step(...)` omits bounded `resources` (`timeout_ms`/`memory_mb`) or `evalStep(...)` `rubric`/`prompt` contains prompt-injection overrides or invisible Unicode/BiDi characters."
+remediation: "Set positive `timeout_ms` and `memory_mb` limits in `resources` on every `step(...)` and strip prompt-injection overrides or hidden Unicode/BiDi characters from `evalStep(...)` rubrics."
+references:
+  - "https://cwe.mitre.org/data/definitions/400.html"
+  - "https://cwe.mitre.org/data/definitions/77.html"

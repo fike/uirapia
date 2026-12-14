@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-SUMEX-003
+license: Apache-2.0
+engine: iac
+languages:
+  - typescript
+  - sumex
+severity: high
+confidence: high
+cwe: CWE-22
+owasp: "A01:2021-Broken Access Control"
+message: "Sumex `workdir`/`outputs` escapes repository root (`..`/absolute/`~/`) or side-effect `release`/`post_merge` step omits `cache_policy: \"disabled\"`."
+remediation: "Keep `workdir` and `outputs` confined to repository-relative paths and set `cache_policy: \"disabled\"` on `release` and side-effect `post_merge` steps."
+references:
+  - "https://cwe.mitre.org/data/definitions/22.html"
+  - "https://cwe.mitre.org/data/definitions/345.html"

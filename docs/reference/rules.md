@@ -1,8 +1,8 @@
-# Built-in Detection Rules Catalog (52 Rules)
+# Built-in Detection Rules Catalog (56 Rules)
 
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 
-Run `uirapia rules` (or `uirapia rules --format json`) to inspect all `52` built-in rules (`39` in `v0.1.0`, `10` Kubernetes/Helm/Terraform IaC rules in [ADR 0005](../adr/0005-zero-alloc-k8s-helm-terraform-iac.md), and `3` OCI Container Image posture rules in [ADR 0008](../adr/0008-streaming-oci-container-image-inspection.md)). To add organization-specific `Tree-sitter` YAML SAST rules, see [Custom YAML SAST Rules & Zero-Trust Plugins](../how-to/custom-rules-and-plugins.md).
+Run `uirapia rules` (or `uirapia rules --format json`) to inspect all `56` built-in rules (`39` in `v0.1.0`, `10` Kubernetes/Helm/Terraform IaC rules in [ADR 0005](../adr/0005-zero-alloc-k8s-helm-terraform-iac.md), `3` OCI Container Image posture rules in [ADR 0008](../adr/0008-streaming-oci-container-image-inspection.md), and `4` Sumex pipeline security rules). To add organization-specific `Tree-sitter` YAML SAST rules, see [Custom YAML SAST Rules & Zero-Trust Plugins](../how-to/custom-rules-and-plugins.md).
 
 ## 1. Structural SAST (`uirapia-sast` — 27 Rules)
 
@@ -51,7 +51,7 @@ Run `uirapia rules` (or `uirapia rules --format json`) to inspect all `52` built
 | :--- | :--- | :--- | :--- |
 | `UIRAPIA-SCA-001` | Advisory-driven (`low`–`critical`) | `CWE-1395` (+ advisory `CWE`) | Locked dependency version is older than `fixed_version` in built-in or synced `OSV.dev` catalog, enriched with `reachable`, `epss`, `epss_percentile`, and `kev` across 16 lockfile/manifest formats plus `apk`/`dpkg` container databases. |
 
-## 4. IaC, CI/CD, Cloud & Agentic Security (`uirapia-iac` — 20 Rules)
+## 4. IaC, CI/CD, Cloud & Agentic Security (`uirapia-iac` — 24 Rules)
 
 | Rule ID | Target | Default Severity | Primary CWE | Summary |
 | :--- | :--- | :--- | :--- | :--- |
@@ -75,3 +75,7 @@ Run `uirapia rules` (or `uirapia rules --format json`) to inspect all `52` built
 | `UIRAPIA-IMG-001` | OCI Image Config (`config.json`) | `medium` | `CWE-250` | OCI container runtime executes as `root` (`User` omitted, `root`, or `0`). |
 | `UIRAPIA-IMG-002` | OCI Image Config & Build History | `critical` | `CWE-798` | Hardcoded secret or credential baked into `config.Env` or `history[].created_by` build steps. |
 | `UIRAPIA-IMG-003` | OCI Image Config & Build History | `high` | `CWE-829` | Image exposes admin ports (`22`/`23`/`2375`), injects `LD_PRELOAD`, or executes `curl\|sh`/TLS-bypass build steps. |
+| `UIRAPIA-SUMEX-001` | Sumex Pipeline (`.sumex/*.ts`) | `high` | `CWE-78` | `step(...)` `command` invokes a shell interpreter (`sh`/`bash`/`pwsh`/`cmd -c`) or `curl\|sh` pipe instead of direct `argv` isolation. |
+| `UIRAPIA-SUMEX-002` | Sumex Pipeline (`.sumex/*.ts`) | `high` | `CWE-200` | `env_allowlist` exposes sensitive tokens or wildcard `"*"` on untrusted PR stages or shared `isolation: "warm"` workers. |
+| `UIRAPIA-SUMEX-003` | Sumex Pipeline (`.sumex/*.ts`) | `high` | `CWE-22` | `workdir`/`outputs` escapes repository root (`..`/absolute/`~/`) or `release`/`post_merge` side-effect step omits `cache_policy: "disabled"`. |
+| `UIRAPIA-SUMEX-004` | Sumex Pipeline (`.sumex/*.ts`) | `medium` | `CWE-400` / `CWE-77` | `step(...)` omits bounded `resources` (`timeout_ms`/`memory_mb`) or `evalStep(...)` `rubric`/`prompt` contains prompt-injection overrides or invisible Unicode/BiDi characters. |

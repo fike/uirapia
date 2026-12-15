@@ -1241,7 +1241,13 @@ pub struct BaselineEntry {
 fn is_suppressing_vex_status(status: &str) -> bool {
     matches!(
         status.trim().to_ascii_lowercase().as_str(),
-        "not_affected" | "fixed" | "resolved" | "suppressed" | "risk_accepted"
+        "not_affected"
+            | "fixed"
+            | "resolved"
+            | "resolved_with_pedigree"
+            | "false_positive"
+            | "suppressed"
+            | "risk_accepted"
     )
 }
 
@@ -1302,22 +1308,19 @@ impl Baseline {
                     return Some(f);
                 }
 
-                let mut matched_active: Option<&'static str> = None;
+                let mut last_matched: Option<&str> = None;
                 for rule in &self.vex_rules {
                     if sbom::sca_finding_matches_vex_rule(&f, rule) {
-                        if is_suppressing_vex_status(&rule.status) {
-                            return None;
-                        }
-                        if let Some(status) = canonical_active_vex_status(&rule.status) {
-                            matched_active = match (matched_active, status) {
-                                (Some("affected"), _) | (_, "affected") => Some("affected"),
-                                _ => Some(status),
-                            };
-                        }
+                        last_matched = Some(rule.status.as_str());
                     }
                 }
-                if let Some(status) = matched_active {
-                    f.vex_status = Some(status.to_string());
+                if let Some(status_raw) = last_matched {
+                    if is_suppressing_vex_status(status_raw) {
+                        return None;
+                    }
+                    if let Some(status) = canonical_active_vex_status(status_raw) {
+                        f.vex_status = Some(status.to_string());
+                    }
                 }
                 Some(f)
             })

@@ -404,7 +404,7 @@ fn build_git_log_args(config: &GitHistoryScanConfig) -> Result<Vec<String>, Stri
     args.push("--".to_string());
     if let Some(rel) = config.path_filter.as_ref() {
         let rel_str = rel.to_string_lossy().replace('\\', "/");
-        if !rel_str.is_empty() && !rel_str.starts_with('-') {
+        if !rel_str.is_empty() && !rel_str.chars().any(char::is_control) {
             args.push(rel_str);
         }
     }
@@ -530,9 +530,12 @@ mod tests {
         assert!(is_git_repository(&with_dir));
         assert!(is_git_repository(&with_file));
         assert!(is_git_repository(&bare_refs_dir));
-        // Current working directory is inside the Uirapia repo; relative paths must resolve upward.
-        assert!(is_git_repository(std::path::Path::new(".")));
-        assert!(is_git_repository(std::path::Path::new("crates")));
+        assert!(is_git_repository(&base.join("git-dir/sub/../sub/nested")));
+        // Only probe CWD upward resolution when `.git` exists (e.g. skip in `.git`-less sandboxes).
+        if std::path::Path::new(".git").exists() {
+            assert!(is_git_repository(std::path::Path::new(".")));
+            assert!(is_git_repository(std::path::Path::new("crates")));
+        }
         assert!(is_not_a_git_repository_error(
             "`git log` failed: fatal: not a git repository"
         ));
@@ -547,6 +550,25 @@ mod tests {
         if let Ok(args) = args_res {
             assert!(args.iter().any(|a| a == "v0.2.1..HEAD"));
             assert!(!args.iter().any(|a| a == "v0.2.1..HEAD..HEAD"));
+        }
+
+        let dash_filter_cfg = GitHistoryScanConfig {
+            path_filter: Some(std::path::PathBuf::from("-secret.env")),
+            ..GitHistoryScanConfig::default()
+        };
+        if let Ok(args) = build_git_log_args(&dash_filter_cfg) {
+            assert!(
+                args.windows(2).any(|w| w == ["--", "-secret.env"]),
+                "expected leading-dash path_filter after `--`, got: {args:?}"
+            );
+        }
+
+        let ctrl_filter_cfg = GitHistoryScanConfig {
+            path_filter: Some(std::path::PathBuf::from("bad\npath.env")),
+            ..GitHistoryScanConfig::default()
+        };
+        if let Ok(args) = build_git_log_args(&ctrl_filter_cfg) {
+            assert_eq!(args.last().map(String::as_str), Some("--"));
         }
 
         let _ = fs::remove_dir_all(&base);

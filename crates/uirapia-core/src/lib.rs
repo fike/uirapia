@@ -385,7 +385,7 @@ fn lsp_utf16_pos_to_byte(text: &str, target_line: usize, target_utf16: usize) ->
         if byte == b'\n' {
             if current_line == target_line {
                 let raw_line = text.get(line_start..idx).unwrap_or("");
-                let content = raw_line.trim_end_matches('\r');
+                let content = raw_line.strip_suffix('\r').unwrap_or(raw_line);
                 return line_start + line_utf16_col_to_byte(content, target_utf16);
             }
             current_line += 1;
@@ -394,7 +394,7 @@ fn lsp_utf16_pos_to_byte(text: &str, target_line: usize, target_utf16: usize) ->
     }
     if current_line == target_line {
         let raw_line = text.get(line_start..).unwrap_or("");
-        let content = raw_line.trim_end_matches('\r');
+        let content = raw_line.strip_suffix('\r').unwrap_or(raw_line);
         return line_start + line_utf16_col_to_byte(content, target_utf16);
     }
     text.len()
@@ -756,7 +756,12 @@ fn decode_text_owned(mut bytes: Vec<u8>) -> Option<String> {
 /// Discovers the nearest enclosing workspace root containing `.git` or `uirapia.toml`.
 pub fn discover_workspace_root(start: &Path) -> PathBuf {
     let initial = if start.is_file() {
-        start.parent().unwrap_or(start)
+        start
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."))
+    } else if start.as_os_str().is_empty() {
+        Path::new(".")
     } else {
         start
     };
@@ -1010,21 +1015,21 @@ pub fn validate_git_ref(git_ref: &str) -> Result<&str, String> {
     Ok(trimmed)
 }
 
-fn parse_git_path_lines(stdout: &[u8], out: &mut HashSet<PathBuf>) {
-    let text = String::from_utf8_lossy(stdout);
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if !trimmed.is_empty() {
-            out.insert(PathBuf::from(trimmed));
+fn parse_git_nul_paths(stdout: &[u8], out: &mut HashSet<PathBuf>) {
+    for raw in stdout.split(|&b| b == b'\0') {
+        if raw.is_empty() {
+            continue;
         }
+        out.insert(PathBuf::from(String::from_utf8_lossy(raw).into_owned()));
     }
 }
 
-/// Queries tracked changes (`git diff --name-only --relative <git_ref>`) unioned with untracked
-/// non-ignored working-tree files (`git ls-files --others --exclude-standard`) safely.
+/// Queries tracked changes (`git diff -z --name-only --relative <git_ref>`) unioned with untracked
+/// non-ignored working-tree files (`git ls-files -z --others --exclude-standard`) safely.
 pub fn git_changed_rel_paths(scan_dir: &Path, git_ref: &str) -> Result<HashSet<PathBuf>, String> {
     let trimmed_ref = validate_git_ref(git_ref)?;
     let diff_out = Command::new("git")
+        .env("LC_ALL", "C")
         .args([
             "--no-pager",
             "-c",
@@ -1032,6 +1037,7 @@ pub fn git_changed_rel_paths(scan_dir: &Path, git_ref: &str) -> Result<HashSet<P
             "-c",
             "core.fsmonitor=false",
             "diff",
+            "-z",
             "--name-only",
             "--relative",
             trimmed_ref,
@@ -1045,9 +1051,10 @@ pub fn git_changed_rel_paths(scan_dir: &Path, git_ref: &str) -> Result<HashSet<P
         return Err(format!("`git diff` failed: {}", stderr.trim()));
     }
     let mut set = HashSet::new();
-    parse_git_path_lines(&diff_out.stdout, &mut set);
+    parse_git_nul_paths(&diff_out.stdout, &mut set);
 
     let untracked_out = Command::new("git")
+        .env("LC_ALL", "C")
         .args([
             "--no-pager",
             "-c",
@@ -1055,6 +1062,7 @@ pub fn git_changed_rel_paths(scan_dir: &Path, git_ref: &str) -> Result<HashSet<P
             "-c",
             "core.fsmonitor=false",
             "ls-files",
+            "-z",
             "--others",
             "--exclude-standard",
             "--",
@@ -1066,7 +1074,7 @@ pub fn git_changed_rel_paths(scan_dir: &Path, git_ref: &str) -> Result<HashSet<P
         let stderr = String::from_utf8_lossy(&untracked_out.stderr);
         return Err(format!("`git ls-files` failed: {}", stderr.trim()));
     }
-    parse_git_path_lines(&untracked_out.stdout, &mut set);
+    parse_git_nul_paths(&untracked_out.stdout, &mut set);
     Ok(set)
 }
 
@@ -1241,7 +1249,13 @@ pub struct BaselineEntry {
 fn is_suppressing_vex_status(status: &str) -> bool {
     matches!(
         status.trim().to_ascii_lowercase().as_str(),
-        "not_affected" | "fixed" | "resolved" | "suppressed" | "risk_accepted"
+        "not_affected"
+            | "fixed"
+            | "resolved"
+            | "resolved_with_pedigree"
+            | "false_positive"
+            | "suppressed"
+            | "risk_accepted"
     )
 }
 
@@ -1302,22 +1316,19 @@ impl Baseline {
                     return Some(f);
                 }
 
-                let mut matched_active: Option<&'static str> = None;
+                let mut last_matched: Option<&str> = None;
                 for rule in &self.vex_rules {
                     if sbom::sca_finding_matches_vex_rule(&f, rule) {
-                        if is_suppressing_vex_status(&rule.status) {
-                            return None;
-                        }
-                        if let Some(status) = canonical_active_vex_status(&rule.status) {
-                            matched_active = match (matched_active, status) {
-                                (Some("affected"), _) | (_, "affected") => Some("affected"),
-                                _ => Some(status),
-                            };
-                        }
+                        last_matched = Some(rule.status.as_str());
                     }
                 }
-                if let Some(status) = matched_active {
-                    f.vex_status = Some(status.to_string());
+                if let Some(status_raw) = last_matched {
+                    if is_suppressing_vex_status(status_raw) {
+                        return None;
+                    }
+                    if let Some(status) = canonical_active_vex_status(status_raw) {
+                        f.vex_status = Some(status.to_string());
+                    }
                 }
                 Some(f)
             })
@@ -2097,5 +2108,145 @@ max_age_hours = 24
         assert!(GitHistoryMode::Auto.is_enabled());
         assert!(GitHistoryMode::Always.is_enabled());
         assert!(!GitHistoryMode::Never.is_enabled());
+    }
+
+    #[test]
+    fn openvex_non_purl_products_fail_closed_uppercase_purls_and_last_wins() {
+        let doc = serde_json::json!({
+            "@context": "https://openvex.dev/ns/v0.2.0",
+            "statements": [
+                {
+                    "vulnerability": { "name": "CVE-2023-2650" },
+                    "products": [{
+                        "@id": "https://example.com/other-app",
+                        "identifiers": { "cpe23": "cpe:2.3:a:other:app:1.0:*:*:*:*:*:*:*" }
+                    }],
+                    "status": "not_affected",
+                    "justification": "vulnerable_code_not_present"
+                },
+                {
+                    "vulnerability": { "name": "CVE-2024-5555" },
+                    "products": [{ "@id": "  PKG:cargo/serde@1.0.0  " }],
+                    "status": "false_positive",
+                    "impact_statement": "False alarm"
+                },
+                {
+                    "vulnerability": { "name": "CVE-2024-6666" },
+                    "products": [{ "@id": "pkg:npm/lodash@4.17.20" }],
+                    "status": "not_affected",
+                    "justification": "vulnerable_code_not_in_execute_path"
+                },
+                {
+                    "vulnerability": { "name": "CVE-2024-6666" },
+                    "products": [{ "@id": "pkg:npm/lodash@4.17.20" }],
+                    "status": "affected",
+                    "action_statement": "Re-opened after template sink discovered"
+                },
+                {
+                    "vulnerability": { "name": "CVE-2024-7777" },
+                    "products": [{ "@id": "pkg:cargo/ring@0.17.0" }],
+                    "status": "resolved_with_pedigree",
+                    "status_notes": "Patched fork"
+                }
+            ]
+        });
+        let Ok(bl) = Baseline::from_json_str(&doc.to_string()) else {
+            return;
+        };
+
+        let findings = vec![
+            make_test_finding(
+                "UIRAPIA-SCA-001",
+                "Vulnerable dependency `openssl@0.10.50` (CVE-2023-2650: ...)",
+                "Cargo.lock",
+                compute_fingerprint("UIRAPIA-SCA-001", "Cargo.lock", "openssl"),
+                Some("pkg:cargo/openssl@0.10.50"),
+            ),
+            make_test_finding(
+                "UIRAPIA-SCA-001",
+                "Vulnerable dependency `serde@1.0.0` (CVE-2024-5555: ...)",
+                "Cargo.lock",
+                compute_fingerprint("UIRAPIA-SCA-001", "Cargo.lock", "serde"),
+                Some("pkg:cargo/serde@1.0.0"),
+            ),
+            make_test_finding(
+                "UIRAPIA-SCA-001",
+                "Vulnerable dependency `lodash@4.17.20` (CVE-2024-6666: ...)",
+                "package-lock.json",
+                compute_fingerprint("UIRAPIA-SCA-001", "package-lock.json", "lodash"),
+                Some("pkg:npm/lodash@4.17.20"),
+            ),
+            make_test_finding(
+                "UIRAPIA-SCA-001",
+                "Vulnerable dependency `ring@0.17.0` (CVE-2024-7777: ...)",
+                "Cargo.lock",
+                compute_fingerprint("UIRAPIA-SCA-001", "Cargo.lock", "ring"),
+                Some("pkg:cargo/ring@0.17.0"),
+            ),
+        ];
+
+        let (kept, suppressed) = bl.filter_findings(findings);
+        assert_eq!(suppressed, 2);
+        assert_eq!(kept.len(), 2);
+        assert_eq!(
+            kept.first().and_then(|f| f.purl.as_deref()),
+            Some("pkg:cargo/openssl@0.10.50")
+        );
+        assert_eq!(
+            kept.get(1).and_then(|f| f.purl.as_deref()),
+            Some("pkg:npm/lodash@4.17.20")
+        );
+        assert_eq!(
+            kept.get(1).and_then(|f| f.vex_status.as_deref()),
+            Some("affected")
+        );
+    }
+
+    #[test]
+    fn git_changed_rel_paths_handles_spaces_quotes_and_non_ascii_via_nul_delimiters() {
+        let Ok(tmp) = tempfile::tempdir() else {
+            return;
+        };
+        let root = tmp.path();
+        run_isolated_git(root, &["init", "-q"]);
+        run_isolated_git(root, &["config", "user.email", "ci@uirapia.dev"]);
+        run_isolated_git(root, &["config", "user.name", "Uirapia CI"]);
+        assert!(fs::write(root.join("init.txt"), "ok\n").is_ok());
+        run_isolated_git(root, &["add", "."]);
+        run_isolated_git(root, &["commit", "-q", "-m", "init"]);
+
+        let special_names = [
+            " leading_space.py",
+            "trailing_space.py ",
+            "café_unicode.py",
+            "with \"quote\".py",
+        ];
+        for name in special_names {
+            assert!(fs::write(root.join(name), "x = 1\n").is_ok());
+        }
+        // Track one special file and modify it so both `diff -z` and `ls-files -z` are exercised.
+        run_isolated_git(root, &["add", "with \"quote\".py", " leading_space.py"]);
+        run_isolated_git(root, &["commit", "-q", "-m", "track special filenames"]);
+        assert!(fs::write(root.join("with \"quote\".py"), "x = 2\n").is_ok());
+        assert!(fs::write(root.join(" leading_space.py"), "x = 2\n").is_ok());
+
+        let changed = git_changed_rel_paths(root, "HEAD");
+        assert!(changed.is_ok(), "git_changed_rel_paths failed: {changed:?}");
+        if let Ok(paths) = changed {
+            for name in special_names {
+                assert!(
+                    paths.contains(&PathBuf::from(name)),
+                    "missing path `{name:?}` in {paths:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn discover_workspace_root_handles_bare_relative_filename() {
+        let root = discover_workspace_root(Path::new("Cargo.toml"));
+        assert!(!root.as_os_str().is_empty());
+        assert!(root.is_absolute());
+        assert!(root.join("uirapia.toml").is_file());
     }
 }

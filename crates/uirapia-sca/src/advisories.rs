@@ -213,6 +213,37 @@ pub fn parse_semver_tuple(raw: &str) -> Option<(u64, u64, u64)> {
     parse_semver(raw).map(|v| v.tuple)
 }
 
+fn compare_numeric_str_ascii(a: &str, b: &str) -> std::cmp::Ordering {
+    let ta = a.trim_start_matches('0');
+    let tb = b.trim_start_matches('0');
+    ta.len().cmp(&tb.len()).then_with(|| ta.cmp(tb))
+}
+
+fn compare_semver_prerelease(ap: &str, bp: &str) -> std::cmp::Ordering {
+    let mut a_ids = ap.split('.');
+    let mut b_ids = bp.split('.');
+    loop {
+        match (a_ids.next(), b_ids.next()) {
+            (None, None) => return std::cmp::Ordering::Equal,
+            (None, Some(_)) => return std::cmp::Ordering::Less,
+            (Some(_), None) => return std::cmp::Ordering::Greater,
+            (Some(a_seg), Some(b_seg)) => {
+                let a_num = !a_seg.is_empty() && a_seg.bytes().all(|b| b.is_ascii_digit());
+                let b_num = !b_seg.is_empty() && b_seg.bytes().all(|b| b.is_ascii_digit());
+                let ord = match (a_num, b_num) {
+                    (true, true) => compare_numeric_str_ascii(a_seg, b_seg),
+                    (true, false) => std::cmp::Ordering::Less,
+                    (false, true) => std::cmp::Ordering::Greater,
+                    (false, false) => a_seg.cmp(b_seg),
+                };
+                if ord != std::cmp::Ordering::Equal {
+                    return ord;
+                }
+            }
+        }
+    }
+}
+
 fn compare_parsed_semver(pa: &ParsedSemver, pb: &ParsedSemver) -> std::cmp::Ordering {
     pa.tuple
         .cmp(&pb.tuple)
@@ -221,7 +252,7 @@ fn compare_parsed_semver(pa: &ParsedSemver, pb: &ParsedSemver) -> std::cmp::Orde
             (None, None) => std::cmp::Ordering::Equal,
             (Some(_), None) => std::cmp::Ordering::Less,
             (None, Some(_)) => std::cmp::Ordering::Greater,
-            (Some(ap), Some(bp)) => ap.cmp(bp),
+            (Some(ap), Some(bp)) => compare_semver_prerelease(ap, bp),
         })
 }
 
@@ -280,7 +311,9 @@ pub fn compare_ecosystem_versions(ecosystem: &str, a: &str, b: &str) -> std::cmp
     }
     match (parse_semver(a), parse_semver(b)) {
         (Some(pa), Some(pb)) => compare_parsed_semver(&pa, &pb),
-        _ => a.cmp(b),
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (None, None) => a.cmp(b),
     }
 }
 

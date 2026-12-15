@@ -89,5 +89,15 @@ proptest! {
             compare_ecosystem_versions("deb", &v_hi, &v_lo),
             std::cmp::Ordering::Greater
         );
+        prop_assert_eq!(
+            compare_ecosystem_versions("Debian:12", "1.0_rc1-1", "1.0-1"),
+            std::cmp::Ordering::Greater
+        );
+        for alpine_eco in ["Alpine:v3.20", "Wolfi", "Chainguard"] {
+            prop_assert_eq!(
+                compare_ecosystem_versions(alpine_eco, "1.0_rc1-r0", "1.0-r0"),
+                std::cmp::Ordering::Less
+            );
+        }
     }
 }

@@ -336,6 +336,7 @@ enum JsScanState {
     AfterRequire,
     AfterRequireDot,
     AfterRequireResolve,
+    AfterDynamicImport,
 }
 
 fn is_js_ident_start_ascii(b: u8) -> bool {
@@ -401,6 +402,7 @@ struct JsLexer<'a> {
     src: &'a str,
     pos: usize,
     regex_allowed: bool,
+    saw_newline: bool,
     template_depths: [u32; 32],
     template_len: usize,
 }
@@ -411,6 +413,7 @@ impl<'a> JsLexer<'a> {
             src,
             pos: 0,
             regex_allowed: true,
+            saw_newline: false,
             template_depths: [0; 32],
             template_len: 0,
         }
@@ -429,6 +432,9 @@ impl<'a> JsLexer<'a> {
     fn skip_ws_and_comments(&mut self) {
         while let Some(b) = self.byte_at(self.pos) {
             if b.is_ascii_whitespace() {
+                if b == b'\n' {
+                    self.saw_newline = true;
+                }
                 self.pos += 1;
                 continue;
             }
@@ -436,6 +442,7 @@ impl<'a> JsLexer<'a> {
                 self.pos += 2;
                 while let Some(c) = self.byte_at(self.pos) {
                     if c == b'\n' {
+                        self.saw_newline = true;
                         break;
                     }
                     if c < 0x80 {
@@ -449,6 +456,9 @@ impl<'a> JsLexer<'a> {
             if b == b'/' && self.byte_at(self.pos + 1) == Some(b'*') {
                 self.pos += 2;
                 while let Some(c) = self.byte_at(self.pos) {
+                    if c == b'\n' {
+                        self.saw_newline = true;
+                    }
                     if c == b'*' && self.byte_at(self.pos + 1) == Some(b'/') {
                         self.pos += 2;
                         break;
@@ -596,7 +606,8 @@ impl<'a> JsLexer<'a> {
                     self.regex_allowed = false;
                 } else {
                     self.pos += 1;
-                    self.regex_allowed = !matches!(b, b']');
+                    // `</tag>` in JSX/TSX must not open a regex literal after `<`.
+                    self.regex_allowed = !matches!(b, b']' | b'<');
                 }
                 return JsTok::Other;
             }
@@ -632,6 +643,7 @@ impl<'a> JsLexer<'a> {
     }
 
     fn next_token(&mut self) -> Option<JsTok<'a>> {
+        self.saw_newline = false;
         self.skip_ws_and_comments();
         let b = self.byte_at(self.pos)?;
         match b {
@@ -712,19 +724,30 @@ impl<'a> JsLexer<'a> {
     }
 }
 
-fn dispatch_idle(tok: JsTok<'_>, prev_was_dot: bool) -> JsScanState {
+fn dispatch_idle(tok: JsTok<'_>, prev_was_dot: bool, at_stmt_start: bool) -> JsScanState {
     if prev_was_dot {
         return JsScanState::Idle;
     }
     match tok {
-        JsTok::Ident("import") => JsScanState::AfterImport,
-        JsTok::Ident("export") => JsScanState::AfterExport,
+        JsTok::Ident("import") => {
+            if at_stmt_start {
+                JsScanState::AfterImport
+            } else {
+                JsScanState::AfterDynamicImport
+            }
+        }
+        JsTok::Ident("export") if at_stmt_start => JsScanState::AfterExport,
         JsTok::Ident("require") => JsScanState::AfterRequire,
         _ => JsScanState::Idle,
     }
 }
 
-fn step_export_state(state: JsScanState, tok: JsTok<'_>, prev_was_dot: bool) -> JsScanState {
+fn step_export_state(
+    state: JsScanState,
+    tok: JsTok<'_>,
+    prev_was_dot: bool,
+    at_stmt_start: bool,
+) -> JsScanState {
     match state {
         JsScanState::AfterExport => match tok {
             JsTok::Ident("type") => JsScanState::AfterExportType,
@@ -736,7 +759,7 @@ fn step_export_state(state: JsScanState, tok: JsTok<'_>, prev_was_dot: bool) -> 
                 brace_depth: 0,
                 expect_from: false,
             },
-            other => dispatch_idle(other, prev_was_dot),
+            other => dispatch_idle(other, prev_was_dot, at_stmt_start),
         },
         JsScanState::AfterExportType => match tok {
             JsTok::LBrace => JsScanState::ExportReexportClause {
@@ -747,7 +770,7 @@ fn step_export_state(state: JsScanState, tok: JsTok<'_>, prev_was_dot: bool) -> 
                 brace_depth: 0,
                 expect_from: false,
             },
-            other => dispatch_idle(other, prev_was_dot),
+            other => dispatch_idle(other, prev_was_dot, at_stmt_start),
         },
         JsScanState::ExportReexportClause { brace_depth: d, .. } if d > 0 => match tok {
             JsTok::LBrace => JsScanState::ExportReexportClause {
@@ -765,27 +788,27 @@ fn step_export_state(state: JsScanState, tok: JsTok<'_>, prev_was_dot: bool) -> 
                 brace_depth: d,
                 expect_from: false,
             },
-            other => dispatch_idle(other, prev_was_dot),
+            other => dispatch_idle(other, prev_was_dot, at_stmt_start),
         },
         JsScanState::ExportReexportClause {
             expect_from: true, ..
         } => match tok {
             JsTok::Ident("from") => JsScanState::ExpectFromSpecifier,
-            other => dispatch_idle(other, prev_was_dot),
+            other => dispatch_idle(other, prev_was_dot, at_stmt_start),
         },
         JsScanState::ExportReexportClause {
             expect_from: false, ..
         } => match tok {
             JsTok::Ident("from") => JsScanState::ExpectFromSpecifier,
             JsTok::Ident("as") => JsScanState::AfterExportStarAs,
-            other => dispatch_idle(other, prev_was_dot),
+            other => dispatch_idle(other, prev_was_dot, at_stmt_start),
         },
         JsScanState::AfterExportStarAs => match tok {
             JsTok::Ident(_) | JsTok::Str(_) => JsScanState::ExportReexportClause {
                 brace_depth: 0,
                 expect_from: true,
             },
-            other => dispatch_idle(other, prev_was_dot),
+            other => dispatch_idle(other, prev_was_dot, at_stmt_start),
         },
         _ => JsScanState::Idle,
     }
@@ -795,10 +818,11 @@ fn step_js_import_state<F: FnMut(&str)>(
     state: JsScanState,
     tok: JsTok<'_>,
     prev_was_dot: bool,
+    at_stmt_start: bool,
     emit: &mut F,
 ) -> JsScanState {
     match state {
-        JsScanState::Idle => dispatch_idle(tok, prev_was_dot),
+        JsScanState::Idle => dispatch_idle(tok, prev_was_dot, at_stmt_start),
         JsScanState::AfterImport => match tok {
             JsTok::Str(spec) => {
                 record_js_specifier(spec, emit);
@@ -807,7 +831,11 @@ fn step_js_import_state<F: FnMut(&str)>(
             JsTok::LParen => JsScanState::ExpectCallArgSpecifier,
             JsTok::LBrace => JsScanState::ImportClause { brace_depth: 1 },
             JsTok::Ident(_) | JsTok::Star => JsScanState::ImportClause { brace_depth: 0 },
-            other => dispatch_idle(other, prev_was_dot),
+            other => dispatch_idle(other, prev_was_dot, at_stmt_start),
+        },
+        JsScanState::AfterDynamicImport | JsScanState::AfterRequireResolve => match tok {
+            JsTok::LParen => JsScanState::ExpectCallArgSpecifier,
+            other => dispatch_idle(other, prev_was_dot, at_stmt_start),
         },
         JsScanState::ImportClause { brace_depth: d } if d > 0 => match tok {
             JsTok::LBrace => JsScanState::ImportClause {
@@ -817,7 +845,7 @@ fn step_js_import_state<F: FnMut(&str)>(
             JsTok::Ident(_) | JsTok::Star | JsTok::Comma | JsTok::Str(_) => {
                 JsScanState::ImportClause { brace_depth: d }
             }
-            other => dispatch_idle(other, prev_was_dot),
+            other => dispatch_idle(other, prev_was_dot, at_stmt_start),
         },
         JsScanState::ImportClause { .. } => match tok {
             JsTok::Ident("from") => JsScanState::ExpectFromSpecifier,
@@ -826,31 +854,29 @@ fn step_js_import_state<F: FnMut(&str)>(
             JsTok::Ident(id) if !is_js_statement_boundary_ident(id) => {
                 JsScanState::ImportClause { brace_depth: 0 }
             }
-            other => dispatch_idle(other, prev_was_dot),
+            other => dispatch_idle(other, prev_was_dot, at_stmt_start),
         },
         JsScanState::AfterExport
         | JsScanState::AfterExportType
         | JsScanState::ExportReexportClause { .. }
-        | JsScanState::AfterExportStarAs => step_export_state(state, tok, prev_was_dot),
+        | JsScanState::AfterExportStarAs => {
+            step_export_state(state, tok, prev_was_dot, at_stmt_start)
+        }
         JsScanState::ExpectFromSpecifier | JsScanState::ExpectCallArgSpecifier => match tok {
             JsTok::Str(spec) => {
                 record_js_specifier(spec, emit);
                 JsScanState::Idle
             }
-            other => dispatch_idle(other, prev_was_dot),
+            other => dispatch_idle(other, prev_was_dot, at_stmt_start),
         },
         JsScanState::AfterRequire => match tok {
             JsTok::LParen => JsScanState::ExpectCallArgSpecifier,
             JsTok::Dot => JsScanState::AfterRequireDot,
-            other => dispatch_idle(other, prev_was_dot),
+            other => dispatch_idle(other, prev_was_dot, at_stmt_start),
         },
         JsScanState::AfterRequireDot => match tok {
             JsTok::Ident("resolve") => JsScanState::AfterRequireResolve,
-            other => dispatch_idle(other, prev_was_dot),
-        },
-        JsScanState::AfterRequireResolve => match tok {
-            JsTok::LParen => JsScanState::ExpectCallArgSpecifier,
-            other => dispatch_idle(other, prev_was_dot),
+            other => dispatch_idle(other, prev_was_dot, at_stmt_start),
         },
     }
 }
@@ -859,9 +885,12 @@ fn scan_js_ts_imports<F: FnMut(&str)>(content: &str, emit: &mut F) {
     let mut lexer = JsLexer::new(content);
     let mut state = JsScanState::Idle;
     let mut prev_was_dot = false;
+    let mut at_stmt_start = true;
     while let Some(tok) = lexer.next_token() {
-        state = step_js_import_state(state, tok, prev_was_dot, emit);
+        let stmt_start = at_stmt_start || lexer.saw_newline;
+        state = step_js_import_state(state, tok, prev_was_dot, stmt_start, emit);
         prev_was_dot = matches!(tok, JsTok::Dot);
+        at_stmt_start = matches!(tok, JsTok::Semi | JsTok::LBrace | JsTok::RBrace);
     }
 }
 
@@ -1189,9 +1218,18 @@ mod tests {
             const sql = `SELECT * from users WHERE pkg = "ws"`;
             const re = /import "regex-pkg"/g;
             const jsx = <p>Don't import from "jsx-prose"</p>;
+            const jsxNoApostrophe = <p>Please import data from "axios"</p>;
         "#;
         let imports = collect_js_ts(src);
         assert_eq!(imports.len(), 0, "expected zero imports, got {imports:?}");
+
+        let jsx_closing = r#"
+            const el1 = <span>ok</span>; const a = require("axios");
+            const el2 = <b>hi</b>; import("lodash");
+        "#;
+        let extracted = collect_js_ts(jsx_closing);
+        assert!(extracted.contains("axios"), "got {extracted:?}");
+        assert!(extracted.contains("lodash"), "got {extracted:?}");
     }
 
     #[test]

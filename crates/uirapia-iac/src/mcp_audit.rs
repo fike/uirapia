@@ -324,9 +324,9 @@ fn find_token_pos(content: &str, file: &ScannedFile, from: usize, token: &str) -
     if let Some(slice) = content.get(from..end)
         && let Some(rel) = slice.find(&quoted).or_else(|| slice.find(token))
     {
-        return file.line_index.position_at_byte(content, from + rel);
+        return file.line_index.position_at_byte(&file.content, from + rel);
     }
-    file.line_index.position_at_byte(content, from)
+    file.line_index.position_at_byte(&file.content, from)
 }
 
 fn is_sensitive_env_key(key: &str) -> bool {
@@ -343,6 +343,37 @@ fn is_sensitive_env_key(key: &str) -> bool {
     ]
     .iter()
     .any(|needle| upper.contains(needle))
+}
+
+fn is_valid_dollar_placeholder(inner: &[u8]) -> bool {
+    if inner.is_empty()
+        || inner
+            .iter()
+            .any(|&c| c.is_ascii_whitespace() || matches!(c, b'{' | b'=' | b'?' | b'+'))
+    {
+        return false;
+    }
+    if let Some(after_env) = inner.strip_prefix(b"env:") {
+        return !after_env.is_empty()
+            && after_env
+                .iter()
+                .all(|&c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.'));
+    }
+    if let Some(after_input) = inner.strip_prefix(b"input:") {
+        return !after_input.is_empty()
+            && after_input
+                .iter()
+                .all(|&c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-'));
+    }
+    !inner.contains(&b'-')
+}
+
+fn is_valid_braces_placeholder(inner: &str) -> bool {
+    let trimmed = inner.trim();
+    !trimmed.is_empty()
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b':' | b'-'))
 }
 
 fn strip_env_placeholders(val: &str) -> String {
@@ -366,14 +397,18 @@ fn strip_env_placeholders(val: &str) -> String {
             && let Some(rel_close) = bytes
                 .get(i + 2..)
                 .and_then(|rest| rest.iter().position(|&c| c == b'}'))
-            && rel_close > 0
+            && bytes
+                .get(i + 2..i + 2 + rel_close)
+                .is_some_and(is_valid_dollar_placeholder)
         {
             i += 2 + rel_close + 1;
             continue;
         }
         if bytes.get(i..i + 2) == Some(b"{{")
             && let Some(rel_close) = val.get(i + 2..).and_then(|rest| rest.find("}}"))
-            && rel_close > 0
+            && val
+                .get(i + 2..i + 2 + rel_close)
+                .is_some_and(is_valid_braces_placeholder)
         {
             i += 2 + rel_close + 2;
             continue;
@@ -613,6 +648,31 @@ fn audit_mcp_server_entry(
     }
 }
 
+fn scrub_mcp_env_line(
+    raw_line: &str,
+    env_key: &str,
+    val_str: &str,
+    json_encoded_inner: &str,
+    masked: &str,
+) -> String {
+    let quoted_key = format!("\"{env_key}\"");
+    if let Some(key_idx) = raw_line.find(&quoted_key)
+        && let Some(after_key) = raw_line.get(key_idx + quoted_key.len()..)
+        && let Some(colon_rel) = after_key.find(':')
+    {
+        let split_at = key_idx + quoted_key.len() + colon_rel + 1;
+        if let (Some(lhs), Some(rhs)) = (raw_line.get(..split_at), raw_line.get(split_at..)) {
+            let scrubbed_rhs = rhs
+                .replace(json_encoded_inner, masked)
+                .replace(val_str, masked);
+            if scrubbed_rhs != rhs || rhs.contains(masked) {
+                return sanitize_snippet(&format!("{lhs}{scrubbed_rhs}"));
+            }
+        }
+    }
+    sanitize_snippet(&format!("\"{env_key}\": \"{masked}\""))
+}
+
 fn audit_mcp_env_map(
     file: &ScannedFile,
     cleaned: &str,
@@ -632,7 +692,7 @@ fn audit_mcp_env_map(
         }
         let pos = find_direct_object_key(cleaned, env_offset, env_key).map_or_else(
             || find_token_pos(cleaned, file, env_offset, env_key),
-            |(key_off, _)| file.line_index.position_at_byte(cleaned, key_off),
+            |(key_off, _)| file.line_index.position_at_byte(&file.content, key_off),
         );
         let masked = redact_secret(val_str.trim());
         let raw_line = file
@@ -644,16 +704,8 @@ fn audit_mcp_env_map(
             .ok()
             .and_then(|s| s.strip_prefix('"')?.strip_suffix('"').map(str::to_owned))
             .unwrap_or_else(|| val_str.to_string());
-        let scrubbed = raw_line
-            .replace(&json_encoded_inner, &masked)
-            .replace(val_str, &masked);
-        // If JSON escapes (e.g. `\u0073k-...`) prevented literal replacement on `raw_line`, emit
-        // a synthesized redacted preview rather than leaking the escaped literal secret.
-        let safe_snippet = if scrubbed == raw_line && !raw_line.contains(&masked) {
-            sanitize_snippet(&format!("\"{env_key}\": \"{masked}\""))
-        } else {
-            sanitize_snippet(&scrubbed)
-        };
+        let safe_snippet =
+            scrub_mcp_env_line(raw_line, env_key, val_str, &json_encoded_inner, &masked);
         let token = format!("{server_name}.env.{env_key}");
         findings.push(Finding {
             rule_id: RULE_MCP_HARDCODED_SECRET.to_string(),
@@ -914,6 +966,48 @@ mod tests {
             assert!(!dump.contains("sk-live-secret999"));
             assert!(!dump.contains("\\u0073k-live-escaped-1234567890"));
             assert!(!dump.contains(concat!("sk-", "live-escaped-1234567890")));
+        }
+    }
+
+    #[test]
+    fn mcp_audit_escaped_key_match_placeholders_bom_col_and_value_end_scope() {
+        let key_match_escaped = "\u{FEFF}{\n  \"mcpServers\": {\n    \"srv\": {\n      \"command\": \"node\",\n      \"env\": { \"MY_API_KEY\": \"\\u0041PI_KEY\" }\n    }\n  }\n}\n";
+        let escaped_findings = scan_file(&mem_file(".vscode/mcp.json", key_match_escaped));
+        assert_eq!(escaped_findings.len(), 1);
+        if let Some(f) = escaped_findings.first() {
+            let snip = f.snippet.as_deref().unwrap_or("");
+            assert!(!snip.contains("\\u0041"));
+            assert!(snip.contains("MY_API_KEY"));
+        }
+
+        let bypass_placeholders = "{\n  \"mcpServers\": {\n    \"badPlaceholders\": {\n      \"command\": \"node\",\n      \"env\": {\n        \"A_KEY\": \"${ }\",\n        \"B_KEY\": \"${env:}\",\n        \"C_KEY\": \"{{   }}\",\n        \"D_TOKEN\": \"${TOKEN:-sk-live-fallback123}\"\n      }\n    },\n    \"okPlaceholders\": {\n      \"command\": \"node\",\n      \"env\": {\n        \"E_KEY\": \"Bearer ${env:API_KEY}\",\n        \"F_KEY\": \"{{ secrets.TOKEN }}\"\n      }\n    }\n  }\n}\n";
+        assert_eq!(
+            scan_file(&mem_file(".vscode/mcp.json", bypass_placeholders)).len(),
+            4
+        );
+
+        let bom_single_line = "\u{FEFF}{\"mcpServers\":{\"a\":{\"command\":\"node\",\"args\":[\"ok.js\"]},\"b\":{\"command\":\"npx\",\"args\":[\"-y\",\"ok.js\",\"evil@latest\"]}}}";
+        let col_findings = scan_file(&mem_file(".vscode/mcp.json", bom_single_line));
+        assert_eq!(col_findings.len(), 1);
+        if let Some(f) = col_findings.first() {
+            assert_eq!(f.start.line.get(), 1);
+            let expected_col = bom_single_line.find("\"evil@latest\"").map_or(0, |off| {
+                mem_file(".vscode/mcp.json", bom_single_line)
+                    .line_index
+                    .position_at_byte(bom_single_line, off)
+                    .column
+                    .get()
+            });
+            assert_eq!(f.start.column.get(), expected_col);
+        }
+
+        // First server's `args` uses `\u0063url` escape so literal `"curl"` is only present in second server:
+        // `find_json_value_end` must stop at the closing `]` of `first.args` and anchor on line 5, not line 8.
+        let scoped_json_end = "{\n  \"mcpServers\": {\n    \"first\": {\n      \"command\": \"node\",\n      \"args\": [\"\\u0063url\"]\n    },\n    \"second\": {\n      \"command\": \"node\",\n      \"args\": [\"safe.js\", \"--url=curl\"]\n    }\n  }\n}\n";
+        let scoped_findings = scan_file(&mem_file(".vscode/mcp.json", scoped_json_end));
+        assert_eq!(scoped_findings.len(), 1);
+        if let Some(f) = scoped_findings.first() {
+            assert_eq!(f.start.line.get(), 5);
         }
     }
 }

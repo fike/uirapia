@@ -21,6 +21,7 @@ Closes #
 ## Verification & Governance Checklist
 
 - [ ] Linked to an open English GitHub Issue (`Closes #<id>` or `Refs #<id>`) per `GOVERNANCE.md`
+- [ ] Single logical change (passes the `git revert` test; pure refactors separated from behavior changes where practical; `Refs #<umbrella>` used for tracking issues)
 - [ ] All commits signed off with Developer Certificate of Origin (`git commit -s`)
 - [ ] Every modified/added source, rule, ADR, and skill file carries `Apache-2.0` SPDX metadata (`deny.toml` clean)
 - [ ] `cargo xtask verify` passes locally (formatting, Clippy `-D warnings`, workspace tests, `sync-agents --check`)

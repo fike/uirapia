@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Read as _;
 use std::path::Path;
 use std::time::SystemTime;
 
@@ -231,7 +232,7 @@ fn compare_versions_checked(ecosystem: &str, a: &str, b: &str) -> Option<std::cm
         return None;
     }
     if is_os_ecosystem(ecosystem) {
-        return Some(compare_os_version(ta, tb));
+        return Some(compare_os_version(ta, tb, is_alpine_ecosystem(ecosystem)));
     }
     let pa = parse_semver(ta)?;
     let pb = parse_semver(tb)?;
@@ -253,6 +254,14 @@ fn cwe(num: u32) -> Option<CweId> {
     CweId::new(num)
 }
 
+fn is_alpine_ecosystem(ecosystem: &str) -> bool {
+    let lower = ecosystem.trim().to_ascii_lowercase();
+    matches!(lower.as_str(), "apk")
+        || lower.starts_with("alpine")
+        || lower.starts_with("wolfi")
+        || lower.starts_with("chainguard")
+}
+
 fn is_os_ecosystem(ecosystem: &str) -> bool {
     let lower = ecosystem.trim().to_ascii_lowercase();
     matches!(lower.as_str(), "apk" | "deb")
@@ -267,7 +276,7 @@ fn is_os_ecosystem(ecosystem: &str) -> bool {
 /// rules for OS packages, `SemVer` tuple/subpatch/pre-release ordering otherwise).
 pub fn compare_ecosystem_versions(ecosystem: &str, a: &str, b: &str) -> std::cmp::Ordering {
     if is_os_ecosystem(ecosystem) {
-        return compare_os_version(a, b);
+        return compare_os_version(a, b, is_alpine_ecosystem(ecosystem));
     }
     match (parse_semver(a), parse_semver(b)) {
         (Some(pa), Some(pb)) => compare_parsed_semver(&pa, &pb),
@@ -283,14 +292,17 @@ pub fn is_ecosystem_version_vulnerable(
     fixed_version: &str,
 ) -> bool {
     if is_os_ecosystem(ecosystem) {
-        return compare_os_version(installed, fixed_version) == std::cmp::Ordering::Less;
+        return compare_os_version(installed, fixed_version, is_alpine_ecosystem(ecosystem))
+            == std::cmp::Ordering::Less;
     }
     is_version_vulnerable(installed, fixed_version)
 }
 
 fn normalize_alpine_prerelease(raw: &str) -> String {
     let mut s = raw.trim().to_string();
-    for tag in ["_alpha", "_beta", "_pre", "_rc", "_cvs", "_git"] {
+    // Only Alpine pre-release suffixes sort before the base release (`~` < alphanum in `os_char_rank`);
+    // post-release suffixes (`_cvs`, `_git`, `_hg`, `_svn`, `_p`) already sort after the base release.
+    for tag in ["_alpha", "_beta", "_pre", "_rc"] {
         if s.contains(tag) {
             let replacement = tag.replacen('_', "~", 1);
             s = s.replace(tag, &replacement);
@@ -374,9 +386,17 @@ fn compare_os_part(a: &str, b: &str) -> std::cmp::Ordering {
     std::cmp::Ordering::Equal
 }
 
-fn compare_os_version(a_raw: &str, b_raw: &str) -> std::cmp::Ordering {
-    let a_norm = normalize_alpine_prerelease(a_raw);
-    let b_norm = normalize_alpine_prerelease(b_raw);
+fn compare_os_version(a_raw: &str, b_raw: &str, alpine: bool) -> std::cmp::Ordering {
+    let a_norm = if alpine {
+        normalize_alpine_prerelease(a_raw)
+    } else {
+        a_raw.trim().to_string()
+    };
+    let b_norm = if alpine {
+        normalize_alpine_prerelease(b_raw)
+    } else {
+        b_raw.trim().to_string()
+    };
     let (a_epoch, a_rest) = split_epoch(&a_norm);
     let (b_epoch, b_rest) = split_epoch(&b_norm);
     if a_epoch != b_epoch {
@@ -1153,25 +1173,53 @@ fn load_validated_cache_entries(
             meta.len()
         ));
     }
-    let mtime_secs = meta.modified().ok().and_then(|mtime| {
-        mtime
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .ok()
-            .map(|d| d.as_secs())
-    });
-    let raw = fs::read_to_string(cache_file).map_err(|err| {
+    let file = fs::File::open(cache_file).map_err(|err| {
         format!(
             "failed reading advisory cache `{}`: {err}",
             cache_file.display()
         )
     })?;
+    let mtime_secs = file
+        .metadata()
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .or_else(|| meta.modified().ok())
+        .and_then(|mtime| {
+            mtime
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .ok()
+                .map(|d| d.as_secs())
+        });
+    let mut raw_bytes = Vec::new();
+    file.take(MAX_ADVISORY_CACHE_BYTES + 1)
+        .read_to_end(&mut raw_bytes)
+        .map_err(|err| {
+            format!(
+                "failed reading advisory cache `{}`: {err}",
+                cache_file.display()
+            )
+        })?;
+    if u64::try_from(raw_bytes.len()).unwrap_or(u64::MAX) > MAX_ADVISORY_CACHE_BYTES {
+        return Err(format!(
+            "advisory cache `{}` exceeds 32 MiB limit ({} bytes)",
+            cache_file.display(),
+            raw_bytes.len()
+        ));
+    }
+    let raw = String::from_utf8(raw_bytes).map_err(|err| {
+        format!(
+            "advisory cache `{}` is not valid UTF-8: {err}",
+            cache_file.display()
+        )
+    })?;
+    let actual_size = u64::try_from(raw.len()).unwrap_or(meta.len());
     let extra: Vec<AdvisoryEntry> = serde_json::from_str(&raw).map_err(|err| {
         format!(
             "invalid advisory cache JSON in `{}`: {err}",
             cache_file.display()
         )
     })?;
-    Ok((extra, meta.len(), mtime_secs))
+    Ok((extra, actual_size, mtime_secs))
 }
 
 /// Inspects the built-in offline catalog alongside `cache_file` (without making any network calls).
@@ -1267,7 +1315,8 @@ pub fn evaluate_scan_advisories_status(
                 };
                 let cache_age_hours = age_secs.map(|s| s / 3600);
                 let max_age_secs = max_age_hours.saturating_mul(3600);
-                let is_stale = age_secs.is_some_and(|secs| secs > max_age_secs);
+                // Fail closed if cache mtime could not be determined cleanly.
+                let is_stale = age_secs.is_none_or(|secs| secs > max_age_secs);
                 let cache_state = if is_stale { "stale" } else { "fresh" };
                 (
                     ScanAdvisoriesStatus {

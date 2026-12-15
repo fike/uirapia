@@ -55,13 +55,21 @@ pub(crate) fn is_sumex_pipeline_file(file: &ScannedFile) -> bool {
         return false;
     }
     let rel = file.rel_path_str().to_ascii_lowercase();
-    has_sumex_segment(&rel)
-        || (!rel.contains('/')
-            && file
-                .abs_path
-                .parent()
-                .and_then(|p| p.file_name())
-                .is_some_and(|name| name.eq_ignore_ascii_case(".sumex")))
+    if has_sumex_segment(&rel) {
+        return true;
+    }
+    let rel_depth = file
+        .rel_path
+        .components()
+        .filter(|c| matches!(c, std::path::Component::Normal(_)))
+        .count();
+    let mut scan_base = Some(file.abs_path.as_path());
+    for _ in 0..rel_depth {
+        scan_base = scan_base.and_then(std::path::Path::parent);
+    }
+    scan_base
+        .and_then(|p| p.file_name())
+        .is_some_and(|name| name.eq_ignore_ascii_case(".sumex"))
 }
 
 fn node_text<'a>(node: Node<'_>, src: &'a str) -> &'a str {
@@ -186,40 +194,41 @@ fn classify_sumex_call(node: Node<'_>, src: &str) -> Option<CallKind> {
     }
 }
 
-fn decode_js_unicode_escape(
-    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
-    out: &mut String,
-) {
-    if chars.peek() == Some(&'{') {
-        let _ = chars.next();
-        let mut hex = String::new();
-        while let Some(&c) = chars.peek() {
-            if c == '}' {
-                let _ = chars.next();
-                break;
-            }
-            if hex.len() < 64 && c.is_ascii_hexdigit() {
-                hex.push(c);
-                let _ = chars.next();
-            } else {
-                break;
-            }
-        }
-        let stripped = hex.trim_start_matches('0');
-        let normalized_hex = if stripped.is_empty() && !hex.is_empty() {
-            "0"
-        } else {
-            stripped
-        };
-        if normalized_hex.len() <= 6
-            && let Ok(code) = u32::from_str_radix(normalized_hex, 16)
-            && let Some(decoded) = char::from_u32(code)
-        {
-            out.push(decoded);
-        }
-        return;
+fn parse_braced_hex_escape(chars: &mut std::iter::Peekable<std::str::Chars<'_>>) -> Option<u32> {
+    if chars.peek() != Some(&'{') {
+        return None;
     }
+    let _ = chars.next();
+    let mut sig_hex = String::with_capacity(6);
+    let mut too_long = false;
+    while let Some(&c) = chars.peek() {
+        if c == '}' {
+            let _ = chars.next();
+            break;
+        }
+        if !c.is_ascii_hexdigit() {
+            return None;
+        }
+        let _ = chars.next();
+        if c == '0' && sig_hex.is_empty() {
+            continue;
+        }
+        if sig_hex.len() < 6 {
+            sig_hex.push(c);
+        } else {
+            too_long = true;
+        }
+    }
+    if too_long {
+        return None;
+    }
+    let normalized = if sig_hex.is_empty() { "0" } else { &sig_hex };
+    u32::from_str_radix(normalized, 16).ok()
+}
 
+fn parse_four_hex_escape(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+) -> Result<u32, String> {
     let mut hex = String::with_capacity(4);
     for _ in 0..4 {
         if let Some(&c) = chars.peek()
@@ -231,35 +240,42 @@ fn decode_js_unicode_escape(
             break;
         }
     }
-    let Ok(code) = (hex.len() == 4)
-        .then(|| u32::from_str_radix(&hex, 16))
-        .transpose()
-    else {
-        out.push_str("\\u");
-        out.push_str(&hex);
-        return;
-    };
-    let Some(code) = code else {
-        out.push_str("\\u");
-        out.push_str(&hex);
-        return;
+    if hex.len() == 4
+        && let Ok(code) = u32::from_str_radix(&hex, 16)
+    {
+        return Ok(code);
+    }
+    Err(hex)
+}
+
+fn decode_js_unicode_escape(
+    chars: &mut std::iter::Peekable<std::str::Chars<'_>>,
+    out: &mut String,
+) {
+    let code = if chars.peek() == Some(&'{') {
+        let Some(c) = parse_braced_hex_escape(chars) else {
+            return;
+        };
+        c
+    } else {
+        match parse_four_hex_escape(chars) {
+            Ok(c) => c,
+            Err(hex) => {
+                out.push_str("\\u");
+                out.push_str(&hex);
+                return;
+            }
+        }
     };
     if (0xD800..=0xDBFF).contains(&code) {
         let mut lookahead = chars.clone();
         if lookahead.next() == Some('\\') && lookahead.next() == Some('u') {
-            let mut low_hex = String::with_capacity(4);
-            for _ in 0..4 {
-                if let Some(&c) = lookahead.peek()
-                    && c.is_ascii_hexdigit()
-                {
-                    low_hex.push(c);
-                    let _ = lookahead.next();
-                } else {
-                    break;
-                }
-            }
-            if low_hex.len() == 4
-                && let Ok(low_code) = u32::from_str_radix(&low_hex, 16)
+            let low_code_opt = if lookahead.peek() == Some(&'{') {
+                parse_braced_hex_escape(&mut lookahead)
+            } else {
+                parse_four_hex_escape(&mut lookahead).ok()
+            };
+            if let Some(low_code) = low_code_opt
                 && (0xDC00..=0xDFFF).contains(&low_code)
                 && let Some(combined) =
                     char::from_u32(0x10_000 + ((code - 0xD800) << 10) + (low_code - 0xDC00))
@@ -392,20 +408,28 @@ fn collect_template_text(
     raw_out: &mut String,
     decoded_out: &mut String,
 ) {
+    let mut piece_buf = String::new();
     let mut cursor = node.walk();
     for child in node.named_children(&mut cursor) {
         match child.kind() {
             "string_fragment" | "escape_sequence" => {
-                let raw_piece = node_text(child, src);
-                raw_out.push_str(raw_piece);
-                decoded_out.push_str(&decode_js_escapes(raw_piece));
+                piece_buf.push_str(node_text(child, src));
             }
             "template_substitution" => {
+                if !piece_buf.is_empty() {
+                    raw_out.push_str(&piece_buf);
+                    decoded_out.push_str(&decode_js_escapes(&piece_buf));
+                    piece_buf.clear();
+                }
                 raw_out.push(' ');
                 decoded_out.push(' ');
             }
             _ => {}
         }
+    }
+    if !piece_buf.is_empty() {
+        raw_out.push_str(&piece_buf);
+        decoded_out.push_str(&decode_js_escapes(&piece_buf));
     }
     if raw_out.is_empty() {
         let raw_whole = node_text(node, src);
@@ -492,14 +516,17 @@ fn extract_prompt_text_recursive<'a>(
     }
 }
 
-fn object_pair_key(pair: Node<'_>, src: &str) -> Option<String> {
+fn object_pair_key(
+    pair: Node<'_>,
+    src: &str,
+    bindings: &HashMap<&str, Option<Node<'_>>>,
+) -> Option<String> {
     let key = pair.child_by_field_name("key")?;
     match key.kind() {
         "property_identifier" | "number" => Some(node_text(key, src).to_string()),
         "string" => Some(unquote_js_string(node_text(key, src))),
         "computed_property_name" => first_named_non_comment(key)
-            .filter(|inner| inner.kind() == "string")
-            .map(|inner| unquote_js_string(node_text(inner, src))),
+            .and_then(|inner| extract_static_string(inner, src, bindings, 0)),
         _ => None,
     }
 }
@@ -509,10 +536,11 @@ struct ObjectLookup<'a> {
     props: HashMap<String, (Node<'a>, Node<'a>)>,
 }
 
-fn inspect_object<'a>(
+fn inspect_object_with_depth<'a>(
     obj: Node<'a>,
     src: &'a str,
     bindings: &HashMap<&'a str, Option<Node<'a>>>,
+    depth: usize,
 ) -> ObjectLookup<'a> {
     let mut has_spread = false;
     let mut props = HashMap::new();
@@ -520,7 +548,7 @@ fn inspect_object<'a>(
     for child in obj.named_children(&mut cursor) {
         match child.kind() {
             "pair" => {
-                if let Some(k) = object_pair_key(child, src)
+                if let Some(k) = object_pair_key(child, src, bindings)
                     && let Some(v) = child.child_by_field_name("value")
                 {
                     props.insert(k, (child, v));
@@ -533,11 +561,28 @@ fn inspect_object<'a>(
             }
             "spread_element" => {
                 has_spread = true;
+                if depth < 4
+                    && let Some(spread_arg) = first_named_non_comment(child)
+                {
+                    let resolved = unwrap_ts_expr(spread_arg, src, bindings, 0);
+                    if resolved.kind() == "object" {
+                        let base = inspect_object_with_depth(resolved, src, bindings, depth + 1);
+                        props.extend(base.props);
+                    }
+                }
             }
             _ => {}
         }
     }
     ObjectLookup { has_spread, props }
+}
+
+fn inspect_object<'a>(
+    obj: Node<'a>,
+    src: &'a str,
+    bindings: &HashMap<&'a str, Option<Node<'a>>>,
+) -> ObjectLookup<'a> {
+    inspect_object_with_depth(obj, src, bindings, 0)
 }
 
 fn extract_call_step_and_options<'a>(
@@ -579,6 +624,7 @@ fn extract_string_array<'a>(
     node: Node<'a>,
     src: &'a str,
     bindings: &HashMap<&'a str, Option<Node<'a>>>,
+    preserve_dynamic_slots: bool,
 ) -> Option<Vec<(Node<'a>, String)>> {
     let resolved = unwrap_ts_expr(node, src, bindings, 0);
     if resolved.kind() != "array" {
@@ -599,6 +645,8 @@ fn extract_string_array<'a>(
                 let mut dec = String::new();
                 collect_template_text(elem, src, &mut raw, &mut dec);
                 items.push((child, dec));
+            } else if preserve_dynamic_slots {
+                items.push((child, "<dynamic>".to_string()));
             }
         }
     }
@@ -635,10 +683,15 @@ fn is_env_assignment_tok(tok: &str) -> bool {
 }
 
 fn segment_starts_with_shell(seg_lower: &str) -> bool {
-    let mut trimmed = seg_lower.trim_start();
-    for prefix in ["env ", "sudo ", "command "] {
-        if let Some(rest) = trimmed.strip_prefix(prefix) {
+    let mut trimmed = seg_lower.trim_start().trim_start_matches('&').trim_start();
+    for _ in 0..8 {
+        if let Some(rest) = ["env ", "sudo ", "command "]
+            .iter()
+            .find_map(|prefix| trimmed.strip_prefix(prefix))
+        {
             trimmed = rest.trim_start();
+        } else {
+            break;
         }
     }
     let first_tok = trimmed
@@ -1052,7 +1105,7 @@ fn audit_command_entry<'a>(
     cmd_strings: &mut Vec<String>,
 ) {
     let src = &file.content;
-    if let Some(items) = extract_string_array(entry_node, src, bindings) {
+    if let Some(items) = extract_string_array(entry_node, src, bindings, true) {
         for (_, s) in &items {
             cmd_strings.push(s.clone());
         }
@@ -1077,7 +1130,17 @@ fn audit_command_entry<'a>(
                 },
             ));
         }
-    } else if let Some(single_cmd) = extract_static_string(entry_node, src, bindings, 0) {
+    } else if let Some(single_cmd) =
+        extract_static_string(entry_node, src, bindings, 0).or_else(|| {
+            let resolved = unwrap_ts_expr(entry_node, src, bindings, 0);
+            (resolved.kind() == "template_string").then(|| {
+                let mut raw = String::new();
+                let mut dec = String::new();
+                collect_template_text(resolved, src, &mut raw, &mut dec);
+                dec
+            })
+        })
+    {
         cmd_strings.push(single_cmd.clone());
         if contains_remote_pipe_to_shell(&single_cmd)
             || contains_inline_shell_exec_text(&single_cmd)
@@ -1166,7 +1229,7 @@ fn audit_env_allowlist_rule<'a>(
         return;
     };
     let src = &file.content;
-    let items = if let Some(arr) = extract_string_array(*env_val, src, bindings) {
+    let items = if let Some(arr) = extract_string_array(*env_val, src, bindings, false) {
         arr
     } else if let Some(single) = extract_static_string(*env_val, src, bindings, 0) {
         vec![(*env_val, single)]
@@ -1261,7 +1324,7 @@ fn audit_path_escapes<'a>(
     }
 
     if let Some((_, outputs_val)) = props.props.get("outputs") {
-        let entries = if let Some(arr) = extract_string_array(*outputs_val, src, bindings) {
+        let entries = if let Some(arr) = extract_string_array(*outputs_val, src, bindings, false) {
             arr
         } else if let Some(single) = extract_static_string(*outputs_val, src, bindings, 0) {
             vec![(*outputs_val, single)]
@@ -1722,5 +1785,58 @@ export default pipeline("edge", {
             line_index: LineIndex::new("step('helper', { command: 'echo ok' });\n"),
         };
         assert_eq!(scan_file(&unrelated_under_parent_dot_sumex).len(), 0);
+    }
+
+    #[test]
+    fn sumex_template_surrogates_dynamic_env_spread_and_nested_scope() {
+        let zeros_tail_202e = format!("\\u{{{}202e}}", "0".repeat(66));
+        let adv_src = format!(
+            "import {{ pipeline, step, evalStep }} from \"@sumex/sdk\";\n\
+             const dynCmd = \"command\";\n\
+             const baseStep = {{ workdir: \"../../etc\", resources: {{ vcpus: 1, memory_mb: 512, timeout_ms: 1000 }} }};\n\
+             export default pipeline(\"adv\", {{\n\
+               stages: {{\n\
+                 build: [\n\
+                   evalStep(\"tpl-surr\", {{ rubric: `Grade \\uDB40\\uDC01 and \\u{{DB40}}\\u{{DC01}}` }}),\n\
+                   evalStep(\"zeros-66\", {{ rubric: \"Check {zeros_tail_202e} text\" }}),\n\
+                   step(\"dyn-tpl\", {{ command: `curl ${{url}} |& sudo env sh`, resources: {{ vcpus: 1, memory_mb: 512, timeout_ms: 1000 }} }}),\n\
+                   step(\"cmds-tpl\", {{ commands: [`sh -c '${{arg}}'`], resources: {{ vcpus: 1, memory_mb: 512, timeout_ms: 1000 }} }}),\n\
+                   step(\"env-dyn\", {{ command: [\"env\", \"-u\", secretVar, \"sh\", \"-c\", \"id\"], resources: {{ vcpus: 1, memory_mb: 512, timeout_ms: 1000 }} }}),\n\
+                   step(\"computed-spread\", {{ ...baseStep, [dynCmd]: [\"echo\", \"ok\"] }}),\n\
+                 ],\n\
+               }},\n\
+             }});\n"
+        );
+        let nested_file = ScannedFile {
+            abs_path: PathBuf::from("/workspace/.sumex/sub/pipeline.ts"),
+            rel_path: PathBuf::from("sub/pipeline.ts"),
+            content: adv_src,
+            line_index: LineIndex::lazy(),
+        };
+        let findings = scan_file(&nested_file);
+        assert_eq!(
+            findings
+                .iter()
+                .filter(|f| f.rule_id == RULE_SUMEX_BOUNDS_OR_RUBRIC)
+                .count(),
+            2,
+            "expected template surrogate + 66-zero braced BiDi findings: {findings:?}"
+        );
+        assert_eq!(
+            findings
+                .iter()
+                .filter(|f| f.rule_id == RULE_SUMEX_SHELL_BYPASS)
+                .count(),
+            3,
+            "expected dyn-tpl, cmds-tpl, and env-dyn shell findings: {findings:?}"
+        );
+        assert_eq!(
+            findings
+                .iter()
+                .filter(|f| f.rule_id == RULE_SUMEX_ESCAPE_OR_CACHE)
+                .count(),
+            1,
+            "expected inherited spread workdir traversal finding: {findings:?}"
+        );
     }
 }

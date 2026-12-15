@@ -1044,18 +1044,7 @@ pub fn builtin_advisories() -> Vec<AdvisoryEntry> {
 pub(crate) fn load_advisories(custom_path: Option<&Path>) -> Result<Vec<AdvisoryEntry>, String> {
     let mut all = Vec::new();
     if let Some(path) = custom_path {
-        let raw = fs::read_to_string(path).map_err(|err| {
-            format!(
-                "failed reading custom advisory database {}: {err}",
-                path.display()
-            )
-        })?;
-        let extra: Vec<AdvisoryEntry> = serde_json::from_str(&raw).map_err(|err| {
-            format!(
-                "invalid advisory database JSON in {}: {err}",
-                path.display()
-            )
-        })?;
+        let (extra, _, _) = load_validated_cache_entries(path)?;
         all.extend(extra);
     }
     all.extend(builtin_advisories());
@@ -1212,10 +1201,31 @@ fn load_validated_cache_entries(
             cache_file.display()
         )
     })?;
-    let mtime_secs = file
-        .metadata()
+    let opened_meta = file.metadata().map_err(|err| {
+        format!(
+            "failed inspecting opened advisory cache `{}`: {err}",
+            cache_file.display()
+        )
+    })?;
+    if !opened_meta.file_type().is_file() {
+        return Err(format!(
+            "advisory cache `{}` is not a regular file",
+            cache_file.display()
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if (opened_meta.dev(), opened_meta.ino()) != (meta.dev(), meta.ino()) {
+            return Err(format!(
+                "refusing concurrent replacement of advisory cache `{}`",
+                cache_file.display()
+            ));
+        }
+    }
+    let mtime_secs = opened_meta
+        .modified()
         .ok()
-        .and_then(|m| m.modified().ok())
         .or_else(|| meta.modified().ok())
         .and_then(|mtime| {
             mtime
@@ -1255,6 +1265,18 @@ fn load_validated_cache_entries(
     Ok((extra, actual_size, mtime_secs))
 }
 
+fn should_recommend_advisory_sync(
+    lockfiles_count: usize,
+    cache_present: bool,
+    cache_valid: bool,
+    cache_age_seconds: Option<u64>,
+) -> bool {
+    lockfiles_count > 0
+        && (!cache_present
+            || !cache_valid
+            || cache_age_seconds.is_none_or(|age| age > STALE_CACHE_THRESHOLD_SECS))
+}
+
 /// Inspects the built-in offline catalog alongside `cache_file` (without making any network calls).
 pub fn inspect_advisory_cache(
     cache_file: &Path,
@@ -1291,10 +1313,12 @@ pub fn inspect_advisory_cache(
         (Some(now), Some(mod_s)) => Some(now.saturating_sub(mod_s)),
         _ => None,
     };
-    let sync_recommended = lockfiles_count > 0
-        && (!cache_present
-            || !cache_valid
-            || cache_age_seconds.is_some_and(|age| age > STALE_CACHE_THRESHOLD_SECS));
+    let sync_recommended = should_recommend_advisory_sync(
+        lockfiles_count,
+        cache_present,
+        cache_valid,
+        cache_age_seconds,
+    );
 
     AdvisoryDbStatus {
         builtin_advisories_count: builtin_count,
@@ -1650,6 +1674,87 @@ mod tests {
         let (status, err) = evaluate_scan_advisories_status(&cache, 1, 168);
         assert_eq!(status.cache_state, "invalid");
         assert!(err.is_some_and(|msg| msg.contains("exceeds 32 MiB limit")));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_advisories_enforces_32mib_exact_boundary_symlink_and_mtime_fail_closed() {
+        let nanos = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!(
+            "uirapia-sca-load-adv-{}-{nanos}",
+            std::process::id()
+        ));
+        assert!(fs::create_dir_all(&dir).is_ok());
+
+        let exact_cap = usize::try_from(MAX_ADVISORY_CACHE_BYTES).unwrap_or(32 * 1024 * 1024);
+        let exact_file = dir.join("exact_32mib.json");
+        let mut exact_payload = vec![b' '; exact_cap];
+        if let Some(head) = exact_payload.get_mut(..2) {
+            head.copy_from_slice(b"[]");
+        }
+        assert!(fs::write(&exact_file, &exact_payload).is_ok());
+        let ok_exact = load_validated_cache_entries(&exact_file);
+        assert!(
+            ok_exact.is_ok(),
+            "exact 32 MiB cache must pass: {ok_exact:?}"
+        );
+        if let Ok((entries, sz, _)) = ok_exact {
+            assert_eq!(entries.len(), 0);
+            assert_eq!(sz, MAX_ADVISORY_CACHE_BYTES);
+        }
+        assert!(load_advisories(Some(&exact_file)).is_ok());
+
+        let over_file = dir.join("over_32mib.json");
+        if let Ok(f) = fs::File::create(&over_file) {
+            assert!(f.set_len(MAX_ADVISORY_CACHE_BYTES + 1).is_ok());
+        }
+        let err_over = load_advisories(Some(&over_file));
+        assert!(err_over.is_err());
+
+        #[cfg(unix)]
+        {
+            let target_json = dir.join("real.json");
+            let link_json = dir.join("link.json");
+            assert!(fs::write(&target_json, "[]").is_ok());
+            assert!(std::os::unix::fs::symlink(&target_json, &link_json).is_ok());
+            let symlink_err = load_advisories(Some(&link_json));
+            assert!(symlink_err.is_err());
+        }
+
+        // Unreadable/pre-epoch mtime (`cache_age_seconds == None`) must recommend sync fail-closed.
+        assert!(should_recommend_advisory_sync(1, true, true, None));
+        assert!(!should_recommend_advisory_sync(
+            1,
+            true,
+            true,
+            Some(STALE_CACHE_THRESHOLD_SECS)
+        ));
+        assert!(should_recommend_advisory_sync(
+            1,
+            true,
+            true,
+            Some(STALE_CACHE_THRESHOLD_SECS + 1)
+        ));
+
+        let pre_epoch = dir.join("pre_epoch.json");
+        assert!(fs::write(&pre_epoch, "[]").is_ok());
+        if let Some(before_epoch) =
+            SystemTime::UNIX_EPOCH.checked_sub(std::time::Duration::from_secs(10))
+            && let Ok(f) = fs::OpenOptions::new().write(true).open(&pre_epoch)
+            && f.set_modified(before_epoch).is_ok()
+        {
+            let st = inspect_advisory_cache(
+                &pre_epoch,
+                "pre_epoch.json".to_string(),
+                vec!["package-lock.json".to_string()],
+            );
+            assert!(st.cache_valid);
+            assert!(st.cache_age_seconds.is_none());
+            assert!(st.sync_recommended);
+        }
+
         let _ = fs::remove_dir_all(&dir);
     }
 }

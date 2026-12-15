@@ -22,14 +22,14 @@
 
 ---
 
-## Coverage at a Glance (`v0.2.0` — 52 Built-in Rules)
+## Coverage at a Glance (56 Built-in Rules)
 
 | Domain | Scope | Details |
 | :--- | :--- | :--- |
 | **SAST (`27` rules + YAML packs)** | Python (`PY-001..003`), JS/TS/TSX (`JS-001..003`), Go (`GO-001..003`), Rust (`RS-001`), Java (`JAVA-001..004`), PHP (`PHP-001..005`), C/C++ (`CPP-001..004`), Ruby/Rails (`RB-001..004`) | [Rules Catalog](./docs/reference/rules.md) · [Custom Rules](./docs/how-to/custom-rules-and-plugins.md) |
 | **Secrets (`4` rules)** | Cloud/VCS/AI/Payment tokens, PEM keys, high-entropy assignments, cross-engine scrubbing, streaming `--git-history` | [Git History Guide](./docs/how-to/containers-git-history-and-iac.md) |
 | **Reachable SCA (`1` rule, `16` formats)** | `Cargo.lock`, `poetry.lock`, `uv.lock`, `requirements*.txt`, `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `go.mod`, `pom.xml`, `build.gradle*`, `composer.lock`, `conanfile.txt`, `vcpkg.json`, `Gemfile.lock`, plus OCI `apk`/`dpkg` | [SBOM & VEX Guide](./docs/how-to/sbom-openvex-and-sca-triage.md) |
-| **Cloud IaC, Containers & Agentic (`20` rules)** | Kubernetes/Helm (`K8S-001..005`), Terraform/OpenTofu (`TF-001..005`), OCI images (`IMG-001..003`), `mcp.json` & `SKILL.md`/`AGENTS.md` (`MCP-001..003`), GitHub Actions (`GHA-001..002`), Dockerfiles (`DOCKER-001..002`) | [IaC & Containers](./docs/how-to/containers-git-history-and-iac.md) · [AI Agents](./docs/how-to/ai-agents-and-ci.md) |
+| **Cloud IaC, Containers & Agentic (`24` rules)** | Kubernetes/Helm (`K8S-001..005`), Terraform/OpenTofu (`TF-001..005`), OCI images (`IMG-001..003`), `mcp.json` / `*.mcp.jsonc` / `opencode.json*` / `claude_desktop_config.json` & `SKILL.md`/`AGENTS.md` (`MCP-001..003`), GitHub Actions (`GHA-001..002`), Sumex CI (`SUMEX-001..004`), Dockerfiles (`DOCKER-001..002`) | [IaC & Containers](./docs/how-to/containers-git-history-and-iac.md) · [AI Agents](./docs/how-to/ai-agents-and-ci.md) |
 
 ---
 
@@ -91,7 +91,7 @@ uirapia lsp             # Start real-time LSP editor diagnostics server
 | :--- | :--- |
 | **Tutorial** | [Quickstart: First Scan, Live Advisory Sync & Suppression](./docs/tutorials/quickstart.md) |
 | **How-To Guides** | [AI Agents (`MCP`, `Skills`), `LSP` & CI/CD](./docs/how-to/ai-agents-and-ci.md) · [SBOM (`CycloneDX 1.6`), `OpenVEX` & SCA Triage](./docs/how-to/sbom-openvex-and-sca-triage.md) · [Containers, Git History & Cloud IaC](./docs/how-to/containers-git-history-and-iac.md) · [Custom YAML Rules & Zero-Trust Plugins](./docs/how-to/custom-rules-and-plugins.md) |
-| **Reference** | [CLI, Flags, `uirapia.toml` & MCP Schemas](./docs/reference/cli.md) · [Built-in Rules Catalog (52 Rules)](./docs/reference/rules.md) · [Releases, Checksums & Signatures](./docs/reference/releases.md) ([`CHANGELOG.md`](./CHANGELOG.md)) |
+| **Reference** | [CLI, Flags, `uirapia.toml` & MCP Schemas](./docs/reference/cli.md) · [Built-in Rules Catalog (56 Rules)](./docs/reference/rules.md) · [Releases, Checksums & Signatures](./docs/reference/releases.md) ([`CHANGELOG.md`](./CHANGELOG.md)) |
 | **Explanation** | [Modern AppSec Concepts & Glossary](./docs/explanation/appsec-concepts-and-glossary.md) · [Motivation & Single-Pass Architecture](./docs/explanation/motivation-and-architecture.md) · [Empirical Benchmarks](./docs/explanation/benchmarks-and-comparison.md) · [Roadmap (`2026–2027`)](./docs/explanation/roadmap.md) · [ADRs (`0001–0012`)](./docs/adr/) |
 | **Security & Governance** | [Security Policy](./SECURITY.md) · [Assurance Case](./docs/security/assurance-case.md) · [STRIDE Threat Model](./docs/security/threat-model.md) · [Contributing](./CONTRIBUTING.md) · [Governance](./GOVERNANCE.md) · [Roadmap Summary](./ROADMAP.md) · [Agent Harness (`AGENTS.md`)](./AGENTS.md) |
 

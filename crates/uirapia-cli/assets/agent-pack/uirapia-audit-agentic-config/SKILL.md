@@ -8,8 +8,8 @@ license: Apache-2.0
 
 ## Checklist
 
-1. **Run Uirapia First:** Invoke **`uirapia_scan`** (MCP) or `uirapia scan .` on the touched configuration directories, and call **`uirapia_explain_rule`** for any flagged `UIRAPIA-MCP-*`, `UIRAPIA-GHA-*`, `UIRAPIA-DOCKER-*`, `UIRAPIA-K8S-*`, or `UIRAPIA-TF-*` rule.
-2. **MCP Servers (`mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json`, `opencode.json` — `UIRAPIA-MCP-001..002`):**
+1. **Run Uirapia First:** Invoke **`uirapia_scan`** (MCP) or `uirapia scan .` on the touched configuration directories, and call **`uirapia_explain_rule`** for any flagged `UIRAPIA-MCP-*`, `UIRAPIA-SUMEX-*`, `UIRAPIA-GHA-*`, `UIRAPIA-DOCKER-*`, `UIRAPIA-K8S-*`, or `UIRAPIA-TF-*` rule.
+2. **MCP Servers (`mcp.json`, `.cursor/mcp.json`, `.vscode/mcp.json`, `*.mcp.jsonc`, `opencode.json*`, `claude_desktop_config.json` — `UIRAPIA-MCP-001..002`):**
    - Reject unpinned remote package launchers (`npx -y <pkg>@latest`) or shell downloaders in shared configs; pin local verified binaries (such as `"command": "uirapia", "args": ["mcp"]`).
    - Flag hardcoded API tokens or credentials inside `env` blocks; require environment variable references or local secret stores.
    - Verify filesystem/database MCP servers run with least-privilege, workspace-confined, read-only defaults where possible.
@@ -23,3 +23,8 @@ license: Apache-2.0
 5. **Kubernetes/Helm & Terraform/OpenTofu (`UIRAPIA-K8S-001..005`, `UIRAPIA-TF-001..005`):**
    - Block `privileged: true`, dangerous Linux capabilities, `hostNetwork`/`hostPID`/`hostPath`, wildcard RBAC `*`, and `:latest` image tags in Kubernetes/Helm YAML.
    - Block `0.0.0.0/0` admin/DB ingress, public S3/GCS/Azure/RDS access, disabled encryption at rest, wildcard IAM `*` / `roles/owner`, and plaintext HTTP/TLS 1.0–1.1 listeners in `.tf`/`.tofu`/`.json`.
+6. **Sumex Agentic CI Pipelines (`.sumex/*.ts` — `UIRAPIA-SUMEX-001..004`):**
+   - Reject shell-wrapper commands (`sh -c`, `curl | sh`); use explicit direct `argv` command arrays.
+   - Reject sensitive token env keys (`*TOKEN*`, `*KEY*`, `*SECRET*`) or `"*"` in `env_allowlist` on PR steps or shared `isolation: "warm"` workers.
+   - Confine `workdir`/`outputs` inside the repository root and require `cache_policy: "disabled"` on `release` / `post_merge` steps.
+   - Enforce bounded `resources` (`timeout_ms`, `memory_mb`) on every `step(...)` and check `evalStep(...)` rubrics/prompts for prompt injection or Unicode BiDi overrides.

@@ -26,7 +26,7 @@ uirapia/
 │   ├── uirapia-sast/      # Tree-sitter AST engine (11 grammars, 27 built-in rules + YAML custom rule packs)
 │   ├── uirapia-secrets/   # Aho-Corasick SIMD prefilter, Shannon entropy, cross-engine scrubber, .git history
 │   ├── uirapia-sca/       # 16 lockfile parsers, OSV/EPSS/KEV sync, import reachability, streaming OCI tarballs
-│   ├── uirapia-iac/       # Kubernetes/Helm, Terraform/OpenTofu, OCI config, MCP/SKILL.md, GHA, Dockerfiles
+│   ├── uirapia-iac/       # Kubernetes/Helm, Terraform/OpenTofu, OCI config, MCP/SKILL.md, GHA, Dockerfiles, Sumex pipelines
 │   ├── uirapia-sarif/     # OASIS SARIF 2.1.0, CycloneDX 1.6 SBOM, OpenVEX v0.2.0, and deduplicator
 │   ├── uirapia-mcp/       # Confined JSON-RPC 2.0 MCP server (9 tools) with <untrusted_code_snippet> fencing
 │   ├── uirapia-lsp/       # UTF-16 JSON-RPC 2.0 LSP server for editors and IDEs
@@ -71,7 +71,7 @@ Because rules inspect typed CST/AST nodes and intraprocedural variable scopes:
 - Workspace import graphs (`use`, `import`, `require`, `#include`, framework base classes) classify each vulnerable dependency as `reachable: true` (`high` confidence) or `reachable: false` (`low` confidence), cutting transitive alert noise by **72.5%** on large real-world repositories.
 
 ### 2.5. Agentic Security & Defensive Output Hygiene (`uirapia-iac`, `uirapia-mcp`, `uirapia-lsp`)
-- Audits AI Code Agent configurations (`mcp.json` / `.vscode/mcp.json`) for unpinned remote execution (`npx -y pkg@latest`), shell command wrappers, and hardcoded `env` secrets (`UIRAPIA-MCP-001..002`).
+- Audits AI Code Agent configurations (`mcp.json`, `.vscode/mcp.json`, `*.mcp.jsonc`, `opencode.json*`, `claude_desktop_config.json`) for unpinned remote execution (`npx -y pkg@latest`), shell command wrappers, and hardcoded `env` secrets (`UIRAPIA-MCP-001..002`), and Sumex `.sumex/*.ts` pipelines (`UIRAPIA-SUMEX-001..004`).
 - Audits `SKILL.md` and `AGENTS.md` files for hidden HTML comment prompt-injection overrides, covert remote script execution, and invisible Unicode **Trojan-Source BiDi** control characters (`UIRAPIA-MCP-003`).
 - Strips ANSI terminal escapes (`CWE-150`) and Unicode BiDi overrides from all snippets, and wraps code returned by `uirapia mcp` in explicit `<untrusted_code_snippet>` boundary tags so malicious repository comments cannot hijack calling LLMs.
 
@@ -80,9 +80,9 @@ Because rules inspect typed CST/AST nodes and intraprocedural variable scopes:
 - `uirapia image` streams `.tar`, `.tar.gz`, and `.tar.zst` OCI archives (`flate2` + pure-Rust `ruzstd`) strictly in memory with zero disk extraction, folding `.wh.*` overlay whiteouts to reconstruct OS (`apk`/`dpkg`) and container lockfile inventories while retaining multi-layer deleted-secret detection (`12.6 MB` Max RSS on a `1.64 GB` `node:24-bookworm` tarball).
 
 ### 2.7. Streaming Git History & Native SBOM/OpenVEX ([ADR 0006](../adr/0006-native-cyclonedx-sbom-and-openvex.md), [ADR 0007](../adr/0007-streaming-git-history-secret-scanning.md))
-- `--git-history` streams `git log -p -U0` directly through bounded buffers (`64 KiB` lines / `256 KiB` hunks with 1-line overlap) and hardened Git flags (`-c core.fsmonitor=false -c diff.external= --no-ext-diff --no-textconv --`), avoiding temporary worktrees and shell interpolation.
+- `--git-history` (`--git-history=<never|auto|always>`) streams `git log -p -U0` directly through bounded buffers (`64 KiB` lines / `256 KiB` hunks with 1-line overlap) and hardened Git flags (`-c core.fsmonitor=false -c diff.external= --no-ext-diff --no-textconv --`), avoiding temporary worktrees and shell interpolation while allowing `--git-history=auto` to skip `.git`-less CAS sandboxes cleanly.
 - `uirapia-sarif` emits native `CycloneDX 1.6` SBOMs (with a fast lockfile-only path when `--with-vex` is omitted) and bidirectional `OpenVEX v0.2.0` JSON-LD triage documents with zero extra dependencies.
 
 ### 2.8. Extensibility Without Bloat: YAML CST Rules & Zero-Trust Plugins ([ADR 0009](../adr/0009-zero-trust-subprocess-plugin-dispatcher.md), [ADR 0011](../adr/0011-declarative-yaml-custom-sast-rules.md))
 - Declarative YAML custom SAST rules (`--rules`, `[rules].dirs`) compile into native `Tree-sitter` queries executed on the **exact same single-pass CST** already built for built-in rules, protected by prefilters, `QueryCursor::set_match_limit(1024)`, and workspace/symlink confinement.
-- Heavy or networked external auditors (such as Cloud CSPM or live cluster probes) stay out of core as `uirapia-<name>` subprocesses pinned by `SHA-256` inside `~/.uirapia/plugins/plugins.toml`—keeping the core binary `< 20 MiB` (`19.20 MiB` in `v0.2.0`) while preventing hostile repositories from planting executables.
+- Heavy or networked external auditors (such as Cloud CSPM or live cluster probes) stay out of core as `uirapia-<name>` subprocesses pinned by `SHA-256` inside `~/.uirapia/plugins/plugins.toml`—keeping the core binary under the `20 MiB` release-check budget while preventing hostile repositories from planting executables.

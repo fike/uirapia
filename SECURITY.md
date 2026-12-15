@@ -8,8 +8,8 @@ Uirapia is an Application Security tool that parses untrusted repositories, lock
 
 | Version | Supported |
 | :--- | :--- |
-| `0.2.x` / `main` | Yes |
-| `0.1.x` | Security upgrade to `0.2.x` recommended |
+| `0.3.x` / `main` | Yes |
+| `0.2.x` / `0.1.x` | Security upgrade to `0.3.x` recommended |
 
 ## Coordinated Vulnerability Disclosure (CVD)
 

@@ -121,6 +121,10 @@ pub fn strip_jsonc_preserving_lines(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0usize;
+    if bytes.starts_with(&[0xEF, 0xBB, 0xBF]) {
+        out.extend_from_slice(b"   ");
+        i = 3;
+    }
     let mut pending_comma: Option<usize> = None;
     let mut can_trail_comma = false;
 
@@ -275,9 +279,49 @@ fn detect_unpinned_or_unsafe_exec<'a>(
     None
 }
 
+fn find_json_value_end(cleaned: &str, from: usize) -> usize {
+    let bytes = cleaned.as_bytes();
+    let mut i = from;
+    while bytes
+        .get(i)
+        .is_some_and(|b| matches!(b, b' ' | b'\t' | b'\r' | b'\n'))
+    {
+        i += 1;
+    }
+    match bytes.get(i).copied() {
+        Some(b'"') => skip_json_string(cleaned, bytes, i),
+        Some(b'{' | b'[') => {
+            let mut depth = 0usize;
+            while let Some(&b) = bytes.get(i) {
+                if b == b'"' {
+                    i = skip_json_string(cleaned, bytes, i);
+                } else if matches!(b, b'{' | b'[') {
+                    depth = depth.saturating_add(1);
+                    i += 1;
+                } else if matches!(b, b'}' | b']') {
+                    depth = depth.saturating_sub(1);
+                    i += 1;
+                    if depth == 0 {
+                        return i;
+                    }
+                } else if b < 0x80 {
+                    i += 1;
+                } else if let Some(ch) = cleaned.get(i..).and_then(|s| s.chars().next()) {
+                    i += ch.len_utf8();
+                } else {
+                    i += 1;
+                }
+            }
+            cleaned.len()
+        }
+        _ => cleaned.len(),
+    }
+}
+
 fn find_token_pos(content: &str, file: &ScannedFile, from: usize, token: &str) -> SourcePosition {
     let quoted = format!("\"{token}\"");
-    if let Some(slice) = content.get(from..)
+    let end = find_json_value_end(content, from);
+    if let Some(slice) = content.get(from..end)
         && let Some(rel) = slice.find(&quoted).or_else(|| slice.find(token))
     {
         return file.line_index.position_at_byte(content, from + rel);
@@ -301,14 +345,78 @@ fn is_sensitive_env_key(key: &str) -> bool {
     .any(|needle| upper.contains(needle))
 }
 
+fn strip_env_placeholders(val: &str) -> String {
+    let bytes = val.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0usize;
+    while let Some(&b) = bytes.get(i) {
+        if bytes.get(i..i + 5) == Some(b"{env:")
+            && let Some(rel_close) = bytes
+                .get(i + 5..)
+                .and_then(|rest| rest.iter().position(|&c| c == b'}'))
+            && rel_close > 0
+            && bytes
+                .get(i + 5..i + 5 + rel_close)
+                .is_some_and(|inner| inner.iter().all(|&c| !c.is_ascii_whitespace() && c != b'{'))
+        {
+            i += 5 + rel_close + 1;
+            continue;
+        }
+        if bytes.get(i..i + 2) == Some(b"${")
+            && let Some(rel_close) = bytes
+                .get(i + 2..)
+                .and_then(|rest| rest.iter().position(|&c| c == b'}'))
+            && rel_close > 0
+        {
+            i += 2 + rel_close + 1;
+            continue;
+        }
+        if bytes.get(i..i + 2) == Some(b"{{")
+            && let Some(rel_close) = val.get(i + 2..).and_then(|rest| rest.find("}}"))
+            && rel_close > 0
+        {
+            i += 2 + rel_close + 2;
+            continue;
+        }
+        if b == b'$'
+            && bytes
+                .get(i + 1)
+                .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'{')
+        {
+            i += 1;
+            while bytes
+                .get(i)
+                .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_')
+            {
+                i += 1;
+            }
+            continue;
+        }
+        out.push(b);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| val.to_string())
+}
+
 fn is_hardcoded_env_literal(val: &str) -> bool {
     let trimmed = val.trim();
-    !(trimmed.is_empty()
-        || trimmed.starts_with('$')
-        || trimmed.starts_with("{{")
-        || (trimmed.starts_with("{env:") && trimmed.ends_with('}'))
-        || trimmed == "********"
-        || trimmed.eq_ignore_ascii_case("redacted"))
+    if trimmed.is_empty() || trimmed == "********" || trimmed.eq_ignore_ascii_case("redacted") {
+        return false;
+    }
+    let stripped = strip_env_placeholders(trimmed);
+    let mut rem = stripped.trim();
+    for prefix in ["Bearer", "bearer", "Basic", "basic", "Token", "token"] {
+        if let Some(after) = rem.strip_prefix(prefix)
+            && after
+                .chars()
+                .next()
+                .is_none_or(|c| c.is_ascii_whitespace() || c == ':')
+        {
+            rem = after.trim_start_matches([':', ' ', '\t']);
+            break;
+        }
+    }
+    !rem.trim().is_empty()
 }
 
 fn skip_json_string(input: &str, bytes: &[u8], start: usize) -> usize {
@@ -539,7 +647,13 @@ fn audit_mcp_env_map(
         let scrubbed = raw_line
             .replace(&json_encoded_inner, &masked)
             .replace(val_str, &masked);
-        let safe_snippet = sanitize_snippet(&scrubbed);
+        // If JSON escapes (e.g. `\u0073k-...`) prevented literal replacement on `raw_line`, emit
+        // a synthesized redacted preview rather than leaking the escaped literal secret.
+        let safe_snippet = if scrubbed == raw_line && !raw_line.contains(&masked) {
+            sanitize_snippet(&format!("\"{env_key}\": \"{masked}\""))
+        } else {
+            sanitize_snippet(&scrubbed)
+        };
         let token = format!("{server_name}.env.{env_key}");
         findings.push(Finding {
             rule_id: RULE_MCP_HARDCODED_SECRET.to_string(),

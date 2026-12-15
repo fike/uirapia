@@ -59,6 +59,7 @@ pub(crate) struct ScanReport {
     pub(crate) loaded_baseline: Option<Baseline>,
     pub(crate) active_rules: Vec<RuleMetadata>,
     pub(crate) advisories_status: Option<ScanAdvisoriesStatus>,
+    pub(crate) git_history_ran: bool,
     pub(crate) git_history_skipped_note: Option<String>,
 }
 
@@ -758,9 +759,19 @@ fn evaluate_scan_advisories_gate(
                 status_cache_path.display()
             ),
             "stale" => {
-                let age_hours = advisories_status.cache_age_hours.unwrap_or(0);
+                let age_desc = match advisories_status.cache_age_hours {
+                    Some(age) if age > max_age_hours => {
+                        format!("is {age}h old (exceeds `max_age_hours = {max_age_hours}`")
+                    }
+                    Some(_) => {
+                        format!("exceeds `max_age_hours = {max_age_hours}` ({max_age_hours}h+ old")
+                    }
+                    None => format!(
+                        "has unverified modification time (limit `max_age_hours = {max_age_hours}`"
+                    ),
+                };
                 format!(
-                    "stale advisory cache (`--require-fresh-advisories`): `{}` is {age_hours}h old (exceeds `max_age_hours = {max_age_hours}` for {workspace_lockfiles} lockfile(s)); run `uirapia advisories sync .` to refresh",
+                    "stale advisory cache (`--require-fresh-advisories`): `{}` {age_desc} for {workspace_lockfiles} lockfile(s)); run `uirapia advisories sync .` to refresh",
                     status_cache_path.display()
                 )
             }
@@ -793,7 +804,7 @@ fn run_git_history_step(
     repo_cfg: &UirapiaConfig,
     exclude_prefixes: Vec<String>,
     path_filter: Option<PathBuf>,
-) -> Result<(usize, Vec<Finding>, Option<String>), ScanError> {
+) -> Result<(usize, Vec<Finding>, bool, Option<String>), ScanError> {
     let effective_mode = inv
         .git_history_mode
         .or(repo_cfg.scan.git_history)
@@ -809,19 +820,20 @@ fn run_git_history_step(
         path_filter,
     };
     match effective_mode {
-        GitHistoryMode::Never => Ok((0, Vec::new(), None)),
+        GitHistoryMode::Never => Ok((0, Vec::new(), false, None)),
         GitHistoryMode::Always => {
             let history = uirapia_secrets::scan_git_history(canonical_root, &history_cfg)
                 .map_err(map_git_history_error)?;
-            Ok((history.commits_scanned, history.findings, None))
+            Ok((history.commits_scanned, history.findings, true, None))
         }
         GitHistoryMode::Auto => {
             if uirapia_secrets::is_git_repository(canonical_root) {
                 match uirapia_secrets::scan_git_history(canonical_root, &history_cfg) {
-                    Ok(history) => Ok((history.commits_scanned, history.findings, None)),
+                    Ok(history) => Ok((history.commits_scanned, history.findings, true, None)),
                     Err(err) if uirapia_secrets::is_not_a_git_repository_error(&err) => Ok((
                         0,
                         Vec::new(),
+                        false,
                         Some("skipping --git-history: no .git repository in sandbox".to_string()),
                     )),
                     Err(err) => Err(map_git_history_error(err)),
@@ -830,6 +842,7 @@ fn run_git_history_step(
                 Ok((
                     0,
                     Vec::new(),
+                    false,
                     Some("skipping --git-history: no .git repository in sandbox".to_string()),
                 ))
             }
@@ -859,7 +872,7 @@ pub(crate) fn execute_scan(inv: &ScanInvocation) -> Result<ScanReport, ScanError
     let diff_reach_cfg = inv.diff_ref.is_some().then(|| WalkConfig {
         max_file_bytes: prep.max_file_bytes,
         git_diff_ref: None,
-        exclude_prefixes: prep.exclude_prefixes.clone(),
+        exclude_prefixes: prep.repo_cfg.scan.exclude.clone(),
     });
 
     let acc = stream_scan_candidates(
@@ -873,7 +886,7 @@ pub(crate) fn execute_scan(inv: &ScanInvocation) -> Result<ScanReport, ScanError
     )?;
     let files_scanned = acc.files_scanned;
     let mut all_findings = acc.findings;
-    let (history_commits_scanned, history_findings, git_history_skipped_note) =
+    let (history_commits_scanned, history_findings, git_history_ran, git_history_skipped_note) =
         run_git_history_step(
             inv,
             &prep.canonical_root,
@@ -906,6 +919,7 @@ pub(crate) fn execute_scan(inv: &ScanInvocation) -> Result<ScanReport, ScanError
         loaded_baseline,
         active_rules,
         advisories_status: Some(advisories_status),
+        git_history_ran,
         git_history_skipped_note,
     })
 }

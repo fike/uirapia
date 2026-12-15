@@ -50,7 +50,7 @@ jobs:
             for attempt in 1 2 3 4 5 6; do
               echo "Publishing ${crate}@${VERSION} (attempt ${attempt})..."
               out_file=$(mktemp)
-              if cargo publish -p "$crate" 2>&1 | tee "$out_file"; then
+              if cargo publish --locked -p "$crate" 2>&1 | tee "$out_file"; then
                 rm -f "$out_file"
                 published="true"
                 break

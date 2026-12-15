@@ -128,13 +128,17 @@ proptest! {
     #[test]
     fn prop_inverted_ranges_always_return_none(
         doc in mixed_utf16_doc_strategy(),
-        a_line in 0usize..10usize,
-        a_col in 0usize..20usize,
         b_line in 0usize..10usize,
         b_col in 0usize..20usize,
+        line_delta in 0usize..10usize,
+        extra_col in 0usize..20usize,
         replacement in mixed_utf16_line_strategy(),
     ) {
-        prop_assume!((a_line, a_col) > (b_line, b_col));
+        let (a_line, a_col) = if line_delta == 0 {
+            (b_line, b_col + extra_col + 1)
+        } else {
+            (b_line + line_delta, extra_col)
+        };
         prop_assert!(
             apply_lsp_utf16_change(&doc, a_line, a_col, b_line, b_col, &replacement).is_none()
         );
@@ -176,9 +180,13 @@ fn surrogate_pair_and_cjk_crlf_and_max_cap_boundaries() {
         Some("a🚀🧪b")
     );
 
-    // Mid-surrogate offset (1) snaps cleanly without panicking or corrupting UTF-8.
+    // Mid-surrogate offset (2 inside 1..3 '🦀') snaps cleanly to scalar boundary without panicking.
     let mid_insert = apply_lsp_utf16_change(emoji, 0, 1, 0, 1, "X");
     assert_eq!(mid_insert.as_deref(), Some("aX🦀b"));
+    assert_eq!(
+        apply_lsp_utf16_change(emoji, 0, 2, 0, 2, "Z").as_deref(),
+        Some("aZ🦀b")
+    );
     assert_eq!(
         apply_lsp_utf16_change(emoji, 0, 1, 0, 3, "Y").as_deref(),
         Some("aYb")

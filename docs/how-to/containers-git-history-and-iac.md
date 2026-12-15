@@ -33,7 +33,7 @@ uirapia image alpine.tar.zst --advisory-db .uirapia-advisories.json --format sar
 uirapia sbom --image alpine.tar.zst --format cyclonedx --with-vex --output alpine.cdx.json
 ```
 
-*(Note: `uirapia image` defaults to `--fail-on high` and does not read `[scan].fail_on` from a workspace `uirapia.toml`; pass `--fail-on <SEVERITY>` explicitly when customizing CI thresholds.)*
+*(Note: when `--fail-on` is omitted, `uirapia image` reads `[scan].fail_on` from the archive directory's or current working directory's `uirapia.toml` if present, defaulting to `high`; an explicit `--fail-on <SEVERITY>` overrides configuration.)*
 
 ---
 
@@ -42,8 +42,11 @@ uirapia sbom --image alpine.tar.zst --format cyclonedx --with-vex --output alpin
 Deleting a leaked key in a follow-up commit leaves it exposed in Git history. Uirapia streams `git log -p -U0` directly in bounded buffers (`64 KiB` lines / `256 KiB` hunks with 1-line overlap, zero temp files, hardened against malicious `.git/config` hooks per `ADR 0007`):
 
 ```bash
-# Scan working tree + last 500 commits (default limit)
+# Scan working tree + last 500 commits (default limit; `--git-history` implies `always`)
 uirapia scan . --git-history
+
+# Gracefully scan commit history when `.git` exists, or skip cleanly in `.git`-less CAS sandboxes
+uirapia scan . --git-history=auto
 
 # Audit every commit inside a pull request range (`origin/main..HEAD`)
 uirapia scan . --diff origin/main --git-history --max-commits 0
@@ -52,14 +55,15 @@ uirapia scan . --diff origin/main --git-history --max-commits 0
 uirapia scan . --git-history --max-commits 0 --fail-on high
 ```
 
-You can also set a default commit cap in `uirapia.toml`:
+You can also configure a default mode (`never` | `auto` | `always`) and commit cap in `uirapia.toml`:
 
 ```toml
 [scan]
+git_history = "auto"
 max_history_commits = 500
 ```
 
-When using an AI coding agent over `uirapia mcp`, pass `{"path": ".", "diff": "origin/main", "git_history": true, "max_commits": 0}` to `uirapia_scan`.
+When using an AI coding agent over `uirapia mcp`, pass `{"path": ".", "diff": "origin/main", "git_history": "auto", "max_commits": 0}` (or `"git_history": true`) to `uirapia_scan`.
 
 ---
 
@@ -79,12 +83,12 @@ Every `uirapia scan .` automatically runs Uirapia's zero-allocation IaC state ma
   - `TF-003`: Disabled or omitted encryption at rest on RDS, EBS/EFS, Azure Disk/Storage, or Cloud SQL.
   - `TF-004`: Wildcard IAM policies (`Action: "*"` on `Resource: "*"`) or GCP `roles/owner`.
   - `TF-005`: Plaintext HTTP load-balancer listeners (without HTTPS redirect) or legacy TLS 1.0/1.1 policies.
-- **Dockerfiles (`UIRAPIA-DOCKER-001..002`) & GitHub Actions (`UIRAPIA-GHA-001..002`):**
-  - Audited automatically in the same single pass.
+- **Dockerfiles (`UIRAPIA-DOCKER-001..002`), GitHub Actions (`UIRAPIA-GHA-001..002`), and Sumex CI Pipelines (`.sumex/*.ts` — `UIRAPIA-SUMEX-001..004`):**
+  - Audited automatically in the same single pass (`SUMEX-001` shell escapes, `SUMEX-002` exposed tokens/`*` allowlists on PR/warm steps, `SUMEX-003` traversal/`cache_policy: "disabled"`, `SUMEX-004` unbounded resources or prompt-injection/`BiDi` rubrics).
 
 ```bash
 # Scan an infra directory and emit SARIF for CI
 uirapia scan ./infra --format sarif --fail-on medium > infra.sarif
 ```
 
-See the complete [Built-in Detection Rules Catalog](../reference/rules.md#4-iac-cicd-cloud--agentic-security-uirapia-iac--20-rules) for `CWE` mappings and severities.
+See the complete [Built-in Detection Rules Catalog](../reference/rules.md#4-iac-cicd-cloud--agentic-security-uirapia-iac--24-rules) for `CWE` mappings and severities.

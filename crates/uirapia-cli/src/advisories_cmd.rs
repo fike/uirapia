@@ -86,9 +86,20 @@ fn parse_sync_args(args: &[String]) -> Result<SyncArgs, CliError> {
     let mut kev_url = None;
     let mut no_enrich = false;
 
+    let mut after_double_dash = false;
     let mut idx = 0usize;
     while let Some(arg) = args.get(idx) {
+        if after_double_dash {
+            if target_set {
+                return Err(CliError::Usage(format!("unexpected extra path `{arg}`")));
+            }
+            target = PathBuf::from(arg);
+            target_set = true;
+            idx += 1;
+            continue;
+        }
         match arg.as_str() {
+            "--" => after_double_dash = true,
             "--image" => {
                 idx += 1;
                 let val = args.get(idx).ok_or_else(|| {
@@ -169,9 +180,20 @@ fn parse_status_args(args: &[String]) -> Result<StatusArgs, CliError> {
     let mut advisory_db = None;
     let mut json_mode = false;
 
+    let mut after_double_dash = false;
     let mut idx = 0usize;
     while let Some(arg) = args.get(idx) {
+        if after_double_dash {
+            if target_set {
+                return Err(CliError::Usage(format!("unexpected extra path `{arg}`")));
+            }
+            target = PathBuf::from(arg);
+            target_set = true;
+            idx += 1;
+            continue;
+        }
         match arg.as_str() {
+            "--" => after_double_dash = true,
             "--advisory-db" => {
                 idx += 1;
                 let val = args.get(idx).ok_or_else(|| {

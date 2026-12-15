@@ -65,7 +65,7 @@ const PATTERN_SEC_001: &str =
 const PATTERN_SEC_002: &str = r"\b(?:sk-ant-api[A-Za-z0-9_-]{20,}|sk-(?:live|proj)-[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{16,})\b";
 const PATTERN_SEC_003: &str = r"-----BEGIN (?:RSA |EC |OPENSSH |DSA |PRIVATE )?PRIVATE KEY-----(?:\\r?\\n|\r?\n)(?:Proc-Type:[ \t]*4,ENCRYPTED|[A-Za-z0-9+/=]{24,})[^\r\n]*";
 const PATTERN_SEC_004: &str = r#"(?i)(?:api[_-]?key|secret[_-]?key|client[_-]?secret|access[_-]?token|jwt[_-]?secret)[ \t]*[:=][ \t]*["']([^"'\s]{16,})["']"#;
-const PATTERN_SEC_004_UNQUOTED: &str = r#"(?im)^[ \t]*(?:export[ \t]+|-[ \t]+)?(?:[A-Za-z0-9_-]*[_.-])?(?:api[_-]?key|secret[_-]?key|client[_-]?secret|access[_-]?token|jwt[_-]?secret)[ \t]*[:=][ \t]*([^\s"'#`()\[\]{}<>;,|&!?*\\:=][^\s"'#`()\[\]{}<>;,|&!?*\\]{15,})[ \t]*(?:#[^\r\n]*)?\r?$"#;
+const PATTERN_SEC_004_UNQUOTED: &str = r#"(?im)^[ \t]*(?:export[ \t]+|-[ \t]+)?(?:[A-Za-z0-9_-]*[_-])?(?:api[_-]?key|secret[_-]?key|client[_-]?secret|access[_-]?token|jwt[_-]?secret)[ \t]*[:=][ \t]*([^\s"'#`()\[\]{}<>;,|&!?*\\:=][^\s"'#`()\[\]{}<>;,|&!?*\\]{15,})[ \t]*(?:#[^\r\n]*)?\r?$"#;
 
 #[derive(Debug, Clone, Copy)]
 struct SecretRuleSpec {
@@ -306,6 +306,8 @@ fn is_placeholder_or_env_ref(candidate: &str) -> bool {
         "vault:",
         "op://",
         "arn:aws:secretsmanager:",
+        "arn:aws:ssm:",
+        "arn:aws:kms:",
         "changeme",
         "your_api_key",
         "your-api-key",
@@ -354,6 +356,9 @@ fn is_non_secret_unquoted_value(candidate: &str) -> bool {
     if trimmed.contains("://") {
         return true;
     }
+    if trimmed.starts_with("projects/") && trimmed.contains("/secrets/") {
+        return true;
+    }
     if trimmed.contains('/') {
         let lower = trimmed.to_ascii_lowercase();
         let config_or_key_exts = [
@@ -364,10 +369,23 @@ fn is_non_secret_unquoted_value(candidate: &str) -> bool {
             return true;
         }
     }
+    if trimmed.contains('.')
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.'))
+        && trimmed.split('.').all(|seg| {
+            seg.bytes()
+                .next()
+                .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+        })
+        && shannon_entropy(trimmed) < 4.2
+    {
+        return true;
+    }
     !trimmed.bytes().any(|b| b.is_ascii_digit())
         && trimmed
             .bytes()
-            .all(|b| b.is_ascii_alphabetic() || b == b'.')
+            .all(|b| b.is_ascii_alphabetic() || matches!(b, b'.' | b'_'))
         && shannon_entropy(trimmed) < 4.2
 }
 
@@ -1074,5 +1092,14 @@ if access_token == expectedRuntimeValue123456: pass
         assert_eq!(f_yaml.len(), 2);
         assert_eq!(scan_file(&mem_file("safe.env", &s_env)).len(), 0);
         assert_eq!(scan_file(&mem_file("safe.yaml", &s_yaml)).len(), 0);
+
+        let code_fps = "\
+self.access_token = config.oauth2_token
+api_key = default_Api_Key_Val
+api_key: arn:aws:ssm:us-east-1:123456789012:parameter/prod/api_key
+api_key: projects/my-proj-123/secrets/api-key/versions/latest
+";
+        assert_eq!(scan_file(&mem_file("app.py", code_fps)).len(), 0);
+        assert_eq!(scan_file(&mem_file("config.yaml", code_fps)).len(), 0);
     }
 }

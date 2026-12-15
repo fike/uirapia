@@ -483,6 +483,18 @@ pub fn parse_purl(raw: &str) -> Option<ParsedPurl> {
     })
 }
 
+fn normalize_pkg_purl_candidate(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed
+        .get(..4)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("pkg:"))
+    {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
+}
+
 fn collect_statement_purls(stmt: &Value) -> Vec<String> {
     let mut purls = Vec::new();
     let Some(products) = stmt.get("products").and_then(Value::as_array) else {
@@ -490,21 +502,21 @@ fn collect_statement_purls(stmt: &Value) -> Vec<String> {
     };
     for prod in products {
         if let Some(id_str) = prod.get("@id").and_then(Value::as_str)
-            && id_str.starts_with("pkg:")
+            && let Some(purl) = normalize_pkg_purl_candidate(id_str)
         {
-            purls.push(id_str.to_string());
+            purls.push(purl);
         }
         if let Some(purl_str) = prod.pointer("/identifiers/purl").and_then(Value::as_str)
-            && purl_str.starts_with("pkg:")
+            && let Some(purl) = normalize_pkg_purl_candidate(purl_str)
         {
-            purls.push(purl_str.to_string());
+            purls.push(purl);
         }
         if let Some(subcomps) = prod.get("subcomponents").and_then(Value::as_array) {
             for sub in subcomps {
                 if let Some(id_str) = sub.get("@id").and_then(Value::as_str)
-                    && id_str.starts_with("pkg:")
+                    && let Some(purl) = normalize_pkg_purl_candidate(id_str)
                 {
-                    purls.push(id_str.to_string());
+                    purls.push(purl);
                 }
             }
         }
@@ -556,17 +568,25 @@ pub(crate) fn parse_openvex_statements(
         }
 
         if !vuln_id.is_empty() {
+            let has_products = stmt
+                .get("products")
+                .and_then(Value::as_array)
+                .is_some_and(|arr| !arr.is_empty());
             let purls = collect_statement_purls(stmt);
             if purls.is_empty() {
-                vex_rules.push(OpenVexRule {
-                    vuln_id,
-                    purl_type: None,
-                    pkg_namespace: None,
-                    pkg_name: None,
-                    pkg_version: None,
-                    status,
-                    justification,
-                });
+                // Only emit a vulnerability-wide wildcard rule when no product coordinates were
+                // supplied; non-PURL product entries (e.g. CPE/HTTPS URIs) must fail closed.
+                if !has_products {
+                    vex_rules.push(OpenVexRule {
+                        vuln_id,
+                        purl_type: None,
+                        pkg_namespace: None,
+                        pkg_name: None,
+                        pkg_version: None,
+                        status,
+                        justification,
+                    });
+                }
             } else {
                 for purl in purls {
                     let Some(parsed) = parse_purl(&purl) else {

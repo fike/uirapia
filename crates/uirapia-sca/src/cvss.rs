@@ -56,6 +56,9 @@ pub(crate) fn cvss_score_to_severity(score: f64) -> Severity {
 
 /// Parses a `CVSS:3.0/...`, `CVSS:3.1/...`, or `CVSS:4.0/...` vector string into its base
 /// score (`0.0..=10.0`), returning `None` for malformed or unsupported vectors.
+///
+/// `CVSS:3.0` and `CVSS:3.1` vectors implement the exact `FIRST.org` Base Score formulas, while
+/// `CVSS:4.0` vectors use conservative `FIRST.org` `MacroVector` upper-bound scoring.
 pub fn parse_cvss_base_score(vector: &str) -> Option<f64> {
     let trimmed = vector.trim();
     if trimmed.is_empty()

@@ -272,7 +272,7 @@ uirapia scan . --diff origin/main --git-history --fail-on high</code></pre>
             <div class="panel-inner">
               <div class="panel-copy">
                 <h3>Defend AI Code Agents and run AppSec inside MCP &amp; LSP</h3>
-                <p>Run <code>uirapia init --agents</code> to scaffold <code>uirapia.toml</code> and install the 6 Apache-2.0 AppSec skills plus read-only reviewer subagent. Uirapia also audits <code>mcp.json</code>, <code>SKILL.md</code>, and <code>AGENTS.md</code> for unpinned execution and prompt injection.</p>
+                <p>Run <code>uirapia init --agents</code> to scaffold <code>uirapia.toml</code> and install the 6 Apache-2.0 AppSec skills plus read-only reviewer subagent. Uirapia also audits <code>mcp.json</code>, <code>*.mcp.jsonc</code>, <code>opencode.json</code>, <code>claude_desktop_config.json</code> (JSONC), <code>SKILL.md</code>, and <code>AGENTS.md</code> for unpinned execution and prompt injection.</p>
                 <ul class="panel-facts">
                   <li><span><code>UIRAPIA-MCP-001</code></span><strong>Unpinned <code>@latest</code> / shell fetcher</strong></li>
                   <li><span><code>UIRAPIA-MCP-002</code></span><strong>Hardcoded secrets in MCP <code>env</code></strong></li>
@@ -927,7 +927,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
               </tr>
               <tr>
                 <th scope="row">IaC, Cloud &amp; AI Agents</th>
-                <td data-label="AST / Rule Coverage">Kubernetes &amp; Helm YAML (<code>K8S-001..005</code>), Terraform / OpenTofu <code>.tf</code>/<code>.tofu</code>/<code>.json</code> (<code>TF-001..005</code>), OCI image config (<code>IMG-001..003</code> via <code>uirapia image</code>), <code>mcp.json</code> (<code>MCP-001..002</code>), <code>SKILL.md</code>/<code>AGENTS.md</code> prompt injection &amp; BiDi (<code>MCP-003</code>), GitHub Actions (<code>GHA-001..002</code>), <code>Dockerfile</code> (<code>DOCKER-001..002</code>), Sumex <code>.sumex/pipeline.ts</code> pipelines (<code>SUMEX-001..004</code>)</td>
+                <td data-label="AST / Rule Coverage">Kubernetes &amp; Helm YAML (<code>K8S-001..005</code>), Terraform / OpenTofu <code>.tf</code>/<code>.tofu</code>/<code>.json</code> (<code>TF-001..005</code>), OCI image config (<code>IMG-001..003</code> via <code>uirapia image</code>), <code>mcp.json</code> / <code>opencode.json</code> / <code>claude_desktop_config.json</code> (JSONC, <code>MCP-001..002</code>), <code>SKILL.md</code>/<code>AGENTS.md</code> prompt injection &amp; BiDi (<code>MCP-003</code>), GitHub Actions (<code>GHA-001..002</code>), <code>Dockerfile</code> (<code>DOCKER-001..002</code>), Sumex <code>.sumex/pipeline.ts</code> pipelines (<code>SUMEX-001..004</code>)</td>
                 <td data-label="SCA Lockfiles &amp; Manifests"><code>lib/apk/db/installed</code>, <code>var/lib/dpkg/status*</code>, <code>.dist-info/METADATA</code></td>
                 <td data-label="Import Reachability">&mdash;</td>
               </tr>

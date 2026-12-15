@@ -10,10 +10,10 @@
 | `uirapia image <ARCHIVE>` | Stream an OCI / `docker save` container archive (`.tar`, `.tar.gz`, `.tar.zst`) without Docker (`apk`, `dpkg`, lockfiles, multi-layer secrets, `UIRAPIA-IMG-001..003`). |
 | `uirapia sbom [PATH\|--image TAR]` | Emit native `CycloneDX 1.6` SBOM (fast lockfile-only path) or `OpenVEX v0.2.0` JSON-LD (`--format\|-f cyclonedx\|cdx\|openvex\|vex`, `--with-vex`, `--advisory-db <FILE>`, `--baseline <FILE>`, `--output\|-o <FILE>`). |
 | `uirapia advisories sync [PATH\|--image TAR]` | Query `OSV.dev`, `FIRST.org` `EPSS` (`epss` + `epss_percentile`), and `CISA KEV` for lockfiles or OCI archives (`--api-url`, `--epss-url`, `--kev-url`, `--no-enrich`, `--output\|-o <FILE\|->`) into `.uirapia-advisories.json`. |
-| `uirapia advisories status [PATH] [--advisory-db <FILE>] [--format\|-f text\|json]` | Inspect offline built-in + cached advisory telemetry (`KEV`/`EPSS`, lockfiles, cache age, `sync_recommended`) without network calls; exits `2` on corrupt cache JSON. |
+| `uirapia advisories status [PATH] [--advisory-db <FILE>] [--format\|-f text\|json]` | Inspect offline built-in + cached advisory telemetry (`KEV`/`EPSS`, lockfiles, cache age, `24h` `sync_recommended` threshold) without network calls; exits `2` on corrupt cache JSON. |
 | `uirapia plugin <list\|trust\|verify\|remove\|run>` | Manage and execute `SHA-256`-verified external subprocess plugins (`uirapia-<name>`) isolated from scanned repositories ([ADR 0009](../adr/0009-zero-trust-subprocess-plugin-dispatcher.md)). |
 | `uirapia rules [--format\|-f text\|json] [--rules <PATH>]` | List all [56 built-in rules](./rules.md) plus any workspace or `--rules` declarative YAML custom rules. |
-| `uirapia merge <SARIF...>` | Deduplicate and consolidate multiple OASIS SARIF 2.1.0 reports into one run. |
+| `uirapia merge [--] <SARIF...>` | Preserve distinct per-driver `runs[]` (OASIS SARIF 2.1.0 §3.14) while collapsing same-driver runs and deduplicating findings by fingerprint. |
 | `uirapia mcp` | Start the JSON-RPC 2.0 Model Context Protocol (`2024-11-05`) server over `stdio` ([9 tools](#mcp-protocol-tools-uirapia-mcp); see [MCP Setup Guide](../how-to/ai-agents-and-ci.md#2-configure-the-model-context-protocol-mcp-server)). |
 | `uirapia lsp` | Start the JSON-RPC 2.0 Language Server Protocol (`Content-Length` stdio) server ([LSP Methods](#lsp-protocol-methods-uirapia-lsp)). |
 | `uirapia init [PATH] [--agents]` | Generate starter `uirapia.toml` and (with `--agents`) install the 6 Apache-2.0 AppSec skills (`.agents/skills/`) and read-only reviewer subagent (`.agents/subagents/uirapia-appsec-reviewer.md`). |
@@ -37,8 +37,9 @@
 - `--baseline <FILE>`: Suppress findings via `.uirapia-baseline.json` (auto-discovered at repo root) or an `OpenVEX v0.2.0` JSON-LD document. Statuses `not_affected` and `fixed` suppress matching 64-hex fingerprints (matching canonical `uirapia/v2` structural/secret fingerprints for `SAST`/`Secrets`/`IaC` with automatic `uirapia/v1` legacy fallback for `v0.2.x` baselines, and exact `(type, namespace, name, version)` `purl` matches in `OpenVEX`); `under_investigation` and `affected` remain active and blocking with `vex_status` annotations.
 - `--advisory-db <FILE>`: Load a custom offline OSV advisory JSON database.
 - `--require-fresh-advisories`: Fail closed with exit code `2` whenever workspace lockfiles exist without a valid, fresh advisory cache (emits a concise single-line `stderr` notice by default even without this gate; no-op when `0` lockfiles exist).
-- `--max-advisory-age-hours <HOURS>`: Maximum age in hours before `.uirapia-advisories.json` (or `--advisory-db <FILE>`) is treated as stale (default `168` hours / 7 days).
+- `--max-advisory-age-hours <HOURS>`: Maximum age in hours before `.uirapia-advisories.json` (or `--advisory-db <FILE>`) is treated as stale by `uirapia scan` (default `168` hours / 7 days; separate from the `24h` `sync_recommended` hint in `advisories status`).
 - `--rules <PATH>`: Load declarative YAML `Tree-sitter` custom SAST rule manifests from a `.yaml`/`.yml` file or directory (repeatable; runs on the shared single-pass CST alongside `[rules].dirs`; allows paths outside workspace root while rejecting symlinks).
+- `--`: Explicit POSIX end-of-options separator (`scan`, `image`, `sbom`, `advisories sync|status`, `merge`, `init`, `plugin run`) so paths starting with `-` are never misinterpreted as flags.
 
 ## Container Image Flags (`uirapia image <ARCHIVE>`)
 
@@ -51,7 +52,7 @@
 - `--format|-f <cyclonedx|cdx|openvex|vex>`: Output `CycloneDX 1.6` (default) or `OpenVEX v0.2.0` JSON-LD.
 - `--with-vex`: Run reachability analysis and embed VEX vulnerability triage statements inside `CycloneDX 1.6` output (always active for `--format openvex`).
 - `--advisory-db <FILE>`: Load a custom offline advisory JSON cache for VEX evaluation.
-- `--baseline <FILE>`: Apply baseline / OpenVEX suppressions (applied when `--format openvex` is selected; to emit a baseline-filtered CycloneDX document, run `uirapia scan . --format cyclonedx --baseline <FILE>`).
+- `--baseline <FILE>`: Apply baseline / OpenVEX suppressions to both `--format openvex` and `--format cyclonedx --with-vex` (when emitting `--format cyclonedx --with-vex`, suppressed vulnerabilities are omitted cleanly while full BOM components remain intact).
 - `--output|-o <FILE>`: Write output to `<FILE>` instead of `stdout`.
 
 ## Advisory Sync & Status Flags (`uirapia advisories`)
@@ -95,7 +96,7 @@ max_age_hours = 168
 dirs = ["rules/custom"]
 ```
 
-- `uirapia init` generates a minimal starter `uirapia.toml` containing `fail_on`, `max_file_bytes`, and a commented `# [rules]` block.
+- `uirapia init` generates a minimal starter `uirapia.toml` containing `fail_on`, `max_file_bytes`, and commented starter sections for `# git_history = "auto"`, `# [advisories]`, and `# [rules]`.
 - `[scan].exclude` applies when scanning the workspace root (`canonical_target == workspace_root`); scanning an explicit subdirectory or single file bypasses root exclusions so targeted checks still work.
 - `[rules].dirs` accepts both directories and individual `.yaml`/`.yml` file paths strictly confined inside the workspace root with no symlink traversal.
 
@@ -150,9 +151,9 @@ query: |
 
 ## LSP Protocol Methods (`uirapia lsp`)
 
-`uirapia lsp` speaks JSON-RPC 2.0 over `Content-Length`-framed `stdio` with UTF-16 code-unit columns and cached `uirapia.toml` / custom YAML rules (invalidated on config or rule-file mtime/size/path changes):
+`uirapia lsp` speaks JSON-RPC 2.0 (`LSP 3.17` `TextDocumentSyncOptions` advertising `openClose`, incremental ranged `change: 2`, and `save.includeText: true`) over `Content-Length`-framed `stdio` with UTF-16 code-unit columns, honoring `[scan].exclude`, `max_file_bytes`, `.uirapia-baseline.json` / `OpenVEX`, single-lockfile SCA diagnostics, and cached `uirapia.toml` / custom YAML rules (invalidated on config or rule-file mtime/size/path changes):
 - Lifecycle: `initialize`, `initialized`, `shutdown`, `exit`
-- Document synchronization & diagnostics: `textDocument/didOpen`, `textDocument/didChange`, `textDocument/didSave` (using `params.text`, cached buffer, or workspace-confined disk read), `textDocument/didClose` -> publishes `textDocument/publishDiagnostics`
+- Document synchronization & diagnostics: `textDocument/didOpen`, `textDocument/didChange` (incremental UTF-16 ranged and full-document updates), `textDocument/didSave` (using `params.text`, cached buffer, or workspace-confined disk read), `textDocument/didClose` -> publishes `textDocument/publishDiagnostics`
 
 ## Stream & Environment Discipline
 

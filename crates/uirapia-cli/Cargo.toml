@@ -13,7 +13,7 @@ readme.workspace = true
 keywords.workspace = true
 categories.workspace = true
 publish.workspace = true
-description = "Single-binary CLI entry point for Uirapia (scan, lsp, mcp, merge, init)."
+description = "Single-binary CLI entry point for Uirapia (scan, image, sbom, advisories, plugin, rules, merge, mcp, lsp, init)."
 
 [[bin]]
 name = "uirapia"

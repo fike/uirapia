@@ -32,7 +32,7 @@ uirapia advisories status .
 uirapia advisories status . --format json
 ```
 
-*(Note: `uirapia advisories sync` queries `OSV.dev` for `cargo`, `npm`, `pypi`, `go`, `maven`, `packagist`, and `rubygems` lockfiles plus container `Alpine`/`Debian` OS packages (`--image`), while workspace C/C++ lockfiles (`conanfile.txt`, `vcpkg.json`) use built-in or custom `--advisory-db` advisories. Synced `.uirapia-advisories.json` records filter `OSV` `affected[].package` entries and preserve multi-branch `introduced`/`fixed`/`last_affected` version `ranges` alongside `fixed_version` for accurate monorepo evaluation, while remaining backward-compatible with legacy `fixed_version`-only JSON databases. During `uirapia scan`, synced `.uirapia-advisories.json` records take precedence over built-in advisories for matched CVEs; `uirapia advisories status` reports raw built-in + cached totals and exits `2` if the cache JSON is corrupted.)*
+*(Note: `uirapia advisories sync` queries `OSV.dev` for `cargo`, `npm`, `pypi`, `go`, `maven`, `packagist`, and `rubygems` lockfiles plus container `Alpine`/`Debian` OS packages (`--image`), while workspace C/C++ lockfiles (`conanfile.txt`, `vcpkg.json`) use built-in or custom `--advisory-db` advisories. Synced `.uirapia-advisories.json` records filter `OSV` `affected[].package` entries and preserve multi-branch `introduced`/`fixed`/`last_affected` version `ranges` alongside `fixed_version` for accurate monorepo evaluation, while remaining backward-compatible with legacy `fixed_version`-only JSON databases. `CVSS` v3.0/v3.1 severity scoring uses exact FIRST.org formulas, while `CVSS` v4.0 vectors use a conservative MacroVector upper-bound approximation. During `uirapia scan`, synced `.uirapia-advisories.json` records take precedence over built-in advisories for matched CVEs, and missing/stale/corrupt caches emit a single-line `stderr` notice—or fail closed with exit code `2` when `--require-fresh-advisories` / `[advisories].require_fresh = true` and `--max-advisory-age-hours` / `[advisories].max_age_hours` (default `168` hours) are enforced; `uirapia advisories status` reports raw built-in + cached totals with a `24h` `sync_recommended` threshold and exits `2` if the cache JSON is corrupted.)*
 
 ---
 
@@ -63,11 +63,14 @@ uirapia sbom . --output bom.cdx.json
 # 2. Full CycloneDX 1.6 SBOM + embedded reachability-backed VEX assessments
 uirapia sbom . --with-vex --output bom-vex.cdx.json
 
-# 3. Same via `uirapia scan` (honors `--baseline` suppression filtering on CycloneDX output)
+# 3. Equivalent `uirapia sbom` with embedded VEX + baseline filtering (applies to CycloneDX `--with-vex` too)
+uirapia sbom . --with-vex --baseline .uirapia-baseline.json --output bom-filtered.cdx.json
+
+# 4. Same via `uirapia scan` (filters both findings and CycloneDX vulnerabilities)
 uirapia scan . --format cyclonedx --baseline .uirapia-baseline.json > bom-filtered.cdx.json
 ```
 
-*(Note: `uirapia sbom` accepts `--advisory-db <FILE>` and `--baseline <FILE>`, applying `--baseline` when `--format openvex` is requested; to filter vulnerabilities out of a `CycloneDX` document using a baseline, use `uirapia scan . --format cyclonedx --baseline <FILE>`.)*
+*(Note: `uirapia sbom` accepts `--advisory-db <FILE>` and `--baseline <FILE>`, applying `--baseline` across both `--format openvex` and `--format cyclonedx --with-vex` to omit suppressed vulnerabilities cleanly.)*
 
 ---
 

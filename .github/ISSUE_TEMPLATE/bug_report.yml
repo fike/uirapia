@@ -28,7 +28,7 @@ body:
         - crates/uirapia-sast (Tree-sitter SAST / taint)
         - crates/uirapia-secrets (SIMD secrets / --git-history)
         - crates/uirapia-sca (lockfiles, OSV sync, OCI images, reachability)
-        - crates/uirapia-iac (K8s, Helm, Terraform, Dockerfile, GHA, MCP configs)
+        - crates/uirapia-iac (K8s, Helm, Terraform, Dockerfile, GHA, MCP configs, Sumex)
         - crates/uirapia-sarif (SARIF, CycloneDX, OpenVEX, merge)
         - crates/uirapia-mcp (MCP JSON-RPC server)
         - crates/uirapia-lsp (LSP editor diagnostics)

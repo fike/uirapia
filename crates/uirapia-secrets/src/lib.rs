@@ -65,7 +65,7 @@ const PATTERN_SEC_001: &str =
 const PATTERN_SEC_002: &str = r"\b(?:sk-ant-api[A-Za-z0-9_-]{20,}|sk-(?:live|proj)-[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{16,})\b";
 const PATTERN_SEC_003: &str = r"-----BEGIN (?:RSA |EC |OPENSSH |DSA |PRIVATE )?PRIVATE KEY-----(?:\\r?\\n|\r?\n)(?:Proc-Type:[ \t]*4,ENCRYPTED|[A-Za-z0-9+/=]{24,})[^\r\n]*";
 const PATTERN_SEC_004: &str = r#"(?i)(?:api[_-]?key|secret[_-]?key|client[_-]?secret|access[_-]?token|jwt[_-]?secret)[ \t]*[:=][ \t]*["']([^"'\s]{16,})["']"#;
-const PATTERN_SEC_004_UNQUOTED: &str = r#"(?im)^[ \t]*(?:export[ \t]+|-[ \t]+)?(?:[A-Za-z0-9_-]*[_-])?(?:api[_-]?key|secret[_-]?key|client[_-]?secret|access[_-]?token|jwt[_-]?secret)[ \t]*[:=][ \t]*([^\s"'#`()\[\]{}<>;,|&!?*\\:=][^\s"'#`()\[\]{}<>;,|&!?*\\]{15,})[ \t]*(?:#[^\r\n]*)?\r?$"#;
+const PATTERN_SEC_004_UNQUOTED: &str = r#"(?im)^[ \t]*(?:export[ \t]+|-[ \t]+)?(?:[A-Za-z0-9_.-]*[_.-])?(?:api[_-]?key|secret[_-]?key|client[_-]?secret|access[_-]?token|jwt[_-]?secret)[ \t]*[:=][ \t]*([^\s"'#`()\[\]{}<>;,|&!?*\\:=][^\s"'#`()\[\]{}<>;,|&!?*\\]{15,})[ \t]*(?:#[^\r\n]*)?\r?$"#;
 
 #[derive(Debug, Clone, Copy)]
 struct SecretRuleSpec {
@@ -351,6 +351,66 @@ fn is_non_secret_generic_identifier(candidate: &str) -> bool {
         .all(|c| c.is_ascii_lowercase() || matches!(c, '_' | '.' | '-'))
 }
 
+fn is_human_camel_or_title_segment(seg: &str) -> bool {
+    if seg.is_empty() || !seg.bytes().all(|b| b.is_ascii_alphabetic()) {
+        return false;
+    }
+    let bytes = seg.as_bytes();
+    let mut start = 0usize;
+    let mut words = Vec::new();
+    for idx in 1..bytes.len() {
+        if bytes.get(idx).is_some_and(u8::is_ascii_uppercase) {
+            if let Some(chunk) = seg.get(start..idx) {
+                words.push(chunk);
+            }
+            start = idx;
+        }
+    }
+    if let Some(tail) = seg.get(start..) {
+        words.push(tail);
+    }
+    !words.is_empty()
+        && words.into_iter().all(|w| {
+            let wb = w.as_bytes();
+            wb.len() >= 3
+                && (wb.iter().all(u8::is_ascii_lowercase)
+                    || (wb.first().is_some_and(u8::is_ascii_uppercase)
+                        && wb.get(1..).is_some_and(|rest| {
+                            rest.len() >= 2 && rest.iter().all(u8::is_ascii_lowercase)
+                        })))
+        })
+}
+
+fn is_dotted_identifier_reference(trimmed: &str) -> bool {
+    trimmed.contains('.')
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.'))
+        && trimmed.split('.').all(|seg| {
+            let starts_valid = seg
+                .bytes()
+                .next()
+                .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_');
+            if !starts_valid {
+                return false;
+            }
+            let digits = seg.bytes().filter(u8::is_ascii_digit).count();
+            let has_upper = seg.bytes().any(|b| b.is_ascii_uppercase());
+            let has_lower = seg.bytes().any(|b| b.is_ascii_lowercase());
+            if digits >= 3 || digits.saturating_mul(4) >= seg.len() {
+                return false;
+            }
+            if has_upper && has_lower && digits > 0 {
+                return false;
+            }
+            !has_upper
+                || seg
+                    .split('_')
+                    .all(|part| !part.is_empty() && is_human_camel_or_title_segment(part))
+        })
+        && shannon_entropy(trimmed) < 4.0
+}
+
 fn is_non_secret_unquoted_value(candidate: &str) -> bool {
     let trimmed = candidate.trim();
     if trimmed.contains("://") {
@@ -369,24 +429,17 @@ fn is_non_secret_unquoted_value(candidate: &str) -> bool {
             return true;
         }
     }
-    if trimmed.contains('.')
-        && trimmed
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.'))
-        && trimmed.split('.').all(|seg| {
-            seg.bytes()
-                .next()
-                .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
-        })
-        && shannon_entropy(trimmed) < 4.2
-    {
+    if is_dotted_identifier_reference(trimmed) {
         return true;
     }
     !trimmed.bytes().any(|b| b.is_ascii_digit())
         && trimmed
             .bytes()
             .all(|b| b.is_ascii_alphabetic() || matches!(b, b'.' | b'_'))
-        && shannon_entropy(trimmed) < 4.2
+        && trimmed
+            .split(['.', '_'])
+            .all(|part| !part.is_empty() && is_human_camel_or_title_segment(part))
+        && shannon_entropy(trimmed) < 4.0
 }
 
 fn overlaps_any(span: &Range<usize>, claimed: &[Range<usize>]) -> bool {
@@ -1101,5 +1154,38 @@ api_key: projects/my-proj-123/secrets/api-key/versions/latest
 ";
         assert_eq!(scan_file(&mem_file("app.py", code_fps)).len(), 0);
         assert_eq!(scan_file(&mem_file("config.yaml", code_fps)).len(), 0);
+
+        // Assemble synthetic secret fixtures dynamically so self-dogfooding scans on this source file stay clean.
+        let sample_prefix = "k9Xm2Qp7Vr4Wn8Yt";
+        let sample_suffix = "3Zb6Cd1Ef5Gh0Jk2";
+        let jwt_head = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.";
+        let jwt_body = "eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc123XYZ789";
+        let dotted_entries = [
+            ("auth.api_key", sample_prefix, sample_suffix),
+            ("db.secret_key", sample_prefix, sample_suffix),
+            ("oauth.client_secret", sample_prefix, sample_suffix),
+            ("service.access_token", sample_prefix, sample_suffix),
+            ("app.jwt_secret", jwt_head, jwt_body),
+            ("API_KEY", "aB_cDeFg", "HiJkLmNoPq"),
+            ("API_KEY", "AbCdEfGh", "IjKlMnOp"),
+            ("SECRET_KEY", "v1.a9f8e7d6c5b4a392", "8172635445566778"),
+            ("JWT_SECRET", "a1b2c3d4.", "e5f6a7b8c9d0"),
+            ("API_KEY", "sk_1.", "aB2cD3eF4gH5i"),
+            ("API_KEY", "projects/", "k9Xm2Qp7Vr4Wn8Yt3Zb6Cd1"),
+        ];
+        let dotted_and_medium_entropy_secrets =
+            dotted_entries
+                .into_iter()
+                .fold(String::new(), |mut acc, (key, a, b)| {
+                    use std::fmt::Write;
+                    let _ = writeln!(acc, "{key}={a}{b}");
+                    acc
+                });
+        let reg_findings = scan_file(&mem_file(
+            "app.properties",
+            &dotted_and_medium_entropy_secrets,
+        ));
+        assert_eq!(reg_findings.len(), 11);
+        assert!(reg_findings.iter().all(|f| f.rule_id == "UIRAPIA-SEC-004"));
     }
 }

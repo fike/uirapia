@@ -491,21 +491,36 @@ fn pick_earlier_introduced(ecosystem: &str, prev: &str, next: &str) -> String {
     }
 }
 
-fn push_unique_range(out: &mut Vec<AdvisoryVersionRange>, range: AdvisoryVersionRange) {
-    if !out.contains(&range) {
+fn push_unique_range(
+    seen: &mut BTreeSet<AdvisoryVersionRange>,
+    out: &mut Vec<AdvisoryVersionRange>,
+    range: AdvisoryVersionRange,
+    cap: usize,
+) {
+    if out.len() < cap && seen.insert(range.clone()) {
         out.push(range);
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum OsvEventKind {
+    Introduced = 0,
+    LastAffected = 1,
+    Fixed = 2,
+}
+
+const MAX_TOTAL_RANGES: usize = 1024;
+
 fn extract_ranges_from_range_obj(
     rng: &OsvRange,
     ecosystem: &str,
+    seen: &mut BTreeSet<AdvisoryVersionRange>,
     out: &mut Vec<AdvisoryVersionRange>,
 ) {
-    if rng.range_type.trim().eq_ignore_ascii_case("GIT") {
+    if rng.range_type.trim().eq_ignore_ascii_case("GIT") || out.len() >= MAX_TOTAL_RANGES {
         return;
     }
-    let mut current_introduced: Option<String> = None;
+    let mut normalized_events: Vec<(String, OsvEventKind)> = Vec::new();
     for ev in &rng.events {
         if let Some(raw_intro) = ev
             .introduced
@@ -513,43 +528,70 @@ fn extract_ranges_from_range_obj(
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            current_introduced = Some(match current_introduced.take() {
-                Some(prev) => pick_earlier_introduced(ecosystem, &prev, raw_intro),
-                None => raw_intro.to_string(),
-            });
+            normalized_events.push((raw_intro.to_string(), OsvEventKind::Introduced));
         }
-        let fixed = ev
-            .fixed
-            .as_deref()
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-            .map(str::to_string);
-        let last_affected = ev
+        if let Some(raw_last) = ev
             .last_affected
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map(str::to_string);
-        if fixed.is_some() || last_affected.is_some() {
-            let introduced = current_introduced.take();
-            push_unique_range(
-                out,
-                AdvisoryVersionRange {
-                    introduced,
-                    fixed,
-                    last_affected,
-                },
-            );
+        {
+            normalized_events.push((raw_last.to_string(), OsvEventKind::LastAffected));
+        }
+        if let Some(raw_fixed) = ev.fixed.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            normalized_events.push((raw_fixed.to_string(), OsvEventKind::Fixed));
+        }
+    }
+    normalized_events.sort_by(|(a_ver, a_kind), (b_ver, b_kind)| {
+        (a_ver != "0")
+            .cmp(&(b_ver != "0"))
+            .then_with(|| compare_ecosystem_versions(ecosystem, a_ver, b_ver))
+            .then_with(|| a_kind.cmp(b_kind))
+    });
+
+    let mut seen_introduced = false;
+    let mut current_introduced: Option<String> = None;
+    for (ver, kind) in normalized_events {
+        match kind {
+            OsvEventKind::Introduced => {
+                seen_introduced = true;
+                current_introduced = Some(match current_introduced.take() {
+                    Some(prev) => pick_earlier_introduced(ecosystem, &prev, &ver),
+                    None => ver,
+                });
+            }
+            OsvEventKind::Fixed | OsvEventKind::LastAffected => {
+                let intro = current_introduced.take();
+                if intro.is_some() || !seen_introduced {
+                    let (fixed, last_affected) = if kind == OsvEventKind::Fixed {
+                        (Some(ver), None)
+                    } else {
+                        (None, Some(ver))
+                    };
+                    push_unique_range(
+                        seen,
+                        out,
+                        AdvisoryVersionRange {
+                            introduced: intro,
+                            fixed,
+                            last_affected,
+                        },
+                        MAX_TOTAL_RANGES,
+                    );
+                }
+            }
         }
     }
     if let Some(intro) = current_introduced.take() {
         push_unique_range(
+            seen,
             out,
             AdvisoryVersionRange {
                 introduced: Some(intro),
                 fixed: None,
                 last_affected: None,
             },
+            MAX_TOTAL_RANGES,
         );
     }
 }
@@ -560,22 +602,38 @@ fn extract_ranges_from_affected(
     installed_ver: &str,
 ) -> (Vec<AdvisoryVersionRange>, bool) {
     let mut all_ranges = Vec::new();
+    let mut all_seen = BTreeSet::new();
     let inst_trimmed = installed_ver.trim();
 
     for aff in affected {
+        if all_ranges.len() >= MAX_TOTAL_RANGES {
+            break;
+        }
         let mut aff_ranges = Vec::new();
+        let mut aff_seen = BTreeSet::new();
         for rng in &aff.ranges {
-            extract_ranges_from_range_obj(rng, ecosystem, &mut aff_ranges);
+            extract_ranges_from_range_obj(rng, ecosystem, &mut aff_seen, &mut aff_ranges);
         }
         if aff_ranges.is_empty() && !aff.versions.is_empty() {
-            if !inst_trimmed.is_empty() && aff.versions.iter().any(|v| v.trim() == inst_trimmed) {
+            if !inst_trimmed.is_empty()
+                && let Some(matched_raw) = aff.versions.iter().find(|v| {
+                    let vt = v.trim();
+                    vt == inst_trimmed
+                        || (!vt.is_empty()
+                            && compare_ecosystem_versions(ecosystem, vt, inst_trimmed)
+                                == std::cmp::Ordering::Equal)
+                })
+            {
+                let ver_trimmed = matched_raw.trim();
                 push_unique_range(
+                    &mut aff_seen,
                     &mut aff_ranges,
                     AdvisoryVersionRange {
-                        introduced: Some(inst_trimmed.to_string()),
+                        introduced: Some(ver_trimmed.to_string()),
                         fixed: None,
-                        last_affected: Some(inst_trimmed.to_string()),
+                        last_affected: Some(ver_trimmed.to_string()),
                     },
+                    MAX_EXACT_VERSION_RANGES,
                 );
             }
             for raw_ver in &aff.versions {
@@ -587,17 +645,19 @@ fn extract_ranges_from_affected(
                     continue;
                 }
                 push_unique_range(
+                    &mut aff_seen,
                     &mut aff_ranges,
                     AdvisoryVersionRange {
                         introduced: Some(ver.to_string()),
                         fixed: None,
                         last_affected: Some(ver.to_string()),
                     },
+                    MAX_EXACT_VERSION_RANGES,
                 );
             }
         }
         for range in aff_ranges {
-            push_unique_range(&mut all_ranges, range);
+            push_unique_range(&mut all_seen, &mut all_ranges, range, MAX_TOTAL_RANGES);
         }
     }
 
@@ -1578,5 +1638,67 @@ mod tests {
                 f.path.ends_with("v1/package-lock.json") && f.message.contains("1.16.0")
             })
         );
+    }
+
+    #[test]
+    fn extract_ranges_preserves_bounds_on_multi_fixed_unsorted_events_and_go_large_lists() {
+        let multi_fixed = parse_test_vuln(
+            r#"{
+                "id":"GHSA-mf1",
+                "summary":"Multi-fixed single-intro advisory",
+                "affected":[{
+                    "package":{"ecosystem":"npm","name":"demo"},
+                    "ranges":[{"type":"SEMVER","events":[
+                        {"introduced":"1.0.0"},
+                        {"fixed":"1.2.0"},
+                        {"fixed":"2.1.0"}
+                    ]}]
+                }]
+            }"#,
+        );
+        assert!(build_advisory_entry(&npm_target("demo", "0.5.0"), &multi_fixed).is_none());
+        assert!(build_advisory_entry(&npm_target("demo", "1.2.0"), &multi_fixed).is_none());
+        assert!(build_advisory_entry(&npm_target("demo", "1.1.0"), &multi_fixed).is_some());
+
+        let grouped_unsorted = parse_test_vuln(
+            r#"{
+                "id":"GHSA-unsort",
+                "summary":"Grouped unsorted branch events",
+                "affected":[{
+                    "package":{"ecosystem":"npm","name":"axios"},
+                    "ranges":[{"type":"SEMVER","events":[
+                        {"introduced":"0.1.0"},
+                        {"introduced":"1.0.0"},
+                        {"fixed":"0.31.1"},
+                        {"fixed":"1.16.0"}
+                    ]}]
+                }]
+            }"#,
+        );
+        assert!(build_advisory_entry(&npm_target("axios", "0.31.2"), &grouped_unsorted).is_none());
+        assert!(build_advisory_entry(&npm_target("axios", "0.0.9"), &grouped_unsorted).is_none());
+        assert!(build_advisory_entry(&npm_target("axios", "0.30.0"), &grouped_unsorted).is_some());
+        assert!(build_advisory_entry(&npm_target("axios", "1.15.0"), &grouped_unsorted).is_some());
+
+        let mut big_versions = Vec::new();
+        for i in 0..520 {
+            big_versions.push(format!("\"1.0.{i}\""));
+        }
+        big_versions.push("\"1.9.1\"".to_string());
+        let go_json = format!(
+            "{{\"id\":\"GO-2026-9999\",\"summary\":\"Go large list\",\"affected\":[{{\"package\":{{\"ecosystem\":\"Go\",\"name\":\"golang.org/x/net\"}},\"versions\":[{}]}}]}}",
+            big_versions.join(",")
+        );
+        let go_vuln = parse_test_vuln(&go_json);
+        let go_target = QueryTarget {
+            local_ecosystem: "go".to_string(),
+            osv_ecosystem: "Go".to_string(),
+            local_name: "golang.org/x/net".to_string(),
+            osv_name: "golang.org/x/net".to_string(),
+            local_version: "v1.9.1".to_string(),
+            osv_version: "1.9.1".to_string(),
+        };
+        let go_entry = build_advisory_entry(&go_target, &go_vuln);
+        assert!(go_entry.is_some());
     }
 }

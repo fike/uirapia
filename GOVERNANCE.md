@@ -39,8 +39,15 @@ To guarantee that issue triage, PR merges, and new releases can resume within **
 ## 3. Issue-First Engineering & ADR Workflow
 
 1. **English Public Issues First:** All enhancements, bug fixes, detection rules, and refactorings start with an English GitHub Issue using [`.github/ISSUE_TEMPLATE/`](./.github/ISSUE_TEMPLATE/) (except suspected security vulnerabilities, which **must** stay private per [`SECURITY.md`](./SECURITY.md)).
-2. **ADRs for Design Decisions:** New workspace crates, heavy dependencies, CLI/MCP/SARIF contract changes, and new detection engines require an Architecture Decision Record in [`docs/adr/`](./docs/adr/) before or alongside implementation.
-3. **Explicit Issue Linking:** Commits and Pull Requests should link their tracking issue (`Closes #<id>` or `Refs #<id>`) and assign the appropriate `v0.x.y` Milestone and `area:*` / `kind:*` labels.
+2. **Two-Tier Issue Hierarchy (Umbrella vs. Atomic):**
+   - **Umbrella / Tracking Issues:** Coordinate multi-issue campaigns (pre-release audits, cross-crate initiatives, ADR rollouts) via a checklist or table of sub-issues. Umbrella issues do not receive direct feature/bugfix PRs—child issues and PRs reference them with `Refs #<umbrella>`.
+   - **Atomic Issues:** File **one atomic GitHub Issue per distinct bug, root cause, or verifiable feature** rather than bundling unrelated defects under catch-all crate issues, so triage priority, labels, milestones, backports, reverts, and changelogs remain independent.
+3. **Focused PRs ("One Logical Change" & `git revert` Test):** Pair each atomic issue with one focused Pull Request (`Closes #<id>`). Before opening a PR, apply the **`git revert` test**: if reverting the PR for a regression would undo unrelated fixes or features, split it. Separate pure preparatory refactors from behavior changes into their own PR where practical, and close multiple issues in one PR only when they share the exact same root cause or are duplicates.
+4. **ADRs for Design Decisions:** New workspace crates, heavy dependencies, CLI/MCP/SARIF contract changes, and new detection engines require an Architecture Decision Record in [`docs/adr/`](./docs/adr/) before or alongside implementation.
+5. **Explicit Issue Linking, Merge Policy & Release Isolation:**
+   - Link every PR to its atomic issue (`Closes #<id>`) and optional tracking umbrella (`Refs #<umbrella>`), with the appropriate `v0.x.y` Milestone and `area:*` / `kind:*` labels.
+   - Prefer **Squash-and-merge** for atomic PRs (preserving DCO `Signed-off-by` trailers) so every commit on `main` compiles, passes CI, and stays `git bisect`-safe and `git revert`-safe.
+   - Keep release-cut PRs (`chore/release-vX.Y.Z`) strictly isolated from functional bug fixes and features.
 
 ## 4. Contribution Integrity & AI Code Agent Accountability
 

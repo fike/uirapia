@@ -385,7 +385,7 @@ fn lsp_utf16_pos_to_byte(text: &str, target_line: usize, target_utf16: usize) ->
         if byte == b'\n' {
             if current_line == target_line {
                 let raw_line = text.get(line_start..idx).unwrap_or("");
-                let content = raw_line.trim_end_matches('\r');
+                let content = raw_line.strip_suffix('\r').unwrap_or(raw_line);
                 return line_start + line_utf16_col_to_byte(content, target_utf16);
             }
             current_line += 1;
@@ -394,7 +394,7 @@ fn lsp_utf16_pos_to_byte(text: &str, target_line: usize, target_utf16: usize) ->
     }
     if current_line == target_line {
         let raw_line = text.get(line_start..).unwrap_or("");
-        let content = raw_line.trim_end_matches('\r');
+        let content = raw_line.strip_suffix('\r').unwrap_or(raw_line);
         return line_start + line_utf16_col_to_byte(content, target_utf16);
     }
     text.len()

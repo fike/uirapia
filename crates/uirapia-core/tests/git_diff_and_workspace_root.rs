@@ -67,8 +67,22 @@ fn git_changed_rel_paths_handles_spaces_quotes_and_non_ascii_via_nul_delimiters(
 
 #[test]
 fn discover_workspace_root_handles_bare_relative_filename() {
-    let root = discover_workspace_root(Path::new("Cargo.toml"));
-    assert!(!root.as_os_str().is_empty());
-    assert!(root.is_absolute());
-    assert!(root.join("uirapia.toml").is_file());
+    for raw in [
+        "Cargo.toml",
+        "does_not_exist_12345.rs",
+        "nested/nonexistent/file.rs",
+        "./nested/../missing.rs",
+        "",
+    ] {
+        let root = discover_workspace_root(Path::new(raw));
+        assert!(!root.as_os_str().is_empty(), "empty root for `{raw}`");
+        assert!(
+            root.is_absolute(),
+            "non-absolute root for `{raw}`: {root:?}"
+        );
+        assert!(
+            root.join("uirapia.toml").is_file(),
+            "missing uirapia.toml under root {root:?} for `{raw}`"
+        );
+    }
 }

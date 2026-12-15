@@ -204,4 +204,18 @@ fn surrogate_pair_and_cjk_crlf_and_max_cap_boundaries() {
     let exact = "a".repeat(max_bytes);
     assert!(apply_lsp_utf16_change(&exact, 0, 0, 0, 0, "").is_some());
     assert!(apply_lsp_utf16_change(&exact, 0, 0, 0, 0, "b").is_none());
+
+    // Bare trailing '\r' at EOF (without '\n') remains editable, while '\r\n' line endings stay preserved.
+    assert_eq!(
+        apply_lsp_utf16_change("abc\r", 0, 3, 0, 4, "").as_deref(),
+        Some("abc")
+    );
+    assert_eq!(
+        apply_lsp_utf16_change("\r", 0, 0, 0, 1, "").as_deref(),
+        Some("")
+    );
+    assert_eq!(
+        apply_lsp_utf16_change("abc\r\n", 0, 3, 0, 3, "!").as_deref(),
+        Some("abc!\r\n")
+    );
 }

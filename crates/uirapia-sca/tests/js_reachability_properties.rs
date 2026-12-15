@@ -38,6 +38,28 @@ proptest! {
     }
 
     #[test]
+    fn prop_rbrace_jsx_and_postfix_division_never_misparsed(
+        pkg in "[a-z][a-z0-9-]{1,12}",
+    ) {
+        let fp_src = format!(
+            "const v = <p>{{count}} import items from \"{pkg}\"</p>;\n\
+             if (ok) {{ run(); }} /import \"{pkg}\"/g.test(s);\n\
+             const ok = n < /require(\"{pkg}\")/.source.length;\n\
+             export default /require(\"{pkg}\")/;\n"
+        );
+        prop_assert_eq!(collect_ts_imports(&fp_src).len(), 0);
+
+        let fn_src = format!(
+            "const a = count++ / total; const x = require(\"{pkg}\");\n\
+             const b = value! / total; const y = require(\"{pkg}\");\n\
+             const c = obj.return / 2; const z = require(\"{pkg}\");\n\
+             const d = {{ k: 1 }} / 2; const w = require(\"{pkg}\");\n"
+        );
+        let expected = pkg.replace('-', "_");
+        prop_assert!(collect_ts_imports(&fn_src).contains(&expected));
+    }
+
+    #[test]
     fn prop_anchored_esm_cjs_and_multiline_imports_always_emit_package(
         scope in prop::option::of("[a-z][a-z0-9-]{1,8}"),
         pkg in "[a-z][a-z0-9-]{1,12}",

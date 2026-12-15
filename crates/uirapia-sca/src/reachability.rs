@@ -371,6 +371,7 @@ fn ident_allows_following_regex(ident: &str) -> bool {
             | "new"
             | "else"
             | "do"
+            | "default"
             | "instanceof"
     )
 }
@@ -398,13 +399,25 @@ fn is_js_statement_boundary_ident(ident: &str) -> bool {
     )
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum BraceContext {
+    Block,
+    DeclHeader,
+    Expr,
+}
+
 struct JsLexer<'a> {
     src: &'a str,
     pos: usize,
     regex_allowed: bool,
     saw_newline: bool,
+    prev_was_dot: bool,
+    brace_ctx: BraceContext,
+    last_rbrace_ctx: BraceContext,
     template_depths: [u32; 32],
     template_len: usize,
+    brace_is_block: [bool; 64],
+    brace_len: usize,
 }
 
 impl<'a> JsLexer<'a> {
@@ -414,8 +427,32 @@ impl<'a> JsLexer<'a> {
             pos: 0,
             regex_allowed: true,
             saw_newline: false,
+            prev_was_dot: false,
+            brace_ctx: BraceContext::Block,
+            last_rbrace_ctx: BraceContext::Expr,
             template_depths: [0; 32],
             template_len: 0,
+            brace_is_block: [false; 64],
+            brace_len: 0,
+        }
+    }
+
+    fn push_brace(&mut self, is_block: bool) {
+        if let Some(slot) = self.brace_is_block.get_mut(self.brace_len) {
+            *slot = is_block;
+            self.brace_len += 1;
+        }
+    }
+
+    fn pop_brace(&mut self) -> bool {
+        if self.brace_len > 0 {
+            self.brace_len -= 1;
+            self.brace_is_block
+                .get(self.brace_len)
+                .copied()
+                .unwrap_or(true)
+        } else {
+            true
         }
     }
 
@@ -476,6 +513,8 @@ impl<'a> JsLexer<'a> {
     }
 
     fn lex_quoted(&mut self, quote: u8) -> JsTok<'a> {
+        self.prev_was_dot = false;
+        self.brace_ctx = BraceContext::Expr;
         self.pos += 1;
         let start = self.pos;
         while let Some(b) = self.byte_at(self.pos) {
@@ -511,6 +550,8 @@ impl<'a> JsLexer<'a> {
     }
 
     fn lex_template_segment(&mut self, from_open_tick: bool) -> JsTok<'a> {
+        self.prev_was_dot = false;
+        self.brace_ctx = BraceContext::Expr;
         let start = self.pos;
         while let Some(b) = self.byte_at(self.pos) {
             if b == b'`' {
@@ -547,6 +588,8 @@ impl<'a> JsLexer<'a> {
     }
 
     fn skip_regex_literal(&mut self) -> JsTok<'a> {
+        self.prev_was_dot = false;
+        self.brace_ctx = BraceContext::Expr;
         self.pos += 1;
         let mut in_class = false;
         while let Some(b) = self.byte_at(self.pos) {
@@ -590,32 +633,73 @@ impl<'a> JsLexer<'a> {
         JsTok::Other
     }
 
+    fn lex_ascii_symbol(&mut self, b: u8) -> JsTok<'a> {
+        if b.is_ascii_digit() {
+            while self
+                .byte_at(self.pos)
+                .is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_'))
+            {
+                self.pos += 1;
+            }
+            self.regex_allowed = false;
+            return JsTok::Other;
+        }
+        if matches!(b, b'+' | b'-') && self.byte_at(self.pos + 1) == Some(b) {
+            self.pos += 2;
+            // Keep `regex_allowed = false` after postfix `++` / `--` so trailing `/ divisor` stays division.
+            return JsTok::Other;
+        }
+        if b == b'!' {
+            self.pos += 1;
+            if self.byte_at(self.pos) == Some(b'=') {
+                self.pos += 1;
+                self.regex_allowed = true;
+            }
+            // Otherwise keep current `regex_allowed` (preserves `false` after TypeScript `expr!`).
+            return JsTok::Other;
+        }
+        if b == b'=' && self.byte_at(self.pos + 1) == Some(b'>') {
+            self.pos += 2;
+            self.regex_allowed = true;
+            self.brace_ctx = BraceContext::Block;
+            return JsTok::Other;
+        }
+        if b == b'<' {
+            self.pos += 1;
+            // Only suppress regex after `<` when `</tag` or `</>` looks like a JSX closing tag.
+            let is_jsx_close_tag = self.byte_at(self.pos) == Some(b'/')
+                && self
+                    .byte_at(self.pos + 1)
+                    .is_some_and(|c| c.is_ascii_alphabetic() || matches!(c, b'>' | b'_'));
+            self.regex_allowed = !is_jsx_close_tag;
+            return JsTok::Other;
+        }
+        self.pos += 1;
+        self.regex_allowed = !matches!(b, b']');
+        JsTok::Other
+    }
+
     fn lex_ident_or_other(&mut self) -> JsTok<'a> {
+        let was_dot = self.prev_was_dot;
+        self.prev_was_dot = false;
         let start = self.pos;
         if let Some(b) = self.byte_at(self.pos)
             && b < 0x80
         {
             if !is_js_ident_start_ascii(b) {
-                if b.is_ascii_digit() {
-                    while self
-                        .byte_at(self.pos)
-                        .is_some_and(|c| c.is_ascii_alphanumeric() || matches!(c, b'.' | b'_'))
-                    {
-                        self.pos += 1;
-                    }
-                    self.regex_allowed = false;
-                } else {
-                    self.pos += 1;
-                    // `</tag>` in JSX/TSX must not open a regex literal after `<`.
-                    self.regex_allowed = !matches!(b, b']' | b'<');
+                if self.brace_ctx != BraceContext::DeclHeader
+                    || matches!(b, b';' | b'=' | b':' | b'?')
+                {
+                    self.brace_ctx = BraceContext::Expr;
                 }
-                return JsTok::Other;
+                return self.lex_ascii_symbol(b);
             }
             self.pos += 1;
         } else if let Some(ch) = self.src.get(self.pos..).and_then(|s| s.chars().next()) {
             self.pos += ch.len_utf8();
             if !is_js_ident_start_unicode(ch) {
                 self.regex_allowed = true;
+                self.brace_ctx = BraceContext::Expr;
                 return JsTok::Other;
             }
         } else {
@@ -638,8 +722,67 @@ impl<'a> JsLexer<'a> {
             }
         }
         let ident = self.src.get(start..self.pos).unwrap_or("");
-        self.regex_allowed = ident_allows_following_regex(ident);
+        self.regex_allowed = !was_dot && ident_allows_following_regex(ident);
+        if !was_dot
+            && matches!(
+                ident,
+                "else" | "try" | "finally" | "do" | "static" | "catch"
+            )
+        {
+            self.brace_ctx = BraceContext::Block;
+        } else if !was_dot && matches!(ident, "class" | "interface" | "namespace" | "enum") {
+            self.brace_ctx = BraceContext::DeclHeader;
+        } else if self.brace_ctx != BraceContext::DeclHeader {
+            self.brace_ctx = BraceContext::Expr;
+        }
         JsTok::Ident(ident)
+    }
+
+    fn lex_lbrace(&mut self) -> JsTok<'a> {
+        self.pos += 1;
+        if self.template_len > 0
+            && let Some(top) = self.template_depths.get_mut(self.template_len - 1)
+        {
+            *top = top.saturating_add(1);
+        }
+        let is_block = matches!(
+            self.brace_ctx,
+            BraceContext::Block | BraceContext::DeclHeader
+        );
+        self.push_brace(is_block);
+        self.prev_was_dot = false;
+        self.brace_ctx = if is_block {
+            BraceContext::Block
+        } else {
+            BraceContext::Expr
+        };
+        self.regex_allowed = true;
+        JsTok::LBrace
+    }
+
+    fn lex_rbrace(&mut self) -> JsTok<'a> {
+        self.pos += 1;
+        if self.template_len > 0
+            && let Some(top) = self.template_depths.get_mut(self.template_len - 1)
+        {
+            if *top == 0 {
+                self.template_len -= 1;
+                self.last_rbrace_ctx = BraceContext::Expr;
+                return self.lex_template_segment(false);
+            }
+            *top -= 1;
+        }
+        let is_block = self.pop_brace();
+        let ctx = if is_block {
+            BraceContext::Block
+        } else {
+            BraceContext::Expr
+        };
+        self.last_rbrace_ctx = ctx;
+        self.brace_ctx = ctx;
+        self.regex_allowed = is_block;
+        self.prev_was_dot = false;
+        JsTok::RBrace
     }
 
     fn next_token(&mut self) -> Option<JsTok<'a>> {
@@ -656,40 +799,24 @@ impl<'a> JsLexer<'a> {
             b'(' => {
                 self.pos += 1;
                 self.regex_allowed = true;
+                self.prev_was_dot = false;
+                self.brace_ctx = BraceContext::Expr;
                 Some(JsTok::LParen)
             }
             b')' => {
                 self.pos += 1;
                 self.regex_allowed = false;
+                self.prev_was_dot = false;
+                self.brace_ctx = BraceContext::Block;
                 Some(JsTok::RParen)
             }
-            b'{' => {
-                self.pos += 1;
-                if self.template_len > 0
-                    && let Some(top) = self.template_depths.get_mut(self.template_len - 1)
-                {
-                    *top = top.saturating_add(1);
-                }
-                self.regex_allowed = true;
-                Some(JsTok::LBrace)
-            }
-            b'}' => {
-                self.pos += 1;
-                if self.template_len > 0
-                    && let Some(top) = self.template_depths.get_mut(self.template_len - 1)
-                {
-                    if *top == 0 {
-                        self.template_len -= 1;
-                        return Some(self.lex_template_segment(false));
-                    }
-                    *top -= 1;
-                }
-                self.regex_allowed = false;
-                Some(JsTok::RBrace)
-            }
+            b'{' => Some(self.lex_lbrace()),
+            b'}' => Some(self.lex_rbrace()),
             b'*' => {
                 self.pos += 1;
                 self.regex_allowed = true;
+                self.prev_was_dot = false;
+                self.brace_ctx = BraceContext::Expr;
                 Some(JsTok::Star)
             }
             b'.' => {
@@ -698,25 +825,32 @@ impl<'a> JsLexer<'a> {
                 {
                     self.pos += 3;
                     self.regex_allowed = true;
+                    self.prev_was_dot = false;
+                    self.brace_ctx = BraceContext::Expr;
                     return Some(JsTok::Other);
                 }
                 self.pos += 1;
                 self.regex_allowed = false;
+                self.prev_was_dot = true;
+                self.brace_ctx = BraceContext::Expr;
                 Some(JsTok::Dot)
             }
-            b',' => {
+            b',' | b':' => {
                 self.pos += 1;
                 self.regex_allowed = true;
-                Some(JsTok::Comma)
-            }
-            b':' => {
-                self.pos += 1;
-                self.regex_allowed = true;
-                Some(JsTok::Colon)
+                self.prev_was_dot = false;
+                self.brace_ctx = BraceContext::Expr;
+                Some(if b == b',' {
+                    JsTok::Comma
+                } else {
+                    JsTok::Colon
+                })
             }
             b';' => {
                 self.pos += 1;
                 self.regex_allowed = true;
+                self.prev_was_dot = false;
+                self.brace_ctx = BraceContext::Block;
                 Some(JsTok::Semi)
             }
             _ => Some(self.lex_ident_or_other()),
@@ -890,7 +1024,8 @@ fn scan_js_ts_imports<F: FnMut(&str)>(content: &str, emit: &mut F) {
         let stmt_start = at_stmt_start || lexer.saw_newline;
         state = step_js_import_state(state, tok, prev_was_dot, stmt_start, emit);
         prev_was_dot = matches!(tok, JsTok::Dot);
-        at_stmt_start = matches!(tok, JsTok::Semi | JsTok::LBrace | JsTok::RBrace);
+        at_stmt_start = matches!(tok, JsTok::Semi | JsTok::LBrace)
+            || (matches!(tok, JsTok::RBrace) && lexer.last_rbrace_ctx == BraceContext::Block);
     }
 }
 
@@ -1219,6 +1354,10 @@ mod tests {
             const re = /import "regex-pkg"/g;
             const jsx = <p>Don't import from "jsx-prose"</p>;
             const jsxNoApostrophe = <p>Please import data from "axios"</p>;
+            const jsxInterp = <p>{count} import items from "jsx-interp"</p>;
+            if (ok) { run(); } /import "block-regex"/g.test(s);
+            const ltRegex = n < /require("lt-regex")/.source.length;
+            export default /require("default-regex")/;
         "#;
         let imports = collect_js_ts(src);
         assert_eq!(imports.len(), 0, "expected zero imports, got {imports:?}");
@@ -1226,10 +1365,15 @@ mod tests {
         let jsx_closing = r#"
             const el1 = <span>ok</span>; const a = require("axios");
             const el2 = <b>hi</b>; import("lodash");
+            const r1 = count++ / total; const c1 = require("semver");
+            const r2 = value! / total; const c2 = require("debug");
+            const r3 = obj.return / 2; const c3 = require("chalk");
+            const objDiv = { a: 1 } / 2; const c4 = require("ms");
         "#;
         let extracted = collect_js_ts(jsx_closing);
-        assert!(extracted.contains("axios"), "got {extracted:?}");
-        assert!(extracted.contains("lodash"), "got {extracted:?}");
+        for pkg in ["axios", "lodash", "semver", "debug", "chalk", "ms"] {
+            assert!(extracted.contains(pkg), "expected `{pkg}` in {extracted:?}");
+        }
     }
 
     #[test]

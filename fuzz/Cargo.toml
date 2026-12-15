@@ -15,6 +15,8 @@ cargo-fuzz = true
 libfuzzer-sys = "0.4"
 uirapia-core = { path = "../crates/uirapia-core" }
 uirapia-iac = { path = "../crates/uirapia-iac" }
+uirapia-lsp = { path = "../crates/uirapia-lsp" }
+uirapia-mcp = { path = "../crates/uirapia-mcp" }
 uirapia-sarif = { path = "../crates/uirapia-sarif" }
 uirapia-sast = { path = "../crates/uirapia-sast" }
 uirapia-sca = { path = "../crates/uirapia-sca" }
@@ -44,6 +46,13 @@ bench = false
 [[bin]]
 name = "fuzz_iac_and_oci"
 path = "fuzz_targets/fuzz_iac_and_oci.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_lsp_and_mcp"
+path = "fuzz_targets/fuzz_lsp_and_mcp.rs"
 test = false
 doc = false
 bench = false

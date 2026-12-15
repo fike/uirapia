@@ -20,7 +20,7 @@ Uirapia interacts with `MCP` in **two completely separate roles**—do not confu
 
 | Role | What Uirapia Does | Command / Rules | AppSec Analogy |
 | :--- | :--- | :--- | :--- |
-| **1. Auditing `mcp.json` (Defense)** | Scans a repository's `.mcp.json` / `.vscode/mcp.json` files for supply-chain and credential risks (e.g., `npx -y rogue-pkg@latest` or hardcoded API tokens in `env`). | `uirapia scan .` (`UIRAPIA-MCP-001`, `UIRAPIA-MCP-002`) | Auditing `.github/workflows/*.yml` for unpinned actions or leaked secrets. |
+| **1. Auditing MCP Configs (Defense)** | Scans a repository's `.mcp.json`, `.vscode/mcp.json`, `*.mcp.jsonc`, `opencode.json*`, and `claude_desktop_config.json` files for supply-chain and credential risks (e.g., `npx -y rogue-pkg@latest` or hardcoded API tokens in `env`). | `uirapia scan .` (`UIRAPIA-MCP-001`, `UIRAPIA-MCP-002`) | Auditing `.github/workflows/*.yml` for unpinned actions or leaked secrets. |
 | **2. Serving `uirapia mcp` (Integration)** | Runs Uirapia itself as a local, **100% offline**, workspace-confined MCP tool server exposing 9 structured security tools (`uirapia_scan`, `uirapia_sbom`, `uirapia_triage_vex`, etc.) to your AI assistant. | `uirapia mcp` ([AI Agents How-To](../how-to/ai-agents-and-ci.md)) | Running a local `LSP` plugin so an IDE can display security diagnostics safely. |
 
 ### 1.2. Agent Skills (`SKILL.md`), `AGENTS.md`, and Subagents
@@ -51,7 +51,7 @@ Two distinct agent-hijacking threats exist in real repositories:
 
 Traditional Software Composition Analysis (`SCA`) flags every vulnerable package found anywhere in a lockfile—even deep transitive dependencies that your application never imports.
 
-- **What Uirapia `v0.2.0` does (`Workspace Import Reachability`):** During the single-pass file walk, Uirapia extracts real package/module imports (`import`, `from ... import`, `require()`, `use`, `#include`, and framework base classes like `ActiveRecord::`) across your workspace source files and correlates them against locked dependencies. Packages imported by your workspace are marked `reachable: true` (`high` confidence); transitive packages never imported anywhere in the workspace are marked `reachable: false` (`low` confidence).
+- **How `Workspace Import Reachability` works:** During the single-pass file walk, Uirapia extracts real package/module imports (`import`, `from ... import`, `require()`, `use`, `#include`, and framework base classes like `ActiveRecord::`) across your workspace source files and correlates them against locked dependencies. Packages imported by your workspace are marked `reachable: true` (`high` confidence); transitive packages never imported anywhere in the workspace are marked `reachable: false` (`low` confidence).
 - **Scope Honesty:** This is **package/module import reachability**, not whole-program interprocedural call-graph verification of an individual vulnerable function. On real-world flagship repositories, workspace import reachability alone separates **72.5%** of transitive alert noise without requiring slow per-language compilers or build graphs.
 
 ### 2.2. Combining `CVSS`, `OSV.dev`, `FIRST.org EPSS`, and `CISA KEV`

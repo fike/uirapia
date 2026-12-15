@@ -26,7 +26,7 @@ Core workflows installed into `.agents/skills/` and `.agents/subagents/`:
 - **`uirapia-scan-guard`:** Runs `uirapia_scan` (or `uirapia scan . --diff <GIT_REF> --git-history`) before commits/PRs and blocks newly introduced high/critical vulnerabilities.
 - **`uirapia-smart-triage`:** Prioritizes findings using Workspace Import Reachability (`reachable: true`), `FIRST.org EPSS` (`epss` + `epss_percentile`), and `CISA KEV`, and records audited suppressions via `uirapia_triage_vex`.
 - **`uirapia-safe-remediate`:** Guides structural fixes grounded in `uirapia_explain_rule` (parameterized queries, multi-arg process execution, SemVer lockfile upgrades, IaC hardening) verified by re-running `uirapia_scan`.
-- **`uirapia-audit-agentic-config`:** Audits `.mcp.json`, `.vscode/mcp.json`, `SKILL.md`, `AGENTS.md`, GitHub Actions, Dockerfiles, Kubernetes/Helm, and Terraform/OpenTofu configs (`UIRAPIA-MCP-001..003`, `GHA-*`, `DOCKER-*`, `K8S-*`, `TF-*`).
+- **`uirapia-audit-agentic-config`:** Audits `.mcp.json`, `.vscode/mcp.json`, `*.mcp.jsonc`, `opencode.json*`, `claude_desktop_config.json`, `SKILL.md`, `AGENTS.md`, GitHub Actions, Dockerfiles, Kubernetes/Helm, Terraform/OpenTofu, and `.sumex/pipeline.ts` configs (`UIRAPIA-MCP-001..003`, `GHA-*`, `DOCKER-*`, `K8S-*`, `TF-*`, `SUMEX-001..004`).
 - **`uirapia-supply-chain-sbom`:** Emits `CycloneDX 1.6` SBOMs (`uirapia_sbom`), exports/applies `OpenVEX v0.2.0`, and inspects zero-Docker OCI container archives (`uirapia_image_scan` / `uirapia image`, `UIRAPIA-IMG-001..003`).
 - **`uirapia-custom-rule-author`:** Authors and validates organization declarative YAML `Tree-sitter` custom SAST rule packs (`ORG-*`, `--rules`, `[rules].dirs`).
 - **`.agents/subagents/uirapia-appsec-reviewer.md`:** Read-only AppSec code-review subagent persona for pull requests and local diffs.
@@ -131,7 +131,7 @@ In the `--print-logs` output, confirm `message="mcp connected" server=uirapia to
 
 ## 3. Configure Real-Time Editor Diagnostics (`LSP`)
 
-`uirapia lsp` implements the Language Server Protocol over `Content-Length` framed `stdio` with accurate UTF-16 code-unit columns (`textDocument/didOpen`, `textDocument/didChange`, `textDocument/didSave`, `textDocument/didClose`) and caches resolved `uirapia.toml` / compiled custom YAML rules across notifications until config or rule files change.
+`uirapia lsp` implements the Language Server Protocol (LSP 3.17 `TextDocumentSyncOptions` with incremental UTF-16 ranged `textDocument/didChange`) over `Content-Length` framed `stdio` (`textDocument/didOpen`, `textDocument/didChange`, `textDocument/didSave`, `textDocument/didClose`), honoring `[scan].exclude`, `max_file_bytes`, `.uirapia-baseline.json` / `OpenVEX`, and single-lockfile SCA diagnostics while caching resolved `uirapia.toml` / compiled custom YAML rules across notifications until config or rule files change.
 
 Example Neovim (`vim.lsp.start`) setup:
 
@@ -169,7 +169,7 @@ jobs:
   appsec:
     runs-on: ubuntu-latest
     env:
-      UIRAPIA_VERSION: v0.2.0
+      UIRAPIA_VERSION: v0.3.0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -222,11 +222,11 @@ Deleting `.github/workflows/*.yml` outright would break OpenSSF Scorecard (`v5.7
 
 `.sumex/pipeline.ts` is evaluated deterministically inside Sumex's embedded `oxc` + `rquickjs` sandbox (zero Node.js runtime) and enforces strict AppSec hygiene: `// SPDX-License-Identifier: Apache-2.0` (verified by `cargo xtask verify`), explicit `inputs`, minimal `env_allowlist: ["CARGO_TARGET_DIR"]`, shell-free `command: [...]` arrays (zero `sh -c`), bounded `resources` (`vcpus`, `memory_mb`, `timeout_ms`) on every step, and `cache_policy: "disabled"` on `release` and `scheduled` stages:
 
-- **Wave 1 (`pre_pr`):** `sync-agents-check`, `fmt`, `check` (`ast_early_cutoff: { enabled: true, languages: ["rust"] }`, `distiller: "cargo"`), `fuzz-clippy`, and `deny` (`cargo deny check licenses advisories bans sources`).
+- **Wave 1 (`pre_pr`):** `sync-agents-check`, `changelog-check`, `fmt`, `check` (`ast_early_cutoff: { enabled: true, languages: ["rust"] }`, `distiller: "cargo"`), `fuzz-clippy`, and `deny` (`cargo deny check licenses advisories bans sources`).
 - **Wave 2 (`pre_pr`):** `clippy` (depends on `check`), `test-unit` (depends on `check`), and `test-integration` (depends on `test-unit`).
 - **Wave 3 (`pre_pr`):** `coverage` (`cargo llvm-cov --fail-under-lines 80`, depends on `test-unit`), `sast-uirapia` (`cargo run --release -p uirapia -- scan . --git-history=auto --fail-on high`, depends on `check`), and `verify-site` (`cargo xtask build-site`, depends on `sync-agents-check`).
 - **Stage `release`:** `release-check` (`cargo xtask release-check`, depends on `test-integration`, `sast-uirapia`, `verify-site`, `cache_policy: "disabled"`).
-- **Stage `scheduled`:** `mutation-core` (`cargo mutants -p uirapia-core -p uirapia-sarif`, depends on `test-unit`) and `ossf-scorecard` (`cargo xtask scorecard-local` running the SHA-256-pinned `ghcr.io/ossf/scorecard` container over a clean repository snapshot).
+- **Stage `scheduled`:** `mutation-core` (`cargo mutants -p uirapia-core -p uirapia-sarif`, depends on `test-unit`), `mutation-engines` (`cargo mutants -p uirapia-sca -p uirapia-secrets -p uirapia-iac`, depends on `test-unit`), and `ossf-scorecard` (`cargo xtask scorecard-local` running the SHA-256-pinned `ghcr.io/ossf/scorecard` container over a clean repository snapshot).
 
 ### 5.3. Sumex CLI, TUI, GitHub Checks Poller & Streamable HTTP MCP
 

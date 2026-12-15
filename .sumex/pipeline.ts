@@ -272,6 +272,9 @@ export default definePipeline({
       inputs: [
         "Cargo.toml",
         "Cargo.lock",
+        "uirapia.toml",
+        "deny.toml",
+        "install.sh",
         "README.md",
         "CHANGELOG.md",
         "changelog.d/**/*",
@@ -289,6 +292,8 @@ export default definePipeline({
         "testdata/**/*",
         "AGENTS.md",
         "CLAUDE.md",
+        "crates/AGENTS.md",
+        "rules/AGENTS.md",
         ".mcp.json",
         ".agents/**/*",
         ".claude/**/*",
@@ -324,6 +329,8 @@ export default definePipeline({
       inputs: [
         "Cargo.toml",
         "Cargo.lock",
+        "crates/**/Cargo.toml",
+        "xtask/Cargo.toml",
         "crates/uirapia-core/**/*",
         "crates/uirapia-sarif/**/*",
       ],

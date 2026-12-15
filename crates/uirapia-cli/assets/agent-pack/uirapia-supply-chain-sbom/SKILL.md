@@ -17,6 +17,7 @@ Activate this skill when generating software inventories, auditing container ima
 - **CLI equivalents:**
   - `uirapia sbom . --output bom.cdx.json` (fast lockfile-only path, exits `0`).
   - `uirapia sbom . --with-vex --output bom-vex.cdx.json` (embeds reachable vs. unreachable VEX).
+  - `uirapia sbom . --with-vex --baseline .uirapia-baseline.json --output bom-filtered.cdx.json` (applies baseline/OpenVEX filtering across both `--format openvex` and `--format cyclonedx --with-vex`).
   - `uirapia scan . --format openvex > triage.openvex.json` (or `uirapia sbom . --format openvex -o triage.openvex.json`), reusable directly in `uirapia scan . --baseline triage.openvex.json`.
 - Before exporting VEX statements, check `uirapia_advisories_status` (MCP) or `uirapia advisories status .` (CLI) so you know whether `.uirapia-advisories.json` contains fresh `OSV.dev` + `EPSS` + `CISA KEV` telemetry.
 
@@ -26,7 +27,7 @@ Uirapia streams `.tar`, `.tar.gz`, and `.tar.zst` archives exported by `docker s
 
 - **MCP:** Call `uirapia_image_scan` with `{"path": "artifacts/app.tar.zst"}` (path must remain inside workspace root without symlinks).
 - **CLI:**
-  - Scan archive: `uirapia image app.tar.zst --fail-on high --format sarif -o image.sarif`.
+  - Scan archive: `uirapia image app.tar.zst --fail-on high --format sarif -o image.sarif` (honors `[scan].fail_on` from workspace `uirapia.toml` when `--fail-on` is omitted).
   - Combined OS + app SBOM: `uirapia sbom --image app.tar.zst --with-vex --output image.cdx.json`.
   - Out-of-band live advisory sync (CLI-only): `uirapia advisories sync --image app.tar.zst`.
 - Prioritize `UIRAPIA-IMG-002` (baked secrets in `config.Env` or build `history`), `UIRAPIA-IMG-003` (exposed admin ports `22`/`23`/`2375`, `LD_PRELOAD`, insecure build steps), `UIRAPIA-IMG-001` (root `User`), and `kev: true` OS/app CVEs.

@@ -1027,6 +1027,36 @@ end
             "1.0_p1-r0",
             "1.0-r0"
         ));
+        assert!(!is_ecosystem_version_vulnerable(
+            "apk",
+            "1.0_git20250101-r0",
+            "1.0-r0"
+        ));
+        assert!(is_ecosystem_version_vulnerable(
+            "apk",
+            "1.0-r0",
+            "1.0_git20250101-r0"
+        ));
+        assert!(!is_ecosystem_version_vulnerable(
+            "apk",
+            "1.0_cvs20250101-r0",
+            "1.0-r0"
+        ));
+        assert!(is_ecosystem_version_vulnerable(
+            "apk",
+            "1.0_beta1-r0",
+            "1.0-r0"
+        ));
+        assert!(is_ecosystem_version_vulnerable(
+            "deb",
+            "1.0_git20250101-1",
+            "1.0_git20250201-1"
+        ));
+        assert!(is_ecosystem_version_vulnerable(
+            "deb",
+            "1.0-1",
+            "1.0_git20250101-1"
+        ));
 
         assert!(is_ecosystem_version_vulnerable(
             "deb",

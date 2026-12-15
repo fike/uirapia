@@ -231,7 +231,7 @@ fn compare_versions_checked(ecosystem: &str, a: &str, b: &str) -> Option<std::cm
         return None;
     }
     if is_os_ecosystem(ecosystem) {
-        return Some(compare_os_version(ta, tb));
+        return Some(compare_os_version(ta, tb, is_alpine_ecosystem(ecosystem)));
     }
     let pa = parse_semver(ta)?;
     let pb = parse_semver(tb)?;
@@ -253,6 +253,14 @@ fn cwe(num: u32) -> Option<CweId> {
     CweId::new(num)
 }
 
+fn is_alpine_ecosystem(ecosystem: &str) -> bool {
+    let lower = ecosystem.trim().to_ascii_lowercase();
+    matches!(lower.as_str(), "apk")
+        || lower.starts_with("alpine")
+        || lower.starts_with("wolfi")
+        || lower.starts_with("chainguard")
+}
+
 fn is_os_ecosystem(ecosystem: &str) -> bool {
     let lower = ecosystem.trim().to_ascii_lowercase();
     matches!(lower.as_str(), "apk" | "deb")
@@ -267,7 +275,7 @@ fn is_os_ecosystem(ecosystem: &str) -> bool {
 /// rules for OS packages, `SemVer` tuple/subpatch/pre-release ordering otherwise).
 pub fn compare_ecosystem_versions(ecosystem: &str, a: &str, b: &str) -> std::cmp::Ordering {
     if is_os_ecosystem(ecosystem) {
-        return compare_os_version(a, b);
+        return compare_os_version(a, b, is_alpine_ecosystem(ecosystem));
     }
     match (parse_semver(a), parse_semver(b)) {
         (Some(pa), Some(pb)) => compare_parsed_semver(&pa, &pb),
@@ -283,14 +291,17 @@ pub fn is_ecosystem_version_vulnerable(
     fixed_version: &str,
 ) -> bool {
     if is_os_ecosystem(ecosystem) {
-        return compare_os_version(installed, fixed_version) == std::cmp::Ordering::Less;
+        return compare_os_version(installed, fixed_version, is_alpine_ecosystem(ecosystem))
+            == std::cmp::Ordering::Less;
     }
     is_version_vulnerable(installed, fixed_version)
 }
 
 fn normalize_alpine_prerelease(raw: &str) -> String {
     let mut s = raw.trim().to_string();
-    for tag in ["_alpha", "_beta", "_pre", "_rc", "_cvs", "_git"] {
+    // Only Alpine pre-release suffixes sort before the base release (`~` < alphanum in `os_char_rank`);
+    // post-release suffixes (`_cvs`, `_git`, `_hg`, `_svn`, `_p`) already sort after the base release.
+    for tag in ["_alpha", "_beta", "_pre", "_rc"] {
         if s.contains(tag) {
             let replacement = tag.replacen('_', "~", 1);
             s = s.replace(tag, &replacement);
@@ -374,9 +385,17 @@ fn compare_os_part(a: &str, b: &str) -> std::cmp::Ordering {
     std::cmp::Ordering::Equal
 }
 
-fn compare_os_version(a_raw: &str, b_raw: &str) -> std::cmp::Ordering {
-    let a_norm = normalize_alpine_prerelease(a_raw);
-    let b_norm = normalize_alpine_prerelease(b_raw);
+fn compare_os_version(a_raw: &str, b_raw: &str, alpine: bool) -> std::cmp::Ordering {
+    let a_norm = if alpine {
+        normalize_alpine_prerelease(a_raw)
+    } else {
+        a_raw.trim().to_string()
+    };
+    let b_norm = if alpine {
+        normalize_alpine_prerelease(b_raw)
+    } else {
+        b_raw.trim().to_string()
+    };
     let (a_epoch, a_rest) = split_epoch(&a_norm);
     let (b_epoch, b_rest) = split_epoch(&b_norm);
     if a_epoch != b_epoch {

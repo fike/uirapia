@@ -28,6 +28,8 @@ fuzz_target!(|data: &[u8]| {
     let _ = parse_cvss_base_score(&format!("CVSS:3.1/{content}"));
     let _ = parse_cvss_base_score(&format!("CVSS:4.0/{content}"));
     let _ = compare_ecosystem_versions("deb", content, "1:1.2.11.dfsg-4");
+    let _ = compare_ecosystem_versions("apk", content, "1.0_git20250101-r0");
+    let _ = compare_ecosystem_versions("apk", content, "1.0_rc1-r0");
     fuzz_osv_vuln_json(content);
     fuzz_advisory_entries_json(content);
     fuzz_js_ts_imports(content);

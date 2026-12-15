@@ -483,6 +483,18 @@ pub fn parse_purl(raw: &str) -> Option<ParsedPurl> {
     })
 }
 
+fn normalize_pkg_purl_candidate(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed
+        .get(..4)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("pkg:"))
+    {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
+}
+
 fn collect_statement_purls(stmt: &Value) -> Vec<String> {
     let mut purls = Vec::new();
     let Some(products) = stmt.get("products").and_then(Value::as_array) else {
@@ -490,21 +502,21 @@ fn collect_statement_purls(stmt: &Value) -> Vec<String> {
     };
     for prod in products {
         if let Some(id_str) = prod.get("@id").and_then(Value::as_str)
-            && id_str.starts_with("pkg:")
+            && let Some(purl) = normalize_pkg_purl_candidate(id_str)
         {
-            purls.push(id_str.to_string());
+            purls.push(purl);
         }
         if let Some(purl_str) = prod.pointer("/identifiers/purl").and_then(Value::as_str)
-            && purl_str.starts_with("pkg:")
+            && let Some(purl) = normalize_pkg_purl_candidate(purl_str)
         {
-            purls.push(purl_str.to_string());
+            purls.push(purl);
         }
         if let Some(subcomps) = prod.get("subcomponents").and_then(Value::as_array) {
             for sub in subcomps {
                 if let Some(id_str) = sub.get("@id").and_then(Value::as_str)
-                    && id_str.starts_with("pkg:")
+                    && let Some(purl) = normalize_pkg_purl_candidate(id_str)
                 {
-                    purls.push(id_str.to_string());
+                    purls.push(purl);
                 }
             }
         }
@@ -556,17 +568,25 @@ pub(crate) fn parse_openvex_statements(
         }
 
         if !vuln_id.is_empty() {
+            let has_products = stmt
+                .get("products")
+                .and_then(Value::as_array)
+                .is_some_and(|arr| !arr.is_empty());
             let purls = collect_statement_purls(stmt);
             if purls.is_empty() {
-                vex_rules.push(OpenVexRule {
-                    vuln_id,
-                    purl_type: None,
-                    pkg_namespace: None,
-                    pkg_name: None,
-                    pkg_version: None,
-                    status,
-                    justification,
-                });
+                // Only emit a vulnerability-wide wildcard rule when no product coordinates were
+                // supplied; non-PURL product entries (e.g. CPE/HTTPS URIs) must fail closed.
+                if !has_products {
+                    vex_rules.push(OpenVexRule {
+                        vuln_id,
+                        purl_type: None,
+                        pkg_namespace: None,
+                        pkg_name: None,
+                        pkg_version: None,
+                        status,
+                        justification,
+                    });
+                }
             } else {
                 for purl in purls {
                     let Some(parsed) = parse_purl(&purl) else {
@@ -643,5 +663,128 @@ pub(crate) fn sca_finding_matches_vex_rule(finding: &Finding, rule: &OpenVexRule
             actual_ver == expected_ver || clean_actual == clean_exp
         }
         None => true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use crate::{
+        Baseline, Confidence, CweId, EngineKind, Finding, Severity, SourcePosition,
+        compute_fingerprint,
+    };
+
+    fn make_sca_test_finding(msg: &str, path: &str, fp: String, purl: &str) -> Finding {
+        Finding {
+            rule_id: "UIRAPIA-SCA-001".to_string(),
+            engine: EngineKind::Sca,
+            severity: Severity::High,
+            confidence: Confidence::High,
+            cwe: CweId::new(1395),
+            owasp: None,
+            message: msg.to_string(),
+            remediation: None,
+            path: PathBuf::from(path),
+            start: SourcePosition::one(),
+            end_line: None,
+            snippet: None,
+            fingerprint: fp,
+            legacy_fingerprint: None,
+            reachable: Some(true),
+            epss: None,
+            epss_percentile: None,
+            kev: None,
+            purl: Some(purl.to_string()),
+            vex_status: None,
+        }
+    }
+
+    #[test]
+    fn openvex_non_purl_products_fail_closed_uppercase_purls_and_last_wins() {
+        let doc = serde_json::json!({
+            "@context": "https://openvex.dev/ns/v0.2.0",
+            "statements": [
+                {
+                    "vulnerability": { "name": "CVE-2023-2650" },
+                    "products": [{
+                        "@id": "https://example.com/other-app",
+                        "identifiers": { "cpe23": "cpe:2.3:a:other:app:1.0:*:*:*:*:*:*:*" }
+                    }],
+                    "status": "not_affected",
+                    "justification": "vulnerable_code_not_present"
+                },
+                {
+                    "vulnerability": { "name": "CVE-2024-5555" },
+                    "products": [{ "@id": "  PKG:cargo/serde@1.0.0  " }],
+                    "status": "false_positive",
+                    "impact_statement": "False alarm"
+                },
+                {
+                    "vulnerability": { "name": "CVE-2024-6666" },
+                    "products": [{ "@id": "pkg:npm/lodash@4.17.20" }],
+                    "status": "not_affected",
+                    "justification": "vulnerable_code_not_in_execute_path"
+                },
+                {
+                    "vulnerability": { "name": "CVE-2024-6666" },
+                    "products": [{ "@id": "pkg:npm/lodash@4.17.20" }],
+                    "status": "affected",
+                    "action_statement": "Re-opened after template sink discovered"
+                },
+                {
+                    "vulnerability": { "name": "CVE-2024-7777" },
+                    "products": [{ "@id": "pkg:cargo/ring@0.17.0" }],
+                    "status": "resolved_with_pedigree",
+                    "status_notes": "Patched fork"
+                }
+            ]
+        });
+        let Ok(bl) = Baseline::from_json_str(&doc.to_string()) else {
+            return;
+        };
+
+        let findings = vec![
+            make_sca_test_finding(
+                "Vulnerable dependency `openssl@0.10.50` (CVE-2023-2650: ...)",
+                "Cargo.lock",
+                compute_fingerprint("UIRAPIA-SCA-001", "Cargo.lock", "openssl"),
+                "pkg:cargo/openssl@0.10.50",
+            ),
+            make_sca_test_finding(
+                "Vulnerable dependency `serde@1.0.0` (CVE-2024-5555: ...)",
+                "Cargo.lock",
+                compute_fingerprint("UIRAPIA-SCA-001", "Cargo.lock", "serde"),
+                "pkg:cargo/serde@1.0.0",
+            ),
+            make_sca_test_finding(
+                "Vulnerable dependency `lodash@4.17.20` (CVE-2024-6666: ...)",
+                "package-lock.json",
+                compute_fingerprint("UIRAPIA-SCA-001", "package-lock.json", "lodash"),
+                "pkg:npm/lodash@4.17.20",
+            ),
+            make_sca_test_finding(
+                "Vulnerable dependency `ring@0.17.0` (CVE-2024-7777: ...)",
+                "Cargo.lock",
+                compute_fingerprint("UIRAPIA-SCA-001", "Cargo.lock", "ring"),
+                "pkg:cargo/ring@0.17.0",
+            ),
+        ];
+
+        let (kept, suppressed) = bl.filter_findings(findings);
+        assert_eq!(suppressed, 2);
+        assert_eq!(kept.len(), 2);
+        assert_eq!(
+            kept.first().and_then(|f| f.purl.as_deref()),
+            Some("pkg:cargo/openssl@0.10.50")
+        );
+        assert_eq!(
+            kept.get(1).and_then(|f| f.purl.as_deref()),
+            Some("pkg:npm/lodash@4.17.20")
+        );
+        assert_eq!(
+            kept.get(1).and_then(|f| f.vex_status.as_deref()),
+            Some("affected")
+        );
     }
 }

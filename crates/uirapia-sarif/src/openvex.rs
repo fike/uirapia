@@ -68,8 +68,8 @@ pub struct OpenVexIdentifiers {
 
 fn normalize_openvex_status(raw: &str) -> &'static str {
     match raw.trim().to_ascii_lowercase().as_str() {
-        "not_affected" | "suppressed" | "risk_accepted" => "not_affected",
-        "fixed" | "resolved" => "fixed",
+        "not_affected" | "false_positive" | "suppressed" | "risk_accepted" => "not_affected",
+        "fixed" | "resolved" | "resolved_with_pedigree" => "fixed",
         "under_investigation" | "in_triage" => "under_investigation",
         _ => "affected",
     }
@@ -615,5 +615,84 @@ mod tests {
             "cross-ecosystem/namespace rules must not override reachable vulns: {:?}",
             doc.statements
         );
+    }
+
+    #[test]
+    fn build_openvex_document_supports_false_positive_and_resolved_with_pedigree() {
+        let report = SbomReport {
+            components: Vec::new(),
+            vulnerabilities: vec![
+                SbomVulnerability {
+                    id: "CVE-2023-2650".to_string(),
+                    purl: "pkg:deb/debian/openssl@0.10.50".to_string(),
+                    package_name: "openssl".to_string(),
+                    installed_version: "0.10.50".to_string(),
+                    fixed_version: "0.10.55".to_string(),
+                    ecosystem: "deb".to_string(),
+                    manifest_path: "var/lib/dpkg/status".to_string(),
+                    severity: uirapia_core::Severity::High,
+                    cwe: None,
+                    summary: "Debian openssl".to_string(),
+                    reachable: true,
+                    epss: 0.1,
+                    epss_percentile: None,
+                    kev: false,
+                    fingerprint: "1".repeat(64),
+                },
+                SbomVulnerability {
+                    id: "CVE-2024-9999".to_string(),
+                    purl: "pkg:golang/org-b/auth@v1.0.0".to_string(),
+                    package_name: "org-b/auth".to_string(),
+                    installed_version: "v1.0.0".to_string(),
+                    fixed_version: "v1.2.0".to_string(),
+                    ecosystem: "go".to_string(),
+                    manifest_path: "go.mod".to_string(),
+                    severity: uirapia_core::Severity::High,
+                    cwe: None,
+                    summary: "Other namespace auth".to_string(),
+                    reachable: true,
+                    epss: 0.1,
+                    epss_percentile: None,
+                    kev: false,
+                    fingerprint: "2".repeat(64),
+                },
+            ],
+        };
+        let extra_statuses = serde_json::json!({
+            "@context": "https://openvex.dev/ns/v0.2.0",
+            "statements": [
+                {
+                    "vulnerability": { "name": "CVE-2023-2650" },
+                    "products": [{ "@id": "pkg:deb/debian/openssl@0.10.50" }],
+                    "status": "false_positive",
+                    "impact_statement": "Verified false positive"
+                },
+                {
+                    "vulnerability": { "name": "CVE-2024-9999" },
+                    "products": [{ "@id": "pkg:golang/org-b/auth@v1.0.0" }],
+                    "status": "resolved_with_pedigree",
+                    "status_notes": "Vendor patched fork"
+                }
+            ]
+        });
+        let parsed_extra = Baseline::from_json_str(&extra_statuses.to_string());
+        assert!(parsed_extra.is_ok());
+        if let Ok(extra_bl) = parsed_extra {
+            let doc_extra = build_openvex_document(
+                "repo",
+                &report,
+                Some(&extra_bl),
+                "0.3.0",
+                Some("2026-12-14T00:00:00Z"),
+            );
+            assert_eq!(
+                doc_extra.statements.first().map(|s| s.status.as_str()),
+                Some("not_affected")
+            );
+            assert_eq!(
+                doc_extra.statements.get(1).map(|s| s.status.as_str()),
+                Some("fixed")
+            );
+        }
     }
 }

@@ -756,7 +756,12 @@ fn decode_text_owned(mut bytes: Vec<u8>) -> Option<String> {
 /// Discovers the nearest enclosing workspace root containing `.git` or `uirapia.toml`.
 pub fn discover_workspace_root(start: &Path) -> PathBuf {
     let initial = if start.is_file() {
-        start.parent().unwrap_or(start)
+        start
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("."))
+    } else if start.as_os_str().is_empty() {
+        Path::new(".")
     } else {
         start
     };
@@ -1010,21 +1015,21 @@ pub fn validate_git_ref(git_ref: &str) -> Result<&str, String> {
     Ok(trimmed)
 }
 
-fn parse_git_path_lines(stdout: &[u8], out: &mut HashSet<PathBuf>) {
-    let text = String::from_utf8_lossy(stdout);
-    for line in text.lines() {
-        let trimmed = line.trim();
-        if !trimmed.is_empty() {
-            out.insert(PathBuf::from(trimmed));
+fn parse_git_nul_paths(stdout: &[u8], out: &mut HashSet<PathBuf>) {
+    for raw in stdout.split(|&b| b == b'\0') {
+        if raw.is_empty() {
+            continue;
         }
+        out.insert(PathBuf::from(String::from_utf8_lossy(raw).into_owned()));
     }
 }
 
-/// Queries tracked changes (`git diff --name-only --relative <git_ref>`) unioned with untracked
-/// non-ignored working-tree files (`git ls-files --others --exclude-standard`) safely.
+/// Queries tracked changes (`git diff -z --name-only --relative <git_ref>`) unioned with untracked
+/// non-ignored working-tree files (`git ls-files -z --others --exclude-standard`) safely.
 pub fn git_changed_rel_paths(scan_dir: &Path, git_ref: &str) -> Result<HashSet<PathBuf>, String> {
     let trimmed_ref = validate_git_ref(git_ref)?;
     let diff_out = Command::new("git")
+        .env("LC_ALL", "C")
         .args([
             "--no-pager",
             "-c",
@@ -1032,6 +1037,7 @@ pub fn git_changed_rel_paths(scan_dir: &Path, git_ref: &str) -> Result<HashSet<P
             "-c",
             "core.fsmonitor=false",
             "diff",
+            "-z",
             "--name-only",
             "--relative",
             trimmed_ref,
@@ -1045,9 +1051,10 @@ pub fn git_changed_rel_paths(scan_dir: &Path, git_ref: &str) -> Result<HashSet<P
         return Err(format!("`git diff` failed: {}", stderr.trim()));
     }
     let mut set = HashSet::new();
-    parse_git_path_lines(&diff_out.stdout, &mut set);
+    parse_git_nul_paths(&diff_out.stdout, &mut set);
 
     let untracked_out = Command::new("git")
+        .env("LC_ALL", "C")
         .args([
             "--no-pager",
             "-c",
@@ -1055,6 +1062,7 @@ pub fn git_changed_rel_paths(scan_dir: &Path, git_ref: &str) -> Result<HashSet<P
             "-c",
             "core.fsmonitor=false",
             "ls-files",
+            "-z",
             "--others",
             "--exclude-standard",
             "--",
@@ -1066,7 +1074,7 @@ pub fn git_changed_rel_paths(scan_dir: &Path, git_ref: &str) -> Result<HashSet<P
         let stderr = String::from_utf8_lossy(&untracked_out.stderr);
         return Err(format!("`git ls-files` failed: {}", stderr.trim()));
     }
-    parse_git_path_lines(&untracked_out.stdout, &mut set);
+    parse_git_nul_paths(&untracked_out.stdout, &mut set);
     Ok(set)
 }
 

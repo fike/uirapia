@@ -116,11 +116,12 @@ pub(crate) fn find_baseline_override<'a>(
     if let Some(entry) = bl
         .entries
         .iter()
+        .rev()
         .find(|e| e.fingerprint == vuln.fingerprint)
     {
         return Some((entry.status.as_str(), entry.justification.as_str()));
     }
-    for rule in &bl.vex_rules {
+    for rule in bl.vex_rules.iter().rev() {
         if rule.vuln_id == vuln.id && rule.matches_purl(&vuln.purl) {
             return Some((rule.status.as_str(), rule.justification.as_str()));
         }
@@ -693,6 +694,107 @@ mod tests {
                 doc_extra.statements.get(1).map(|s| s.status.as_str()),
                 Some("fixed")
             );
+        }
+    }
+
+    #[test]
+    fn find_baseline_override_obeys_last_wins_in_openvex_and_cyclonedx() {
+        let report = SbomReport {
+            components: Vec::new(),
+            vulnerabilities: vec![SbomVulnerability {
+                id: "CVE-2024-6666".to_string(),
+                purl: "pkg:npm/lodash@4.17.20".to_string(),
+                package_name: "lodash".to_string(),
+                installed_version: "4.17.20".to_string(),
+                fixed_version: "4.17.21".to_string(),
+                ecosystem: "npm".to_string(),
+                manifest_path: "package-lock.json".to_string(),
+                severity: uirapia_core::Severity::High,
+                cwe: None,
+                summary: "Prototype pollution".to_string(),
+                reachable: true,
+                epss: 0.4,
+                epss_percentile: None,
+                kev: false,
+                fingerprint: "a".repeat(64),
+            }],
+        };
+
+        let cases = [
+            (
+                serde_json::json!({
+                    "@context": "https://openvex.dev/ns/v0.2.0",
+                    "statements": [
+                        {
+                            "vulnerability": { "name": "CVE-2024-6666" },
+                            "products": [{ "@id": "pkg:npm/lodash@4.17.20" }],
+                            "status": "not_affected",
+                            "justification": "component_not_present"
+                        },
+                        {
+                            "vulnerability": { "name": "CVE-2024-6666" },
+                            "products": [{ "@id": "pkg:npm/lodash@4.17.20" }],
+                            "status": "affected",
+                            "action_statement": "Confirmed reachable in production"
+                        }
+                    ]
+                }),
+                "affected",
+                "exploitable",
+            ),
+            (
+                serde_json::json!({
+                    "@context": "https://openvex.dev/ns/v0.2.0",
+                    "statements": [
+                        {
+                            "vulnerability": { "name": "CVE-2024-6666" },
+                            "products": [{ "@id": "pkg:npm/lodash@4.17.20" }],
+                            "status": "affected"
+                        },
+                        {
+                            "vulnerability": { "name": "CVE-2024-6666" },
+                            "products": [{ "@id": "pkg:npm/lodash@4.17.20" }],
+                            "status": "not_affected",
+                            "justification": "vulnerable_code_not_in_execute_path"
+                        }
+                    ]
+                }),
+                "not_affected",
+                "not_affected",
+            ),
+        ];
+
+        for (doc_json, expected_vex, expected_cdx) in cases {
+            let parsed = Baseline::from_json_str(&doc_json.to_string());
+            assert!(parsed.is_ok());
+            if let Ok(bl) = parsed {
+                let vex = build_openvex_document(
+                    "repo",
+                    &report,
+                    Some(&bl),
+                    "0.3.0",
+                    Some("2026-12-15T00:00:00Z"),
+                );
+                assert_eq!(
+                    vex.statements.first().map(|s| s.status.as_str()),
+                    Some(expected_vex)
+                );
+                let cdx = crate::build_cyclonedx_bom_with_baseline(
+                    "repo",
+                    &report,
+                    true,
+                    Some(&bl),
+                    "0.3.0",
+                    Some("2026-12-15T00:00:00Z"),
+                );
+                assert_eq!(
+                    cdx.vulnerabilities
+                        .as_deref()
+                        .and_then(|vs| vs.first())
+                        .map(|v| v.analysis.state.as_str()),
+                    Some(expected_cdx)
+                );
+            }
         }
     }
 }

@@ -291,10 +291,14 @@ impl<'a> StreamState<'a> {
 /// Returns `true` when `path` resides inside a `.git` working tree or bare repository without
 /// spawning a subprocess or invoking a shell.
 pub fn is_git_repository(path: &Path) -> bool {
-    let start = if path.is_file() {
-        path.parent().unwrap_or(path)
+    let resolved = std::fs::canonicalize(path)
+        .ok()
+        .or_else(|| std::env::current_dir().ok().map(|cwd| cwd.join(path)))
+        .unwrap_or_else(|| path.to_path_buf());
+    let start = if resolved.is_file() {
+        resolved.parent().unwrap_or(&resolved)
     } else {
-        path
+        resolved.as_path()
     };
     start.ancestors().any(|ancestor| {
         ancestor.join(".git").exists()
@@ -318,6 +322,8 @@ pub fn scan_git_history(
 
     let args = build_git_log_args(config)?;
     let mut child = Command::new("git")
+        .env("LC_ALL", "C")
+        .env("LC_MESSAGES", "C")
         .args(&args)
         .current_dir(scan_dir)
         .stdin(Stdio::null())
@@ -389,7 +395,11 @@ fn build_git_log_args(config: &GitHistoryScanConfig) -> Result<Vec<String>, Stri
     }
     if let Some(base_ref) = config.diff_base_ref.as_deref() {
         let safe_ref = validate_git_ref(base_ref)?;
-        args.push(format!("{safe_ref}..HEAD"));
+        if safe_ref.contains("..") {
+            args.push(safe_ref.to_string());
+        } else {
+            args.push(format!("{safe_ref}..HEAD"));
+        }
     }
     args.push("--".to_string());
     if let Some(rel) = config.path_filter.as_ref() {
@@ -490,7 +500,9 @@ mod tests {
     use std::fs;
     use std::time::{SystemTime, UNIX_EPOCH};
 
-    use super::{is_git_repository, is_not_a_git_repository_error};
+    use super::{
+        GitHistoryScanConfig, build_git_log_args, is_git_repository, is_not_a_git_repository_error,
+    };
 
     #[test]
     fn is_git_repository_detects_dot_git_dirs_files_and_absent_sandboxes() {
@@ -502,21 +514,40 @@ mod tests {
         let plain = base.join("cas-sandbox");
         let with_dir = base.join("git-dir/sub/nested");
         let with_file = base.join("git-worktree/pkg");
+        let bare_refs_dir = base.join("bare.git/refs");
 
         assert!(fs::create_dir_all(&plain).is_ok());
         assert!(fs::create_dir_all(&with_dir).is_ok());
         assert!(fs::create_dir_all(&with_file).is_ok());
+        assert!(fs::create_dir_all(&bare_refs_dir).is_ok());
         assert!(fs::create_dir_all(base.join("git-dir/.git")).is_ok());
         assert!(fs::write(base.join("git-worktree/.git"), "gitdir: ../bare.git\n").is_ok());
+        assert!(fs::write(base.join("bare.git/HEAD"), "ref: refs/heads/main\n").is_ok());
+        assert!(fs::create_dir_all(base.join("bare.git/objects")).is_ok());
 
         assert!(!is_git_repository(&plain));
         assert!(is_git_repository(&base.join("git-dir")));
         assert!(is_git_repository(&with_dir));
         assert!(is_git_repository(&with_file));
+        assert!(is_git_repository(&bare_refs_dir));
+        // Current working directory is inside the Uirapia repo; relative paths must resolve upward.
+        assert!(is_git_repository(std::path::Path::new(".")));
+        assert!(is_git_repository(std::path::Path::new("crates")));
         assert!(is_not_a_git_repository_error(
             "`git log` failed: fatal: not a git repository"
         ));
         assert!(!is_not_a_git_repository_error("permission denied"));
+
+        let range_cfg = GitHistoryScanConfig {
+            diff_base_ref: Some("v0.2.1..HEAD".to_string()),
+            ..GitHistoryScanConfig::default()
+        };
+        let args_res = build_git_log_args(&range_cfg);
+        assert!(args_res.is_ok());
+        if let Ok(args) = args_res {
+            assert!(args.iter().any(|a| a == "v0.2.1..HEAD"));
+            assert!(!args.iter().any(|a| a == "v0.2.1..HEAD..HEAD"));
+        }
 
         let _ = fs::remove_dir_all(&base);
     }

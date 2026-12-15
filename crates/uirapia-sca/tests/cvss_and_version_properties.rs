@@ -70,13 +70,13 @@ proptest! {
     #[test]
     fn prop_os_version_epoch_strictly_dominates_and_is_antisymmetric(
         epoch_lo in 0u64..5u64,
-        epoch_hi in 1u64..10u64,
+        epoch_delta in 1u64..6u64,
         maj in 0u64..20u64,
         min in 0u64..50u64,
         rev_a in 1u64..30u64,
         rev_b in 1u64..30u64,
     ) {
-        prop_assume!(epoch_lo < epoch_hi);
+        let epoch_hi = epoch_lo + epoch_delta;
         let v_lo = format!("{epoch_lo}:{maj}.{min}.0-{rev_a}");
         let v_hi = format!("{epoch_hi}:0.0.1-{rev_b}");
         prop_assert!(is_ecosystem_version_vulnerable("deb", &v_lo, &v_hi));

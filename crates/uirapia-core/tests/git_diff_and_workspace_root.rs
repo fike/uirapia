@@ -1,0 +1,74 @@
+// SPDX-License-Identifier: Apache-2.0
+
+#![forbid(unsafe_code)]
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+
+use uirapia_core::{discover_workspace_root, git_changed_rel_paths};
+
+fn run_isolated_git(dir: &Path, args: &[&str]) {
+    let null_cfg = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    let out = Command::new("git")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", null_cfg)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .args(["-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"])
+        .args(args)
+        .current_dir(dir)
+        .output();
+    assert!(
+        out.as_ref().is_ok_and(|o| o.status.success()),
+        "git {args:?} failed: {out:?}"
+    );
+}
+
+#[test]
+fn git_changed_rel_paths_handles_spaces_quotes_and_non_ascii_via_nul_delimiters() {
+    let Ok(tmp) = tempfile::tempdir() else {
+        return;
+    };
+    let root = tmp.path();
+    run_isolated_git(root, &["init", "-q"]);
+    run_isolated_git(root, &["config", "user.email", "ci@uirapia.dev"]);
+    run_isolated_git(root, &["config", "user.name", "Uirapia CI"]);
+    assert!(fs::write(root.join("init.txt"), "ok\n").is_ok());
+    run_isolated_git(root, &["add", "."]);
+    run_isolated_git(root, &["commit", "-q", "-m", "init"]);
+
+    let special_names = [
+        " leading_space.py",
+        "trailing_space.py ",
+        "café_unicode.py",
+        "with \"quote\".py",
+    ];
+    for name in special_names {
+        assert!(fs::write(root.join(name), "x = 1\n").is_ok());
+    }
+    // Track one special file and modify it so both `diff -z` and `ls-files -z` are exercised.
+    run_isolated_git(root, &["add", "with \"quote\".py", " leading_space.py"]);
+    run_isolated_git(root, &["commit", "-q", "-m", "track special filenames"]);
+    assert!(fs::write(root.join("with \"quote\".py"), "x = 2\n").is_ok());
+    assert!(fs::write(root.join(" leading_space.py"), "x = 2\n").is_ok());
+
+    let changed = git_changed_rel_paths(root, "HEAD");
+    assert!(changed.is_ok(), "git_changed_rel_paths failed: {changed:?}");
+    if let Ok(paths) = changed {
+        for name in special_names {
+            assert!(
+                paths.contains(&PathBuf::from(name)),
+                "missing path `{name:?}` in {paths:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn discover_workspace_root_handles_bare_relative_filename() {
+    let root = discover_workspace_root(Path::new("Cargo.toml"));
+    assert!(!root.as_os_str().is_empty());
+    assert!(root.is_absolute());
+    assert!(root.join("uirapia.toml").is_file());
+}

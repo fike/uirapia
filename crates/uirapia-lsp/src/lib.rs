@@ -79,6 +79,7 @@ pub fn file_uri_to_path(uri: &str) -> Option<PathBuf> {
 fn read_lsp_frame<R: BufRead>(reader: &mut R) -> Result<Option<Vec<u8>>, String> {
     const MAX_HEADER_LINE_BYTES: u64 = 8192;
     const MAX_HEADERS: usize = 32;
+    const INITIAL_BODY_CAPACITY_BYTES: usize = 64 * 1024;
     let mut content_length: Option<usize> = None;
     let mut saw_header = false;
     let mut header_count = 0usize;
@@ -128,10 +129,17 @@ fn read_lsp_frame<R: BufRead>(reader: &mut R) -> Result<Option<Vec<u8>>, String>
     }
 
     let len = content_length.ok_or_else(|| "missing LSP Content-Length header".to_string())?;
-    let mut body = vec![0u8; len];
-    reader
-        .read_exact(&mut body)
+    let mut body = Vec::with_capacity(len.min(INITIAL_BODY_CAPACITY_BYTES));
+    let len_u64 = u64::try_from(len).unwrap_or(u64::MAX);
+    let read_bytes = reader
+        .take(len_u64)
+        .read_to_end(&mut body)
         .map_err(|err| format!("failed reading LSP frame body: {err}"))?;
+    if read_bytes != len {
+        return Err(format!(
+            "failed reading LSP frame body: expected {len} bytes, got {read_bytes}"
+        ));
+    }
     Ok(Some(body))
 }
 
@@ -191,6 +199,14 @@ where
         .map(|f| finding_to_diagnostic(f, &doc_lines))
         .collect();
 
+    write_publish_diagnostics(writer, uri, &diagnostics)
+}
+
+fn write_publish_diagnostics<W: Write>(
+    writer: &mut W,
+    uri: &str,
+    diagnostics: &[Value],
+) -> Result<(), String> {
     let notification = json!({
         "jsonrpc": "2.0",
         "method": "textDocument/publishDiagnostics",
@@ -200,6 +216,32 @@ where
         }
     });
     write_lsp_frame(writer, &notification)
+}
+
+#[derive(Debug, PartialEq, Eq)]
+enum ConfinedDocRead {
+    Content(String),
+    SkippedOversizedOrBinary,
+    OutOfScopeOrInvalid,
+}
+
+fn resolve_config_root(canonical_file: &Path, matching_root: &Path) -> PathBuf {
+    let discovered = discover_workspace_root(canonical_file);
+    if discovered.starts_with(matching_root) && discovered.join("uirapia.toml").is_file() {
+        return discovered;
+    }
+    for ancestor in canonical_file.ancestors() {
+        if !ancestor.starts_with(matching_root) {
+            break;
+        }
+        if ancestor.join("uirapia.toml").is_file() {
+            return ancestor.to_path_buf();
+        }
+        if ancestor == matching_root {
+            break;
+        }
+    }
+    matching_root.to_path_buf()
 }
 
 struct LspSessionState {
@@ -269,32 +311,45 @@ impl LspSessionState {
             .collect()
     }
 
-    fn read_confined_document(&self, uri: &str) -> Option<String> {
-        let raw_path = file_uri_to_path(uri)?;
+    fn read_confined_document(&self, uri: &str) -> ConfinedDocRead {
+        let Some(raw_path) = file_uri_to_path(uri) else {
+            return ConfinedDocRead::OutOfScopeOrInvalid;
+        };
         if !raw_path.is_absolute()
             || raw_path
                 .components()
                 .any(|comp| matches!(comp, Component::ParentDir))
         {
-            return None;
+            return ConfinedDocRead::OutOfScopeOrInvalid;
         }
-        let symlink_meta = fs::symlink_metadata(&raw_path).ok()?;
+        let Ok(symlink_meta) = fs::symlink_metadata(&raw_path) else {
+            return ConfinedDocRead::OutOfScopeOrInvalid;
+        };
         if symlink_meta.file_type().is_symlink() || !symlink_meta.is_file() {
-            return None;
+            return ConfinedDocRead::OutOfScopeOrInvalid;
         }
-        let canonical_file = fs::canonicalize(&raw_path).ok()?;
+        let Ok(canonical_file) = fs::canonicalize(&raw_path) else {
+            return ConfinedDocRead::OutOfScopeOrInvalid;
+        };
         let roots = self.effective_workspace_roots();
-        let matching_root = roots.iter().find(|root| canonical_file.starts_with(root))?;
+        let Some(matching_root) = roots.iter().find(|root| canonical_file.starts_with(root)) else {
+            return ConfinedDocRead::OutOfScopeOrInvalid;
+        };
         if has_symlink_inside_root(matching_root, &raw_path) {
-            return None;
+            return ConfinedDocRead::OutOfScopeOrInvalid;
         }
-        let rel_path = normalize_rel_path(matching_root, &canonical_file)?;
-        let max_file_bytes = UirapiaConfig::load_from_root(matching_root)
+        let Some(rel_path) = normalize_rel_path(matching_root, &canonical_file) else {
+            return ConfinedDocRead::OutOfScopeOrInvalid;
+        };
+        let config_root = resolve_config_root(&canonical_file, matching_root);
+        let max_file_bytes = UirapiaConfig::load_from_root(&config_root)
             .ok()
             .and_then(|cfg| cfg.scan.max_file_bytes)
             .unwrap_or(DEFAULT_MAX_FILE_BYTES);
-        load_scanned_file(matching_root, &canonical_file, rel_path, max_file_bytes)
-            .map(|scanned| scanned.content)
+        match load_scanned_file(matching_root, &canonical_file, rel_path, max_file_bytes) {
+            Some(scanned) => ConfinedDocRead::Content(scanned.content),
+            None => ConfinedDocRead::SkippedOversizedOrBinary,
+        }
     }
 }
 
@@ -399,18 +454,21 @@ where
                 publish_diagnostics_for_doc(writer, uri, text, scan_text)?;
             } else if let Some(cached) = state.open_docs.get(uri).cloned() {
                 publish_diagnostics_for_doc(writer, uri, &cached, scan_text)?;
-            } else if let Some(disk_text) = state.read_confined_document(uri) {
-                publish_diagnostics_for_doc(writer, uri, &disk_text, scan_text)?;
+            } else {
+                match state.read_confined_document(uri) {
+                    ConfinedDocRead::Content(disk_text) => {
+                        publish_diagnostics_for_doc(writer, uri, &disk_text, scan_text)?;
+                    }
+                    ConfinedDocRead::SkippedOversizedOrBinary => {
+                        write_publish_diagnostics(writer, uri, &[])?;
+                    }
+                    ConfinedDocRead::OutOfScopeOrInvalid => {}
+                }
             }
         }
         "textDocument/didClose" => {
             state.open_docs.remove(uri);
-            let clear = json!({
-                "jsonrpc": "2.0",
-                "method": "textDocument/publishDiagnostics",
-                "params": { "uri": uri, "diagnostics": [] }
-            });
-            write_lsp_frame(writer, &clear)?;
+            write_publish_diagnostics(writer, uri, &[])?;
         }
         _ => {}
     }
@@ -949,6 +1007,126 @@ mod tests {
             Some(1)
         );
         assert_eq!(responses.get(2).and_then(|v| v.get("id")), Some(&json!(2)));
+    }
+
+    #[test]
+    fn lsp_frame_reader_avoids_eager_alloc_on_truncated_large_length_and_preserves_framing() {
+        let mut truncated = Cursor::new(b"Content-Length: 16777216\r\n\r\n{\"jsonrpc\":\"2.0\"}");
+        let err = read_lsp_frame(&mut truncated);
+        assert!(err.is_err());
+
+        let first = json!({ "jsonrpc": "2.0", "id": 1, "method": "shutdown" });
+        let second = json!({ "jsonrpc": "2.0", "method": "exit" });
+        let mut two = encode_frame(&first);
+        two.extend(encode_frame(&second));
+        let mut reader = Cursor::new(two);
+        let decoded_first = read_lsp_frame(&mut reader)
+            .ok()
+            .flatten()
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+        let decoded_second = read_lsp_frame(&mut reader)
+            .ok()
+            .flatten()
+            .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
+        assert_eq!(decoded_first.as_ref(), Some(&first));
+        assert_eq!(decoded_second.as_ref(), Some(&second));
+        assert!(read_lsp_frame(&mut reader).is_ok_and(|f| f.is_none()));
+    }
+
+    fn run_didsave_session(root_uri: &str, target_uri: &str) -> Vec<Value> {
+        let mut stream = Vec::new();
+        for msg in [
+            json!({
+                "jsonrpc": "2.0",
+                "id": 1,
+                "method": "initialize",
+                "params": { "rootUri": root_uri, "capabilities": {} }
+            }),
+            json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }),
+            json!({
+                "jsonrpc": "2.0",
+                "method": "textDocument/didSave",
+                "params": { "textDocument": { "uri": target_uri } }
+            }),
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "shutdown" }),
+            json!({ "jsonrpc": "2.0", "method": "exit" }),
+        ] {
+            stream.extend(encode_frame(&msg));
+        }
+        let mut output = Vec::new();
+        assert!(
+            run_lsp_loop(
+                Cursor::new(stream),
+                &mut output,
+                utf16_mock_scanner,
+                "0.3.0"
+            )
+            .is_ok()
+        );
+        decode_all_frames(&output)
+    }
+
+    #[test]
+    fn lsp_didsave_uses_subworkspace_config_and_clears_stale_diagnostics_when_oversized() {
+        let Some(ws) = TestTempDir::new("ws-sub-oversize") else {
+            return;
+        };
+        let root_cfg = ws.path.join("uirapia.toml");
+        let sub_dir = ws.path.join("packages").join("sub");
+        assert!(std::fs::create_dir_all(&sub_dir).is_ok());
+        assert!(std::fs::write(&root_cfg, "[scan]\nmax_file_bytes = 8192\n").is_ok());
+        assert!(
+            std::fs::write(
+                sub_dir.join("uirapia.toml"),
+                "[scan]\nmax_file_bytes = 128\n"
+            )
+            .is_ok()
+        );
+        let target_file = sub_dir.join("Dockerfile");
+        assert!(
+            std::fs::write(
+                &target_file,
+                "FROM alpine\nENV NODE_TLS_REJECT_UNAUTHORIZED=0\n"
+            )
+            .is_ok()
+        );
+
+        let root_uri = path_to_file_uri(&ws.path);
+        let target_uri = path_to_file_uri(&target_file);
+
+        // Step 1: initial confined didSave triggers finding under sub-workspace 128-byte cap.
+        let res1 = run_didsave_session(&root_uri, &target_uri);
+        assert_eq!(res1.len(), 3);
+        assert_eq!(
+            res1.get(1)
+                .and_then(|v| v.pointer("/params/diagnostics"))
+                .and_then(Value::as_array)
+                .map(Vec::len),
+            Some(1)
+        );
+
+        // Step 2: file grows past sub-workspace 128-byte cap -> didSave clears stale diagnostics.
+        let oversized = format!(
+            "FROM alpine\nENV NODE_TLS_REJECT_UNAUTHORIZED=0\n# {}\n",
+            "x".repeat(200)
+        );
+        assert!(std::fs::write(&target_file, oversized).is_ok());
+
+        let res2 = run_didsave_session(&root_uri, &target_uri);
+        assert_eq!(res2.len(), 3);
+        assert_eq!(
+            res2.get(1)
+                .and_then(|v| v.pointer("/params/uri"))
+                .and_then(Value::as_str),
+            Some(target_uri.as_str())
+        );
+        assert_eq!(
+            res2.get(1)
+                .and_then(|v| v.pointer("/params/diagnostics"))
+                .and_then(Value::as_array)
+                .map(Vec::len),
+            Some(0)
+        );
     }
 
     fn run_utf16_lsp_messages(messages: &[Value]) -> Vec<Value> {

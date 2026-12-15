@@ -5,6 +5,7 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::io::Read as _;
 use std::path::Path;
 use std::time::SystemTime;
 
@@ -1172,25 +1173,53 @@ fn load_validated_cache_entries(
             meta.len()
         ));
     }
-    let mtime_secs = meta.modified().ok().and_then(|mtime| {
-        mtime
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .ok()
-            .map(|d| d.as_secs())
-    });
-    let raw = fs::read_to_string(cache_file).map_err(|err| {
+    let file = fs::File::open(cache_file).map_err(|err| {
         format!(
             "failed reading advisory cache `{}`: {err}",
             cache_file.display()
         )
     })?;
+    let mtime_secs = file
+        .metadata()
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .or_else(|| meta.modified().ok())
+        .and_then(|mtime| {
+            mtime
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .ok()
+                .map(|d| d.as_secs())
+        });
+    let mut raw_bytes = Vec::new();
+    file.take(MAX_ADVISORY_CACHE_BYTES + 1)
+        .read_to_end(&mut raw_bytes)
+        .map_err(|err| {
+            format!(
+                "failed reading advisory cache `{}`: {err}",
+                cache_file.display()
+            )
+        })?;
+    if u64::try_from(raw_bytes.len()).unwrap_or(u64::MAX) > MAX_ADVISORY_CACHE_BYTES {
+        return Err(format!(
+            "advisory cache `{}` exceeds 32 MiB limit ({} bytes)",
+            cache_file.display(),
+            raw_bytes.len()
+        ));
+    }
+    let raw = String::from_utf8(raw_bytes).map_err(|err| {
+        format!(
+            "advisory cache `{}` is not valid UTF-8: {err}",
+            cache_file.display()
+        )
+    })?;
+    let actual_size = u64::try_from(raw.len()).unwrap_or(meta.len());
     let extra: Vec<AdvisoryEntry> = serde_json::from_str(&raw).map_err(|err| {
         format!(
             "invalid advisory cache JSON in `{}`: {err}",
             cache_file.display()
         )
     })?;
-    Ok((extra, meta.len(), mtime_secs))
+    Ok((extra, actual_size, mtime_secs))
 }
 
 /// Inspects the built-in offline catalog alongside `cache_file` (without making any network calls).
@@ -1286,7 +1315,8 @@ pub fn evaluate_scan_advisories_status(
                 };
                 let cache_age_hours = age_secs.map(|s| s / 3600);
                 let max_age_secs = max_age_hours.saturating_mul(3600);
-                let is_stale = age_secs.is_some_and(|secs| secs > max_age_secs);
+                // Fail closed if cache mtime could not be determined cleanly.
+                let is_stale = age_secs.is_none_or(|secs| secs > max_age_secs);
                 let cache_state = if is_stale { "stale" } else { "fresh" };
                 (
                     ScanAdvisoriesStatus {
@@ -1567,6 +1597,26 @@ mod tests {
         assert_eq!(invalid.cache_state, "invalid");
         assert!(invalid.sync_recommended);
 
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn evaluate_scan_advisories_status_rejects_oversized_cache_without_unbounded_read() {
+        let nanos = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!(
+            "uirapia-sca-oversize-cache-{}-{nanos}",
+            std::process::id()
+        ));
+        assert!(fs::create_dir_all(&dir).is_ok());
+        let cache = dir.join(".uirapia-advisories.json");
+        if let Ok(file) = fs::File::create(&cache) {
+            assert!(file.set_len(MAX_ADVISORY_CACHE_BYTES + 4).is_ok());
+        }
+        let (status, err) = evaluate_scan_advisories_status(&cache, 1, 168);
+        assert_eq!(status.cache_state, "invalid");
+        assert!(err.is_some_and(|msg| msg.contains("exceeds 32 MiB limit")));
         let _ = fs::remove_dir_all(&dir);
     }
 }

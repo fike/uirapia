@@ -39,8 +39,9 @@ To guarantee that issue triage, PR merges, and new releases can resume within **
 ## 3. Issue-First Engineering & ADR Workflow
 
 1. **English Public Issues First:** All enhancements, bug fixes, detection rules, and refactorings start with an English GitHub Issue using [`.github/ISSUE_TEMPLATE/`](./.github/ISSUE_TEMPLATE/) (except suspected security vulnerabilities, which **must** stay private per [`SECURITY.md`](./SECURITY.md)).
-2. **ADRs for Design Decisions:** New workspace crates, heavy dependencies, CLI/MCP/SARIF contract changes, and new detection engines require an Architecture Decision Record in [`docs/adr/`](./docs/adr/) before or alongside implementation.
-3. **Explicit Issue Linking:** Commits and Pull Requests should link their tracking issue (`Closes #<id>` or `Refs #<id>`) and assign the appropriate `v0.x.y` Milestone and `area:*` / `kind:*` labels.
+2. **Atomic Issues & Focused PRs:** File **one atomic GitHub Issue per distinct bug, root cause, or feature** rather than bundling unrelated defects under catch-all crate issues (so triage priority, labels, backports, reverts, and changelogs remain independent), and pair it with a focused Pull Request unless multiple closely related issues share a single mechanical refactor.
+3. **ADRs for Design Decisions:** New workspace crates, heavy dependencies, CLI/MCP/SARIF contract changes, and new detection engines require an Architecture Decision Record in [`docs/adr/`](./docs/adr/) before or alongside implementation.
+4. **Explicit Issue Linking:** Commits and Pull Requests should link their tracking issue (`Closes #<id>` or `Refs #<id>`) and assign the appropriate `v0.x.y` Milestone and `area:*` / `kind:*` labels.
 
 ## 4. Contribution Integrity & AI Code Agent Accountability
 

@@ -14,7 +14,7 @@ All contributions—whether authored by humans, AI Code Agents, or both—are li
 ## 2. Issue-First Workflow & ADRs / RFDs
 
 Follow [`GOVERNANCE.md`](./GOVERNANCE.md) and [`ROADMAP.md`](./ROADMAP.md) for project-wide governance, milestones, and issue tracking:
-- **Start with an English GitHub Issue:** Open or claim an issue via [`.github/ISSUE_TEMPLATE/`](./.github/ISSUE_TEMPLATE/) before starting non-trivial work, and reference it in your PR (`Closes #<id>` or `Refs #<id>`). *(Never report suspected security vulnerabilities in public issues—follow [`SECURITY.md`](./SECURITY.md).)*
+- **Start with an Atomic English GitHub Issue:** Open or claim one atomic English GitHub Issue per distinct bug/root cause or feature via [`.github/ISSUE_TEMPLATE/`](./.github/ISSUE_TEMPLATE/) before starting non-trivial work (avoid bundling unrelated bugs into catch-all crate issues or mega-PRs), and link each issue cleanly in a focused PR (`Closes #<id>` or `Refs #<id>`). *(Never report suspected security vulnerabilities in public issues—follow [`SECURITY.md`](./SECURITY.md).)*
 - **ADRs for Design Decisions:** Non-trivial architectural changes, new workspace crates, public CLI/SARIF/MCP contract changes, or heavy dependencies require an **Architecture Decision Record** in [`docs/adr/`](./docs/adr/) before or alongside implementation. Agents can use the `write-adr-rfd` skill in [`.agents/skills/write-adr-rfd/SKILL.md`](./.agents/skills/write-adr-rfd/SKILL.md).
 
 ## 3. Coding Standards & Automated Enforcement

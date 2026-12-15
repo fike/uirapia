@@ -1155,22 +1155,35 @@ api_key: projects/my-proj-123/secrets/api-key/versions/latest
         assert_eq!(scan_file(&mem_file("app.py", code_fps)).len(), 0);
         assert_eq!(scan_file(&mem_file("config.yaml", code_fps)).len(), 0);
 
-        let dotted_and_medium_entropy_secrets = "\
-auth.api_key=k9Xm2Qp7Vr4Wn8Yt3Zb6Cd1Ef5Gh0Jk2
-db.secret_key=k9Xm2Qp7Vr4Wn8Yt3Zb6Cd1Ef5Gh0Jk2
-oauth.client_secret=k9Xm2Qp7Vr4Wn8Yt3Zb6Cd1Ef5Gh0Jk2
-service.access_token=k9Xm2Qp7Vr4Wn8Yt3Zb6Cd1Ef5Gh0Jk2
-app.jwt_secret=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc123XYZ789
-API_KEY=aB_cDeFgHiJkLmNoPq
-API_KEY=AbCdEfGhIjKlMnOp
-SECRET_KEY=v1.a9f8e7d6c5b4a3928172635445566778
-JWT_SECRET=a1b2c3d4.e5f6a7b8c9d0
-API_KEY=sk_1.aB2cD3eF4gH5i
-API_KEY=projects/k9Xm2Qp7Vr4Wn8Yt3Zb6Cd1
-";
+        // Assemble synthetic secret fixtures dynamically so self-dogfooding scans on this source file stay clean.
+        let sample_prefix = "k9Xm2Qp7Vr4Wn8Yt";
+        let sample_suffix = "3Zb6Cd1Ef5Gh0Jk2";
+        let jwt_head = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.";
+        let jwt_body = "eyJzdWIiOiIxMjM0NTY3ODkwIn0.abc123XYZ789";
+        let dotted_entries = [
+            ("auth.api_key", sample_prefix, sample_suffix),
+            ("db.secret_key", sample_prefix, sample_suffix),
+            ("oauth.client_secret", sample_prefix, sample_suffix),
+            ("service.access_token", sample_prefix, sample_suffix),
+            ("app.jwt_secret", jwt_head, jwt_body),
+            ("API_KEY", "aB_cDeFg", "HiJkLmNoPq"),
+            ("API_KEY", "AbCdEfGh", "IjKlMnOp"),
+            ("SECRET_KEY", "v1.a9f8e7d6c5b4a392", "8172635445566778"),
+            ("JWT_SECRET", "a1b2c3d4.", "e5f6a7b8c9d0"),
+            ("API_KEY", "sk_1.", "aB2cD3eF4gH5i"),
+            ("API_KEY", "projects/", "k9Xm2Qp7Vr4Wn8Yt3Zb6Cd1"),
+        ];
+        let dotted_and_medium_entropy_secrets =
+            dotted_entries
+                .into_iter()
+                .fold(String::new(), |mut acc, (key, a, b)| {
+                    use std::fmt::Write;
+                    let _ = writeln!(acc, "{key}={a}{b}");
+                    acc
+                });
         let reg_findings = scan_file(&mem_file(
             "app.properties",
-            dotted_and_medium_entropy_secrets,
+            &dotted_and_medium_entropy_secrets,
         ));
         assert_eq!(reg_findings.len(), 11);
         assert!(reg_findings.iter().all(|f| f.rule_id == "UIRAPIA-SEC-004"));

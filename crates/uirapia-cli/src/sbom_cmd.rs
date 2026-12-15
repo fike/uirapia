@@ -71,9 +71,20 @@ fn parse_sbom_args(args: &[String]) -> Result<SbomArgs, CliError> {
     let mut baseline = None;
     let mut output = None;
 
+    let mut after_double_dash = false;
     let mut idx = 0usize;
     while let Some(arg) = args.get(idx) {
+        if after_double_dash {
+            if target_set {
+                return Err(CliError::Usage(format!("unexpected extra path `{arg}`")));
+            }
+            target = PathBuf::from(arg);
+            target_set = true;
+            idx += 1;
+            continue;
+        }
         match arg.as_str() {
+            "--" => after_double_dash = true,
             "--image" => {
                 idx += 1;
                 let val = args.get(idx).ok_or_else(|| {

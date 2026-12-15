@@ -157,6 +157,8 @@ struct OsvEvent {
     fixed: Option<String>,
     #[serde(default)]
     last_affected: Option<String>,
+    #[serde(default)]
+    limit: Option<String>,
 }
 
 fn map_osv_ecosystem(local_eco: &str) -> Option<&'static str> {
@@ -480,17 +482,6 @@ fn affected_matches_target(aff: &OsvAffected, target: &QueryTarget) -> bool {
     ) && osv_package_name_matches(&pkg.name, target)
 }
 
-fn pick_earlier_introduced(ecosystem: &str, prev: &str, next: &str) -> String {
-    if prev == "0" || next == "0" {
-        return "0".to_string();
-    }
-    if compare_ecosystem_versions(ecosystem, next, prev) == std::cmp::Ordering::Less {
-        next.to_string()
-    } else {
-        prev.to_string()
-    }
-}
-
 fn push_unique_range(
     seen: &mut BTreeSet<AdvisoryVersionRange>,
     out: &mut Vec<AdvisoryVersionRange>,
@@ -502,33 +493,33 @@ fn push_unique_range(
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 enum OsvEventKind {
-    Introduced = 0,
-    LastAffected = 1,
-    Fixed = 2,
+    Introduced,
+    LastAffected,
+    Fixed,
 }
 
 const MAX_TOTAL_RANGES: usize = 1024;
 
-fn extract_ranges_from_range_obj(
-    rng: &OsvRange,
-    ecosystem: &str,
-    seen: &mut BTreeSet<AdvisoryVersionRange>,
-    out: &mut Vec<AdvisoryVersionRange>,
-) {
-    if rng.range_type.trim().eq_ignore_ascii_case("GIT") || out.len() >= MAX_TOTAL_RANGES {
-        return;
+fn same_event_version(ecosystem: &str, a: &str, b: &str) -> bool {
+    match (a == "0", b == "0") {
+        (true, true) => true,
+        (true, false) | (false, true) => false,
+        (false, false) => compare_ecosystem_versions(ecosystem, a, b) == std::cmp::Ordering::Equal,
     }
-    let mut normalized_events: Vec<(String, OsvEventKind)> = Vec::new();
-    for ev in &rng.events {
+}
+
+fn collect_normalized_osv_events(events: &[OsvEvent]) -> Vec<(String, OsvEventKind)> {
+    let mut normalized = Vec::new();
+    for ev in events {
         if let Some(raw_intro) = ev
             .introduced
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            normalized_events.push((raw_intro.to_string(), OsvEventKind::Introduced));
+            normalized.push((raw_intro.to_string(), OsvEventKind::Introduced));
         }
         if let Some(raw_last) = ev
             .last_affected
@@ -536,49 +527,103 @@ fn extract_ranges_from_range_obj(
             .map(str::trim)
             .filter(|s| !s.is_empty())
         {
-            normalized_events.push((raw_last.to_string(), OsvEventKind::LastAffected));
+            normalized.push((raw_last.to_string(), OsvEventKind::LastAffected));
         }
         if let Some(raw_fixed) = ev.fixed.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            normalized_events.push((raw_fixed.to_string(), OsvEventKind::Fixed));
+            normalized.push((raw_fixed.to_string(), OsvEventKind::Fixed));
+        }
+        if let Some(raw_limit) = ev.limit.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            normalized.push((raw_limit.to_string(), OsvEventKind::Fixed));
         }
     }
-    normalized_events.sort_by(|(a_ver, a_kind), (b_ver, b_kind)| {
+    normalized
+}
+
+fn close_range_at_version(
+    intro: Option<String>,
+    rep_ver: &str,
+    fixed_cnt: &mut usize,
+    last_cnt: &mut usize,
+) -> AdvisoryVersionRange {
+    let (fixed, last_affected) = if *fixed_cnt > 0 {
+        *fixed_cnt -= 1;
+        (Some(rep_ver.to_string()), None)
+    } else {
+        *last_cnt -= 1;
+        (None, Some(rep_ver.to_string()))
+    };
+    AdvisoryVersionRange {
+        introduced: intro,
+        fixed,
+        last_affected,
+    }
+}
+
+fn extract_ranges_from_range_obj(
+    rng: &OsvRange,
+    ecosystem: &str,
+    seen: &mut BTreeSet<AdvisoryVersionRange>,
+    out: &mut Vec<AdvisoryVersionRange>,
+) -> bool {
+    if rng.range_type.trim().eq_ignore_ascii_case("GIT") || out.len() >= MAX_TOTAL_RANGES {
+        return false;
+    }
+    let mut normalized_events = collect_normalized_osv_events(&rng.events);
+    let saw_events = !normalized_events.is_empty();
+    let has_any_introduced = normalized_events
+        .iter()
+        .any(|(_, kind)| *kind == OsvEventKind::Introduced);
+
+    normalized_events.sort_by(|(a_ver, _), (b_ver, _)| {
         (a_ver != "0")
             .cmp(&(b_ver != "0"))
             .then_with(|| compare_ecosystem_versions(ecosystem, a_ver, b_ver))
-            .then_with(|| a_kind.cmp(b_kind))
     });
 
-    let mut seen_introduced = false;
     let mut current_introduced: Option<String> = None;
-    for (ver, kind) in normalized_events {
-        match kind {
-            OsvEventKind::Introduced => {
-                seen_introduced = true;
-                current_introduced = Some(match current_introduced.take() {
-                    Some(prev) => pick_earlier_introduced(ecosystem, &prev, &ver),
-                    None => ver,
-                });
+    let mut idx = 0usize;
+    while let Some((rep_ver, _)) = normalized_events.get(idx).cloned() {
+        let (mut intro_cnt, mut fixed_cnt, mut last_cnt) = (0usize, 0usize, 0usize);
+        while let Some((ver, kind)) = normalized_events.get(idx)
+            && same_event_version(ecosystem, &rep_ver, ver)
+        {
+            match kind {
+                OsvEventKind::Introduced => intro_cnt += 1,
+                OsvEventKind::Fixed => fixed_cnt += 1,
+                OsvEventKind::LastAffected => last_cnt += 1,
             }
-            OsvEventKind::Fixed | OsvEventKind::LastAffected => {
-                let intro = current_introduced.take();
-                if intro.is_some() || !seen_introduced {
-                    let (fixed, last_affected) = if kind == OsvEventKind::Fixed {
-                        (Some(ver), None)
-                    } else {
-                        (None, Some(ver))
-                    };
-                    push_unique_range(
-                        seen,
-                        out,
-                        AdvisoryVersionRange {
-                            introduced: intro,
-                            fixed,
-                            last_affected,
-                        },
-                        MAX_TOTAL_RANGES,
-                    );
-                }
+            idx += 1;
+        }
+
+        if current_introduced.is_some() && (fixed_cnt > 0 || last_cnt > 0) {
+            let range = close_range_at_version(
+                current_introduced.take(),
+                &rep_ver,
+                &mut fixed_cnt,
+                &mut last_cnt,
+            );
+            push_unique_range(seen, out, range, MAX_TOTAL_RANGES);
+        } else if !has_any_introduced && (fixed_cnt > 0 || last_cnt > 0) {
+            let range = close_range_at_version(None, &rep_ver, &mut fixed_cnt, &mut last_cnt);
+            push_unique_range(seen, out, range, MAX_TOTAL_RANGES);
+        }
+
+        if intro_cnt > 0 && current_introduced.is_none() {
+            if fixed_cnt > 0 {
+                // Degenerate `[rep_ver, rep_ver)` cancels out without leaving an open interval.
+            } else if last_cnt > 0 {
+                push_unique_range(
+                    seen,
+                    out,
+                    AdvisoryVersionRange {
+                        introduced: Some(rep_ver.clone()),
+                        fixed: None,
+                        last_affected: Some(rep_ver),
+                    },
+                    MAX_TOTAL_RANGES,
+                );
+            } else {
+                current_introduced = Some(rep_ver);
             }
         }
     }
@@ -594,6 +639,7 @@ fn extract_ranges_from_range_obj(
             MAX_TOTAL_RANGES,
         );
     }
+    saw_events
 }
 
 fn extract_ranges_from_affected(
@@ -603,6 +649,7 @@ fn extract_ranges_from_affected(
 ) -> (Vec<AdvisoryVersionRange>, bool) {
     let mut all_ranges = Vec::new();
     let mut all_seen = BTreeSet::new();
+    let mut saw_non_git_range_events = false;
     let inst_trimmed = installed_ver.trim();
 
     for aff in affected {
@@ -612,7 +659,8 @@ fn extract_ranges_from_affected(
         let mut aff_ranges = Vec::new();
         let mut aff_seen = BTreeSet::new();
         for rng in &aff.ranges {
-            extract_ranges_from_range_obj(rng, ecosystem, &mut aff_seen, &mut aff_ranges);
+            saw_non_git_range_events |=
+                extract_ranges_from_range_obj(rng, ecosystem, &mut aff_seen, &mut aff_ranges);
         }
         if aff_ranges.is_empty() && !aff.versions.is_empty() {
             if !inst_trimmed.is_empty()
@@ -661,7 +709,7 @@ fn extract_ranges_from_affected(
         }
     }
 
-    let saw_constraint = !all_ranges.is_empty();
+    let saw_constraint = !all_ranges.is_empty() || saw_non_git_range_events;
     (all_ranges, saw_constraint)
 }
 
@@ -1700,5 +1748,105 @@ mod tests {
         };
         let go_entry = build_advisory_entry(&go_target, &go_vuln);
         assert!(go_entry.is_some());
+    }
+
+    #[test]
+    fn extract_ranges_handles_adjacent_prerelease_limit_and_degenerate_bounds() {
+        // Adjacent ranges sharing boundary `1.5.0` must preserve both `[1.0.0, 1.5.0)` and `[1.5.0, 2.0.0)`.
+        let adjacent = parse_test_vuln(
+            r#"{
+                "id":"GHSA-adj",
+                "summary":"Adjacent boundary intervals",
+                "affected":[{
+                    "package":{"ecosystem":"npm","name":"demo"},
+                    "ranges":[{"type":"SEMVER","events":[
+                        {"introduced":"1.0.0"},
+                        {"fixed":"1.5.0"},
+                        {"introduced":"1.5.0"},
+                        {"fixed":"2.0.0"}
+                    ]}]
+                }]
+            }"#,
+        );
+        assert!(build_advisory_entry(&npm_target("demo", "1.4.0"), &adjacent).is_some());
+        assert!(build_advisory_entry(&npm_target("demo", "1.6.0"), &adjacent).is_some());
+        assert!(build_advisory_entry(&npm_target("demo", "2.0.0"), &adjacent).is_none());
+
+        // Numeric SemVer prerelease comparison prevents `1.0.0-rc.10` < `1.0.0-rc.2` inversion.
+        let prerelease = parse_test_vuln(
+            r#"{
+                "id":"GHSA-pre",
+                "summary":"Bounded prerelease range",
+                "affected":[{
+                    "package":{"ecosystem":"npm","name":"demo"},
+                    "ranges":[{"type":"SEMVER","events":[
+                        {"introduced":"1.0.0-rc.2"},
+                        {"fixed":"1.0.0-rc.10"}
+                    ]}]
+                }]
+            }"#,
+        );
+        assert!(build_advisory_entry(&npm_target("demo", "1.0.0-rc.5"), &prerelease).is_some());
+        assert!(build_advisory_entry(&npm_target("demo", "1.0.0"), &prerelease).is_none());
+        assert!(build_advisory_entry(&npm_target("demo", "2.0.0"), &prerelease).is_none());
+
+        let degenerate = parse_test_vuln(
+            r#"{
+                "id":"GHSA-deg",
+                "summary":"Degenerate equal fixed",
+                "affected":[{
+                    "package":{"ecosystem":"npm","name":"demo"},
+                    "ranges":[{"type":"SEMVER","events":[{"introduced":"1.5.0"},{"fixed":"1.5.0"}]}]
+                }]
+            }"#,
+        );
+        assert!(build_advisory_entry(&npm_target("demo", "1.5.0"), &degenerate).is_none());
+        assert!(build_advisory_entry(&npm_target("demo", "1.6.0"), &degenerate).is_none());
+
+        let point_last = parse_test_vuln(
+            r#"{
+                "id":"GHSA-pt",
+                "summary":"Point last_affected range",
+                "affected":[{
+                    "package":{"ecosystem":"npm","name":"demo"},
+                    "ranges":[{"type":"SEMVER","events":[{"introduced":"1.5.0"},{"last_affected":"1.5.0"}]}]
+                }]
+            }"#,
+        );
+        assert!(build_advisory_entry(&npm_target("demo", "1.5.0"), &point_last).is_some());
+        assert!(build_advisory_entry(&npm_target("demo", "1.5.1"), &point_last).is_none());
+
+        let same_fixed = parse_test_vuln(
+            r#"{
+                "id":"GHSA-samefix",
+                "summary":"Last affected superseded by fixed at same version",
+                "affected":[{
+                    "package":{"ecosystem":"npm","name":"demo"},
+                    "ranges":[{"type":"SEMVER","events":[
+                        {"introduced":"1.0.0"},
+                        {"last_affected":"1.2.0"},
+                        {"fixed":"1.2.0"}
+                    ]}]
+                }]
+            }"#,
+        );
+        assert!(build_advisory_entry(&npm_target("demo", "1.1.0"), &same_fixed).is_some());
+        assert!(build_advisory_entry(&npm_target("demo", "1.2.0"), &same_fixed).is_none());
+
+        let with_limit = parse_test_vuln(
+            r#"{
+                "id":"GHSA-limit",
+                "summary":"Upper bound limit event",
+                "affected":[{
+                    "package":{"ecosystem":"npm","name":"demo"},
+                    "ranges":[{"type":"SEMVER","events":[
+                        {"introduced":"1.0.0"},
+                        {"limit":"2.0.0"}
+                    ]}]
+                }]
+            }"#,
+        );
+        assert!(build_advisory_entry(&npm_target("demo", "1.9.0"), &with_limit).is_some());
+        assert!(build_advisory_entry(&npm_target("demo", "2.0.0"), &with_limit).is_none());
     }
 }

@@ -6,7 +6,8 @@
 use proptest::prelude::*;
 use uirapia_core::Severity;
 use uirapia_sca::{
-    AdvisoryEntry, AdvisoryVersionRange, fuzz_advisory_entries_json, fuzz_osv_vuln_json,
+    AdvisoryEntry, AdvisoryVersionRange, compare_ecosystem_versions, fuzz_advisory_entries_json,
+    fuzz_osv_vuln_json,
 };
 
 fn build_multi_branch_entry(i1: u64, d1: u64, i2: u64, d2: u64) -> AdvisoryEntry {
@@ -101,5 +102,31 @@ proptest! {
     fn prop_fuzz_osv_and_advisory_entry_parsers_never_panic(raw in ".*") {
         fuzz_osv_vuln_json(&raw);
         fuzz_advisory_entries_json(&raw);
+    }
+
+    #[test]
+    fn prop_compare_ecosystem_versions_is_strict_weak_order_on_mixed_tokens(
+        a in prop_oneof!["10.0.0", "RELEASE", "v2.0.0", "1a", "1.0.0-rc.2", "1.0.0-rc.10", "0", "latest"],
+        b in prop_oneof!["10.0.0", "RELEASE", "v2.0.0", "1a", "1.0.0-rc.2", "1.0.0-rc.10", "0", "latest"],
+        c in prop_oneof!["10.0.0", "RELEASE", "v2.0.0", "1a", "1.0.0-rc.2", "1.0.0-rc.10", "0", "latest"],
+        eco in prop_oneof!["maven", "npm", "go", "pypi"],
+    ) {
+        use std::cmp::Ordering::{Equal, Greater, Less};
+        let ab = compare_ecosystem_versions(&eco, &a, &b);
+        let ba = compare_ecosystem_versions(&eco, &b, &a);
+        let bc = compare_ecosystem_versions(&eco, &b, &c);
+        let ac = compare_ecosystem_versions(&eco, &a, &c);
+        prop_assert_eq!(compare_ecosystem_versions(&eco, &a, &a), Equal);
+        prop_assert_eq!(ab, ba.reverse());
+        if ab == Less && bc == Less {
+            prop_assert_eq!(ac, Less);
+        }
+        if ab == Greater && bc == Greater {
+            prop_assert_eq!(ac, Greater);
+        }
+        prop_assert_eq!(
+            compare_ecosystem_versions("npm", "1.0.0-rc.2", "1.0.0-rc.10"),
+            Less
+        );
     }
 }

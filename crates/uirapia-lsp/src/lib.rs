@@ -11,8 +11,8 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Value, json};
 use uirapia_core::{
-    DEFAULT_MAX_FILE_BYTES, Finding, apply_lsp_utf16_change, discover_workspace_root,
-    load_scanned_file, normalize_rel_path,
+    DEFAULT_MAX_FILE_BYTES, Finding, UirapiaConfig, apply_lsp_utf16_change,
+    discover_workspace_root, load_scanned_file, normalize_rel_path,
 };
 
 /// Maximum accepted `Content-Length` frame size (`16 MiB`) to prevent OOM on malformed streams.
@@ -289,13 +289,12 @@ impl LspSessionState {
             return None;
         }
         let rel_path = normalize_rel_path(matching_root, &canonical_file)?;
-        load_scanned_file(
-            matching_root,
-            &canonical_file,
-            rel_path,
-            DEFAULT_MAX_FILE_BYTES,
-        )
-        .map(|scanned| scanned.content)
+        let max_file_bytes = UirapiaConfig::load_from_root(matching_root)
+            .ok()
+            .and_then(|cfg| cfg.scan.max_file_bytes)
+            .unwrap_or(DEFAULT_MAX_FILE_BYTES);
+        load_scanned_file(matching_root, &canonical_file, rel_path, max_file_bytes)
+            .map(|scanned| scanned.content)
     }
 }
 
@@ -440,7 +439,13 @@ where
                     "jsonrpc": "2.0",
                     "id": req_id,
                     "result": {
-                        "capabilities": { "textDocumentSync": 1 },
+                        "capabilities": {
+                            "textDocumentSync": {
+                                "openClose": true,
+                                "change": 2,
+                                "save": { "includeText": true }
+                            }
+                        },
                         "serverInfo": { "name": "uirapia", "version": server_version }
                     }
                 });
@@ -633,7 +638,11 @@ mod tests {
         if let Some(init_resp) = responses.first() {
             assert_eq!(
                 init_resp.pointer("/result/capabilities/textDocumentSync"),
-                Some(&json!(1))
+                Some(&json!({
+                    "openClose": true,
+                    "change": 2,
+                    "save": { "includeText": true }
+                }))
             );
         }
 

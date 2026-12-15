@@ -447,3 +447,130 @@ fn cli_handles_git_history_auto_and_never_override_in_git_repo() {
             .is_ok_and(|o| o.status.code() == Some(0))
     );
 }
+
+#[test]
+fn cli_honors_double_dash_single_file_diff_excludes_and_boundary_staleness_wording() {
+    let Ok(tmp) = TempDir::new() else {
+        return;
+    };
+    let root = tmp.path();
+    run_isolated_git(root, &["init", "-q"]);
+    run_isolated_git(root, &["config", "user.email", "ci@uirapia.dev"]);
+    run_isolated_git(root, &["config", "user.name", "Uirapia CI"]);
+
+    assert!(fs::create_dir_all(root.join("excluded_fixtures")).is_ok());
+    assert!(
+        fs::write(
+            root.join("uirapia.toml"),
+            "[scan]\nexclude = [\"excluded_fixtures\"]\ngit_history = \"auto\"\n"
+        )
+        .is_ok()
+    );
+    assert!(
+        fs::write(
+            root.join("package-lock.json"),
+            "{\"lockfileVersion\":3,\"packages\":{\"node_modules/lodash\":{\"version\":\"4.17.20\"}}}\n"
+        )
+        .is_ok()
+    );
+    assert!(
+        fs::write(
+            root.join("excluded_fixtures/demo.ts"),
+            "import _ from \"lodash\";\nexport const x = _.merge({}, {});\n"
+        )
+        .is_ok()
+    );
+    run_isolated_git(root, &["add", "."]);
+    run_isolated_git(root, &["commit", "-q", "-m", "initial"]);
+
+    // Modify only package-lock.json so single-file `--diff HEAD` triggers workspace reachability.
+    assert!(
+        fs::write(
+            root.join("package-lock.json"),
+            "{\"lockfileVersion\":3,\"packages\":{\"node_modules/lodash\":{\"version\":\"4.17.20\",\"dev\":false}}}\n"
+        )
+        .is_ok()
+    );
+
+    let single_diff = Command::new(uirapia_bin())
+        .args([
+            "scan",
+            "--diff",
+            "HEAD",
+            "--git-history=auto",
+            "--format",
+            "json",
+            "--",
+            "./package-lock.json",
+        ])
+        .current_dir(root)
+        .output();
+    assert!(
+        single_diff
+            .as_ref()
+            .is_ok_and(|o| o.status.code() == Some(1))
+    );
+    if let Ok(output) = &single_diff {
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let parsed: Value = serde_json::from_str(&stdout).unwrap_or(Value::Null);
+        assert_eq!(
+            parsed
+                .as_array()
+                .and_then(|arr| arr.first())
+                .and_then(|f| f.get("reachable")),
+            Some(&json!(false)),
+            "excluded_fixtures import must not mark lodash reachable: {stdout}"
+        );
+        assert!(
+            stderr.contains("and 0 commit(s)"),
+            "TOML/auto git_history summary must report commits scanned cleanly: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn cli_handles_boundary_staleness_wording_and_merge_double_dash() {
+    let Ok(tmp) = TempDir::new() else {
+        return;
+    };
+    let root = tmp.path();
+
+    // Boundary-hour staleness message (--max-advisory-age-hours 0 on 5s-old cache) must not say `0h old > 0h limit`.
+    assert!(fs::write(root.join(".uirapia-advisories.json"), "[]\n").is_ok());
+    let boundary_cache = root.join(".uirapia-advisories.json");
+    if let Ok(file) = fs::OpenOptions::new().write(true).open(&boundary_cache) {
+        let five_secs_ago = SystemTime::now()
+            .checked_sub(Duration::from_secs(5))
+            .unwrap_or(SystemTime::UNIX_EPOCH);
+        let _ = file.set_modified(five_secs_ago);
+    }
+    let boundary_note = Command::new(uirapia_bin())
+        .args(["scan", "--max-advisory-age-hours", "0", "--"])
+        .arg(root)
+        .output();
+    assert!(
+        boundary_note
+            .as_ref()
+            .is_ok_and(|o| o.status.code().is_some())
+    );
+    if let Ok(output) = &boundary_note {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!stderr.contains("0h old > 0h limit"), "got: {stderr}");
+    }
+
+    // `merge -- <file>` ignores `--` separator rather than trying to read a file literally named `--`.
+    let sarif_file = root.join("in.sarif");
+    assert!(
+        fs::write(
+            &sarif_file,
+            "{\"version\":\"2.1.0\",\"runs\":[{\"tool\":{\"driver\":{\"name\":\"Test\"}},\"results\":[]}]}"
+        )
+        .is_ok()
+    );
+    let merge_dd = Command::new(uirapia_bin())
+        .args(["merge", "--"])
+        .arg(&sarif_file)
+        .output();
+    assert!(merge_dd.as_ref().is_ok_and(|o| o.status.success()));
+}

@@ -169,6 +169,7 @@ pub(crate) fn execute_image_scan(inv: &ImageScanInvocation) -> Result<ImageCmdRe
             loaded_baseline,
             active_rules: crate::pipeline::all_builtin_rules(),
             advisories_status: None,
+            git_history_ran: false,
             git_history_skipped_note: None,
         },
         layers_scanned: report.layers_scanned,
@@ -193,9 +194,19 @@ fn parse_image_args(args: &[String]) -> Result<ImageCliArgs, CliError> {
     let mut advisory_db = None;
     let mut output = None;
 
+    let mut after_double_dash = false;
     let mut idx = 0usize;
     while let Some(arg) = args.get(idx) {
+        if after_double_dash {
+            if archive.is_some() {
+                return Err(CliError::Usage(format!("unexpected extra archive `{arg}`")));
+            }
+            archive = Some(PathBuf::from(arg));
+            idx += 1;
+            continue;
+        }
         match arg.as_str() {
+            "--" => after_double_dash = true,
             "--format" | "-f" => {
                 idx += 1;
                 let val = args

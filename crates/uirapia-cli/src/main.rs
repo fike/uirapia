@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Uirapia single-binary CLI (`scan`, `sbom`, `advisories`, `rules`, `merge`, `lsp`, `mcp`, `init`).
+//! Uirapia single-binary CLI (`scan`, `image`, `sbom`, `advisories`, `plugin`, `rules`, `merge`, `mcp`, `lsp`, `init`).
 //!
 //! Stream hygiene: structured outputs (`json`, `sarif`, `cyclonedx`, `openvex`, `text` report)
 //! go to `stdout`; progress summaries and errors go to `stderr`; honors `NO_COLOR` and `TERM=dumb`.
@@ -256,9 +256,20 @@ fn parse_scan_args(args: &[String]) -> Result<(ScanInvocation, OutputFormat), Cl
     let mut target_set = false;
     let mut fmt = OutputFormat::Text;
 
+    let mut after_double_dash = false;
     let mut idx = 0usize;
     while let Some(arg) = args.get(idx) {
+        if after_double_dash {
+            if target_set {
+                return Err(CliError::Usage(format!("unexpected extra path `{arg}`")));
+            }
+            inv.target = PathBuf::from(arg);
+            target_set = true;
+            idx += 1;
+            continue;
+        }
         match arg.as_str() {
+            "--" => after_double_dash = true,
             "--format" | "-f" => {
                 let val = next_arg_value(args, &mut idx, "--format requires a value")?;
                 fmt = OutputFormat::parse(val)?;
@@ -439,12 +450,19 @@ fn cmd_scan(args: &[String]) -> Result<ExitCode, CliError> {
                 );
             }
             "stale" => {
+                let age_desc = match adv.cache_age_hours {
+                    Some(age) if age > adv.max_age_hours => {
+                        format!("{age}h old > {}h limit", adv.max_age_hours)
+                    }
+                    Some(_) => {
+                        format!(">{}h old (limit {}h)", adv.max_age_hours, adv.max_age_hours)
+                    }
+                    None => format!("unknown cache age (limit {}h)", adv.max_age_hours),
+                };
                 let _ = writeln!(
                     io::stderr(),
-                    "uirapia note: {} lockfile(s) scanned with stale advisory cache ({}h old > {}h limit, {} advisories); run 'uirapia advisories sync .' to refresh OSV/EPSS coverage.",
+                    "uirapia note: {} lockfile(s) scanned with stale advisory cache ({age_desc}, {} advisories); run 'uirapia advisories sync .' to refresh OSV/EPSS coverage.",
                     adv.workspace_lockfiles,
-                    adv.cache_age_hours.unwrap_or(0),
-                    adv.max_age_hours,
                     adv.effective_advisories
                 );
             }
@@ -465,6 +483,7 @@ fn cmd_scan(args: &[String]) -> Result<ExitCode, CliError> {
         .filter(|f| f.severity >= fail_on)
         .count();
     if report.history_commits_scanned > 0
+        || report.git_history_ran
         || (inv.git_history && report.git_history_skipped_note.is_none())
     {
         let _ = writeln!(
@@ -521,6 +540,12 @@ fn cmd_rules(args: &[String]) -> Result<ExitCode, CliError> {
                 })?;
                 custom_rule_paths.push(PathBuf::from(val));
             }
+            "--" => {
+                if let Some(extra) = args.get(idx + 1) {
+                    return Err(CliError::Usage(format!("unknown rules option `{extra}`")));
+                }
+                break;
+            }
             other => return Err(CliError::Usage(format!("unknown rules option `{other}`"))),
         }
         idx += 1;
@@ -564,13 +589,22 @@ fn cmd_merge(args: &[String]) -> Result<ExitCode, CliError> {
     if has_help_flag(args) {
         return write_help(MERGE_USAGE);
     }
-    if args.is_empty() {
+    let mut paths: Vec<&str> = Vec::with_capacity(args.len());
+    let mut after_double_dash = false;
+    for arg in args {
+        if !after_double_dash && arg == "--" {
+            after_double_dash = true;
+            continue;
+        }
+        paths.push(arg.as_str());
+    }
+    if paths.is_empty() {
         return Err(CliError::Usage(
             "merge requires at least one SARIF file path".to_string(),
         ));
     }
-    let mut logs = Vec::with_capacity(args.len());
-    for path in args {
+    let mut logs = Vec::with_capacity(paths.len());
+    for path in paths {
         let raw = fs::read_to_string(path)
             .map_err(|err| CliError::Usage(format!("failed reading SARIF `{path}`: {err}")))?;
         logs.push(parse_sarif_json(&raw).map_err(CliError::Usage)?);
@@ -587,8 +621,15 @@ fn cmd_init(args: &[String]) -> Result<ExitCode, CliError> {
     }
     let mut install_agents = false;
     let mut target = PathBuf::from(".");
+    let mut after_double_dash = false;
     for arg in args {
-        if arg == "--agents" {
+        if after_double_dash {
+            target = PathBuf::from(arg);
+            continue;
+        }
+        if arg == "--" {
+            after_double_dash = true;
+        } else if arg == "--agents" {
             install_agents = true;
         } else if arg.starts_with('-') {
             return Err(CliError::Usage(format!("unknown init flag `{arg}`")));

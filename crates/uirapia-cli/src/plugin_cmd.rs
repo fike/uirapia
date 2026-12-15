@@ -957,6 +957,7 @@ fn cmd_plugin_run(args: &[String]) -> Result<ExitCode, CliError> {
         loaded_baseline,
         active_rules: crate::pipeline::all_builtin_rules(),
         advisories_status: None,
+        git_history_ran: false,
         git_history_skipped_note: None,
     };
 

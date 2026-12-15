@@ -13,6 +13,11 @@ const STARTER_CONFIG_TOML: &str = "\
 [scan]
 fail_on = \"high\"
 max_file_bytes = 4194304
+# git_history = \"auto\"
+
+# [advisories]
+# require_fresh = false
+# max_age_hours = 168
 
 # [rules]
 # dirs = [\"rules/custom\"]

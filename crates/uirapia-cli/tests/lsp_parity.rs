@@ -97,7 +97,11 @@ fn start_lsp_session(root: &Path) -> Option<(Child, ChildStdin, BufReader<ChildS
         init_resp
             .as_ref()
             .and_then(|v| v.pointer("/result/capabilities/textDocumentSync")),
-        Some(&json!(1))
+        Some(&json!({
+            "openClose": true,
+            "change": 2,
+            "save": { "includeText": true }
+        }))
     );
     assert!(send_lsp_frame(
         &mut stdin,
@@ -504,4 +508,38 @@ fn lsp_stdio_applies_ranged_utf16_didchange_without_corrupting_cached_buffer() {
     );
 
     finish_lsp_session(child, stdin, reader);
+}
+
+#[test]
+fn lsp_stdio_didsave_honors_custom_max_file_bytes_above_4mib() {
+    // Verify didSave without prior didOpen honors raised [scan].max_file_bytes (> 4 MiB).
+    let Ok(big_dir) = TempDir::new() else {
+        return;
+    };
+    let big_root = big_dir.path();
+    assert!(
+        fs::write(
+            big_root.join("uirapia.toml"),
+            "[scan]\nfail_on = \"high\"\nmax_file_bytes = 5242880\n"
+        )
+        .is_ok()
+    );
+    let mut big_py = "# padding comment\n".repeat(250_000);
+    big_py.push_str("eval(user_input)\n");
+    assert!(big_py.len() > 4 * 1024 * 1024 && big_py.len() < 5_242_880);
+    let big_path = big_root.join("large.py");
+    assert!(fs::write(&big_path, &big_py).is_ok());
+    let Some((big_child, mut big_in, mut big_out)) = start_lsp_session(big_root) else {
+        return;
+    };
+    let big_uri = path_to_file_uri(&big_path);
+    let big_diag = did_save_and_read(&mut big_in, &mut big_out, &big_uri);
+    assert_eq!(
+        big_diag
+            .as_ref()
+            .and_then(|v| v.pointer("/params/diagnostics/0/code"))
+            .and_then(Value::as_str),
+        Some("UIRAPIA-PY-003")
+    );
+    finish_lsp_session(big_child, big_in, big_out);
 }

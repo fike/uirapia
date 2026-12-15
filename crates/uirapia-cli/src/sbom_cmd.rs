@@ -246,3 +246,26 @@ pub(crate) fn cmd_sbom(args: &[String], version: &str) -> Result<ExitCode, CliEr
     );
     Ok(ExitCode::SUCCESS)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_sbom_args_supports_double_dash_and_rejects_extra_paths() {
+        let args: Vec<String> = ["--format", "openvex", "--with-vex", "--", "-ws"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let parsed = parse_sbom_args(&args);
+        assert!(parsed.is_ok());
+        if let Ok(ok) = parsed {
+            assert_eq!(ok.target, PathBuf::from("-ws"));
+            assert_eq!(ok.fmt, SbomFormat::OpenVex);
+            assert!(ok.with_vex);
+        }
+
+        let extra: Vec<String> = ["--", "-a", "-b"].into_iter().map(String::from).collect();
+        assert!(parse_sbom_args(&extra).is_err());
+    }
+}

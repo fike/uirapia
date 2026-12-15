@@ -343,3 +343,30 @@ pub(crate) fn cmd_image(args: &[String]) -> Result<ExitCode, CliError> {
         Ok(ExitCode::SUCCESS)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_image_args_supports_double_dash_and_rejects_extra_archives() {
+        let args: Vec<String> = ["--format", "json", "--", "-archive.tar.gz"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let parsed = parse_image_args(&args);
+        assert!(parsed.is_ok());
+        if let Ok(ok) = parsed {
+            assert_eq!(ok.archive, PathBuf::from("-archive.tar.gz"));
+            assert_eq!(ok.fmt, OutputFormat::Json);
+        }
+
+        let extra: Vec<String> = ["--", "-a.tar", "-b.tar"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        assert!(parse_image_args(&extra).is_err());
+        let missing: Vec<String> = ["--"].into_iter().map(String::from).collect();
+        assert!(parse_image_args(&missing).is_err());
+    }
+}

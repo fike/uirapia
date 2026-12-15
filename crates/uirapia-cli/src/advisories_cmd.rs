@@ -478,6 +478,8 @@ fn cmd_advisories_sync(args: &[String]) -> Result<ExitCode, CliError> {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
     use super::*;
 
     #[test]
@@ -545,9 +547,24 @@ mod tests {
             vec!["--format", "yaml"],
             vec!["--unknown"],
             vec!["a", "b"],
+            vec!["--", "a", "b"],
         ] {
             let owned: Vec<String> = bad.into_iter().map(String::from).collect();
             assert!(parse_status_args(&owned).is_err());
         }
+
+        let sync_dd: Vec<String> = ["--", "-repo"].into_iter().map(String::from).collect();
+        assert!(parse_sync_args(&sync_dd).is_ok_and(|s| s.target.as_path() == Path::new("-repo")));
+        let sync_dd_extra: Vec<String> = ["--", "a", "b"].into_iter().map(String::from).collect();
+        assert!(parse_sync_args(&sync_dd_extra).is_err());
+
+        let status_dd: Vec<String> = ["--format", "json", "--", "-ws"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        assert!(
+            parse_status_args(&status_dd)
+                .is_ok_and(|s| s.json_mode && s.target.as_path() == Path::new("-ws"))
+        );
     }
 }

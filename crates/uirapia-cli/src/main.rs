@@ -585,10 +585,7 @@ fn cmd_rules(args: &[String]) -> Result<ExitCode, CliError> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn cmd_merge(args: &[String]) -> Result<ExitCode, CliError> {
-    if has_help_flag(args) {
-        return write_help(MERGE_USAGE);
-    }
+fn parse_merge_paths(args: &[String]) -> Result<Vec<&str>, CliError> {
     let mut paths: Vec<&str> = Vec::with_capacity(args.len());
     let mut after_double_dash = false;
     for arg in args {
@@ -603,6 +600,14 @@ fn cmd_merge(args: &[String]) -> Result<ExitCode, CliError> {
             "merge requires at least one SARIF file path".to_string(),
         ));
     }
+    Ok(paths)
+}
+
+fn cmd_merge(args: &[String]) -> Result<ExitCode, CliError> {
+    if has_help_flag(args) {
+        return write_help(MERGE_USAGE);
+    }
+    let paths = parse_merge_paths(args)?;
     let mut logs = Vec::with_capacity(paths.len());
     for path in paths {
         let raw = fs::read_to_string(path)
@@ -615,16 +620,18 @@ fn cmd_merge(args: &[String]) -> Result<ExitCode, CliError> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn cmd_init(args: &[String]) -> Result<ExitCode, CliError> {
-    if has_help_flag(args) {
-        return write_help(INIT_USAGE);
-    }
+fn parse_init_args(args: &[String]) -> Result<(PathBuf, bool), CliError> {
     let mut install_agents = false;
     let mut target = PathBuf::from(".");
+    let mut target_set = false;
     let mut after_double_dash = false;
     for arg in args {
         if after_double_dash {
+            if target_set {
+                return Err(CliError::Usage(format!("unexpected extra path `{arg}`")));
+            }
             target = PathBuf::from(arg);
+            target_set = true;
             continue;
         }
         if arg == "--" {
@@ -634,9 +641,21 @@ fn cmd_init(args: &[String]) -> Result<ExitCode, CliError> {
         } else if arg.starts_with('-') {
             return Err(CliError::Usage(format!("unknown init flag `{arg}`")));
         } else {
+            if target_set {
+                return Err(CliError::Usage(format!("unexpected extra path `{arg}`")));
+            }
             target = PathBuf::from(arg);
+            target_set = true;
         }
     }
+    Ok((target, install_agents))
+}
+
+fn cmd_init(args: &[String]) -> Result<ExitCode, CliError> {
+    if has_help_flag(args) {
+        return write_help(INIT_USAGE);
+    }
+    let (target, install_agents) = parse_init_args(args)?;
     let written = init_cmd::run_init(&target, install_agents).map_err(CliError::Engine)?;
     for item in &written {
         let _ = writeln!(io::stderr(), "uirapia init: created {item}");
@@ -644,15 +663,24 @@ fn cmd_init(args: &[String]) -> Result<ExitCode, CliError> {
     Ok(ExitCode::SUCCESS)
 }
 
+fn validate_no_args(cmd: &str, args: &[String]) -> Result<(), CliError> {
+    match args {
+        [] => Ok(()),
+        [only] if only == "--" => Ok(()),
+        [first, second, ..] if first == "--" => Err(CliError::Usage(format!(
+            "unknown `{cmd}` argument `{second}` (run `uirapia {cmd} --help`)"
+        ))),
+        [unexpected, ..] => Err(CliError::Usage(format!(
+            "unknown `{cmd}` argument `{unexpected}` (run `uirapia {cmd} --help`)"
+        ))),
+    }
+}
+
 fn cmd_mcp(args: &[String]) -> Result<ExitCode, CliError> {
     if has_help_flag(args) {
         return write_help(MCP_USAGE);
     }
-    if let Some(unexpected) = args.first() {
-        return Err(CliError::Usage(format!(
-            "unknown `mcp` argument `{unexpected}` (run `uirapia mcp --help`)"
-        )));
-    }
+    validate_no_args("mcp", args)?;
     let engine = UirapiaMcpEngine::from_cwd().map_err(CliError::Engine)?;
     uirapia_mcp::serve_stdio(&engine, VERSION)
         .map(|()| ExitCode::SUCCESS)
@@ -663,11 +691,7 @@ fn cmd_lsp(args: &[String]) -> Result<ExitCode, CliError> {
     if has_help_flag(args) {
         return write_help(LSP_USAGE);
     }
-    if let Some(unexpected) = args.first() {
-        return Err(CliError::Usage(format!(
-            "unknown `lsp` argument `{unexpected}` (run `uirapia lsp --help`)"
-        )));
-    }
+    validate_no_args("lsp", args)?;
     uirapia_lsp::serve_stdio(scan_in_memory_document, VERSION)
         .map(|()| ExitCode::SUCCESS)
         .map_err(CliError::Engine)
@@ -899,5 +923,31 @@ mod tests {
         assert!(parse_scan_args(&to_vec(&["--git-history=bogus"])).is_err());
         assert!(parse_scan_args(&to_vec(&["--max-advisory-age-hours"])).is_err());
         assert!(parse_scan_args(&to_vec(&["--max-advisory-age-hours", "bad"])).is_err());
+    }
+
+    #[test]
+    fn cli_parsers_handle_double_dash_init_extra_paths_and_zero_arg_subcommands() {
+        let to_vec =
+            |items: &[&str]| -> Vec<String> { items.iter().map(|s| (*s).to_string()).collect() };
+
+        assert_eq!(
+            parse_init_args(&to_vec(&["--agents", "--", "-ws"])).ok(),
+            Some((PathBuf::from("-ws"), true))
+        );
+        assert!(parse_init_args(&to_vec(&["one", "two"])).is_err());
+        assert!(parse_init_args(&to_vec(&["--", "one", "two"])).is_err());
+        assert!(parse_init_args(&to_vec(&["--bogus"])).is_err());
+
+        assert!(validate_no_args("mcp", &to_vec(&[])).is_ok());
+        assert!(validate_no_args("mcp", &to_vec(&["--"])).is_ok());
+        assert!(validate_no_args("mcp", &to_vec(&["--", "extra"])).is_err());
+        assert!(validate_no_args("lsp", &to_vec(&["--"])).is_ok());
+        assert!(validate_no_args("lsp", &to_vec(&["--bad"])).is_err());
+
+        assert_eq!(
+            parse_merge_paths(&to_vec(&["a.sarif", "--", "-b.sarif", "--", "c.sarif"])).ok(),
+            Some(vec!["a.sarif", "-b.sarif", "--", "c.sarif"])
+        );
+        assert!(parse_merge_paths(&to_vec(&["--"])).is_err());
     }
 }

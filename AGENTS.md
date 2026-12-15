@@ -27,7 +27,7 @@ Uirapia is a single-binary, zero-Docker Application Security (AppSec) engine in 
 - `crates/uirapia-sast`: Tree-sitter CST/AST pattern matching, intraprocedural taint tracking, and declarative YAML custom rule packs (`--rules`, `[rules].dirs`, `ADR 0011`).
 - `crates/uirapia-secrets`: `AhoCorasick` SIMD prefiltering + bounded `regex` DFA + Shannon entropy + native `.git` history inspection (no `tree-sitter` dependency).
 - `crates/uirapia-sca`: 16 lockfile parsers, OSV.dev + EPSS/KEV enrichment, lexical workspace import reachability, and streaming OCI container image inspection (`uirapia image`, `ADR 0008`).
-- `crates/uirapia-iac`: Dockerfile, Kubernetes/Helm, Terraform/OpenTofu, OCI image posture, GitHub Actions, and AI/MCP configuration auditing.
+- `crates/uirapia-iac`: Dockerfile, Kubernetes/Helm, Terraform/OpenTofu, OCI image posture, GitHub Actions, Sumex CI pipelines, and AI/MCP configuration auditing.
 - `crates/uirapia-sarif`: SARIF 2.1.0, CycloneDX 1.6 SBOM, and OpenVEX v0.2.0 emission/deduplication.
 - `crates/uirapia-lsp` & `crates/uirapia-mcp`: Editor LSP server and AI Agent MCP server (9 tools).
 - `crates/uirapia-cli`: Single binary entry point (`uirapia`, including zero-trust `SHA-256` plugin dispatcher `uirapia plugin`, `ADR 0009`).

@@ -369,17 +369,27 @@ pub fn scan_git_history(
 fn build_git_log_args(config: &GitHistoryScanConfig) -> Result<Vec<String>, String> {
     let mut args = vec![
         "--no-pager".to_string(),
+        "--literal-pathspecs".to_string(),
         "-c".to_string(),
         "core.quotepath=false".to_string(),
         "-c".to_string(),
         "core.fsmonitor=false".to_string(),
         "-c".to_string(),
         "diff.external=".to_string(),
+        "-c".to_string(),
+        "log.showSignature=false".to_string(),
+        "-c".to_string(),
+        "gpg.program=false".to_string(),
+        "-c".to_string(),
+        "core.attributesFile=".to_string(),
+        "-c".to_string(),
+        "log.mailmap=false".to_string(),
         "log".to_string(),
         "-p".to_string(),
         "--no-color".to_string(),
         "--no-ext-diff".to_string(),
         "--no-textconv".to_string(),
+        "--no-show-signature".to_string(),
         "--relative".to_string(),
         "-U0".to_string(),
         "--format=%x1e%H%x1f%cs".to_string(),
@@ -404,7 +414,12 @@ fn build_git_log_args(config: &GitHistoryScanConfig) -> Result<Vec<String>, Stri
     args.push("--".to_string());
     if let Some(rel) = config.path_filter.as_ref() {
         let rel_str = rel.to_string_lossy().replace('\\', "/");
-        if !rel_str.is_empty() && !rel_str.chars().any(char::is_control) {
+        if rel_str.chars().any(char::is_control) {
+            return Err(
+                "invalid git history path_filter: control characters are forbidden".to_string(),
+            );
+        }
+        if !rel_str.is_empty() {
             args.push(rel_str);
         }
     }
@@ -502,7 +517,23 @@ mod tests {
 
     use super::{
         GitHistoryScanConfig, build_git_log_args, is_git_repository, is_not_a_git_repository_error,
+        scan_git_history,
     };
+
+    fn run_isolated_git(repo: &std::path::Path, args: &[&str]) -> Option<std::process::Output> {
+        let mut cmd = std::process::Command::new("git");
+        cmd.args(args)
+            .current_dir(repo)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .env("GIT_AUTHOR_NAME", "Uirapia Test")
+            .env("GIT_AUTHOR_EMAIL", "test@uirapia.invalid")
+            .env("GIT_COMMITTER_NAME", "Uirapia Test")
+            .env("GIT_COMMITTER_EMAIL", "test@uirapia.invalid")
+            .env("GIT_AUTHOR_DATE", "2026-01-01T00:00:00Z")
+            .env("GIT_COMMITTER_DATE", "2026-01-01T00:00:00Z");
+        cmd.output().ok()
+    }
 
     #[test]
     fn is_git_repository_detects_dot_git_dirs_files_and_absent_sandboxes() {
@@ -567,10 +598,140 @@ mod tests {
             path_filter: Some(std::path::PathBuf::from("bad\npath.env")),
             ..GitHistoryScanConfig::default()
         };
-        if let Ok(args) = build_git_log_args(&ctrl_filter_cfg) {
-            assert_eq!(args.last().map(String::as_str), Some("--"));
-        }
+        assert!(build_git_log_args(&ctrl_filter_cfg).is_err());
 
         let _ = fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn build_git_log_args_enforces_defensive_flags() {
+        let Ok(args) = build_git_log_args(&GitHistoryScanConfig::default()) else {
+            return;
+        };
+        let log_idx = args.iter().position(|a| a == "log").unwrap_or(usize::MAX);
+        let lit_idx = args
+            .iter()
+            .position(|a| a == "--literal-pathspecs")
+            .unwrap_or(usize::MAX);
+        assert!(
+            lit_idx < log_idx,
+            "--literal-pathspecs must precede `log`: {args:?}"
+        );
+        for pair in [
+            "log.showSignature=false",
+            "gpg.program=false",
+            "core.attributesFile=",
+            "log.mailmap=false",
+        ] {
+            assert!(
+                args.windows(2).any(|w| w == ["-c", pair]),
+                "missing `-c {pair}` in {args:?}"
+            );
+        }
+        assert!(
+            args.get(log_idx..)
+                .is_some_and(|tail| tail.iter().any(|a| a == "--no-show-signature")),
+            "missing `--no-show-signature` after `log`: {args:?}"
+        );
+    }
+
+    struct TempRepoGuard(std::path::PathBuf);
+
+    impl Drop for TempRepoGuard {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn scan_git_history_ignores_git_config_show_signature_and_handles_literal_pathspec() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let repo =
+            std::env::temp_dir().join(format!("uirapia-git-gpgsig-{}-{nanos}", std::process::id()));
+        let _guard = TempRepoGuard(repo.clone());
+        let repo = repo.as_path();
+        assert!(fs::create_dir_all(repo).is_ok());
+        assert!(run_isolated_git(repo, &["init", "-q"]).is_some_and(|o| o.status.success()));
+        let route_dir = repo.join("[id]");
+        assert!(fs::create_dir_all(&route_dir).is_ok());
+        let tok = format!("ghp_{}", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8");
+        assert!(
+            fs::write(
+                route_dir.join("route.ts"),
+                format!("export const k = \"{tok}\";\n")
+            )
+            .is_ok()
+        );
+        assert!(
+            run_isolated_git(repo, &["add", "--", "[id]/route.ts"])
+                .is_some_and(|o| o.status.success())
+        );
+        let Some(tree_out) = run_isolated_git(repo, &["write-tree"]) else {
+            return;
+        };
+        assert!(tree_out.status.success());
+        let tree_sha = String::from_utf8_lossy(&tree_out.stdout).trim().to_string();
+
+        let commit_obj = format!(
+            "tree {tree_sha}\n\
+             author Uirapia Test <test@uirapia.invalid> 1767225600 +0000\n\
+             committer Uirapia Test <test@uirapia.invalid> 1767225600 +0000\n\
+             gpgsig -----BEGIN PGP SIGNATURE-----\n \n dummy\n -----END PGP SIGNATURE-----\n\n\
+             signed commit\n"
+        );
+        let Ok(mut child) = std::process::Command::new("git")
+            .args(["hash-object", "-t", "commit", "-w", "--stdin"])
+            .current_dir(repo)
+            .env("GIT_CONFIG_GLOBAL", "/dev/null")
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
+        else {
+            return;
+        };
+        if let Some(mut stdin) = child.stdin.take() {
+            use std::io::Write;
+            let _ = stdin.write_all(commit_obj.as_bytes());
+        }
+        let Ok(hash_out) = child.wait_with_output() else {
+            return;
+        };
+        assert!(hash_out.status.success());
+        let commit_sha = String::from_utf8_lossy(&hash_out.stdout).trim().to_string();
+        assert!(
+            run_isolated_git(repo, &["update-ref", "HEAD", &commit_sha])
+                .is_some_and(|o| o.status.success())
+        );
+        assert!(
+            run_isolated_git(repo, &["config", "log.showSignature", "true"])
+                .is_some_and(|o| o.status.success())
+        );
+        assert!(
+            run_isolated_git(repo, &["config", "gpg.program", "nonexistent_probe_bin"])
+                .is_some_and(|o| o.status.success())
+        );
+
+        let cfg = GitHistoryScanConfig {
+            path_filter: Some(std::path::PathBuf::from("[id]/route.ts")),
+            ..GitHistoryScanConfig::default()
+        };
+        let report = scan_git_history(repo, &cfg);
+        assert!(
+            report.is_ok(),
+            "scan_git_history failed with gpg.program override: {report:?}"
+        );
+        if let Ok(rep) = report {
+            assert_eq!(rep.commits_scanned, 1);
+            assert_eq!(rep.findings.len(), 1);
+        }
+
+        let ctrl_cfg = GitHistoryScanConfig {
+            path_filter: Some(std::path::PathBuf::from("[id]/route.ts\nbad")),
+            ..GitHistoryScanConfig::default()
+        };
+        assert!(scan_git_history(repo, &ctrl_cfg).is_err());
     }
 }

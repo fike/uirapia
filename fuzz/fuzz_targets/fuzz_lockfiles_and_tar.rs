@@ -8,9 +8,9 @@ use std::path::PathBuf;
 use libfuzzer_sys::fuzz_target;
 use uirapia_core::{LineIndex, ScannedFile};
 use uirapia_sca::{
-    collect_lockfile_components, compare_ecosystem_versions, fuzz_advisory_entries_json,
-    fuzz_js_ts_imports, fuzz_osv_vuln_json, fuzz_tar_stream_bytes, parse_cvss_base_score,
-    parse_semver_tuple,
+    AdvisoryVersionRange, collect_lockfile_components, compare_ecosystem_versions,
+    fuzz_advisory_entries_json, fuzz_js_ts_imports, fuzz_osv_vuln_json, fuzz_tar_stream_bytes,
+    is_ecosystem_version_vulnerable, parse_cvss_base_score, parse_semver_tuple,
 };
 
 fuzz_target!(|data: &[u8]| {
@@ -30,20 +30,46 @@ fuzz_target!(|data: &[u8]| {
     let _ = compare_ecosystem_versions("deb", content, "1:1.2.11.dfsg-4");
     let _ = compare_ecosystem_versions("apk", content, "1.0_git20250101-r0");
     let _ = compare_ecosystem_versions("apk", content, "1.0_rc1-r0");
+    let _ = compare_ecosystem_versions("npm", content, "2.0.0-alpha.1");
+    let _ = compare_ecosystem_versions("cargo", content, "1.0.0-rc.1+build.2");
+    let _ = compare_ecosystem_versions("pypi", content, "2.0.0a1");
+    let _ = is_ecosystem_version_vulnerable("npm", content, "1.2.3-beta.1");
+    let range = AdvisoryVersionRange {
+        introduced: Some("0".to_string()),
+        fixed: None,
+        last_affected: None,
+    };
+    let _ = range.contains_version("npm", content);
     fuzz_osv_vuln_json(content);
+    let limit_token: String = content
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+' | '*'))
+        .take(32)
+        .collect();
+    let synthetic_osv = format!(
+        "{{\"id\":\"GHSA-fuzz-0001\",\"affected\":[{{\"package\":{{\"ecosystem\":\"npm\",\"name\":\"demo\"}},\"ranges\":[{{\"type\":\"SEMVER\",\"events\":[{{\"introduced\":\"0\"}},{{\"limit\":\"{limit_token}\"}}]}}]}}]}}"
+    );
+    fuzz_osv_vuln_json(&synthetic_osv);
     fuzz_advisory_entries_json(content);
     fuzz_js_ts_imports(content);
 
     let files: Vec<ScannedFile> = [
         "Cargo.lock",
+        "poetry.lock",
+        "uv.lock",
         "package-lock.json",
         "pnpm-lock.yaml",
         "yarn.lock",
         "bun.lock",
         "requirements.txt",
         "go.mod",
-        "Gemfile.lock",
+        "pom.xml",
+        "build.gradle",
+        "build.gradle.kts",
         "composer.lock",
+        "conanfile.txt",
+        "vcpkg.json",
+        "Gemfile.lock",
     ]
     .into_iter()
     .map(|name| ScannedFile {

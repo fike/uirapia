@@ -4,13 +4,14 @@
 #![forbid(unsafe_code)]
 
 use std::num::NonZeroUsize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use libfuzzer_sys::fuzz_target;
 use uirapia_core::{
     LineIndex, ScannedFile, apply_lsp_utf16_change, compute_secret_fingerprint_v2,
-    decode_text_bytes, is_probably_binary, redact_secret, sanitize_snippet,
-    validate_finding_fingerprint, validate_git_ref, validate_plugin_name,
+    decode_text_bytes, discover_workspace_root, is_probably_binary, normalize_rel_path,
+    parse_uirapia_config_toml, redact_secret, sanitize_snippet, validate_finding_fingerprint,
+    validate_git_ref, validate_plugin_name,
 };
 use uirapia_secrets::{scan_file, scrub_secrets};
 
@@ -48,6 +49,10 @@ fuzz_target!(|data: &[u8]| {
         let _ = validate_plugin_name(text);
         let _ = validate_git_ref(text);
         let _ = validate_finding_fingerprint(text);
+        let probe_path = Path::new(text);
+        let _ = discover_workspace_root(probe_path);
+        let _ = normalize_rel_path(Path::new("."), probe_path);
+        let _ = parse_uirapia_config_toml(text);
         let _ = compute_secret_fingerprint_v2("UIRAPIA-SEC-004", "fuzz.env", text);
         let file = ScannedFile {
             abs_path: PathBuf::from("fuzz.env"),

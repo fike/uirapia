@@ -506,17 +506,27 @@ fn take_opt_val(args: &[String], idx: &mut usize, flag: &str) -> Result<String, 
         .ok_or_else(|| CliError::Usage(format!("{flag} requires a value")))
 }
 
-fn cmd_plugin_list(args: &[String]) -> Result<ExitCode, CliError> {
-    if crate::has_help_flag(args) {
-        return crate::write_help(PLUGIN_LIST_USAGE);
-    }
-    let mut plugin_dir_arg = None;
+#[derive(Debug)]
+struct PluginListArgs {
+    plugin_dir: Option<PathBuf>,
+    json_fmt: bool,
+}
+
+fn parse_plugin_list_args(args: &[String]) -> Result<PluginListArgs, CliError> {
+    let mut plugin_dir = None;
     let mut json_fmt = false;
+    let mut after_double_dash = false;
     let mut idx = 0usize;
     while let Some(arg) = args.get(idx) {
+        if after_double_dash {
+            return Err(CliError::Usage(format!(
+                "unexpected `plugin list` argument `{arg}`"
+            )));
+        }
         match arg.as_str() {
+            "--" => after_double_dash = true,
             "--plugin-dir" => {
-                plugin_dir_arg = Some(PathBuf::from(take_opt_val(args, &mut idx, "--plugin-dir")?));
+                plugin_dir = Some(PathBuf::from(take_opt_val(args, &mut idx, "--plugin-dir")?));
             }
             "--format" | "-f" => {
                 let val = take_opt_val(args, &mut idx, "--format")?;
@@ -538,12 +548,23 @@ fn cmd_plugin_list(args: &[String]) -> Result<ExitCode, CliError> {
         }
         idx += 1;
     }
+    Ok(PluginListArgs {
+        plugin_dir,
+        json_fmt,
+    })
+}
+
+fn cmd_plugin_list(args: &[String]) -> Result<ExitCode, CliError> {
+    if crate::has_help_flag(args) {
+        return crate::write_help(PLUGIN_LIST_USAGE);
+    }
+    let parsed = parse_plugin_list_args(args)?;
 
     let plugin_dir =
-        resolve_trusted_plugin_dir(plugin_dir_arg.as_deref()).map_err(CliError::Usage)?;
+        resolve_trusted_plugin_dir(parsed.plugin_dir.as_deref()).map_err(CliError::Usage)?;
     let items = list_registered_plugins(&plugin_dir).map_err(CliError::Engine)?;
     let mut stdout = io::stdout().lock();
-    if json_fmt {
+    if parsed.json_fmt {
         let json = serde_json::to_string_pretty(&items)
             .map_err(|e| CliError::Engine(format!("JSON error: {e}")))?;
         writeln!(stdout, "{json}").map_err(|e| CliError::Engine(e.to_string()))?;
@@ -592,9 +613,21 @@ fn parse_plugin_trust_args(args: &[String]) -> Result<PluginTrustArgs, CliError>
     let mut description: Option<String> = None;
     let mut plugin_dir: Option<PathBuf> = None;
 
+    let mut after_double_dash = false;
     let mut idx = 0usize;
     while let Some(arg) = args.get(idx) {
+        if after_double_dash {
+            if source.is_some() {
+                return Err(CliError::Usage(format!(
+                    "unexpected extra binary path `{arg}`"
+                )));
+            }
+            source = Some(PathBuf::from(arg));
+            idx += 1;
+            continue;
+        }
         match arg.as_str() {
+            "--" => after_double_dash = true,
             "--name" => name_override = Some(take_opt_val(args, &mut idx, "--name")?),
             "--version" => version = Some(take_opt_val(args, &mut idx, "--version")?),
             "--description" => description = Some(take_opt_val(args, &mut idx, "--description")?),
@@ -698,21 +731,40 @@ fn cmd_plugin_trust(args: &[String]) -> Result<ExitCode, CliError> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn cmd_plugin_verify(args: &[String]) -> Result<ExitCode, CliError> {
-    if crate::has_help_flag(args) {
-        return crate::write_help(PLUGIN_VERIFY_USAGE);
-    }
+#[derive(Debug)]
+struct PluginTargetArgs {
+    target_name: Option<String>,
+    plugin_dir: Option<PathBuf>,
+}
+
+fn parse_plugin_target_args(args: &[String], subcmd: &str) -> Result<PluginTargetArgs, CliError> {
     let mut target_name: Option<String> = None;
-    let mut plugin_dir_arg: Option<PathBuf> = None;
+    let mut plugin_dir: Option<PathBuf> = None;
+    let mut after_double_dash = false;
     let mut idx = 0usize;
     while let Some(arg) = args.get(idx) {
+        if after_double_dash {
+            if target_name.is_some() {
+                return Err(CliError::Usage(format!(
+                    "unexpected extra argument `{arg}`"
+                )));
+            }
+            target_name = Some(
+                validate_plugin_name(arg)
+                    .map_err(CliError::Usage)?
+                    .to_string(),
+            );
+            idx += 1;
+            continue;
+        }
         match arg.as_str() {
+            "--" => after_double_dash = true,
             "--plugin-dir" => {
-                plugin_dir_arg = Some(PathBuf::from(take_opt_val(args, &mut idx, "--plugin-dir")?));
+                plugin_dir = Some(PathBuf::from(take_opt_val(args, &mut idx, "--plugin-dir")?));
             }
             flag if flag.starts_with('-') => {
                 return Err(CliError::Usage(format!(
-                    "unknown `plugin verify` option `{flag}`"
+                    "unknown `plugin {subcmd}` option `{flag}`"
                 )));
             }
             positional => {
@@ -730,9 +782,21 @@ fn cmd_plugin_verify(args: &[String]) -> Result<ExitCode, CliError> {
         }
         idx += 1;
     }
+    Ok(PluginTargetArgs {
+        target_name,
+        plugin_dir,
+    })
+}
+
+fn cmd_plugin_verify(args: &[String]) -> Result<ExitCode, CliError> {
+    if crate::has_help_flag(args) {
+        return crate::write_help(PLUGIN_VERIFY_USAGE);
+    }
+    let parsed = parse_plugin_target_args(args, "verify")?;
+    let target_name = parsed.target_name;
 
     let plugin_dir =
-        resolve_trusted_plugin_dir(plugin_dir_arg.as_deref()).map_err(CliError::Usage)?;
+        resolve_trusted_plugin_dir(parsed.plugin_dir.as_deref()).map_err(CliError::Usage)?;
     let reg = load_registry(&plugin_dir).map_err(CliError::Usage)?;
     let entries: Vec<&TrustedPluginEntry> = reg
         .plugins
@@ -771,40 +835,12 @@ fn cmd_plugin_remove(args: &[String]) -> Result<ExitCode, CliError> {
     if crate::has_help_flag(args) {
         return crate::write_help(PLUGIN_REMOVE_USAGE);
     }
-    let mut target_name: Option<String> = None;
-    let mut plugin_dir_arg: Option<PathBuf> = None;
-    let mut idx = 0usize;
-    while let Some(arg) = args.get(idx) {
-        match arg.as_str() {
-            "--plugin-dir" => {
-                plugin_dir_arg = Some(PathBuf::from(take_opt_val(args, &mut idx, "--plugin-dir")?));
-            }
-            flag if flag.starts_with('-') => {
-                return Err(CliError::Usage(format!(
-                    "unknown `plugin remove` option `{flag}`"
-                )));
-            }
-            positional => {
-                if target_name.is_some() {
-                    return Err(CliError::Usage(format!(
-                        "unexpected extra argument `{positional}`"
-                    )));
-                }
-                target_name = Some(
-                    validate_plugin_name(positional)
-                        .map_err(CliError::Usage)?
-                        .to_string(),
-                );
-            }
-        }
-        idx += 1;
-    }
-
-    let name = target_name.ok_or_else(|| {
+    let parsed = parse_plugin_target_args(args, "remove")?;
+    let name = parsed.target_name.ok_or_else(|| {
         CliError::Usage("expected `uirapia plugin remove <NAME> [--plugin-dir <DIR>]`".to_string())
     })?;
     let plugin_dir =
-        resolve_trusted_plugin_dir(plugin_dir_arg.as_deref()).map_err(CliError::Usage)?;
+        resolve_trusted_plugin_dir(parsed.plugin_dir.as_deref()).map_err(CliError::Usage)?;
     let mut reg = load_registry(&plugin_dir).map_err(CliError::Usage)?;
     let before = reg.plugins.len();
     reg.plugins.retain(|p| p.name != name);
@@ -1022,5 +1058,40 @@ pub(crate) fn cmd_plugin(args: &[String]) -> Result<ExitCode, CliError> {
         unknown => Err(CliError::Usage(format!(
             "unknown `plugin` subcommand `{unknown}` (expected `list`, `trust`, `verify`, `remove`, or `run`)"
         ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn owned(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    #[test]
+    fn plugin_parsers_support_double_dash_and_reject_extra_positionals() {
+        let list_ok =
+            parse_plugin_list_args(&owned(&["--plugin-dir", "pdir", "--format", "json", "--"]));
+        assert!(list_ok.is_ok_and(|p| p.json_fmt && p.plugin_dir == Some(PathBuf::from("pdir"))));
+        assert!(parse_plugin_list_args(&owned(&["--", "extra"])).is_err());
+        assert!(parse_plugin_list_args(&owned(&["extra"])).is_err());
+
+        let trust_ok = parse_plugin_trust_args(&owned(&["--name", "demo", "--", "-tool.bin"]));
+        assert!(trust_ok.is_ok_and(|p| {
+            p.source.as_path() == Path::new("-tool.bin")
+                && p.name_override.as_deref() == Some("demo")
+        }));
+        assert!(parse_plugin_trust_args(&owned(&["--", "-a.bin", "-b.bin"])).is_err());
+
+        let verify_ok =
+            parse_plugin_target_args(&owned(&["--plugin-dir", "pdir", "--", "demo"]), "verify");
+        assert!(verify_ok.is_ok_and(|p| p.target_name.as_deref() == Some("demo")));
+        assert!(parse_plugin_target_args(&owned(&["--", "-bad"]), "verify").is_err());
+        assert!(parse_plugin_target_args(&owned(&["demo", "extra"]), "verify").is_err());
+
+        let remove_ok = parse_plugin_target_args(&owned(&["--", "demo"]), "remove");
+        assert!(remove_ok.is_ok_and(|p| p.target_name.as_deref() == Some("demo")));
+        assert!(parse_plugin_target_args(&owned(&["--", "demo", "extra"]), "remove").is_err());
     }
 }

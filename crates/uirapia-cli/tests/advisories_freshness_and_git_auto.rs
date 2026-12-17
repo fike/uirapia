@@ -536,7 +536,22 @@ fn cli_handles_boundary_staleness_wording_and_merge_double_dash() {
     };
     let root = tmp.path();
 
-    // Boundary-hour staleness message (--max-advisory-age-hours 0 on 5s-old cache) must not say `0h old > 0h limit`.
+    // Boundary-hour staleness message (`max_age_hours = 0` on 5s-old cache with a workspace lockfile)
+    // must exercise both non-strict `>0h old (limit 0h)` note and `--require-fresh-advisories` gate.
+    assert!(
+        fs::write(
+            root.join("package-lock.json"),
+            "{\"name\":\"t\",\"lockfileVersion\":3,\"packages\":{\"\":{\"name\":\"t\",\"version\":\"1.0.0\"}}}\n"
+        )
+        .is_ok()
+    );
+    assert!(
+        fs::write(
+            root.join("uirapia.toml"),
+            "[advisories]\nmax_age_hours = 0\n"
+        )
+        .is_ok()
+    );
     assert!(fs::write(root.join(".uirapia-advisories.json"), "[]\n").is_ok());
     let boundary_cache = root.join(".uirapia-advisories.json");
     if let Ok(file) = fs::OpenOptions::new().write(true).open(&boundary_cache) {
@@ -546,17 +561,37 @@ fn cli_handles_boundary_staleness_wording_and_merge_double_dash() {
         let _ = file.set_modified(five_secs_ago);
     }
     let boundary_note = Command::new(uirapia_bin())
-        .args(["scan", "--max-advisory-age-hours", "0", "--"])
+        .args(["scan", "--format", "json", "--"])
         .arg(root)
         .output();
-    assert!(
-        boundary_note
-            .as_ref()
-            .is_ok_and(|o| o.status.code().is_some())
-    );
+    assert!(boundary_note.as_ref().is_ok_and(|o| o.status.success()));
     if let Ok(output) = &boundary_note {
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(!stderr.contains("0h old > 0h limit"), "got: {stderr}");
+        assert!(stderr.contains(">0h old (limit 0h)"), "got: {stderr}");
+    }
+
+    let boundary_strict = Command::new(uirapia_bin())
+        .args([
+            "scan",
+            "--require-fresh-advisories",
+            "--format",
+            "json",
+            "--",
+        ])
+        .arg(root)
+        .output();
+    assert!(
+        boundary_strict
+            .as_ref()
+            .is_ok_and(|o| o.status.code() == Some(2))
+    );
+    if let Ok(output) = &boundary_strict {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("exceeds `max_age_hours = 0` (0h+ old"),
+            "got: {stderr}"
+        );
     }
 
     // `merge -- <file>` ignores `--` separator rather than trying to read a file literally named `--`.

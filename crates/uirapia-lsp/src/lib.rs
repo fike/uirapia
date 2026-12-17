@@ -8,6 +8,7 @@ use std::env;
 use std::fs;
 use std::io::{self, BufRead, Read, Write};
 use std::path::{Component, Path, PathBuf};
+use std::time::SystemTime;
 
 use serde_json::{Value, json};
 use uirapia_core::{
@@ -244,10 +245,45 @@ fn resolve_config_root(canonical_file: &Path, matching_root: &Path) -> PathBuf {
     matching_root.to_path_buf()
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ConfigFileStamp {
+    MissingOrInvalid,
+    File {
+        len: u64,
+        modified: Option<SystemTime>,
+    },
+}
+
+impl ConfigFileStamp {
+    fn capture(config_root: &Path) -> Self {
+        let cfg_path = config_root.join("uirapia.toml");
+        match fs::symlink_metadata(&cfg_path) {
+            Ok(meta) if !meta.file_type().is_symlink() && meta.is_file() => Self::File {
+                len: meta.len(),
+                modified: meta.modified().ok(),
+            },
+            _ => Self::MissingOrInvalid,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct CachedLspConfig {
+    stamp: ConfigFileStamp,
+    max_file_bytes: u64,
+}
+
+const MAX_LSP_CONFIG_CACHE_ENTRIES: usize = 64;
+
 struct LspSessionState {
     open_docs: HashMap<String, String>,
     workspace_roots: Vec<PathBuf>,
     roots_from_init: bool,
+    config_cache: HashMap<PathBuf, CachedLspConfig>,
+    #[cfg(test)]
+    config_reloads: usize,
+    #[cfg(test)]
+    config_hits: usize,
 }
 
 impl LspSessionState {
@@ -256,7 +292,49 @@ impl LspSessionState {
             open_docs: HashMap::new(),
             workspace_roots: Vec::new(),
             roots_from_init: false,
+            config_cache: HashMap::new(),
+            #[cfg(test)]
+            config_reloads: 0,
+            #[cfg(test)]
+            config_hits: 0,
         }
+    }
+
+    fn cached_max_file_bytes(&mut self, config_root: &Path) -> u64 {
+        let stamp = ConfigFileStamp::capture(config_root);
+        if let Some(entry) = self.config_cache.get(config_root)
+            && entry.stamp == stamp
+        {
+            #[cfg(test)]
+            {
+                self.config_hits += 1;
+            }
+            return entry.max_file_bytes;
+        }
+        let max_file_bytes = match stamp {
+            ConfigFileStamp::MissingOrInvalid => DEFAULT_MAX_FILE_BYTES,
+            ConfigFileStamp::File { .. } => UirapiaConfig::load_from_root(config_root)
+                .ok()
+                .and_then(|cfg| cfg.scan.max_file_bytes)
+                .unwrap_or(DEFAULT_MAX_FILE_BYTES),
+        };
+        if self.config_cache.len() >= MAX_LSP_CONFIG_CACHE_ENTRIES
+            && !self.config_cache.contains_key(config_root)
+        {
+            self.config_cache.clear();
+        }
+        self.config_cache.insert(
+            config_root.to_path_buf(),
+            CachedLspConfig {
+                stamp,
+                max_file_bytes,
+            },
+        );
+        #[cfg(test)]
+        {
+            self.config_reloads += 1;
+        }
+        max_file_bytes
     }
 
     fn push_root_candidate(&mut self, candidate: &Path) {
@@ -311,7 +389,7 @@ impl LspSessionState {
             .collect()
     }
 
-    fn read_confined_document(&self, uri: &str) -> ConfinedDocRead {
+    fn read_confined_document(&mut self, uri: &str) -> ConfinedDocRead {
         let Some(raw_path) = file_uri_to_path(uri) else {
             return ConfinedDocRead::OutOfScopeOrInvalid;
         };
@@ -342,10 +420,7 @@ impl LspSessionState {
             return ConfinedDocRead::OutOfScopeOrInvalid;
         };
         let config_root = resolve_config_root(&canonical_file, matching_root);
-        let max_file_bytes = UirapiaConfig::load_from_root(&config_root)
-            .ok()
-            .and_then(|cfg| cfg.scan.max_file_bytes)
-            .unwrap_or(DEFAULT_MAX_FILE_BYTES);
+        let max_file_bytes = self.cached_max_file_bytes(&config_root);
         match load_scanned_file(matching_root, &canonical_file, rel_path, max_file_bytes) {
             Some(scanned) => ConfinedDocRead::Content(scanned.content),
             None => ConfinedDocRead::SkippedOversizedOrBinary,
@@ -1332,5 +1407,146 @@ mod tests {
             Some(&json!(9))
         );
         assert_eq!(responses.get(4).and_then(|v| v.get("id")), Some(&json!(2)));
+    }
+
+    #[test]
+    fn lsp_frame_reader_enforces_header_and_body_limits_and_skips_blank_lines() {
+        let max_val_len = 8192 - "X-Pad: ".len() - 2;
+        let max_hdr = format!(
+            "X-Pad: {}\r\nContent-Length: 2\r\n\r\n{{}}",
+            "a".repeat(max_val_len)
+        );
+        let mut ok_reader = Cursor::new(format!("\r\n\r\n{max_hdr}").into_bytes());
+        assert_eq!(
+            read_lsp_frame(&mut ok_reader).ok().flatten().as_deref(),
+            Some(b"{}".as_slice())
+        );
+
+        let over_hdr = format!(
+            "X-Pad: {}\r\nContent-Length: 2\r\n\r\n{{}}",
+            "a".repeat(max_val_len + 1)
+        );
+        assert!(read_lsp_frame(&mut Cursor::new(over_hdr.into_bytes())).is_err());
+
+        let mut ok_32 = String::new();
+        for _ in 0..31 {
+            ok_32.push_str("X-H: 1\r\n");
+        }
+        ok_32.push_str("Content-Length: 2\r\n\r\n{}");
+        assert!(read_lsp_frame(&mut Cursor::new(ok_32.into_bytes())).is_ok_and(|f| f.is_some()));
+
+        let mut too_many = String::from("X-Extra: 1\r\n");
+        for _ in 0..31 {
+            too_many.push_str("X-H: 1\r\n");
+        }
+        too_many.push_str("Content-Length: 2\r\n\r\n{}");
+        assert!(read_lsp_frame(&mut Cursor::new(too_many.into_bytes())).is_err());
+
+        let over_len = b"Content-Length: 16777217\r\n\r\n{}";
+        assert!(read_lsp_frame(&mut Cursor::new(over_len)).is_err());
+    }
+
+    #[test]
+    fn lsp_resolve_config_root_handles_submodules_and_never_escapes_matching_root() {
+        let Some(ws) = TestTempDir::new("ws-cfg-root") else {
+            return;
+        };
+        let outer = ws.path.canonicalize().unwrap_or_else(|_| ws.path.clone());
+        assert!(
+            std::fs::write(outer.join("uirapia.toml"), "[scan]\nmax_file_bytes = 999\n").is_ok()
+        );
+
+        let repo_root = outer.join("super");
+        let sub_dir = repo_root.join("vendor").join("submod");
+        assert!(std::fs::create_dir_all(repo_root.join(".git")).is_ok());
+        assert!(std::fs::create_dir_all(&sub_dir).is_ok());
+        assert!(
+            std::fs::write(
+                repo_root.join("uirapia.toml"),
+                "[scan]\nmax_file_bytes = 2048\n"
+            )
+            .is_ok()
+        );
+        assert!(
+            std::fs::write(sub_dir.join(".git"), "gitdir: ../../.git/modules/submod\n").is_ok()
+        );
+        let sub_file = sub_dir.join("app.py");
+        assert!(std::fs::write(&sub_file, "x = 1\n").is_ok());
+        assert_eq!(resolve_config_root(&sub_file, &repo_root), repo_root);
+
+        let plain_root = outer.join("plain");
+        assert!(std::fs::create_dir_all(plain_root.join(".git")).is_ok());
+        assert!(std::fs::create_dir_all(plain_root.join("sub")).is_ok());
+        let plain_file = plain_root.join("sub").join("app.py");
+        assert!(std::fs::write(&plain_file, "x = 1\n").is_ok());
+        assert_eq!(resolve_config_root(&plain_file, &plain_root), plain_root);
+    }
+
+    #[test]
+    fn lsp_session_caches_config_rejects_dir_uri_and_clears_open_docs_on_didclose() {
+        let Some(ws) = TestTempDir::new("ws-state-mutants") else {
+            return;
+        };
+        let root = ws.path.canonicalize().unwrap_or_else(|_| ws.path.clone());
+        let cfg_path = root.join("uirapia.toml");
+        assert!(std::fs::write(&cfg_path, "[scan]\nmax_file_bytes = 128\n").is_ok());
+        let doc = root.join("saved.Dockerfile");
+        let safe = "FROM node:20\nUSER nonroot\n";
+        assert!(std::fs::write(&doc, safe).is_ok());
+
+        let mut state = LspSessionState::new();
+        state.configure_roots_from_initialize(Some(&json!({
+            "rootUri": path_to_file_uri(&root)
+        })));
+        let doc_uri = path_to_file_uri(&doc);
+        assert!(matches!(
+            state.read_confined_document(&doc_uri),
+            ConfinedDocRead::Content(_)
+        ));
+        assert!(matches!(
+            state.read_confined_document(&doc_uri),
+            ConfinedDocRead::Content(_)
+        ));
+        assert_eq!((state.config_reloads, state.config_hits), (1, 1));
+
+        assert!(std::fs::write(&cfg_path, "[scan]\nmax_file_bytes = 10\n").is_ok());
+        assert_eq!(
+            state.read_confined_document(&doc_uri),
+            ConfinedDocRead::SkippedOversizedOrBinary
+        );
+        assert_eq!(state.config_reloads, 2);
+
+        let dir_uri = path_to_file_uri(&root);
+        assert_eq!(
+            state.read_confined_document(&dir_uri),
+            ConfinedDocRead::OutOfScopeOrInvalid
+        );
+
+        let stream = [
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "rootUri": path_to_file_uri(&root), "capabilities": {} } }),
+            json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }),
+            json!({ "jsonrpc": "2.0", "method": "textDocument/didOpen", "params": { "textDocument": { "uri": doc_uri, "languageId": "dockerfile", "version": 1, "text": "FROM node:20\nENV NODE_TLS_REJECT_UNAUTHORIZED=0\n" } } }),
+            json!({ "jsonrpc": "2.0", "method": "textDocument/didClose", "params": { "textDocument": { "uri": doc_uri } } }),
+            json!({ "jsonrpc": "2.0", "method": "textDocument/didSave", "params": { "textDocument": { "uri": doc_uri } } }),
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "shutdown" }),
+            json!({ "jsonrpc": "2.0", "method": "exit" }),
+        ];
+        assert!(std::fs::remove_file(&cfg_path).is_ok());
+        let mut raw = Vec::new();
+        for msg in &stream {
+            raw.extend(encode_frame(msg));
+        }
+        let mut out = Vec::new();
+        assert!(run_lsp_loop(Cursor::new(raw), &mut out, utf16_mock_scanner, "0.3.0").is_ok());
+        let responses = decode_all_frames(&out);
+        assert_eq!(responses.len(), 5);
+        assert_eq!(
+            responses
+                .get(3)
+                .and_then(|v| v.pointer("/params/diagnostics"))
+                .and_then(Value::as_array)
+                .map(Vec::len),
+            Some(0)
+        );
     }
 }

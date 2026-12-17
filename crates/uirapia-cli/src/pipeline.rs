@@ -467,15 +467,24 @@ fn resolve_lsp_rel_path(ws_root: &Path, path: &Path) -> PathBuf {
 }
 
 fn discover_lsp_workspace_root(path: &Path) -> PathBuf {
-    if path.exists() {
-        return discover_workspace_root(path);
-    }
-    for ancestor in path.ancestors() {
-        if ancestor.exists() {
-            return discover_workspace_root(ancestor);
+    let mut cur = if path.exists() {
+        discover_workspace_root(path)
+    } else if let Some(existing) = path.ancestors().find(|a| a.exists()) {
+        discover_workspace_root(existing)
+    } else {
+        discover_workspace_root(path)
+    };
+    while cur.join(".git").is_file() && !cur.join("uirapia.toml").is_file() {
+        let Some(parent) = cur.parent() else {
+            break;
+        };
+        let next = discover_workspace_root(parent);
+        if next == cur || (!next.join("uirapia.toml").is_file() && !next.join(".git").exists()) {
+            break;
         }
+        cur = next;
     }
-    discover_workspace_root(path)
+    cur
 }
 
 /// Scans an in-memory document (used by `uirapia lsp` on `didOpen`/`didChange`/`didSave`).

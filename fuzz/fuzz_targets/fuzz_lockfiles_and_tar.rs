@@ -38,6 +38,7 @@ fuzz_target!(|data: &[u8]| {
         introduced: Some("0".to_string()),
         fixed: None,
         last_affected: None,
+        limit: None,
     };
     let _ = range.contains_version("npm", content);
     fuzz_osv_vuln_json(content);
@@ -46,6 +47,13 @@ fuzz_target!(|data: &[u8]| {
         .filter(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+' | '*'))
         .take(32)
         .collect();
+    let bounded_range = AdvisoryVersionRange {
+        introduced: Some("0".to_string()),
+        fixed: None,
+        last_affected: None,
+        limit: Some(limit_token.clone()),
+    };
+    let _ = bounded_range.contains_version("npm", content);
     let synthetic_osv = format!(
         "{{\"id\":\"GHSA-fuzz-0001\",\"affected\":[{{\"package\":{{\"ecosystem\":\"npm\",\"name\":\"demo\"}},\"ranges\":[{{\"type\":\"SEMVER\",\"events\":[{{\"introduced\":\"0\"}},{{\"limit\":\"{limit_token}\"}}]}}]}}]}}"
     );

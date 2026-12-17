@@ -23,7 +23,7 @@ Deliver a single-binary, zero-Docker Application Security (AppSec) engine in Rus
 ## Positioning
 
 - **Fast Single-Pass `O(F + R)` Engine:** Reads and decodes each file once per scan, dispatching in-memory buffers across four engines simultaneously—achieving `1.29 s` offline across `37,683` files (`8` flagship 2025 repos), `7.1x–51.4x` faster than Gitleaks, Trivy, Horusec, OpenGrep, and OSV-Scanner.
-- **Compiler-Enforced Memory Safety:** `#![forbid(unsafe_code)]`, `deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)`, `< 20 MiB` static binary (`17.5 MiB` in `v0.1.0`, `19.2 MiB` in `v0.2.0`), and zero Docker containers.
+- **Compiler-Enforced Memory Safety:** `#![forbid(unsafe_code)]`, `deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)`, `< 20 MiB` static binary (`17.5 MiB` in `v0.1.0`, `19.2 MiB` in `v0.2.0`, `19.67 MiB` in `v0.3.0`), and zero Docker containers.
 - **72.5% SCA Noise Reduction:** Separates `reachable: true` vs. `reachable: false` dependency advisories via workspace import analysis across `9` ecosystems.
 - **Native Agentic Attack-Surface Defense:** Detects unpinned/shell `mcp.json` servers (`UIRAPIA-MCP-001`), hardcoded MCP `env` credentials (`UIRAPIA-MCP-002`), and indirect prompt injection / covert exfiltration / Trojan-Source BiDi overrides in `SKILL.md` / `AGENTS.md` (`UIRAPIA-MCP-003`).
 
@@ -35,7 +35,7 @@ Deliver a single-binary, zero-Docker Application Security (AppSec) engine in Rus
 
 ## Capabilities and Constraints
 
-- **52 built-in rules (`v0.2.0` — `39` in `v0.1.0`):** 27 SAST rules across Python, JS/TS/TSX, Go, Rust, Java, PHP, C/C++, and Ruby/Rails + declarative YAML custom rule packs (`--rules`); 4 Secrets rules (`SEC-001..004`, working tree + streaming `--git-history` + OCI layers); 1 Reachable SCA rule (`SCA-001` across 16 lockfile/manifest formats + `apk`/`dpkg`/container metadata); 20 IaC/Cloud/Container/CI/MCP rules (`K8S-001..005`, `TF-001..005`, `IMG-001..003`, `MCP-001..003`, `GHA-001..002`, `DOCKER-001..002`).
+- **56 built-in rules (`v0.3.0` — `52` in `v0.2.0`, `39` in `v0.1.0`):** 27 SAST rules across Python, JS/TS/TSX, Go, Rust, Java, PHP, C/C++, and Ruby/Rails + declarative YAML custom rule packs (`--rules`); 4 Secrets rules (`SEC-001..004`, working tree + streaming `--git-history[=auto]` + OCI layers); 1 Reachable SCA rule (`SCA-001` across 16 lockfile/manifest formats incl. `bun.lock` + `apk`/`dpkg`/container metadata); 24 IaC/Cloud/Container/CI/MCP rules (`K8S-001..005`, `TF-001..005`, `IMG-001..003`, `MCP-001..003`, `GHA-001..002`, `DOCKER-001..002`, `SUMEX-001..004`).
 - **Offline by default:** `uirapia scan` makes zero network calls; `uirapia advisories sync` explicitly queries `OSV.dev`, `FIRST.org` EPSS (`epss` + `epss_percentile`), and `CISA KEV` over `rustls`.
 - **Language:** English (`en`) across the site and documentation, matching the OSS repository.
 - **Security & License Constraints:** Strict `Apache-2.0` SPDX headers; zero `.innerHTML`/`.outerHTML`/`eval`/`new Function` in client JS; zero unpinned GitHub Actions or shell interpolation in workflows.
@@ -48,8 +48,8 @@ Deliver a single-binary, zero-Docker Application Security (AppSec) engine in Rus
 ## Evidence on Hand
 
 - `README.md` — Concise product overview, 4-domain coverage summary, quickstart (`install.sh`, `cargo install uirapia --locked`), and Diátaxis documentation links.
-- `docs/explanation/benchmarks-and-comparison.md` — Empirical `/usr/bin/time -v` benchmarks (`AMD Ryzen AI Max+ 395`, 8 flagship 2025 repos, `37,683` files; `v0.1.0` `testdata/corpus` `27/27` hits in `3.5 ms` / `11.7 MB` RSS and expanded `v0.2.0` `33`-file corpus `45/45` hits, `0` false positives in `< 6 ms` / `14.0 MB` RSS; `72.5%` SCA noise reduction).
-- `docs/reference/rules.md` — Full 52-rule catalog (`39` in `v0.1.0`, `10` IaC rules in `ADR 0005`, `3` OCI image rules in `ADR 0008`).
+- `docs/explanation/benchmarks-and-comparison.md` — Empirical `/usr/bin/time -v` benchmarks (`AMD Ryzen AI Max+ 395`, 8 flagship 2025 repos, `37,683` files; `v0.1.0` `testdata/corpus` `27/27` hits in `3.5 ms` / `11.7 MB` RSS, `v0.2.0` `33`-file corpus `45/45` hits, `0` false positives in `< 6 ms` / `14.0 MB` RSS, and `v0.3.0` `50`-file corpus `76/76` hits, `0` false positives in `4.4 ms` / `14.8 MiB` RSS; `72.5%` SCA noise reduction).
+- `docs/reference/rules.md` — Full 56-rule catalog (`39` in `v0.1.0`, `10` IaC rules in `ADR 0005`, `3` OCI image rules in `ADR 0008`, `4` Sumex pipeline rules in `v0.3.0`).
 - `docs/explanation/appsec-concepts-and-glossary.md`, `docs/reference/cli.md`, `docs/tutorials/quickstart.md`, `docs/how-to/{ai-agents-and-ci,sbom-openvex-and-sca-triage,containers-git-history-and-iac,custom-rules-and-plugins}.md`, `docs/security/{assurance-case,threat-model}.md`.
 - **Explicit Absences (Do Not Fabricate):** No commercial pricing tiers, no enterprise customer logos, no user testimonials, and no hosted SaaS endpoints exist.
 

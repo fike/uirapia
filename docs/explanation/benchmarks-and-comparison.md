@@ -99,7 +99,7 @@ Streaming real `docker save` archives directly without extracting blobs to disk 
 | **False Positives on `safe.*`** | **0** | 1 | **3** | 0 | 0 |
 | **Corpus Precision** | **100.0%** | 95.5% | 40.0% | N/A | N/A |
 
-*(In `v0.2.0` with 52 built-in rules, the expanded `33`-file `testdata/corpus` achieves `45/45` true positives and `0` false positives — `100.0%` precision — in `< 6 ms` / `14.0 MB` Max RSS.)*
+*(In `v0.2.0` with 52 built-in rules, the expanded `33`-file `testdata/corpus` achieves `45/45` true positives and `0` false positives — `100.0%` precision — in `< 6 ms` / `14.0 MB` Max RSS. In `v0.3.0` with `56` built-in rules, the `50`-file `testdata/corpus` achieves `76/76` true positives and `0` false positives — `100.0%` precision — in `4.4 ms` / `14.8 MiB` Max RSS.)*
 
 ### 4.2. SCA Transitive Noise Reduction via Reachability
 On the five 2025 repositories containing dependency lockfiles (`nest`, `prometheus`, `uv`, `mastodon`, `spring-boot`), flat vulnerability scanners (`OSV-Scanner`: `2,123` alerts; `Trivy`: `891` alerts) treat every transitive dependency equally. Uirapia's `advisories sync` + `scan` pipeline identified `1,610` unique package-CVE matches and automatically partitioned them by workspace import reachability:
@@ -121,17 +121,17 @@ For example, in `mastodon v4.5.3`, critical 2026 advisories on `activestorage@8.
 
 ## 5. Honest Capability Matrix & Trade-Offs
 
-| Capability | Uirapia (`v0.1.0` / `v0.2.0`) | OpenGrep / Semgrep | Trivy `v0.77` | OSV-Scanner `v2.7` | Horusec `v2.8` |
+| Capability | Uirapia (`v0.1.0` – `v0.3.0`) | OpenGrep / Semgrep | Trivy `v0.77` | OSV-Scanner `v2.7` | Horusec `v2.8` |
 | :--- | :---: | :---: | :---: | :---: | :---: |
 | **Permissive License (`Apache-2.0` / `MIT`)** | Yes (`Apache-2.0`) | No (`LGPL-2.1` / Commercial Pro) | Yes (`Apache-2.0`) | Yes (`Apache-2.0`) | Yes *(archived upstream)* |
-| **Compact Zero-Docker Single Binary** | **17.5 MiB (`v0.1.0`) / 19.2 MiB (`v0.2.0`, `< 20 MiB` gate)** | 154 MiB + YAML repo | 169 MiB + 700 MB DB | 55.5 MiB | 21 MiB *(crippled without Docker)* |
-| **AST SAST Across 9 Ecosystems (11 Grammars)** | Built-in (`27` rules) + declarative YAML rule packs (`--rules`, [ADR 0011](../adr/0011-declarative-yaml-custom-sast-rules.md), `v0.2.0`) | Built-in (`>2,000` YAML rules) | None | None | Partial regex without Docker |
-| **Workspace Import Reachability SCA** | **Built-in (9 ecosystems, 15 lockfile formats + live `OSV.dev` / `FIRST.org` EPSS / `CISA KEV`, `v0.2.0`)** | Commercial Semgrep Supply Chain only | None | Experimental / limited | None |
-| **AI Agent (`mcp.json` / `SKILL.md`) Audit** | **Built-in (`MCP-001..003`)** | Not built-in | None | None | None |
+| **Compact Zero-Docker Single Binary** | **17.5 MiB (`v0.1.0`) / 19.2 MiB (`v0.2.0`) / 19.67 MiB (`v0.3.0`, `< 20 MiB` gate)** | 154 MiB + YAML repo | 169 MiB + 700 MB DB | 55.5 MiB | 21 MiB *(crippled without Docker)* |
+| **AST SAST Across 9 Ecosystems (11 Grammars)** | Built-in (`27` rules) + declarative YAML rule packs (`--rules`, [ADR 0011](../adr/0011-declarative-yaml-custom-sast-rules.md)) | Built-in (`>2,000` YAML rules) | None | None | Partial regex without Docker |
+| **Workspace Import Reachability SCA** | **Built-in (9 ecosystems, 16 lockfile formats incl. `bun.lock` + live `OSV.dev` / `FIRST.org` EPSS / `CISA KEV`)** | Commercial Semgrep Supply Chain only | None | Experimental / limited | None |
+| **AI Agent (`mcp.json` / `opencode.json*` / `SKILL.md` / Sumex) Audit** | **Built-in (`MCP-001..003`, `SUMEX-001..004`, JSONC)** | Not built-in | None | None | None |
 | **Embedded `MCP` + UTF-16 `LSP` Servers** | **Built-in (`9` MCP tools + UTF-16 LSP)** | Partial LSP | Separate plugin | None | None |
-| **Cross-File / Inter-procedural Taint** | Intraprocedural (`v0.2.0`) | Commercial Semgrep Pro | N/A | N/A | None |
-| **OCI Container Image Inspection** | **Built-in static streaming (`.tar`/`.tar.gz`/`.tar.zst`, `v0.2.0`)** | None | **Market leader** | Experimental | None |
-| **Live Cloud CSPM / Cluster Audit** | Isolated `SHA-256` subprocess plugin host (`uirapia plugin`, [ADR 0009](../adr/0009-zero-trust-subprocess-plugin-dispatcher.md), `v0.2.0`) | None | **Market leader** | None | None |
-| **Terraform / Kubernetes / Helm IaC** | Built-in (`K8S-001..005`, `TF-001..005`, `v0.2.0`) | Yes | **Market leader** | None | Partial (Docker) |
-| **Git History Secret Scanning** | **Built-in streaming (`--git-history`, `v0.2.0`)** | Partial | Built-in | None | Built-in *(gitleaks wrapper)* |
-| **CycloneDX 1.6 SBOM & OpenVEX** | **Built-in (`CycloneDX 1.6` + `OpenVEX v0.2.0`, `v0.2.0`)** | None | Built-in (`CycloneDX`/`SPDX` + `OpenVEX`) | SPDX / CycloneDX | None |
+| **Cross-File / Inter-procedural Taint** | Intraprocedural (`v0.3.0`) | Commercial Semgrep Pro | N/A | N/A | None |
+| **OCI Container Image Inspection** | **Built-in static streaming (`.tar`/`.tar.gz`/`.tar.zst`, `v0.2.0+`)** | None | **Market leader** | Experimental | None |
+| **Live Cloud CSPM / Cluster Audit** | Isolated `SHA-256` subprocess plugin host (`uirapia plugin`, [ADR 0009](../adr/0009-zero-trust-subprocess-plugin-dispatcher.md)) | None | **Market leader** | None | None |
+| **Terraform / Kubernetes / Helm / Sumex IaC** | Built-in (`K8S-001..005`, `TF-001..005`, `SUMEX-001..004`) | Yes | **Market leader** | None | Partial (Docker) |
+| **Git History Secret Scanning** | **Built-in streaming (`--git-history[=auto]`, `v0.2.0+`)** | Partial | Built-in | None | Built-in *(gitleaks wrapper)* |
+| **CycloneDX 1.6 SBOM & OpenVEX** | **Built-in (`CycloneDX 1.6` `--with-vex` + `OpenVEX v0.2.0`)** | None | Built-in (`CycloneDX`/`SPDX` + `OpenVEX`) | SPDX / CycloneDX | None |

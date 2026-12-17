@@ -600,3 +600,78 @@ fn lsp_stdio_didsave_honors_custom_max_file_bytes_above_4mib() {
     );
     finish_lsp_session(big_child, big_in, big_out);
 }
+
+#[test]
+fn lsp_stdio_didsave_clears_binary_diagnostics_ignores_symlink_config_and_matches_submodule_cli() {
+    let Ok(dir) = TempDir::new() else {
+        return;
+    };
+    let root = dir.path();
+    assert!(fs::create_dir_all(root.join(".git")).is_ok());
+
+    // 1. Symlinked uirapia.toml must NOT raise max_file_bytes above 4 MiB default.
+    #[cfg(unix)]
+    {
+        let outside = dir.path().join("outside-cfg.toml");
+        assert!(fs::write(&outside, "[scan]\nmax_file_bytes = 5242880\n").is_ok());
+        let sym_dir = root.join("symws");
+        assert!(fs::create_dir_all(&sym_dir).is_ok());
+        if std::os::unix::fs::symlink(&outside, sym_dir.join("uirapia.toml")).is_ok() {
+            let mut pad = "# padding comment\n".repeat(250_000);
+            pad.push_str("eval(user_input)\n");
+            let big = sym_dir.join("big.py");
+            assert!(fs::write(&big, &pad).is_ok());
+            if let Some((c, mut i, mut o)) = start_lsp_session(&sym_dir) {
+                let diag = did_save_and_read(&mut i, &mut o, &path_to_file_uri(&big));
+                assert_eq!(diag_len(diag.as_ref()), Some(0));
+                finish_lsp_session(c, i, o);
+            }
+        }
+    }
+
+    // 2. Superproject uirapia.toml exclusion applies equally across CLI scan and LSP for .git submodule file.
+    assert!(
+        fs::write(
+            root.join("uirapia.toml"),
+            "[scan]\nexclude = [\"vendor/submod/\"]\n"
+        )
+        .is_ok()
+    );
+    let submod = root.join("vendor").join("submod");
+    assert!(fs::create_dir_all(&submod).is_ok());
+    assert!(fs::write(submod.join(".git"), "gitdir: ../../.git/modules/submod\n").is_ok());
+    let sub_py = submod.join("app.py");
+    assert!(fs::write(&sub_py, "eval(user_input)\n").is_ok());
+    if let Ok(cli_out) = Command::new(uirapia_bin())
+        .args(["scan", "--format", "json"])
+        .arg(root)
+        .output()
+    {
+        assert!(cli_out.status.success());
+        let parsed: Value = serde_json::from_slice(&cli_out.stdout).unwrap_or(Value::Null);
+        assert_eq!(parsed.as_array().map(Vec::len), Some(0));
+    }
+
+    let Some((child, mut stdin, mut reader)) = start_lsp_session(root) else {
+        return;
+    };
+    let sub_uri = path_to_file_uri(&sub_py);
+    let sub_open = did_open_and_read(&mut stdin, &mut reader, &sub_uri, "python", "eval(x)\n");
+    assert_eq!(diag_len(sub_open.as_ref()), Some(0));
+
+    // 3. After didClose, didSave of an overwritten binary file clears diagnostics to 0.
+    let bin_py = root.join("binary.py");
+    assert!(fs::write(&bin_py, "eval(user_input)\n").is_ok());
+    let bin_uri = path_to_file_uri(&bin_py);
+    let open_diag = did_open_and_read(&mut stdin, &mut reader, &bin_uri, "python", "eval(x)\n");
+    assert_eq!(diag_len(open_diag.as_ref()), Some(1));
+    assert!(send_lsp_frame(
+        &mut stdin,
+        &json!({ "jsonrpc": "2.0", "method": "textDocument/didClose", "params": { "textDocument": { "uri": bin_uri } } })
+    ));
+    let _ = read_lsp_frame(&mut reader);
+    assert!(fs::write(&bin_py, b"\x00\xffeval(user_input)\n").is_ok());
+    let bin_diag = did_save_and_read(&mut stdin, &mut reader, &bin_uri);
+    assert_eq!(diag_len(bin_diag.as_ref()), Some(0));
+    finish_lsp_session(child, stdin, reader);
+}

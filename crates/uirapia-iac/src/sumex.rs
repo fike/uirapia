@@ -366,25 +366,108 @@ fn has_child_kind(node: Node<'_>, kind: &str) -> bool {
         .any(|child| child.kind() == kind)
 }
 
-fn extract_static_string<'a>(
+const MAX_EVAL_STEPS: usize = 2_048;
+const MAX_EVAL_STRING_BYTES: usize = 64 * 1024;
+
+fn consume_eval_step(budget: &mut usize) -> bool {
+    if *budget == 0 {
+        return false;
+    }
+    *budget -= 1;
+    true
+}
+
+fn push_bounded(out: &mut String, chunk: &str, max_bytes: usize) {
+    let remaining = max_bytes.saturating_sub(out.len());
+    if remaining == 0 || chunk.is_empty() {
+        return;
+    }
+    if chunk.len() <= remaining {
+        out.push_str(chunk);
+        return;
+    }
+    let mut end = remaining;
+    while end > 0 && !chunk.is_char_boundary(end) {
+        end -= 1;
+    }
+    if let Some(prefix) = chunk.get(..end) {
+        out.push_str(prefix);
+    }
+}
+
+fn extract_static_template_string<'a>(
     node: Node<'a>,
     src: &'a str,
     bindings: &HashMap<&'a str, Option<Node<'a>>>,
     depth: usize,
+    budget: &mut usize,
 ) -> Option<String> {
-    if depth >= MAX_EXPR_DEPTH {
+    if !has_child_kind(node, "template_substitution") {
+        let mut out = String::new();
+        push_bounded(
+            &mut out,
+            &unquote_js_string(node_text(node, src)),
+            MAX_EVAL_STRING_BYTES,
+        );
+        return Some(out);
+    }
+    let mut piece_buf = String::new();
+    let mut out = String::new();
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        match child.kind() {
+            "string_fragment" | "escape_sequence" => {
+                push_bounded(&mut piece_buf, node_text(child, src), MAX_EVAL_STRING_BYTES);
+            }
+            "template_substitution" => {
+                if !piece_buf.is_empty() {
+                    push_bounded(
+                        &mut out,
+                        &decode_js_escapes(&piece_buf),
+                        MAX_EVAL_STRING_BYTES,
+                    );
+                    piece_buf.clear();
+                }
+                let inner = first_named_non_comment(child)?;
+                let resolved_sub =
+                    extract_static_string_with_budget(inner, src, bindings, depth + 1, budget)?;
+                push_bounded(&mut out, &resolved_sub, MAX_EVAL_STRING_BYTES);
+            }
+            _ => {}
+        }
+    }
+    if !piece_buf.is_empty() {
+        push_bounded(
+            &mut out,
+            &decode_js_escapes(&piece_buf),
+            MAX_EVAL_STRING_BYTES,
+        );
+    }
+    Some(out)
+}
+
+fn extract_static_string_with_budget<'a>(
+    node: Node<'a>,
+    src: &'a str,
+    bindings: &HashMap<&'a str, Option<Node<'a>>>,
+    depth: usize,
+    budget: &mut usize,
+) -> Option<String> {
+    if depth >= MAX_EXPR_DEPTH || !consume_eval_step(budget) {
         return None;
     }
     let resolved = unwrap_ts_expr(node, src, bindings, depth);
     match resolved.kind() {
-        "string" => Some(unquote_js_string(node_text(resolved, src))),
-        "template_string" => {
-            if has_child_kind(resolved, "template_substitution") {
-                None
-            } else {
-                Some(unquote_js_string(node_text(resolved, src)))
-            }
+        "string" => {
+            let mut out = String::new();
+            push_bounded(
+                &mut out,
+                &unquote_js_string(node_text(resolved, src)),
+                MAX_EVAL_STRING_BYTES,
+            );
+            Some(out)
         }
+        "template_string" => extract_static_template_string(resolved, src, bindings, depth, budget),
         "binary_expression" => {
             let op = resolved
                 .child_by_field_name("operator")
@@ -394,11 +477,103 @@ fn extract_static_string<'a>(
             }
             let left = resolved.child_by_field_name("left")?;
             let right = resolved.child_by_field_name("right")?;
-            let mut joined = extract_static_string(left, src, bindings, depth + 1)?;
-            joined.push_str(&extract_static_string(right, src, bindings, depth + 1)?);
+            let mut joined =
+                extract_static_string_with_budget(left, src, bindings, depth + 1, budget)?;
+            if joined.len() < MAX_EVAL_STRING_BYTES {
+                let right_s =
+                    extract_static_string_with_budget(right, src, bindings, depth + 1, budget)?;
+                push_bounded(&mut joined, &right_s, MAX_EVAL_STRING_BYTES);
+            }
             Some(joined)
         }
         _ => None,
+    }
+}
+
+fn extract_static_string<'a>(
+    node: Node<'a>,
+    src: &'a str,
+    bindings: &HashMap<&'a str, Option<Node<'a>>>,
+    depth: usize,
+) -> Option<String> {
+    let mut budget = MAX_EVAL_STEPS;
+    extract_static_string_with_budget(node, src, bindings, depth, &mut budget)
+}
+
+fn collect_template_text_with_budget<'a>(
+    node: Node<'a>,
+    src: &'a str,
+    bindings: &HashMap<&'a str, Option<Node<'a>>>,
+    depth: usize,
+    budget: &mut usize,
+    raw_out: &mut String,
+    decoded_out: &mut String,
+) {
+    if depth >= MAX_EXPR_DEPTH || !consume_eval_step(budget) {
+        return;
+    }
+    let mut piece_buf = String::new();
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        match child.kind() {
+            "string_fragment" | "escape_sequence" => {
+                push_bounded(&mut piece_buf, node_text(child, src), MAX_EVAL_STRING_BYTES);
+            }
+            "template_substitution" => {
+                if !piece_buf.is_empty() {
+                    push_bounded(raw_out, &piece_buf, MAX_EVAL_STRING_BYTES);
+                    push_bounded(
+                        decoded_out,
+                        &decode_js_escapes(&piece_buf),
+                        MAX_EVAL_STRING_BYTES,
+                    );
+                    piece_buf.clear();
+                }
+                let before_len = decoded_out.len();
+                if !bindings.is_empty()
+                    && let Some(inner) = first_named_non_comment(child)
+                {
+                    if let Some(static_sub) =
+                        extract_static_string_with_budget(inner, src, bindings, depth + 1, budget)
+                    {
+                        push_bounded(raw_out, node_text(inner, src), MAX_EVAL_STRING_BYTES);
+                        push_bounded(decoded_out, &static_sub, MAX_EVAL_STRING_BYTES);
+                    } else {
+                        extract_prompt_text_with_budget(
+                            inner,
+                            src,
+                            bindings,
+                            depth + 1,
+                            budget,
+                            raw_out,
+                            decoded_out,
+                        );
+                    }
+                }
+                if decoded_out.len() == before_len {
+                    push_bounded(raw_out, " ", MAX_EVAL_STRING_BYTES);
+                    push_bounded(decoded_out, " ", MAX_EVAL_STRING_BYTES);
+                }
+            }
+            _ => {}
+        }
+    }
+    if !piece_buf.is_empty() {
+        push_bounded(raw_out, &piece_buf, MAX_EVAL_STRING_BYTES);
+        push_bounded(
+            decoded_out,
+            &decode_js_escapes(&piece_buf),
+            MAX_EVAL_STRING_BYTES,
+        );
+    }
+    if raw_out.is_empty() {
+        let raw_whole = node_text(node, src);
+        push_bounded(raw_out, raw_whole, MAX_EVAL_STRING_BYTES);
+        push_bounded(
+            decoded_out,
+            &unquote_js_string(raw_whole),
+            MAX_EVAL_STRING_BYTES,
+        );
     }
 }
 
@@ -408,67 +583,67 @@ fn collect_template_text(
     raw_out: &mut String,
     decoded_out: &mut String,
 ) {
-    let mut piece_buf = String::new();
-    let mut cursor = node.walk();
-    for child in node.named_children(&mut cursor) {
-        match child.kind() {
-            "string_fragment" | "escape_sequence" => {
-                piece_buf.push_str(node_text(child, src));
-            }
-            "template_substitution" => {
-                if !piece_buf.is_empty() {
-                    raw_out.push_str(&piece_buf);
-                    decoded_out.push_str(&decode_js_escapes(&piece_buf));
-                    piece_buf.clear();
-                }
-                raw_out.push(' ');
-                decoded_out.push(' ');
-            }
-            _ => {}
-        }
-    }
-    if !piece_buf.is_empty() {
-        raw_out.push_str(&piece_buf);
-        decoded_out.push_str(&decode_js_escapes(&piece_buf));
-    }
-    if raw_out.is_empty() {
-        let raw_whole = node_text(node, src);
-        raw_out.push_str(raw_whole);
-        decoded_out.push_str(&unquote_js_string(raw_whole));
-    }
+    let empty = HashMap::new();
+    let mut budget = MAX_EVAL_STEPS;
+    collect_template_text_with_budget(node, src, &empty, 0, &mut budget, raw_out, decoded_out);
 }
 
-fn extract_prompt_text_recursive<'a>(
+fn extract_prompt_text_with_budget<'a>(
     node: Node<'a>,
     src: &'a str,
     bindings: &HashMap<&'a str, Option<Node<'a>>>,
     depth: usize,
+    budget: &mut usize,
     raw_out: &mut String,
     decoded_out: &mut String,
 ) {
-    if depth >= MAX_EXPR_DEPTH {
+    if depth >= MAX_EXPR_DEPTH
+        || decoded_out.len() >= MAX_EVAL_STRING_BYTES
+        || !consume_eval_step(budget)
+    {
         return;
     }
     let resolved = unwrap_ts_expr(node, src, bindings, depth);
     match resolved.kind() {
         "string" => {
             let raw_text = node_text(resolved, src);
-            raw_out.push_str(raw_text);
-            decoded_out.push_str(&unquote_js_string(raw_text));
+            push_bounded(raw_out, raw_text, MAX_EVAL_STRING_BYTES);
+            push_bounded(
+                decoded_out,
+                &unquote_js_string(raw_text),
+                MAX_EVAL_STRING_BYTES,
+            );
         }
         "template_string" => {
-            collect_template_text(resolved, src, raw_out, decoded_out);
+            collect_template_text_with_budget(
+                resolved,
+                src,
+                bindings,
+                depth + 1,
+                budget,
+                raw_out,
+                decoded_out,
+            );
         }
         "binary_expression" => {
             if let Some(left) = resolved.child_by_field_name("left") {
-                extract_prompt_text_recursive(left, src, bindings, depth + 1, raw_out, decoded_out);
+                extract_prompt_text_with_budget(
+                    left,
+                    src,
+                    bindings,
+                    depth + 1,
+                    budget,
+                    raw_out,
+                    decoded_out,
+                );
             }
             if let Some(right) = resolved.child_by_field_name("right") {
-                extract_prompt_text_recursive(
+                extract_prompt_text_with_budget(
                     right,
                     src,
                     bindings,
                     depth + 1,
+                    budget,
                     raw_out,
                     decoded_out,
                 );
@@ -480,15 +655,19 @@ fn extract_prompt_text_recursive<'a>(
                 if child.kind() == "comment" {
                     continue;
                 }
-                if !decoded_out.is_empty() {
-                    raw_out.push(' ');
-                    decoded_out.push(' ');
+                if decoded_out.len() >= MAX_EVAL_STRING_BYTES || *budget == 0 {
+                    break;
                 }
-                extract_prompt_text_recursive(
+                if !decoded_out.is_empty() {
+                    push_bounded(raw_out, " ", MAX_EVAL_STRING_BYTES);
+                    push_bounded(decoded_out, " ", MAX_EVAL_STRING_BYTES);
+                }
+                extract_prompt_text_with_budget(
                     child,
                     src,
                     bindings,
                     depth + 1,
+                    budget,
                     raw_out,
                     decoded_out,
                 );
@@ -502,11 +681,12 @@ fn extract_prompt_text_recursive<'a>(
                     .is_some_and(|p| node_text(p, src) == "join")
                 && let Some(arr_obj) = func.child_by_field_name("object")
             {
-                extract_prompt_text_recursive(
+                extract_prompt_text_with_budget(
                     arr_obj,
                     src,
                     bindings,
                     depth + 1,
+                    budget,
                     raw_out,
                     decoded_out,
                 );
@@ -514,6 +694,26 @@ fn extract_prompt_text_recursive<'a>(
         }
         _ => {}
     }
+}
+
+fn extract_prompt_text_recursive<'a>(
+    node: Node<'a>,
+    src: &'a str,
+    bindings: &HashMap<&'a str, Option<Node<'a>>>,
+    depth: usize,
+    raw_out: &mut String,
+    decoded_out: &mut String,
+) {
+    let mut budget = MAX_EVAL_STEPS;
+    extract_prompt_text_with_budget(
+        node,
+        src,
+        bindings,
+        depth,
+        &mut budget,
+        raw_out,
+        decoded_out,
+    );
 }
 
 fn object_pair_key(
@@ -937,13 +1137,14 @@ enum NumberEval {
     DynamicUnknown,
 }
 
-fn eval_number_expr<'a>(
+fn eval_number_expr_with_budget<'a>(
     node: Node<'a>,
     src: &'a str,
     bindings: &HashMap<&'a str, Option<Node<'a>>>,
     depth: usize,
+    budget: &mut usize,
 ) -> Option<f64> {
-    if depth >= MAX_EXPR_DEPTH {
+    if depth >= MAX_EXPR_DEPTH || !consume_eval_step(budget) {
         return None;
     }
     let resolved = unwrap_ts_expr(node, src, bindings, depth);
@@ -957,7 +1158,7 @@ fn eval_number_expr<'a>(
                 .child_by_field_name("operator")
                 .map_or("", |o| node_text(o, src));
             let arg = resolved.child_by_field_name("argument")?;
-            let val = eval_number_expr(arg, src, bindings, depth + 1)?;
+            let val = eval_number_expr_with_budget(arg, src, bindings, depth + 1, budget)?;
             match op {
                 "+" => Some(val),
                 "-" => Some(-val),
@@ -968,17 +1169,19 @@ fn eval_number_expr<'a>(
             let op = resolved
                 .child_by_field_name("operator")
                 .map_or("", |o| node_text(o, src));
-            let left = eval_number_expr(
+            let left = eval_number_expr_with_budget(
                 resolved.child_by_field_name("left")?,
                 src,
                 bindings,
                 depth + 1,
+                budget,
             )?;
-            let right = eval_number_expr(
+            let right = eval_number_expr_with_budget(
                 resolved.child_by_field_name("right")?,
                 src,
                 bindings,
                 depth + 1,
+                budget,
             )?;
             match op {
                 "+" => Some(left + right),
@@ -990,6 +1193,16 @@ fn eval_number_expr<'a>(
         }
         _ => None,
     }
+}
+
+fn eval_number_expr<'a>(
+    node: Node<'a>,
+    src: &'a str,
+    bindings: &HashMap<&'a str, Option<Node<'a>>>,
+    depth: usize,
+) -> Option<f64> {
+    let mut budget = MAX_EVAL_STEPS;
+    eval_number_expr_with_budget(node, src, bindings, depth, &mut budget)
 }
 
 fn check_positive_bound<'a>(

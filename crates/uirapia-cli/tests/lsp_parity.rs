@@ -250,6 +250,63 @@ fn triage_not_affected_via_mcp(root: &Path, fp: &str, rule_id: &str) {
 }
 
 #[test]
+fn lsp_stdio_didsave_uses_subworkspace_config_and_clears_oversized_diagnostics() {
+    let Ok(dir) = TempDir::new() else {
+        return;
+    };
+    let root = dir.path();
+    let sub_root = root.join("services").join("api");
+    assert!(fs::create_dir_all(&sub_root).is_ok());
+    assert!(
+        fs::write(
+            root.join("uirapia.toml"),
+            "[scan]\nmax_file_bytes = 65536\n"
+        )
+        .is_ok()
+    );
+    assert!(
+        fs::write(
+            sub_root.join("uirapia.toml"),
+            "[scan]\nmax_file_bytes = 512\n"
+        )
+        .is_ok()
+    );
+
+    let sub_app = sub_root.join("app.py");
+    assert!(fs::write(&sub_app, "eval(user_input)\n").is_ok());
+
+    let Some((child, mut stdin, mut reader)) = start_lsp_session(root) else {
+        return;
+    };
+
+    let sub_uri = path_to_file_uri(&sub_app);
+    let initial_diag = did_save_and_read(&mut stdin, &mut reader, &sub_uri);
+    assert_eq!(diag_len(initial_diag.as_ref()), Some(1));
+    assert_eq!(
+        initial_diag
+            .as_ref()
+            .and_then(|v| v.pointer("/params/diagnostics/0/code"))
+            .and_then(Value::as_str),
+        Some("UIRAPIA-PY-003")
+    );
+
+    let oversized = format!("{}eval(user_input)\n", "x = 1\n".repeat(95));
+    assert!(fs::write(&sub_app, oversized).is_ok());
+
+    let cleared_diag = did_save_and_read(&mut stdin, &mut reader, &sub_uri);
+    assert_eq!(
+        cleared_diag
+            .as_ref()
+            .and_then(|v| v.pointer("/params/uri"))
+            .and_then(Value::as_str),
+        Some(sub_uri.as_str())
+    );
+    assert_eq!(diag_len(cleared_diag.as_ref()), Some(0));
+
+    finish_lsp_session(child, stdin, reader);
+}
+
+#[test]
 fn lsp_stdio_enforces_exclude_max_bytes_and_baseline_hot_reload_via_triage_vex() {
     let Ok(dir) = TempDir::new() else {
         return;

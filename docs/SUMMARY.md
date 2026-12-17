@@ -44,3 +44,4 @@
 - [ADR 0010: Agentic MCP Triage & Advisory Telemetry](adr/0010-agentic-mcp-triage-and-advisory-telemetry.md)
 - [ADR 0011: Declarative YAML Custom SAST Rule Packs](adr/0011-declarative-yaml-custom-sast-rules.md)
 - [ADR 0012: Live EPSS/KEV Sync & pnpm/Yarn Lockfiles](adr/0012-live-epss-kev-sync-and-pnpm-yarn-lockfiles.md)
+- [ADR 0013: Sumex osxcross macOS Release Cross-Builds](adr/0013-sumex-osxcross-macos-release-builds.md)

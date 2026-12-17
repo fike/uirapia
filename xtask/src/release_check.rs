@@ -8,7 +8,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-const MAX_RELEASE_BINARY_BYTES: u64 = 20 * 1024 * 1024;
+pub(crate) const MAX_RELEASE_BINARY_BYTES: u64 = 20 * 1024 * 1024;
 
 pub(crate) fn check_fast_repo_parity(root: &Path) -> Result<(), String> {
     let (_pkg_version, rust_version) = check_cargo_and_version_parity(root, None)?;
@@ -90,7 +90,7 @@ fn parse_release_tag_arg(rest: &[String]) -> Result<Option<String>, String> {
     }
 }
 
-fn validate_semver_tag(tag: &str) -> Result<String, String> {
+pub(crate) fn validate_semver_tag(tag: &str) -> Result<String, String> {
     let version = tag
         .strip_prefix('v')
         .ok_or_else(|| format!("release tag `{tag}` must start with `v` (e.g. `v0.2.0`)"))?;
@@ -111,7 +111,11 @@ fn validate_semver_tag(tag: &str) -> Result<String, String> {
     Ok(tag.to_string())
 }
 
-fn extract_section_value(toml_text: &str, section_header: &str, key: &str) -> Option<String> {
+pub(crate) fn extract_section_value(
+    toml_text: &str,
+    section_header: &str,
+    key: &str,
+) -> Option<String> {
     let mut in_section = false;
     for raw_line in toml_text.lines() {
         let line = raw_line.trim();

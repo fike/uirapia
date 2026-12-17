@@ -235,7 +235,7 @@ Deleting `.github/workflows/*.yml` outright would break OpenSSF Scorecard (`v5.7
 | **`pre_pr` (Wave 1)** | `changelog-check`, `sync-agents-check`, `fmt`, `check`, `fuzz-clippy`, `deny` | Fast static parity, Rust AST early-cutoff check (`ast_early_cutoff`), fuzz target lints, and license/advisory gates |
 | **`pre_pr` (Wave 2)** | `clippy`, `test-unit`, `test-integration` | Strict `-D warnings` lints plus workspace unit and integration suites |
 | **`pre_pr` (Wave 3)** | `coverage`, `sast-uirapia`, `verify-site` | `>= 80%` `cargo-llvm-cov`, self-scan (`--git-history=auto`), and `mdBook` site assembly |
-| **`release`** | `release-check` | Non-cached 7-gate pre-release parity (`cargo xtask release-check`, `cache_policy: "disabled"`) |
+| **`release`** | `release-check`, `cross-build-macos`, `publish-macos-release` | Non-cached 7-gate pre-release check (`cache_policy: "disabled"`), Linux->macOS `osxcross` builds, and isolated `ephemeral_vm` release upload ([ADR 0013](../adr/0013-sumex-osxcross-macos-release-builds.md)) |
 | **`scheduled`** | `mutation-core`, `mutation-engines`, `ossf-scorecard` | Weekly `cargo mutants` runs and clean-snapshot OpenSSF Scorecard audit (`cargo xtask scorecard-local`) |
 
 ### 5.3. Sumex CLI, TUI, GitHub Checks Poller & Streamable HTTP MCP
@@ -265,3 +265,24 @@ Deleting `.github/workflows/*.yml` outright would break OpenSSF Scorecard (`v5.7
    - `submit_patch`: Evaluates `.sumex/pipeline.ts` over a virtual workspace (`repo_id`, `base_commit`, `unified_diff`, optional `extra_files`, `target_steps`, `stage`).
    - `get_run_status`: Returns step verdicts, cache hits (`EXACT_CAS` / `AST_EARLY_CUTOFF`), and `PolicyEngine` evaluation for a `run_id`.
    - `get_distilled_diagnostics`: Returns compact structured JSON compiler/test diagnostics (`step_id`, `max_diagnostics`).
+
+### 5.4. Private `osxcross` Sumex Worker Setup (`macOS` Cross-Builds)
+
+To bypass slow GitHub-hosted `macos-15` runner queues (`ADR 0013`), Uirapia cross-compiles `aarch64-apple-darwin` and `x86_64-apple-darwin` release archives on the maintainer's private Linux Sumex worker while `.github/workflows/release.yml` handles Linux and Windows builds:
+
+- **Private Apple SDK (never committed):** Install `osxcross` (`oa64-clang`, `o64-clang`, `*-ar`) plus your privately extracted `MacOSX*.sdk` outside the repository (default `/opt/osxcross/target/SDK/MacOSX*.sdk`, or override with `OSXCROSS_ROOT` / `SDKROOT`). Add Rust targets (`rustup target add aarch64-apple-darwin x86_64-apple-darwin`).
+- **Pre-flight & build commands (shell-free):**
+
+```bash
+# Inspect resolved osxcross wrappers, SDKROOT, and target archive paths without compiling
+cargo xtask release-macos --dry-run
+
+# Cross-build, verify 64-bit Mach-O headers & < 20 MiB budget, package, and write dist/macos/SHA256SUMS.macos.txt
+OSXCROSS_ROOT=/opt/osxcross cargo xtask release-macos --tag v0.4.0 --target all
+
+# Or execute the full non-cached release DAG inside Sumex (requires GH_TOKEN on isolated release VM)
+sumex run --stage release --step cross-build-macos
+sumex run --stage release --step publish-macos-release
+```
+
+If the Sumex worker is offline during an urgent release, run `release.yml` via `workflow_dispatch` with `include_macos: true` to build both macOS targets on a single `macos-15` runner.

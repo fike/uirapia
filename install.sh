@@ -157,8 +157,17 @@ curl -fL --retry 3 -o "${TMP_DIR}/${ARCHIVE}" "${BASE_URL}/${ARCHIVE}"
 curl -fsSL --retry 3 -o "${TMP_DIR}/SHA256SUMS.txt" "${BASE_URL}/SHA256SUMS.txt"
 
 EXPECTED_SHA="$(awk -v f="$ARCHIVE" '$2 == f || $2 == "*"f { print $1; exit }' "${TMP_DIR}/SHA256SUMS.txt")"
+if [ -z "$EXPECTED_SHA" ] && [ "$OS_RAW" = "Darwin" ]; then
+  if curl -fsSL --retry 3 -o "${TMP_DIR}/SHA256SUMS.macos.txt" "${BASE_URL}/SHA256SUMS.macos.txt" 2>/dev/null; then
+    EXPECTED_SHA="$(awk -v f="$ARCHIVE" '$2 == f || $2 == "*"f { print $1; exit }' "${TMP_DIR}/SHA256SUMS.macos.txt")"
+  fi
+fi
 if [ -z "$EXPECTED_SHA" ]; then
-  echo "error: checksum entry for '${ARCHIVE}' not found in SHA256SUMS.txt" >&2
+  if [ "$OS_RAW" = "Darwin" ]; then
+    echo "error: checksum entry for '${ARCHIVE}' not found in SHA256SUMS.txt or SHA256SUMS.macos.txt" >&2
+  else
+    echo "error: checksum entry for '${ARCHIVE}' not found in SHA256SUMS.txt" >&2
+  fi
   exit 1
 fi
 

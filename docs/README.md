@@ -38,3 +38,4 @@ Documentation in Uirapia follows the four **Diátaxis** quadrants so contributor
   - **[ADR 0010: Agentic MCP Triage (`uirapia_triage_vex`) and Advisory Telemetry (`uirapia_advisories_status`)](./adr/0010-agentic-mcp-triage-and-advisory-telemetry.md)**
   - **[ADR 0011: Declarative YAML Custom SAST Rule Packs (`--rules` & `[rules]`)](./adr/0011-declarative-yaml-custom-sast-rules.md)**
   - **[ADR 0012: Live FIRST.org EPSS + CISA KEV Sync Enrichment and pnpm / Yarn Lockfile Parsers](./adr/0012-live-epss-kev-sync-and-pnpm-yarn-lockfiles.md)**
+  - **[ADR 0013: Sumex `osxcross` Cross-Build Worker for macOS Release Binaries](./adr/0013-sumex-osxcross-macos-release-builds.md)**

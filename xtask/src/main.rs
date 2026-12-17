@@ -16,6 +16,9 @@
 //!   `-D warnings`, `cargo test --workspace`, and `cargo deny` (when installed).
 //! - `cargo xtask release-check [--tag vX.Y.Z]`: Enforces full pre-release doc, rule, MSRV,
 //!   binary size (`< 20 MiB`), corpus (`0` FP), `mdBook`/site, and `verify` readiness.
+//! - `cargo xtask release-macos [OPTIONS]`: Cross-compiles, verifies (64-bit Mach-O & `< 20 MiB`),
+//!   packages, checksums (`SHA256SUMS.macos.txt`), and optionally uploads macOS release archives
+//!   via `osxcross` (`ADR 0013`).
 //! - `cargo xtask build-site [--out <dir>]`: Assembles static site assets (`site/`) and compiles
 //!   canonical `docs/` via `mdbook` into `.site-dist/` (or `--out <dir>`).
 //! - `cargo xtask scorecard-local`: Runs a local `OpenSSF` Scorecard container audit over a clean
@@ -23,6 +26,7 @@
 
 mod changelog;
 mod release_check;
+mod release_macos;
 mod scorecard;
 
 use std::env;
@@ -787,13 +791,14 @@ fn main() -> ExitCode {
             Some("check-docs") => release_check::check_fast_repo_parity(&root),
             Some("verify") => verify(&root),
             Some("release-check") => release_check::run(&root, &args),
+            Some("release-macos") => release_macos::run(&root, &args),
             Some("build-site") => {
                 let out_dir = parse_out_dir(&root, &args)?;
                 build_site(&root, &out_dir)
             }
             Some("scorecard-local") => scorecard::run(&root),
             _ => Err(
-                "usage: cargo xtask <sync-agents [--check] | changelog [--check | --version X.Y.Z [--date YYYY-MM-DD] [--dry-run]] | check-docs | verify | release-check [--tag vX.Y.Z] | build-site [--out <dir>] | scorecard-local>"
+                "usage: cargo xtask <sync-agents [--check] | changelog [--check | --version X.Y.Z [--date YYYY-MM-DD] [--dry-run]] | check-docs | verify | release-check [--tag vX.Y.Z] | release-macos [OPTIONS] | build-site [--out <dir>] | scorecard-local>"
                     .to_string(),
             ),
         }

@@ -27,13 +27,11 @@ fn mixed_utf16_doc_strategy() -> impl Strategy<Value = String> {
     (
         proptest::collection::vec(mixed_utf16_line_strategy(), 1..6),
         prop_oneof![Just("\n"), Just("\r\n")],
-        any::<bool>(),
+        prop_oneof![Just(""), Just("\n"), Just("\r\n"), Just("\r")],
     )
-        .prop_map(|(lines, eol, trailing)| {
+        .prop_map(|(lines, eol, trailing_eof)| {
             let mut joined = lines.join(eol);
-            if trailing {
-                joined.push_str(eol);
-            }
+            joined.push_str(trailing_eof);
             joined
         })
 }

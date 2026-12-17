@@ -6,6 +6,8 @@ import { definePipeline, evalStep, step } from "@sumex/sdk";
 const _decoy = 'step("decoy", { env_allowlist: ["*"], workdir: "../../etc" })';
 
 const SHARED_RESOURCES = { vcpus: 2, memory_mb: 2048, timeout_ms: 2 * 60 * 1000 };
+const SAFE_BIN = "cargo";
+const SAFE_RUBRIC_PREFIX = "Verify all tests pass and check";
 
 export default definePipeline({
   name: "safe-sumex-pipeline",
@@ -41,8 +43,12 @@ export default definePipeline({
       resources: { vcpus: 1, memory_mb: 512, timeout_ms: 30_000 },
     }),
     evalStep("security-review", {
-      rubric: "Verify all tests pass and check for CWE-78 command injection regressions.",
-      prompt: "Summarize architectural risks concisely.",
+      rubric: `${SAFE_RUBRIC_PREFIX} for CWE-78 command injection regressions.`,
+      prompt: `Summarize architectural risks concisely for ${prSummary}.`,
+    }),
+    step("interpolated-safe-bin", {
+      command: [`${SAFE_BIN}`, "version"],
+      resources: SHARED_RESOURCES,
     }),
   ],
 });

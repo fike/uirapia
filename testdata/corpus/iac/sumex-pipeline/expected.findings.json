@@ -4,79 +4,91 @@
   "expected_findings": [
     {
       "file": "unsafe/.sumex/unsafe.pipeline.ts",
-      "line": 9,
+      "line": 12,
       "cwe": "CWE-78",
       "severity": "high"
     },
     {
       "file": "unsafe/.sumex/unsafe.pipeline.ts",
-      "line": 13,
+      "line": 16,
       "cwe": "CWE-78",
       "severity": "high"
     },
     {
       "file": "unsafe/.sumex/unsafe.pipeline.ts",
-      "line": 18,
+      "line": 21,
       "cwe": "CWE-200",
       "severity": "high"
     },
     {
       "file": "unsafe/.sumex/unsafe.pipeline.ts",
-      "line": 26,
+      "line": 29,
       "cwe": "CWE-200",
       "severity": "high"
     },
     {
       "file": "unsafe/.sumex/unsafe.pipeline.ts",
-      "line": 34,
+      "line": 37,
       "cwe": "CWE-200",
       "severity": "high"
     },
     {
       "file": "unsafe/.sumex/unsafe.pipeline.ts",
-      "line": 39,
+      "line": 42,
       "cwe": "CWE-22",
       "severity": "high"
     },
     {
       "file": "unsafe/.sumex/unsafe.pipeline.ts",
-      "line": 40,
+      "line": 43,
       "cwe": "CWE-22",
       "severity": "high"
     },
     {
       "file": "unsafe/.sumex/unsafe.pipeline.ts",
-      "line": 45,
+      "line": 48,
       "cwe": "CWE-22",
       "severity": "high"
     },
     {
       "file": "unsafe/.sumex/unsafe.pipeline.ts",
-      "line": 51,
+      "line": 54,
       "cwe": "CWE-22",
       "severity": "high"
     },
     {
       "file": "unsafe/.sumex/unsafe.pipeline.ts",
-      "line": 55,
-      "cwe": "CWE-400",
-      "severity": "medium"
-    },
-    {
-      "file": "unsafe/.sumex/unsafe.pipeline.ts",
-      "line": 60,
+      "line": 58,
       "cwe": "CWE-400",
       "severity": "medium"
     },
     {
       "file": "unsafe/.sumex/unsafe.pipeline.ts",
       "line": 63,
-      "cwe": "CWE-77",
+      "cwe": "CWE-400",
       "severity": "medium"
     },
     {
       "file": "unsafe/.sumex/unsafe.pipeline.ts",
       "line": 66,
+      "cwe": "CWE-77",
+      "severity": "medium"
+    },
+    {
+      "file": "unsafe/.sumex/unsafe.pipeline.ts",
+      "line": 69,
+      "cwe": "CWE-77",
+      "severity": "medium"
+    },
+    {
+      "file": "unsafe/.sumex/unsafe.pipeline.ts",
+      "line": 72,
+      "cwe": "CWE-78",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe/.sumex/unsafe.pipeline.ts",
+      "line": 76,
       "cwe": "CWE-77",
       "severity": "medium"
     }

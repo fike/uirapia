@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use uirapia_core::{CweId, ScanAdvisoriesStatus, Severity, format_unix_utc_rfc3339};
 
 /// Inclusive/exclusive version interval representing one affected release branch of an
-/// advisory (`OSV` `introduced`, `fixed`, and `last_affected` events).
+/// advisory (`OSV` `introduced`, `fixed`, `last_affected`, and `limit` events).
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct AdvisoryVersionRange {
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -22,11 +22,13 @@ pub struct AdvisoryVersionRange {
     pub fixed: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_affected: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub limit: Option<String>,
 }
 
 impl AdvisoryVersionRange {
     /// Returns `true` when `installed` lies inside this `[introduced, fixed)` /
-    /// `[introduced, last_affected]` interval using ecosystem-aware ordering.
+    /// `[introduced, limit)` / `[introduced, last_affected]` interval using ecosystem-aware ordering.
     pub fn contains_version(&self, ecosystem: &str, installed: &str) -> bool {
         let inst_trimmed = installed.trim();
         if inst_trimmed.is_empty() {
@@ -51,8 +53,13 @@ impl AdvisoryVersionRange {
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty());
+        let limit = self
+            .limit
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "*");
 
-        if intro.is_none() && fixed.is_none() && last.is_none() {
+        if intro.is_none() && fixed.is_none() && last.is_none() && limit.is_none() {
             return false;
         }
 
@@ -69,6 +76,15 @@ impl AdvisoryVersionRange {
 
         if let Some(fix_ver) = fixed {
             let Some(ord) = compare_versions_checked(ecosystem, inst_trimmed, fix_ver) else {
+                return false;
+            };
+            if ord != std::cmp::Ordering::Less {
+                return false;
+            }
+        }
+
+        if let Some(limit_ver) = limit {
+            let Some(ord) = compare_versions_checked(ecosystem, inst_trimmed, limit_ver) else {
                 return false;
             };
             if ord != std::cmp::Ordering::Less {
@@ -1477,11 +1493,13 @@ mod tests {
                     introduced: Some("0.1.0".to_string()),
                     fixed: Some("0.31.1".to_string()),
                     last_affected: None,
+                    limit: None,
                 },
                 AdvisoryVersionRange {
                     introduced: Some("1.0.0".to_string()),
                     fixed: Some("1.16.0".to_string()),
                     last_affected: None,
+                    limit: None,
                 },
             ],
             cve: "CVE-2026-44494".to_string(),
@@ -1508,6 +1526,7 @@ mod tests {
             introduced: Some("1.0.0".to_string()),
             fixed: None,
             last_affected: Some("1.5.2".to_string()),
+            limit: None,
         };
         assert!(!last_aff.contains_version("npm", "0.9.9"));
         assert!(last_aff.contains_version("npm", "1.0.0"));
@@ -1518,6 +1537,7 @@ mod tests {
             introduced: Some("2.0.0".to_string()),
             fixed: None,
             last_affected: None,
+            limit: None,
         };
         assert!(!unpatched.contains_version("cargo", "1.9.9"));
         assert!(unpatched.contains_version("cargo", "2.0.0"));
@@ -1527,6 +1547,7 @@ mod tests {
             introduced: Some("0".to_string()),
             fixed: Some("1.0.0".to_string()),
             last_affected: None,
+            limit: None,
         };
         assert!(zero_intro.contains_version("npm", "0.0.0-alpha.1"));
         assert!(!zero_intro.contains_version("npm", "workspace:*"));
@@ -1536,6 +1557,7 @@ mod tests {
             introduced: None,
             fixed: None,
             last_affected: None,
+            limit: None,
         };
         assert!(!empty.contains_version("npm", "1.0.0"));
     }
@@ -1589,6 +1611,7 @@ mod tests {
                 introduced: Some("1:1.2.11.dfsg-1".to_string()),
                 fixed: Some("1:1.2.11.dfsg-4".to_string()),
                 last_affected: None,
+                limit: None,
             }],
             cve: "CVE-2099-0003".to_string(),
             cwe: cwe(787),
@@ -1723,7 +1746,10 @@ mod tests {
             assert!(symlink_err.is_err());
         }
 
-        // Unreadable/pre-epoch mtime (`cache_age_seconds == None`) must recommend sync fail-closed.
+        // Unreadable/pre-epoch mtime (`cache_age_seconds == None`) and cache_present/valid gates.
+        assert!(!should_recommend_advisory_sync(0, false, false, None));
+        assert!(should_recommend_advisory_sync(1, false, true, Some(0)));
+        assert!(should_recommend_advisory_sync(1, true, false, Some(0)));
         assert!(should_recommend_advisory_sync(1, true, true, None));
         assert!(!should_recommend_advisory_sync(
             1,

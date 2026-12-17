@@ -22,7 +22,7 @@
 
 ---
 
-## Coverage at a Glance (56 Built-in Rules)
+## Coverage at a Glance (`v0.3.0` — 56 Built-in Rules)
 
 | Domain | Scope | Details |
 | :--- | :--- | :--- |
@@ -39,7 +39,7 @@
 
 - **Head-to-Head (`8` flagship 2025 repos, `37,683` files, `v0.1.0` baseline study):** `1.29 s` offline (`1.49 s` with live OSV DB) — **7.1x faster** than Gitleaks, **7.9x** than Trivy, **26.4x** than Horusec, **28.8x** than OpenGrep, and **51.4x** than OSV-Scanner.
 - **Mega-Repository Scaling (`v0.2.0`, `52` rules, `19.20 MiB` binary):** `PostgreSQL` (`7,711` files) in `251.4 ms` (`141.4 MiB` RSS), `Kubernetes` (`25,621` files) in `489.0 ms` (`336.4 MiB` RSS), and the **`Linux Kernel`** (`97,111` files) in `2.17 s` (`333.8 MiB` RSS).
-- **Precision & Noise Reduction (`v0.2.0`):** **`45/45`** true positives and **`0`** false positives (`100.0%` precision) on paired `testdata/corpus` fixtures in `< 6 ms` (`14.0 MB` RSS), plus **72.5%** SCA noise reduction via Workspace Import Reachability. See the [full benchmark study](./docs/explanation/benchmarks-and-comparison.md).
+- **Precision & Noise Reduction (`v0.3.0`, `56` rules, `19.67 MiB` binary):** **`76/76`** true positives and **`0`** false positives (`100.0%` precision) on the `50`-file paired `testdata/corpus` fixtures in `4.4 ms` (`14.8 MiB` Max RSS), plus **72.5%** SCA noise reduction via Workspace Import Reachability. See the [full benchmark study](./docs/explanation/benchmarks-and-comparison.md).
 
 ---
 

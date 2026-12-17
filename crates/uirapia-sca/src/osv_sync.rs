@@ -498,6 +498,7 @@ enum OsvEventKind {
     Introduced,
     LastAffected,
     Fixed,
+    Limit,
 }
 
 const MAX_TOTAL_RANGES: usize = 1024;
@@ -532,8 +533,13 @@ fn collect_normalized_osv_events(events: &[OsvEvent]) -> Vec<(String, OsvEventKi
         if let Some(raw_fixed) = ev.fixed.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             normalized.push((raw_fixed.to_string(), OsvEventKind::Fixed));
         }
-        if let Some(raw_limit) = ev.limit.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
-            normalized.push((raw_limit.to_string(), OsvEventKind::Fixed));
+        if let Some(raw_limit) = ev
+            .limit
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty() && *s != "*")
+        {
+            normalized.push((raw_limit.to_string(), OsvEventKind::Limit));
         }
     }
     normalized
@@ -542,20 +548,24 @@ fn collect_normalized_osv_events(events: &[OsvEvent]) -> Vec<(String, OsvEventKi
 fn close_range_at_version(
     intro: Option<String>,
     rep_ver: &str,
-    fixed_cnt: &mut usize,
-    last_cnt: &mut usize,
+    has_fixed: bool,
+    has_last: bool,
+    has_limit: bool,
 ) -> AdvisoryVersionRange {
-    let (fixed, last_affected) = if *fixed_cnt > 0 {
-        *fixed_cnt -= 1;
-        (Some(rep_ver.to_string()), None)
+    let (fixed, last_affected, limit) = if has_fixed {
+        (Some(rep_ver.to_string()), None, None)
+    } else if has_last {
+        (None, Some(rep_ver.to_string()), None)
+    } else if has_limit {
+        (None, None, Some(rep_ver.to_string()))
     } else {
-        *last_cnt -= 1;
-        (None, Some(rep_ver.to_string()))
+        (None, None, None)
     };
     AdvisoryVersionRange {
         introduced: intro,
         fixed,
         last_affected,
+        limit,
     }
 }
 
@@ -583,35 +593,31 @@ fn extract_ranges_from_range_obj(
     let mut current_introduced: Option<String> = None;
     let mut idx = 0usize;
     while let Some((rep_ver, _)) = normalized_events.get(idx).cloned() {
-        let (mut intro_cnt, mut fixed_cnt, mut last_cnt) = (0usize, 0usize, 0usize);
+        let (mut has_intro, mut has_fixed, mut has_last, mut has_limit) =
+            (false, false, false, false);
         while let Some((ver, kind)) = normalized_events.get(idx)
             && same_event_version(ecosystem, &rep_ver, ver)
         {
             match kind {
-                OsvEventKind::Introduced => intro_cnt += 1,
-                OsvEventKind::Fixed => fixed_cnt += 1,
-                OsvEventKind::LastAffected => last_cnt += 1,
+                OsvEventKind::Introduced => has_intro = true,
+                OsvEventKind::Fixed => has_fixed = true,
+                OsvEventKind::LastAffected => has_last = true,
+                OsvEventKind::Limit => has_limit = true,
             }
             idx += 1;
         }
 
-        if current_introduced.is_some() && (fixed_cnt > 0 || last_cnt > 0) {
-            let range = close_range_at_version(
-                current_introduced.take(),
-                &rep_ver,
-                &mut fixed_cnt,
-                &mut last_cnt,
-            );
-            push_unique_range(seen, out, range, MAX_TOTAL_RANGES);
-        } else if !has_any_introduced && (fixed_cnt > 0 || last_cnt > 0) {
-            let range = close_range_at_version(None, &rep_ver, &mut fixed_cnt, &mut last_cnt);
+        let had_open_or_prefix = current_introduced.is_some() || !has_any_introduced;
+        if had_open_or_prefix && (has_fixed || has_last || has_limit) {
+            let intro = current_introduced.take();
+            let range = close_range_at_version(intro, &rep_ver, has_fixed, has_last, has_limit);
             push_unique_range(seen, out, range, MAX_TOTAL_RANGES);
         }
 
-        if intro_cnt > 0 && current_introduced.is_none() {
-            if fixed_cnt > 0 {
-                // Degenerate `[rep_ver, rep_ver)` cancels out without leaving an open interval.
-            } else if last_cnt > 0 {
+        if has_intro && current_introduced.is_none() {
+            if !had_open_or_prefix && (has_fixed || has_limit) {
+                // Degenerate empty `[rep_ver, rep_ver)` interval cancels out without opening.
+            } else if !had_open_or_prefix && has_last {
                 push_unique_range(
                     seen,
                     out,
@@ -619,6 +625,7 @@ fn extract_ranges_from_range_obj(
                         introduced: Some(rep_ver.clone()),
                         fixed: None,
                         last_affected: Some(rep_ver),
+                        limit: None,
                     },
                     MAX_TOTAL_RANGES,
                 );
@@ -635,6 +642,7 @@ fn extract_ranges_from_range_obj(
                 introduced: Some(intro),
                 fixed: None,
                 last_affected: None,
+                limit: None,
             },
             MAX_TOTAL_RANGES,
         );
@@ -680,6 +688,7 @@ fn extract_ranges_from_affected(
                         introduced: Some(ver_trimmed.to_string()),
                         fixed: None,
                         last_affected: Some(ver_trimmed.to_string()),
+                        limit: None,
                     },
                     MAX_EXACT_VERSION_RANGES,
                 );
@@ -699,6 +708,7 @@ fn extract_ranges_from_affected(
                         introduced: Some(ver.to_string()),
                         fixed: None,
                         last_affected: Some(ver.to_string()),
+                        limit: None,
                     },
                     MAX_EXACT_VERSION_RANGES,
                 );
@@ -1832,7 +1842,10 @@ mod tests {
         );
         assert!(build_advisory_entry(&npm_target("demo", "1.1.0"), &same_fixed).is_some());
         assert!(build_advisory_entry(&npm_target("demo", "1.2.0"), &same_fixed).is_none());
+    }
 
+    #[test]
+    fn extract_ranges_handles_wildcard_limit_and_coinciding_events() {
         let with_limit = parse_test_vuln(
             r#"{
                 "id":"GHSA-limit",
@@ -1846,7 +1859,71 @@ mod tests {
                 }]
             }"#,
         );
-        assert!(build_advisory_entry(&npm_target("demo", "1.9.0"), &with_limit).is_some());
+        let limit_entry = build_advisory_entry(&npm_target("demo", "1.9.0"), &with_limit);
+        assert!(limit_entry.is_some());
+        if let Some(entry) = limit_entry {
+            assert_eq!(entry.fixed_version, super::UNPATCHED_SENTINEL_VERSION);
+            assert!(
+                entry
+                    .ranges
+                    .first()
+                    .is_some_and(|r| r.fixed.is_none() && r.limit.as_deref() == Some("2.0.0"))
+            );
+            assert!(
+                entry
+                    .summary
+                    .contains("no upstream fix version published yet")
+            );
+        }
         assert!(build_advisory_entry(&npm_target("demo", "2.0.0"), &with_limit).is_none());
+
+        let wildcard_limit = parse_test_vuln(
+            r#"{
+                "id":"GHSA-wildcard-limit",
+                "summary":"Unbounded star limit",
+                "affected":[{
+                    "package":{"ecosystem":"npm","name":"demo"},
+                    "ranges":[{"type":"SEMVER","events":[
+                        {"introduced":"1.0.0"},
+                        {"limit":"*"}
+                    ]}]
+                }]
+            }"#,
+        );
+        let star_entry = build_advisory_entry(&npm_target("demo", "99.0.0"), &wildcard_limit);
+        assert!(star_entry.is_some());
+        assert!(star_entry.is_some_and(|e| e.fixed_version == super::UNPATCHED_SENTINEL_VERSION));
+
+        let overlapping = parse_test_vuln(
+            r#"{
+                "id":"GHSA-overlap",
+                "summary":"Duplicate fixed and coinciding last_affected+fixed+introduced",
+                "affected":[
+                    {
+                        "package":{"ecosystem":"npm","name":"demo"},
+                        "ranges":[{"type":"SEMVER","events":[
+                            {"introduced":"1.0.0"},
+                            {"fixed":"1.5.0"},
+                            {"fixed":"1.5.0"},
+                            {"introduced":"1.5.0"},
+                            {"fixed":"2.0.0"}
+                        ]}]
+                    },
+                    {
+                        "package":{"ecosystem":"npm","name":"demo"},
+                        "ranges":[{"type":"SEMVER","events":[
+                            {"introduced":"3.0.0"},
+                            {"last_affected":"3.5.0"},
+                            {"fixed":"3.5.0"},
+                            {"introduced":"3.5.0"},
+                            {"fixed":"4.0.0"}
+                        ]}]
+                    }
+                ]
+            }"#,
+        );
+        assert!(build_advisory_entry(&npm_target("demo", "1.7.0"), &overlapping).is_some());
+        assert!(build_advisory_entry(&npm_target("demo", "3.7.0"), &overlapping).is_some());
+        assert!(build_advisory_entry(&npm_target("demo", "4.0.0"), &overlapping).is_none());
     }
 }

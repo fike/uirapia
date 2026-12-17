@@ -59,6 +59,24 @@ proptest! {
     }
 
     #[test]
+    fn prop_dotted_key_human_camel_safe_and_high_entropy_secret_detected(
+        ns in "[a-z]{3,8}",
+        key_leaf in prop_oneof!["api_key", "secret_key", "client_secret", "access_token", "jwt_secret"],
+        tail in "[a-zA-Z0-9]{16,24}",
+    ) {
+        let safe_src = format!(
+            "{ns}.{key_leaf}=serviceConfig.defaultAccessToken\n\
+             auth.client_secret=AppConfig.JwtSigningSecretProvider\n"
+        );
+        prop_assert_eq!(scan_file(&mem_file("config.properties", &safe_src)).len(), 0);
+
+        let token = format!("sk-live-{tail}9876");
+        let unsafe_src = format!("{ns}.{key_leaf}={token}\n");
+        let findings = scan_file(&mem_file("config.properties", &unsafe_src));
+        prop_assert_eq!(findings.len(), 1);
+    }
+
+    #[test]
     fn prop_scan_file_and_scrub_secrets_never_panic_on_arbitrary_utf8(raw in ".*") {
         let _ = scrub_secrets(&raw);
         let _ = scan_file(&mem_file("fuzz.env", &raw));

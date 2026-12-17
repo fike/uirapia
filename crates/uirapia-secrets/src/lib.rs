@@ -351,67 +351,90 @@ fn is_non_secret_generic_identifier(candidate: &str) -> bool {
         .all(|c| c.is_ascii_lowercase() || matches!(c, '_' | '.' | '-'))
 }
 
-fn is_human_camel_or_title_segment(seg: &str) -> bool {
-    if seg.is_empty() || !seg.bytes().all(|b| b.is_ascii_alphabetic()) {
-        return false;
-    }
+fn human_camel_word_count(seg: &str) -> Option<usize> {
     let bytes = seg.as_bytes();
-    let mut start = 0usize;
-    let mut words = Vec::new();
-    for idx in 1..bytes.len() {
-        if bytes.get(idx).is_some_and(u8::is_ascii_uppercase) {
-            if let Some(chunk) = seg.get(start..idx) {
-                words.push(chunk);
+    if bytes.len() < 3 {
+        return None;
+    }
+    let mut words = 0usize;
+    let mut word_start = 0usize;
+    for (idx, &b) in bytes.iter().enumerate() {
+        if !b.is_ascii_alphabetic() {
+            return None;
+        }
+        if idx > 0 && b.is_ascii_uppercase() {
+            if idx - word_start < 3 {
+                return None;
             }
-            start = idx;
+            words += 1;
+            word_start = idx;
         }
     }
-    if let Some(tail) = seg.get(start..) {
-        words.push(tail);
+    if bytes.len() - word_start < 3 {
+        return None;
     }
-    !words.is_empty()
-        && words.into_iter().all(|w| {
-            let wb = w.as_bytes();
-            wb.len() >= 3
-                && (wb.iter().all(u8::is_ascii_lowercase)
-                    || (wb.first().is_some_and(u8::is_ascii_uppercase)
-                        && wb.get(1..).is_some_and(|rest| {
-                            rest.len() >= 2 && rest.iter().all(u8::is_ascii_lowercase)
-                        })))
-        })
+    Some(words + 1)
 }
 
-fn is_dotted_identifier_reference(trimmed: &str) -> bool {
-    trimmed.contains('.')
-        && trimmed
+fn is_dotted_identifier_reference(trimmed: &str, entropy: f64) -> bool {
+    if !trimmed.contains('.')
+        || !trimmed
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.'))
-        && trimmed.split('.').all(|seg| {
-            let starts_valid = seg
-                .bytes()
-                .next()
-                .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_');
-            if !starts_valid {
-                return false;
+    {
+        return false;
+    }
+    let mut has_digits = false;
+    let mut has_any_upper = false;
+    let mut camel_word_total = 0usize;
+    let mut all_human_parts = true;
+    for seg in trimmed.split('.') {
+        let starts_valid = seg
+            .bytes()
+            .next()
+            .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_');
+        if !starts_valid {
+            return false;
+        }
+        let digits = seg.bytes().filter(u8::is_ascii_digit).count();
+        let has_upper = seg.bytes().any(|b| b.is_ascii_uppercase());
+        let has_lower = seg.bytes().any(|b| b.is_ascii_lowercase());
+        if digits >= 3 || digits.saturating_mul(4) >= seg.len() {
+            return false;
+        }
+        if has_upper && has_lower && digits > 0 {
+            return false;
+        }
+        if digits > 0 {
+            has_digits = true;
+        }
+        if has_upper {
+            has_any_upper = true;
+            for part in seg.split('_') {
+                let Some(words) = human_camel_word_count(part) else {
+                    return false;
+                };
+                camel_word_total += words;
             }
-            let digits = seg.bytes().filter(u8::is_ascii_digit).count();
-            let has_upper = seg.bytes().any(|b| b.is_ascii_uppercase());
-            let has_lower = seg.bytes().any(|b| b.is_ascii_lowercase());
-            if digits >= 3 || digits.saturating_mul(4) >= seg.len() {
-                return false;
+        } else {
+            for part in seg.split('_') {
+                if part.len() < 3 || !part.bytes().all(|b| b.is_ascii_alphabetic()) {
+                    all_human_parts = false;
+                } else {
+                    camel_word_total += 1;
+                }
             }
-            if has_upper && has_lower && digits > 0 {
-                return false;
-            }
-            !has_upper
-                || seg
-                    .split('_')
-                    .all(|part| !part.is_empty() && is_human_camel_or_title_segment(part))
-        })
-        && shannon_entropy(trimmed) < 4.0
+        }
+    }
+    let ceiling = if !has_digits && has_any_upper && all_human_parts && camel_word_total >= 2 {
+        4.2
+    } else {
+        4.0
+    };
+    entropy < ceiling
 }
 
-fn is_non_secret_unquoted_value(candidate: &str) -> bool {
+fn is_non_secret_unquoted_value(candidate: &str, entropy: f64) -> bool {
     let trimmed = candidate.trim();
     if trimmed.contains("://") {
         return true;
@@ -429,17 +452,30 @@ fn is_non_secret_unquoted_value(candidate: &str) -> bool {
             return true;
         }
     }
-    if is_dotted_identifier_reference(trimmed) {
+    if is_dotted_identifier_reference(trimmed, entropy) {
         return true;
     }
-    !trimmed.bytes().any(|b| b.is_ascii_digit())
-        && trimmed
+    if trimmed.bytes().any(|b| b.is_ascii_digit())
+        || !trimmed
             .bytes()
             .all(|b| b.is_ascii_alphabetic() || matches!(b, b'.' | b'_'))
-        && trimmed
-            .split(['.', '_'])
-            .all(|part| !part.is_empty() && is_human_camel_or_title_segment(part))
-        && shannon_entropy(trimmed) < 4.0
+    {
+        return false;
+    }
+    let mut total_words = 0usize;
+    for part in trimmed.split(['.', '_']) {
+        let Some(words) = human_camel_word_count(part) else {
+            return false;
+        };
+        total_words += words;
+    }
+    let has_upper = trimmed.bytes().any(|b| b.is_ascii_uppercase());
+    let ceiling = if has_upper && total_words >= 2 {
+        4.2
+    } else {
+        4.0
+    };
+    entropy < ceiling
 }
 
 fn overlaps_any(span: &Range<usize>, claimed: &[Range<usize>]) -> bool {
@@ -537,8 +573,12 @@ fn collect_sec004_hits<'a>(
         if overlaps_any(&span, claimed_spans)
             || is_placeholder_or_env_ref(val)
             || is_non_secret_generic_identifier(val)
-            || (check_unquoted_guards && is_non_secret_unquoted_value(val))
-            || shannon_entropy(val) < MIN_GENERIC_ENTROPY
+        {
+            continue;
+        }
+        let entropy = shannon_entropy(val);
+        if entropy < MIN_GENERIC_ENTROPY
+            || (check_unquoted_guards && is_non_secret_unquoted_value(val, entropy))
         {
             continue;
         }
@@ -1141,7 +1181,7 @@ if access_token == expectedRuntimeValue123456: pass
 
         let f_env = scan_file(&mem_file("unsafe.env", &u_env));
         let f_yaml = scan_file(&mem_file("unsafe.yaml", &u_yaml));
-        assert_eq!(f_env.len(), 2);
+        assert_eq!(f_env.len(), 3);
         assert_eq!(f_yaml.len(), 2);
         assert_eq!(scan_file(&mem_file("safe.env", &s_env)).len(), 0);
         assert_eq!(scan_file(&mem_file("safe.yaml", &s_yaml)).len(), 0);
@@ -1149,6 +1189,8 @@ if access_token == expectedRuntimeValue123456: pass
         let code_fps = "\
 self.access_token = config.oauth2_token
 api_key = default_Api_Key_Val
+access_token=serviceConfig.defaultAccessToken
+auth.client_secret=AppConfig.JwtSigningSecretProvider
 api_key: arn:aws:ssm:us-east-1:123456789012:parameter/prod/api_key
 api_key: projects/my-proj-123/secrets/api-key/versions/latest
 ";
@@ -1187,5 +1229,59 @@ api_key: projects/my-proj-123/secrets/api-key/versions/latest
         ));
         assert_eq!(reg_findings.len(), 11);
         assert!(reg_findings.iter().all(|f| f.rule_id == "UIRAPIA-SEC-004"));
+    }
+
+    #[test]
+    fn camel_dotted_and_unquoted_boundaries_kill_mutants() {
+        use super::{
+            human_camel_word_count, is_dotted_identifier_reference, is_non_secret_unquoted_value,
+            shannon_entropy,
+        };
+        let is_human_camel_or_title_segment = |seg: &str| human_camel_word_count(seg).is_some();
+
+        assert!(!is_human_camel_or_title_segment(""));
+        assert!(!is_human_camel_or_title_segment("ab"));
+        assert!(is_human_camel_or_title_segment("abc"));
+        assert!(!is_human_camel_or_title_segment("FOO"));
+        assert!(!is_human_camel_or_title_segment("abDef"));
+        assert!(!is_human_camel_or_title_segment("abcDe"));
+        assert!(is_human_camel_or_title_segment("abcDef"));
+        assert!(!is_human_camel_or_title_segment("abc1def"));
+
+        assert!(is_dotted_identifier_reference(
+            "foo._bar_baz_qux_val",
+            shannon_entropy("foo._bar_baz_qux_val")
+        ));
+        assert!(!is_dotted_identifier_reference(
+            "foo.1bar_baz_qux",
+            shannon_entropy("foo.1bar_baz_qux")
+        ));
+        assert!(!is_dotted_identifier_reference("ab12cdef.token", 3.2));
+        assert!(!is_dotted_identifier_reference("abcdefghij123.tok", 3.2));
+        assert!(!is_dotted_identifier_reference("cfg.myVar1longname", 3.2));
+        assert!(!is_dotted_identifier_reference("cfg.myV12arlongnam", 3.2));
+        assert!(!is_dotted_identifier_reference("cfg.Foo__BarBazQux", 3.2));
+        assert!(!is_dotted_identifier_reference("cfg.Ab_Cd_Ef_Gh", 3.2));
+        assert!(!is_dotted_identifier_reference("abcd.efghijklmnop", 4.0));
+        assert!(is_dotted_identifier_reference("abcd.efghijklmnop", 3.99));
+
+        assert!(is_dotted_identifier_reference(
+            "serviceConfig.defaultAccessToken",
+            shannon_entropy("serviceConfig.defaultAccessToken")
+        ));
+        assert!(is_dotted_identifier_reference(
+            "AppConfig.JwtSigningSecretProvider",
+            shannon_entropy("AppConfig.JwtSigningSecretProvider")
+        ));
+
+        // Single flat lowercase word stays bounded at `< 4.0` (does not receive the `4.2` ceiling).
+        assert!(!is_non_secret_unquoted_value("abcdefghijklmnopqr", 4.0));
+        assert!(is_non_secret_unquoted_value("abcdefghijklmnopqr", 3.99));
+        // Multi-word lowercase (no uppercase CamelCase) stays bounded at `< 4.0`.
+        assert!(!is_non_secret_unquoted_value("abcdefgh_ijklmnopqr", 4.0));
+        assert!(is_non_secret_unquoted_value("abcdefgh_ijklmnopqr", 3.99));
+        // Multi-word CamelCase without digits receives `< 4.2` ceiling.
+        assert!(is_non_secret_unquoted_value("customApi_KeyName", 4.19));
+        assert!(!is_non_secret_unquoted_value("customApi_KeyName", 4.2));
     }
 }

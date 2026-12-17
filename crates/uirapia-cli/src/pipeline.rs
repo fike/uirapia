@@ -553,11 +553,16 @@ fn observe_untouched_workspace_imports(
     Ok(())
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Internal pipeline fan-out splits lockfile, source, and diff-reachability inputs."
+)]
 fn stream_scan_candidates(
     canonical_root: &Path,
     candidate_paths: Vec<(PathBuf, PathBuf)>,
     max_file_bytes: u64,
     advisory_db_path: Option<&Path>,
+    preloaded_advisories: Option<Vec<uirapia_sca::AdvisoryEntry>>,
     collect_sbom: bool,
     custom_rules: &uirapia_sast::CustomRuleSet,
     diff_reachability_cfg: Option<&WalkConfig>,
@@ -580,9 +585,12 @@ fn stream_scan_candidates(
             HashSet::new()
         };
 
-    let mut sca_builder =
+    let mut sca_builder = if let Some(extra) = preloaded_advisories {
+        uirapia_sca::ScaWatchBuilder::from_extra_advisories(extra, collect_sbom)
+    } else {
         uirapia_sca::ScaWatchBuilder::new_with_inventory(advisory_db_path, collect_sbom)
-            .map_err(ScanError::ConfigOrInput)?;
+            .map_err(ScanError::ConfigOrInput)?
+    };
     let mut lockfile_acc = StreamAcc::default();
     for (abs_path, rel_path) in lockfile_paths {
         let Some(file) = load_scanned_file(canonical_root, &abs_path, rel_path, max_file_bytes)
@@ -732,7 +740,13 @@ fn prepare_target(
 fn evaluate_scan_advisories_gate(
     inv: &ScanInvocation,
     prep: &PreparedTarget,
-) -> Result<ScanAdvisoriesStatus, ScanError> {
+) -> Result<
+    (
+        ScanAdvisoriesStatus,
+        Option<Vec<uirapia_sca::AdvisoryEntry>>,
+    ),
+    ScanError,
+> {
     let workspace_lockfiles = prep
         .candidate_paths
         .iter()
@@ -747,11 +761,12 @@ fn evaluate_scan_advisories_gate(
         prep.ws_root
             .join(crate::advisories_cmd::DEFAULT_ADVISORY_CACHE_FILENAME)
     });
-    let (advisories_status, adv_cache_err) = uirapia_sca::evaluate_scan_advisories_status(
-        &status_cache_path,
-        workspace_lockfiles,
-        max_age_hours,
-    );
+    let (advisories_status, adv_cache_err, preloaded_entries) =
+        uirapia_sca::evaluate_scan_advisories_status_with_entries(
+            &status_cache_path,
+            workspace_lockfiles,
+            max_age_hours,
+        );
     if require_fresh && workspace_lockfiles > 0 && advisories_status.cache_state != "fresh" {
         let detail = match advisories_status.cache_state.as_str() {
             "missing" => format!(
@@ -787,7 +802,13 @@ fn evaluate_scan_advisories_gate(
         };
         return Err(ScanError::ConfigOrInput(detail));
     }
-    Ok(advisories_status)
+    let reusable_entries =
+        if prep.resolved_advisory_db.as_deref() == Some(status_cache_path.as_path()) {
+            preloaded_entries
+        } else {
+            None
+        };
+    Ok((advisories_status, reusable_entries))
 }
 
 fn map_git_history_error(err: String) -> ScanError {
@@ -867,7 +888,7 @@ pub(crate) fn execute_scan(inv: &ScanInvocation) -> Result<ScanReport, ScanError
         Some(&prep.repo_cfg),
         &inv.custom_rule_paths,
     )?;
-    let advisories_status = evaluate_scan_advisories_gate(inv, &prep)?;
+    let (advisories_status, preloaded_advisories) = evaluate_scan_advisories_gate(inv, &prep)?;
 
     let diff_reach_cfg = inv.diff_ref.is_some().then(|| WalkConfig {
         max_file_bytes: prep.max_file_bytes,
@@ -880,6 +901,7 @@ pub(crate) fn execute_scan(inv: &ScanInvocation) -> Result<ScanReport, ScanError
         prep.candidate_paths,
         prep.max_file_bytes,
         prep.resolved_advisory_db.as_deref(),
+        preloaded_advisories,
         inv.collect_sbom,
         &custom_rules,
         diff_reach_cfg.as_ref(),

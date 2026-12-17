@@ -2400,3 +2400,94 @@ fn cli_scan_reports_distinct_secrets_with_same_redacted_mask_and_unquoted_env_ya
         .collect();
     assert_eq!(fps.len(), 4);
 }
+
+#[test]
+fn cli_image_bad_advisory_db_merge_flags_and_help_edge_cases_exit_two() {
+    let Ok(dir) = TempDir::new() else {
+        return;
+    };
+    let root = dir.path();
+    let layer1 = build_ustar_tar(&[("etc/os-release", b"ID=alpine\nVERSION_ID=3.18.0\n")]);
+    let cfg = br#"{"config":{"User":"65532","Cmd":["/app"]}}"#;
+    let manifest = br#"[{"Config":"cfg.json","RepoTags":["demo:1.0"],"Layers":["l1.tar"]}]"#;
+    let archive_bytes = build_ustar_tar(&[
+        ("l1.tar", &layer1),
+        ("cfg.json", cfg),
+        ("manifest.json", manifest),
+    ]);
+    let archive_path = root.join("demo.tar");
+    assert!(fs::write(&archive_path, &archive_bytes).is_ok());
+
+    let corrupt_adv = root.join("corrupt-adv.json");
+    assert!(fs::write(&corrupt_adv, "{not valid json").is_ok());
+    let missing_adv = root.join("does-not-exist-adv.json");
+    for adv_path in [&corrupt_adv, &missing_adv] {
+        if let Ok(out) = Command::new(uirapia_bin())
+            .args(["image", "--advisory-db"])
+            .arg(adv_path)
+            .arg(&archive_path)
+            .output()
+        {
+            assert_eq!(out.status.code(), Some(2));
+            assert_eq!(out.stdout.len(), 0);
+        }
+    }
+
+    #[cfg(unix)]
+    {
+        let symlink_adv = root.join("sym-adv.json");
+        let target_adv = root.join("target-adv.json");
+        assert!(fs::write(&target_adv, "[]").is_ok());
+        if std::os::unix::fs::symlink(&target_adv, &symlink_adv).is_ok()
+            && let Ok(out) = Command::new(uirapia_bin())
+                .args(["image", "--advisory-db"])
+                .arg(&symlink_adv)
+                .arg(&archive_path)
+                .output()
+        {
+            assert_eq!(out.status.code(), Some(2));
+            assert_eq!(out.stdout.len(), 0);
+        }
+    }
+
+    if let Ok(bad_merge) = Command::new(uirapia_bin())
+        .args(["merge", "--unknown-flag", "a.sarif"])
+        .output()
+    {
+        assert_eq!(bad_merge.status.code(), Some(2));
+        assert!(String::from_utf8_lossy(&bad_merge.stderr).contains("unknown merge flag"));
+    }
+
+    let dash_sarif = root.join("-dash.sarif");
+    assert!(
+        fs::write(
+            &dash_sarif,
+            "{\"version\":\"2.1.0\",\"runs\":[{\"tool\":{\"driver\":{\"name\":\"Test\"}},\"results\":[]}]}"
+        )
+        .is_ok()
+    );
+    if let Ok(ok_merge) = Command::new(uirapia_bin())
+        .current_dir(root)
+        .args(["merge", "--", "-dash.sarif"])
+        .output()
+    {
+        assert!(ok_merge.status.success());
+    }
+
+    if let Ok(bad_help) = Command::new(uirapia_bin())
+        .args(["help", "scan", "--"])
+        .output()
+    {
+        assert_eq!(bad_help.status.code(), Some(2));
+        assert_eq!(bad_help.stdout.len(), 0);
+    }
+
+    if let Ok(nested_help) = Command::new(uirapia_bin())
+        .args(["help", "advisories", "sync"])
+        .output()
+    {
+        assert_eq!(nested_help.status.code(), Some(0));
+        assert!(String::from_utf8_lossy(&nested_help.stdout).contains("USAGE:"));
+        assert_eq!(nested_help.stderr.len(), 0);
+    }
+}

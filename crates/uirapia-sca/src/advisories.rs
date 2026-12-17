@@ -1357,12 +1357,18 @@ pub fn inspect_advisory_cache(
 }
 
 /// Evaluates whether `cache_file` is `"missing"`, `"fresh"`, `"stale"`, or `"invalid"` against
-/// `max_age_hours` for scan notices and `--require-fresh-advisories` gating.
-pub fn evaluate_scan_advisories_status(
+/// `max_age_hours` for scan notices and `--require-fresh-advisories` gating, also returning
+/// validated parsed extra entries on `"fresh"`/`"stale"` so callers can reuse them without
+/// re-reading or re-parsing `cache_file`.
+pub fn evaluate_scan_advisories_status_with_entries(
     cache_file: &Path,
     workspace_lockfiles: usize,
     max_age_hours: u64,
-) -> (ScanAdvisoriesStatus, Option<String>) {
+) -> (
+    ScanAdvisoriesStatus,
+    Option<String>,
+    Option<Vec<AdvisoryEntry>>,
+) {
     let builtin_count = builtin_advisories().len();
     match fs::symlink_metadata(cache_file) {
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => (
@@ -1374,6 +1380,7 @@ pub fn evaluate_scan_advisories_status(
                 cache_age_hours: None,
                 max_age_hours,
             },
+            None,
             None,
         ),
         _ => match load_validated_cache_entries(cache_file) {
@@ -1401,6 +1408,7 @@ pub fn evaluate_scan_advisories_status(
                         max_age_hours,
                     },
                     None,
+                    Some(extra),
                 )
             }
             Err(err_msg) => (
@@ -1413,9 +1421,25 @@ pub fn evaluate_scan_advisories_status(
                     max_age_hours,
                 },
                 Some(err_msg),
+                None,
             ),
         },
     }
+}
+
+/// Evaluates whether `cache_file` is `"missing"`, `"fresh"`, `"stale"`, or `"invalid"` against
+/// `max_age_hours` for scan notices and `--require-fresh-advisories` gating.
+pub fn evaluate_scan_advisories_status(
+    cache_file: &Path,
+    workspace_lockfiles: usize,
+    max_age_hours: u64,
+) -> (ScanAdvisoriesStatus, Option<String>) {
+    let (status, err, _entries) = evaluate_scan_advisories_status_with_entries(
+        cache_file,
+        workspace_lockfiles,
+        max_age_hours,
+    );
+    (status, err)
 }
 
 #[cfg(test)]

@@ -593,6 +593,9 @@ fn parse_merge_paths(args: &[String]) -> Result<Vec<&str>, CliError> {
             after_double_dash = true;
             continue;
         }
+        if !after_double_dash && arg.starts_with('-') {
+            return Err(CliError::Usage(format!("unknown merge flag `{arg}`")));
+        }
         paths.push(arg.as_str());
     }
     if paths.is_empty() {
@@ -701,9 +704,20 @@ fn dispatch_help(rest: &[String]) -> Result<ExitCode, CliError> {
     let Some(target) = rest.first().map(String::as_str) else {
         return write_help(USAGE);
     };
-    let help_args: Vec<String> = match rest.get(1) {
-        Some(sub) => vec![sub.clone(), "--help".to_string()],
-        None => vec!["--help".to_string()],
+    let nested = matches!(target, "advisories" | "plugin");
+    if !nested && let Some(extra) = rest.get(1) {
+        return Err(CliError::Usage(format!(
+            "unexpected help argument `{extra}` for `uirapia help {target}`"
+        )));
+    }
+    if nested && let Some(extra) = rest.get(2) {
+        return Err(CliError::Usage(format!(
+            "unexpected help argument `{extra}` for `uirapia help {target}`"
+        )));
+    }
+    let help_args: Vec<String> = match (nested, rest.get(1)) {
+        (true, Some(sub)) => vec![sub.clone(), "--help".to_string()],
+        _ => vec!["--help".to_string()],
     };
     match target {
         "scan" => cmd_scan(&help_args),
@@ -940,14 +954,35 @@ mod tests {
 
         assert!(validate_no_args("mcp", &to_vec(&[])).is_ok());
         assert!(validate_no_args("mcp", &to_vec(&["--"])).is_ok());
-        assert!(validate_no_args("mcp", &to_vec(&["--", "extra"])).is_err());
+        let dd_err = validate_no_args("mcp", &to_vec(&["--", "extra"]));
+        assert!(matches!(
+            dd_err,
+            Err(CliError::Usage(ref msg))
+                if msg.contains("unknown `mcp` argument `extra`")
+                    && !msg.contains("argument `--`")
+        ));
+        let multi_err = validate_no_args("mcp", &to_vec(&["foo", "bar"]));
+        assert!(matches!(
+            multi_err,
+            Err(CliError::Usage(ref msg))
+                if msg.contains("unknown `mcp` argument `foo`")
+                    && !msg.contains("argument `bar`")
+        ));
         assert!(validate_no_args("lsp", &to_vec(&["--"])).is_ok());
-        assert!(validate_no_args("lsp", &to_vec(&["--bad"])).is_err());
+        let bad_err = validate_no_args("lsp", &to_vec(&["--bad"]));
+        assert!(matches!(
+            bad_err,
+            Err(CliError::Usage(ref msg)) if msg.contains("unknown `lsp` argument `--bad`")
+        ));
 
         assert_eq!(
             parse_merge_paths(&to_vec(&["a.sarif", "--", "-b.sarif", "--", "c.sarif"])).ok(),
             Some(vec!["a.sarif", "-b.sarif", "--", "c.sarif"])
         );
         assert!(parse_merge_paths(&to_vec(&["--"])).is_err());
+        assert!(parse_merge_paths(&to_vec(&["--unknown-flag", "a.sarif"])).is_err());
+        assert!(parse_merge_paths(&to_vec(&["--", "-dash.sarif"])).is_ok());
+        assert!(dispatch_help(&to_vec(&["scan", "--"])).is_err());
+        assert!(dispatch_help(&to_vec(&["advisories", "sync"])).is_ok());
     }
 }

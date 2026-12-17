@@ -25,7 +25,8 @@ use uirapia_core::{
 
 pub use advisories::{
     AdvisoryDbStatus, AdvisoryEntry, AdvisoryVersionRange, builtin_advisories,
-    compare_ecosystem_versions, evaluate_scan_advisories_status, fuzz_advisory_entries_json,
+    compare_ecosystem_versions, evaluate_scan_advisories_status,
+    evaluate_scan_advisories_status_with_entries, fuzz_advisory_entries_json,
     inspect_advisory_cache, is_ecosystem_version_vulnerable, is_version_vulnerable,
     parse_semver_tuple,
 };
@@ -212,6 +213,21 @@ impl ScaWatchBuilder {
             pending_hits: Vec::new(),
             sbom_components: collect_inventory.then(BTreeMap::new),
         })
+    }
+
+    /// Initializes an incremental `SCA` watch builder from preloaded custom cache entries
+    /// combined with built-in advisories, avoiding a redundant cache disk read.
+    pub fn from_extra_advisories(extra: Vec<AdvisoryEntry>, collect_inventory: bool) -> Self {
+        let mut advisories = extra;
+        advisories.extend(builtin_advisories());
+        Self {
+            advisories,
+            slot_by_pkg: HashMap::new(),
+            watch_ident_to_slots: HashMap::new(),
+            active_ecosystems_mask: 0,
+            pending_hits: Vec::new(),
+            sbom_components: collect_inventory.then(BTreeMap::new),
+        }
     }
 
     fn ensure_watch_slot(&mut self, pkg_name: &str) -> usize {
@@ -1430,5 +1446,39 @@ end
             assert_eq!(f.rule_id, RULE_SCA_VULNERABLE_DEP);
             assert_eq!(f.reachable, Some(false));
         }
+    }
+
+    #[test]
+    fn evaluate_scan_advisories_status_with_entries_reuses_cache_for_builder() {
+        let Ok(dir) = tempfile::tempdir() else {
+            return;
+        };
+        let cache = dir.path().join(".uirapia-advisories.json");
+        let body = r#"[{"package":"demo-pkg","ecosystem":"npm","fixed_version":"2.0.0","cve":"GHSA-1111-2222-3333","severity":"high","epss":0.5,"kev":false,"summary":"Test"}]"#;
+        assert!(std::fs::write(&cache, body).is_ok());
+
+        let (status, err, extra_opt) = evaluate_scan_advisories_status_with_entries(&cache, 1, 24);
+        assert_eq!(status.cache_state, "fresh");
+        assert!(err.is_none());
+        assert!(extra_opt.is_some());
+        let Some(extra) = extra_opt else {
+            return;
+        };
+        assert_eq!(extra.len(), 1);
+
+        let lock = mem_file(
+            "package-lock.json",
+            r#"{"name":"app","lockfileVersion":3,"packages":{"node_modules/demo-pkg":{"version":"1.0.0"}}}"#,
+        );
+        let Ok(mut b1) = ScaWatchBuilder::new_with_inventory(Some(&cache), true) else {
+            return;
+        };
+        let mut b2 = ScaWatchBuilder::from_extra_advisories(extra, true);
+        b1.ingest_lockfile(&lock);
+        b2.ingest_lockfile(&lock);
+        let (f1, s1) = b1.build().finish_with_sbom();
+        let (f2, s2) = b2.build().finish_with_sbom();
+        assert_eq!(f1, f2);
+        assert_eq!(s1, s2);
     }
 }

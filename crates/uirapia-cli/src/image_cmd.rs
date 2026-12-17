@@ -122,7 +122,10 @@ pub(crate) fn execute_image_scan(inv: &ImageScanInvocation) -> Result<ImageCmdRe
         },
     )
     .map_err(|err| {
-        if err.contains("invalid ") || err.contains("missing ") || err.contains("advisory database")
+        if err.contains("invalid ")
+            || err.contains("missing ")
+            || err.contains("advisory cache")
+            || err.contains("advisory database")
         {
             ScanError::ConfigOrInput(err)
         } else {

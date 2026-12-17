@@ -11,6 +11,11 @@ on:
         description: "Existing release tag to build and upload binaries to (e.g. v0.3.0)"
         required: true
         default: "v0.3.0"
+      include_macos:
+        description: "Also build macOS targets on GitHub macos-15 (emergency fallback when Sumex osxcross worker is unavailable)"
+        required: false
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -36,16 +41,6 @@ jobs:
             ext: ""
             archive: tar.gz
             smoke: "true"
-          - target: aarch64-apple-darwin
-            os: macos-15
-            ext: ""
-            archive: tar.gz
-            smoke: "true"
-          - target: x86_64-apple-darwin
-            os: macos-15
-            ext: ""
-            archive: tar.gz
-            smoke: "false"
           - target: x86_64-pc-windows-msvc
             os: windows-latest
             ext: ".exe"
@@ -117,9 +112,57 @@ jobs:
           path: dist/*
           if-no-files-found: error
 
+  build-macos-fallback:
+    name: Build macOS Fallback (ARM64 + x86_64)
+    if: github.event_name == 'workflow_dispatch' && inputs.include_macos == true
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Build macOS release binaries (ARM64 + x86_64)
+        shell: bash
+        run: |
+          cargo build --release --locked -p uirapia --target aarch64-apple-darwin
+          target/aarch64-apple-darwin/release/uirapia --version
+          target/aarch64-apple-darwin/release/uirapia rules > /dev/null
+          cargo build --release --locked -p uirapia --target x86_64-apple-darwin
+
+      - name: Package macOS release archives
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if [[ ! "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+.*$ ]]; then
+            echo "Invalid release tag: $RELEASE_TAG" >&2
+            exit 1
+          fi
+          mkdir -p dist
+          for TARGET in aarch64-apple-darwin x86_64-apple-darwin; do
+            STAGE_NAME="uirapia-${RELEASE_TAG}-${TARGET}"
+            mkdir -p "dist/${STAGE_NAME}"
+            cp "target/${TARGET}/release/uirapia" LICENSE NOTICE README.md "dist/${STAGE_NAME}/"
+            tar -C dist -czf "dist/${STAGE_NAME}.tar.gz" "${STAGE_NAME}"
+            rm -rf "dist/${STAGE_NAME}"
+          done
+          ls -lh dist/
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: binary-macos-fallback
+          path: dist/*
+          if-no-files-found: error
+
   publish:
     name: Attest, Sign & Upload Assets to GitHub Release
-    needs: build
+    needs: [build, build-macos-fallback]
+    if: always() && needs.build.result == 'success' && (needs.build-macos-fallback.result == 'success' || needs.build-macos-fallback.result == 'skipped')
     runs-on: ubuntu-latest
     permissions:
       contents: write

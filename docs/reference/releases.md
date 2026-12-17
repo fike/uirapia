@@ -15,7 +15,7 @@ This reference tracks every published release of **Uirapia**, pre-built cross-pl
 
 ## 2. Pre-Built Archives (`v0.3.0`)
 
-Every tagged release builds 6 reproducible target archives and publishes a combined `SHA256SUMS.txt` manifest via [`.github/workflows/release.yml`](https://github.com/fike/uirapia/blob/main/.github/workflows/release.yml):
+Every tagged release publishes 6 target archives. Per [ADR 0013](../adr/0013-sumex-osxcross-macos-release-builds.md), [`.github/workflows/release.yml`](https://github.com/fike/uirapia/blob/main/.github/workflows/release.yml) builds Linux and Windows binaries on GitHub Actions (`SHA256SUMS.txt` + GitHub SLSA Build Provenance + Sigstore Cosign), while macOS (`aarch64-apple-darwin`, `x86_64-apple-darwin`) archives are cross-built on the private Sumex `osxcross` worker (`cargo xtask release-macos`, indexed in `SHA256SUMS.macos.txt`), with `workflow_dispatch` `include_macos=true` retained as an emergency GitHub `macos-15` fallback (`v0.1.0`–`v0.3.0` include all 6 targets inside `SHA256SUMS.txt`):
 
 | Platform | Architecture | Rust Target Triple | Archive |
 | :--- | :--- | :--- | :--- |
@@ -26,7 +26,7 @@ Every tagged release builds 6 reproducible target archives and publishes a combi
 | **Windows** | `x86_64` (`AMD64`) | `x86_64-pc-windows-msvc` | [`uirapia-v0.3.0-x86_64-pc-windows-msvc.zip`](https://github.com/fike/uirapia/releases/download/v0.3.0/uirapia-v0.3.0-x86_64-pc-windows-msvc.zip) |
 | **Windows** | `ARM64` (`AArch64`) | `aarch64-pc-windows-msvc` | [`uirapia-v0.3.0-aarch64-pc-windows-msvc.zip`](https://github.com/fike/uirapia/releases/download/v0.3.0/uirapia-v0.3.0-aarch64-pc-windows-msvc.zip) |
 
-Verify any downloaded archive against [`SHA256SUMS.txt`](https://github.com/fike/uirapia/releases/download/v0.3.0/SHA256SUMS.txt) before installing:
+Verify Linux/Windows archives (and `v0.1.0`–`v0.3.0` macOS archives) against [`SHA256SUMS.txt`](https://github.com/fike/uirapia/releases/download/v0.3.0/SHA256SUMS.txt); on macOS releases built via Sumex `osxcross` ([ADR 0013](../adr/0013-sumex-osxcross-macos-release-builds.md)), `install.sh` checks `SHA256SUMS.txt` first and falls back automatically to `SHA256SUMS.macos.txt`:
 
 ```bash
 curl -fsSLO https://github.com/fike/uirapia/releases/download/v0.3.0/uirapia-v0.3.0-x86_64-unknown-linux-gnu.tar.gz
@@ -135,4 +135,4 @@ Run this repeatable four-phase gate before cutting every release tag (`vX.Y.Z`):
    - Smoke-test CLI commands (`scan`, `image`, `sbom`, `advisories sync|status`, `plugin`, `rules`, `merge`, `init --agents`), `uirapia mcp` (all 9 tools), and `uirapia lsp`.
    - Validate paired `testdata/corpus` precision (`100%`, `0` false positives on `safe.*`) and Mega-Repository scale checks (`PostgreSQL`, `Kubernetes`, `Linux Kernel`, holding `Max RSS < 350 MiB` and binary `< 20 MiB`).
 4. **Version Cut & Signed Tag Publication:**
-   - Bump `[workspace.package].version` in `Cargo.toml` (`+ Cargo.lock`), run `cargo xtask changelog --version X.Y.Z` to compile `changelog.d/` fragments and promote `## [Unreleased]` into `## [X.Y.Z] - YYYY-MM-DD` in `CHANGELOG.md`, update `docs/reference/releases.md` tables and `site/{index.html,404.html}` (`.logo-version` + `#releases`), pass `cargo xtask release-check --tag vX.Y.Z`, merge via PR (`Closes #<id>`), and push annotated signed tag `vX.Y.Z` (triggering `release.yml` Cosign + SLSA release artifacts and `docs.yml` GitHub Pages deployment, with `publish-crates.yml` dispatched manually via `workflow_dispatch`).
+   - Bump `[workspace.package].version` in `Cargo.toml` (`+ Cargo.lock`), run `cargo xtask changelog --version X.Y.Z` to compile `changelog.d/` fragments and promote `## [Unreleased]` into `## [X.Y.Z] - YYYY-MM-DD` in `CHANGELOG.md`, update `docs/reference/releases.md` tables and `site/{index.html,404.html}` (`.logo-version` + `#releases`), pass `cargo xtask release-check --tag vX.Y.Z`, merge via PR (`Closes #<id>`), push annotated signed tag `vX.Y.Z` (triggering `release.yml` Linux/Windows SLSA/Cosign artifacts and `docs.yml` GitHub Pages deployment), and run Sumex `cross-build-macos` + `publish-macos-release` (`UIRAPIA_RELEASE_TAG=vX.Y.Z cargo xtask release-macos --upload`, or `release.yml` `workflow_dispatch` `include_macos=true` fallback), with `publish-crates.yml` dispatched manually via `workflow_dispatch`.

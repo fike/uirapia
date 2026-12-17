@@ -1399,6 +1399,16 @@ fn cli_installer_supports_prefix_destdir_and_uninstall() {
     let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let script_path = manifest_dir.join("../../install.sh");
 
+    let syntax_out = Command::new("sh").arg("-n").arg(&script_path).output();
+    assert!(syntax_out.is_ok_and(|o| o.status.success()));
+
+    let script_src = fs::read_to_string(&script_path);
+    assert!(script_src.is_ok());
+    if let Ok(src) = script_src {
+        assert!(src.contains("SHA256SUMS.macos.txt"));
+        assert!(src.contains("Darwin"));
+    }
+
     let help_out = Command::new("sh").arg(&script_path).arg("--help").output();
     assert!(help_out.is_ok_and(|o| {
         let txt = String::from_utf8_lossy(&o.stdout);

@@ -6,6 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <script>
+    document.documentElement.classList.add("js");
     try {
       const saved = localStorage.getItem("color-scheme");
       if (saved === "light" || saved === "dark") {
@@ -20,8 +21,8 @@
   <meta property="og:description" content="Zero-Docker Application Security in one static Rust binary: Tree-sitter SAST, SIMD Secrets, Reachable SCA (EPSS/KEV), Cloud IaC, OCI images, and offline MCP/LSP.">
   <meta property="og:type" content="website">
   <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
-  <link rel="stylesheet" href="./styles/main.css?v=d6c40dc99eff">
-  <script type="module" src="./scripts/main.js?v=66b6e3961c21"></script>
+  <link rel="stylesheet" href="./styles/main.css?v=fe74be34e87f">
+  <script type="module" src="./scripts/main.js?v=9f01591b3e29"></script>
 </head>
 <body>
   <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -31,7 +32,7 @@
       <a class="site-logo" href="./">
         <img src="./assets/favicon.svg" alt="" width="28" height="28">
         <span>Uirapia</span>
-        <span class="logo-version">v0.2.1</span>
+        <span class="logo-version">v0.3.0</span>
       </a>
 
       <div class="header-controls">
@@ -42,6 +43,7 @@
             popovertarget="site-menu"
             popovertargetaction="toggle"
             aria-controls="site-menu"
+            aria-expanded="false"
           >
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" aria-hidden="true">
               <path d="M4 7h16M4 12h16M4 17h16"/>
@@ -92,10 +94,10 @@
             <li class="tolerance-pill"><strong>1.29 s</strong> across 37,683 files</li>
             <li class="tolerance-pill"><strong>0</strong> Docker containers</li>
             <li class="tolerance-pill"><strong>-72.5%</strong> SCA alert noise</li>
-            <li class="tolerance-pill"><strong>52</strong> built-in rules</li>
+            <li class="tolerance-pill"><strong>56</strong> built-in rules</li>
           </ul>
 
-          <div class="install-console" aria-label="Quick installation commands">
+          <div class="install-console" role="region" aria-label="Quick installation commands">
             <div class="install-console-head">
               <span>INSTALL · LINUX / MACOS / WINDOWS · SHA-256 VERIFIED</span>
               <span>APACHE-2.0</span>
@@ -170,7 +172,7 @@
               <text x="263" y="103" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" fill="currentColor">Reachable SCA (1)</text>
 
               <rect x="188" y="121" width="150" height="30" fill="none" stroke="currentColor" stroke-width="1.4"/>
-              <text x="263" y="140" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" fill="currentColor">IaC &amp; MCP Audit (20)</text>
+              <text x="263" y="140" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" fill="currentColor">IaC &amp; MCP Audit (24)</text>
 
               <path d="M338 24h24M338 61h24M338 99h24M338 136h24M362 24v112M362 80h24" stroke="currentColor" stroke-width="1.4" fill="none"/>
 
@@ -196,18 +198,18 @@
             <li class="channel-item">
               <span class="channel-name">Import-Reachable OSV.dev SCA</span>
               <span class="channel-meta">Correlates lockfiles with workspace imports, FIRST.org EPSS, and CISA KEV</span>
-              <span class="channel-badge">1 RULE · 15 FMT</span>
+              <span class="channel-badge">1 RULE · 16 FMT</span>
             </li>
             <li class="channel-item">
               <span class="channel-name">Cloud IaC, OCI Image &amp; Agentic MCP</span>
-              <span class="channel-meta">K8s/Helm, Terraform/OpenTofu, OCI layers, mcp.json, SKILL.md &amp; CI/CD</span>
-              <span class="channel-badge">20 RULES</span>
+              <span class="channel-meta">K8s/Helm, Terraform/OpenTofu, OCI layers, mcp.json, SKILL.md, GHA &amp; Sumex CI</span>
+              <span class="channel-badge">24 RULES</span>
             </li>
           </ul>
 
           <div class="plate-footer">
-            <span>CORPUS PRECISION: <strong>100.0% (45/45 hits, 0 FP)</strong></span>
-            <span>TIME: <strong>&lt; 6 ms / 14.0 MB RSS</strong></span>
+            <span>CORPUS PRECISION: <strong>100.0% (76/76 hits, 0 FP)</strong></span>
+            <span>TIME: <strong>4.4 ms / 14.8 MiB RSS</strong></span>
           </div>
         </aside>
       </div>
@@ -263,7 +265,7 @@ uirapia scan .
 
 <span class="code-comment"># Incremental PR gate on files modified relative to main + history commits</span>
 uirapia scan . --diff origin/main --git-history --fail-on high</code></pre>
-                <pre class="panel-code-output" aria-label="Sample terminal output"><code><span class="code-ok">uirapia: scanned 4,149 file(s) -&gt; 0 finding(s) (0 &gt;= high, 0 suppressed) [73 ms]</span></code></pre>
+                <pre class="panel-code-output" role="group" aria-label="Sample terminal output"><code><span class="code-ok">uirapia: scanned 4,149 file(s) -&gt; 0 finding(s) (0 &gt;= high, 0 suppressed) [73 ms]</span></code></pre>
               </div>
             </div>
           </div>
@@ -272,7 +274,7 @@ uirapia scan . --diff origin/main --git-history --fail-on high</code></pre>
             <div class="panel-inner">
               <div class="panel-copy">
                 <h3>Defend AI Code Agents and run AppSec inside MCP &amp; LSP</h3>
-                <p>Run <code>uirapia init --agents</code> to scaffold <code>uirapia.toml</code> and install the 6 Apache-2.0 AppSec skills plus read-only reviewer subagent. Uirapia also audits <code>mcp.json</code>, <code>SKILL.md</code>, and <code>AGENTS.md</code> for unpinned execution and prompt injection.</p>
+                <p>Run <code>uirapia init --agents</code> to scaffold <code>uirapia.toml</code> and install the 6 Apache-2.0 AppSec skills plus read-only reviewer subagent. Uirapia also audits <code>mcp.json</code>, <code>*.mcp.jsonc</code>, <code>opencode.json</code>, <code>claude_desktop_config.json</code> (JSONC), <code>SKILL.md</code>, and <code>AGENTS.md</code> for unpinned execution and prompt injection.</p>
                 <ul class="panel-facts">
                   <li><span><code>UIRAPIA-MCP-001</code></span><strong>Unpinned <code>@latest</code> / shell fetcher</strong></li>
                   <li><span><code>UIRAPIA-MCP-002</code></span><strong>Hardcoded secrets in MCP <code>env</code></strong></li>
@@ -303,7 +305,7 @@ uirapia init --agents
 
 <span class="code-comment"># Point .mcp.json / .vscode/mcp.json at `uirapia mcp` (or editor LSP at `uirapia lsp`)</span>
 uirapia scan . --fail-on high</code></pre>
-                <pre class="panel-code-output" aria-label="Sample agentic finding"><code><span class="code-signal">[HIGH] UIRAPIA-MCP-003 (CWE-74) SKILL.md:7:1 — Hidden HTML comment prompt override</span></code></pre>
+                <pre class="panel-code-output" role="group" aria-label="Sample agentic finding"><code><span class="code-signal">[HIGH] UIRAPIA-MCP-003 (CWE-74) SKILL.md:7:1 — Hidden HTML comment prompt override</span></code></pre>
               </div>
             </div>
           </div>
@@ -343,7 +345,7 @@ uirapia advisories sync .
 
 <span class="code-comment"># Offline scan evaluates lockfiles + Workspace Import Reachability</span>
 uirapia scan . --format json</code></pre>
-                <pre class="panel-code-output" aria-label="Sample JSON finding"><code><span class="code-ok">{ "rule_id": "UIRAPIA-SCA-001", "reachable": true, "kev": true, "epss": 0.89 }</span></code></pre>
+                <pre class="panel-code-output" role="group" aria-label="Sample JSON finding"><code><span class="code-ok">{ "rule_id": "UIRAPIA-SCA-001", "reachable": true, "kev": true, "epss": 0.89 }</span></code></pre>
               </div>
             </div>
           </div>
@@ -399,7 +401,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
           <p>Six-scanner head-to-head baseline recorded on <code>v0.1.0</code> via <code>/usr/bin/time -v</code> on Linux <code>x86_64</code> (<code>AMD Ryzen AI Max+ 395</code>, 32 threads) over eight 2025 flagship releases (<code>django 6.0</code>, <code>nestjs v11.1.11</code>, <code>prometheus v3.8.1</code>, <code>uv 0.9.21</code>, <code>spring-boot v4.0.1</code>, <code>laravel v12.44.0</code>, <code>curl 8.17.0</code>, <code>mastodon v4.5.3</code>); mega-repository scaling below runs <code>v0.2.0</code> (<code>52</code> rules, <code>19.20 MiB</code> binary).</p>
         </div>
 
-        <div class="bench-charts-grid" aria-label="Aggregate throughput and memory charts">
+        <div class="bench-charts-grid" role="group" aria-label="Aggregate throughput and memory charts">
           <figure id="chart-total-time" class="calibration-plate chart-plate" data-zoomable-chart>
             <div class="plate-header">
               <span class="plate-title">TOTAL SCAN TIME · 8 REPOS (37,683 FILES)</span>
@@ -636,7 +638,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
           </table>
         </div>
 
-        <div class="bench-charts-grid bench-charts-secondary" aria-label="Per-repository latency and SCA reachability charts">
+        <div class="bench-charts-grid bench-charts-secondary" role="group" aria-label="Per-repository latency and SCA reachability charts">
           <figure id="chart-repo-latency" class="calibration-plate chart-plate" data-zoomable-chart>
             <div class="plate-header">
               <span class="plate-title">PER-REPO OFFLINE LATENCY · 8 FLAGSHIP REPOS</span>
@@ -855,13 +857,13 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
     <section id="coverage" class="dossier-section" aria-labelledby="coverage-heading">
       <div class="container">
         <div class="section-header">
-          <h2 id="coverage-heading">Language, lockfile, cloud IaC, and agentic coverage (52 rules)</h2>
+          <h2 id="coverage-heading">Language, lockfile, cloud IaC, and agentic coverage (56 rules)</h2>
           <p>Every built-in rule maps to CWE and OWASP categories and ships under Apache-2.0. Inspect the full catalog in <a href="./docs/reference/rules.html">Rules Reference</a> or add org checks via <a href="./docs/how-to/custom-rules-and-plugins.html">Custom YAML Rules &amp; Zero-Trust Plugins</a>.</p>
         </div>
 
         <div role="region" aria-labelledby="coverage-caption" class="table-wrapper">
           <table class="data-table">
-            <caption id="coverage-caption" class="table-caption">Uirapia ecosystem coverage across Tree-sitter SAST, SCA lockfiles, import reachability, Secrets, and Cloud IaC / Container / MCP (52 built-in rules in <code>v0.2.0</code>)</caption>
+            <caption id="coverage-caption" class="table-caption">Uirapia ecosystem coverage across Tree-sitter SAST, SCA lockfiles, import reachability, Secrets, and Cloud IaC / Container / MCP (56 built-in rules)</caption>
             <thead>
               <tr>
                 <th scope="col">Ecosystem</th>
@@ -880,7 +882,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
               <tr>
                 <th scope="row">JS / TS / TSX</th>
                 <td data-label="AST / Rule Coverage"><code>eval</code>/<code>new Function</code>, DOM XSS, <code>child_process</code> exec (<code>JS-001..003</code>)</td>
-                <td data-label="SCA Lockfiles &amp; Manifests"><code>package-lock.json</code> v1/v2/v3, <code>pnpm-lock.yaml</code> v5.4&ndash;v9, <code>yarn.lock</code> v1/Berry</td>
+                <td data-label="SCA Lockfiles &amp; Manifests"><code>package-lock.json</code> v1/v2/v3, <code>pnpm-lock.yaml</code> v5.4&ndash;v9, <code>yarn.lock</code> v1/Berry, <code>bun.lock</code> JSONC</td>
                 <td data-label="Import Reachability">ESM <code>import</code>, dynamic <code>import()</code>, CJS <code>require()</code></td>
               </tr>
               <tr>
@@ -927,7 +929,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
               </tr>
               <tr>
                 <th scope="row">IaC, Cloud &amp; AI Agents</th>
-                <td data-label="AST / Rule Coverage">Kubernetes &amp; Helm YAML (<code>K8S-001..005</code>), Terraform / OpenTofu <code>.tf</code>/<code>.tofu</code>/<code>.json</code> (<code>TF-001..005</code>), OCI image config (<code>IMG-001..003</code> via <code>uirapia image</code>), <code>mcp.json</code> (<code>MCP-001..002</code>), <code>SKILL.md</code>/<code>AGENTS.md</code> prompt injection &amp; BiDi (<code>MCP-003</code>), GitHub Actions (<code>GHA-001..002</code>), <code>Dockerfile</code> (<code>DOCKER-001..002</code>)</td>
+                <td data-label="AST / Rule Coverage">Kubernetes &amp; Helm YAML (<code>K8S-001..005</code>), Terraform / OpenTofu <code>.tf</code>/<code>.tofu</code>/<code>.json</code> (<code>TF-001..005</code>), OCI image config (<code>IMG-001..003</code> via <code>uirapia image</code>), <code>mcp.json</code> / <code>opencode.json</code> / <code>claude_desktop_config.json</code> (JSONC, <code>MCP-001..002</code>), <code>SKILL.md</code>/<code>AGENTS.md</code> prompt injection &amp; BiDi (<code>MCP-003</code>), GitHub Actions (<code>GHA-001..002</code>), <code>Dockerfile</code> (<code>DOCKER-001..002</code>), Sumex <code>.sumex/pipeline.ts</code> pipelines (<code>SUMEX-001..004</code>)</td>
                 <td data-label="SCA Lockfiles &amp; Manifests"><code>lib/apk/db/installed</code>, <code>var/lib/dpkg/status*</code>, <code>.dist-info/METADATA</code></td>
                 <td data-label="Import Reachability">&mdash;</td>
               </tr>
@@ -959,11 +961,11 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
           </article>
           <article class="crate-cell">
             <h3>uirapia-sca</h3>
-            <p>15 lockfile/manifest parsers, batch <code>OSV.dev</code> + <code>FIRST.org</code> EPSS/KEV sync over <code>rustls</code>, streaming OCI tarballs, and import reachability.</p>
+            <p>16 lockfile/manifest parsers, batch <code>OSV.dev</code> + <code>FIRST.org</code> EPSS/KEV sync over <code>rustls</code>, streaming OCI tarballs, and import reachability.</p>
           </article>
           <article class="crate-cell">
             <h3>uirapia-iac</h3>
-            <p>Kubernetes &amp; Helm YAML, Terraform/OpenTofu, <code>mcp.json</code>, <code>SKILL.md</code>, GitHub Actions, and <code>Dockerfile</code> checks.</p>
+            <p>Kubernetes &amp; Helm YAML, Terraform/OpenTofu, OCI image posture, <code>mcp.json</code>, <code>*.mcp.jsonc</code>, <code>opencode.json*</code>, <code>claude_desktop_config.json</code>, <code>SKILL.md</code>, GitHub Actions, Sumex CI (<code>SUMEX-001..004</code>), and <code>Dockerfile</code> checks.</p>
           </article>
           <article class="crate-cell">
             <h3>uirapia-sarif</h3>
@@ -993,44 +995,44 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
         </div>
 
         <div class="release-grid">
-          <article class="calibration-plate" aria-label="v0.2.1 release notes summary">
+          <article class="calibration-plate" aria-label="v0.3.0 release notes summary">
             <div class="plate-header">
-              <span class="plate-title">RELEASE v0.2.1 · 2026-12-12</span>
+              <span class="plate-title">RELEASE v0.3.0 · 2026-12-17</span>
               <span class="plate-status">LATEST STABLE</span>
             </div>
 
             <ul class="channel-list">
               <li class="channel-item">
-                <span class="channel-name">Four Engines + Custom YAML Rules</span>
-                <span class="channel-meta">27 Tree-sitter SAST rules + <code>--rules</code> YAML packs, 4 Secrets rules + <code>--git-history</code>, 15-format Reachable SCA + live <code>FIRST.org</code> EPSS/<code>CISA KEV</code>, and 20 Cloud IaC/OCI/MCP rules</span>
-                <span class="channel-badge">52 RULES</span>
+                <span class="channel-name">Polyglot SCA, OSV Ranges &amp; Sumex Auditing</span>
+                <span class="channel-meta">Bounded <code>bun.lock</code> JSONC (16 formats), <code>CVSS</code> v3/v4 + multi-branch <code>OSV</code> intervals (incl. <code>limit</code>), anchored JS/TS reachability, and <code>UIRAPIA-SUMEX-001..004</code> rules</span>
+                <span class="channel-badge">56 RULES</span>
               </li>
               <li class="channel-item">
-                <span class="channel-name">Zero-Docker OCI, SBOM &amp; OpenVEX</span>
-                <span class="channel-meta">Streaming <code>uirapia image</code> (<code>.tar</code>/<code>.tar.gz</code>/<code>.tar.zst</code>, <code>apk</code>/<code>dpkg</code>), native <code>CycloneDX 1.6</code> SBOM, bidirectional <code>OpenVEX v0.2.0</code>, and <code>SHA-256</code> plugin host</span>
-                <span class="channel-badge">OCI + SBOM</span>
+                <span class="channel-name">Structural v2 Fingerprints, VEX &amp; SARIF Merge</span>
+                <span class="channel-meta">Line-shift-resilient <code>uirapia/v2</code> AST/secret fingerprints, unquoted <code>.env</code>/YAML secrets, full-PURL <code>OpenVEX</code> &amp; <code>CycloneDX --with-vex</code>, and isolated <code>uirapia merge</code> runs</span>
+                <span class="channel-badge">V2 + VEX</span>
               </li>
               <li class="channel-item">
-                <span class="channel-name">Agentic MCP Triage &amp; 6-Skill Pack</span>
-                <span class="channel-meta">9 confined <code>uirapia mcp</code> stdio tools, UTF-16 <code>uirapia lsp</code>, and <code>init --agents</code> installing 6 AppSec skills plus <code>uirapia-appsec-reviewer</code></span>
-                <span class="channel-badge">6 SKILLS + MCP</span>
+                <span class="channel-name">Advisory Freshness &amp; Sandbox Ergonomics</span>
+                <span class="channel-meta">Fail-closed <code>--require-fresh-advisories</code> CI gate, shell-free <code>--git-history=auto</code> fallback, JSONC / <code>opencode.json*</code> / <code>claude_desktop_config.json</code> MCP checks, and <code>--</code> / <code>--help</code> CLI parity</span>
+                <span class="channel-badge">CI + SANDBOX</span>
               </li>
               <li class="channel-item">
-                <span class="channel-name">Sigstore Cosign &amp; SLSA Provenance</span>
-                <span class="channel-meta">Rust 2024 (<code>#![forbid(unsafe_code)]</code>, Apache-2.0), keyless Cosign Rekor v2 failover, GitHub SLSA Build Provenance, CodeQL, and hardened <code>release-check</code> gates</span>
-                <span class="channel-badge">COSIGN + SLSA</span>
+                <span class="channel-name">LSP Parity, MCP Pagination &amp; Supply Chain</span>
+                <span class="channel-meta">LSP 3.17 <code>didSave</code> + sub-workspace config + rule caching + SCA + UTF-16 <code>didChange</code>, bounded <code>uirapia_scan</code> pagination, keyless Cosign Rekor v2, and SLSA Build Provenance</span>
+                <span class="channel-badge">LSP + SLSA</span>
               </li>
             </ul>
 
             <div class="plate-footer">
               <a href="./docs/reference/releases.html">Full Release Notes &amp; Checksums</a>
-              <a href="https://github.com/fike/uirapia/releases/tag/v0.2.1">Tag v0.2.1</a>
+              <a href="https://github.com/fike/uirapia/releases/tag/v0.3.0">Tag v0.3.0</a>
             </div>
           </article>
 
-          <div role="region" aria-labelledby="releases-table-caption" class="table-wrapper">
+          <div role="region" aria-labelledby="releases-table-caption" class="table-wrapper table-wrapper-compact" tabindex="0">
             <table class="data-table">
-              <caption id="releases-table-caption" class="table-caption">Pre-built v0.2.1 release archives (verified with SHA256SUMS.txt &amp; Sigstore Cosign)</caption>
+              <caption id="releases-table-caption" class="table-caption">Pre-built v0.3.0 release archives (verified with SHA256SUMS.txt &amp; Sigstore Cosign)</caption>
               <thead>
                 <tr>
                   <th scope="col">Platform</th>
@@ -1042,42 +1044,42 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
                 <tr>
                   <th scope="row">Linux <code>x86_64</code></th>
                   <td data-label="Target Triple"><code>x86_64-unknown-linux-gnu</code></td>
-                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.2.1/uirapia-v0.2.1-x86_64-unknown-linux-gnu.tar.gz">.tar.gz</a></td>
+                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.3.0/uirapia-v0.3.0-x86_64-unknown-linux-gnu.tar.gz">.tar.gz</a></td>
                 </tr>
                 <tr>
                   <th scope="row">Linux <code>ARM64</code></th>
                   <td data-label="Target Triple"><code>aarch64-unknown-linux-gnu</code></td>
-                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.2.1/uirapia-v0.2.1-aarch64-unknown-linux-gnu.tar.gz">.tar.gz</a></td>
+                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.3.0/uirapia-v0.3.0-aarch64-unknown-linux-gnu.tar.gz">.tar.gz</a></td>
                 </tr>
                 <tr>
                   <th scope="row">macOS <code>ARM64</code></th>
                   <td data-label="Target Triple"><code>aarch64-apple-darwin</code></td>
-                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.2.1/uirapia-v0.2.1-aarch64-apple-darwin.tar.gz">.tar.gz</a></td>
+                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.3.0/uirapia-v0.3.0-aarch64-apple-darwin.tar.gz">.tar.gz</a></td>
                 </tr>
                 <tr>
                   <th scope="row">macOS <code>x86_64</code></th>
                   <td data-label="Target Triple"><code>x86_64-apple-darwin</code></td>
-                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.2.1/uirapia-v0.2.1-x86_64-apple-darwin.tar.gz">.tar.gz</a></td>
+                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.3.0/uirapia-v0.3.0-x86_64-apple-darwin.tar.gz">.tar.gz</a></td>
                 </tr>
                 <tr>
                   <th scope="row">Windows <code>x86_64</code></th>
                   <td data-label="Target Triple"><code>x86_64-pc-windows-msvc</code></td>
-                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.2.1/uirapia-v0.2.1-x86_64-pc-windows-msvc.zip">.zip</a></td>
+                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.3.0/uirapia-v0.3.0-x86_64-pc-windows-msvc.zip">.zip</a></td>
                 </tr>
                 <tr>
                   <th scope="row">Windows <code>ARM64</code></th>
                   <td data-label="Target Triple"><code>aarch64-pc-windows-msvc</code></td>
-                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.2.1/uirapia-v0.2.1-aarch64-pc-windows-msvc.zip">.zip</a></td>
+                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.3.0/uirapia-v0.3.0-aarch64-pc-windows-msvc.zip">.zip</a></td>
                 </tr>
                 <tr>
                   <th scope="row">Checksums</th>
                   <td data-label="Target Triple">All 6 release targets</td>
-                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.2.1/SHA256SUMS.txt">SHA256SUMS.txt</a></td>
+                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.3.0/SHA256SUMS.txt">SHA256SUMS.txt</a></td>
                 </tr>
                 <tr>
                   <th scope="row">Sigstore Bundle</th>
                   <td data-label="Target Triple">Keyless Cosign + OIDC</td>
-                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.2.1/SHA256SUMS.txt.sigstore.json">.sigstore.json</a></td>
+                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.3.0/SHA256SUMS.txt.sigstore.json">.sigstore.json</a></td>
                 </tr>
               </tbody>
             </table>

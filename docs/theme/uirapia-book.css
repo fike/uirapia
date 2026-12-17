@@ -138,9 +138,15 @@ html.ayu {
 }
 
 /* Hide redundant mdBook themes aliased identically to Light / Coal */
+#mdbook-theme-list li:has(#mdbook-theme-rust),
+#mdbook-theme-list li:has(#mdbook-theme-navy),
+#mdbook-theme-list li:has(#mdbook-theme-ayu),
 #theme-list li:has(#rust),
 #theme-list li:has(#navy),
 #theme-list li:has(#ayu),
+#mdbook-theme-rust,
+#mdbook-theme-navy,
+#mdbook-theme-ayu,
 #rust,
 #navy,
 #ayu {
@@ -148,6 +154,7 @@ html.ayu {
 }
 
 /* Preserve 0px square corners and flat elevation across mdBook chrome */
+#mdbook-searchbar,
 #searchbar,
 .theme-popup,
 pre > code,

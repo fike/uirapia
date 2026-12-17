@@ -71,6 +71,8 @@ function initSiteNav() {
       menu.setAttribute("popover", "auto");
       if (wasOpen) {
         openMenu();
+      } else if (menuBtn) {
+        menuBtn.setAttribute("aria-expanded", String(isMenuOpen()));
       }
     }
 
@@ -190,7 +192,7 @@ function initThemeToggle() {
         // Ignore storage errors in restricted contexts.
       }
       meta.setAttribute("content", "light dark");
-      syncMdbookStorage(target);
+      syncMdbookStorage(null);
     } else {
       try {
         localStorage.setItem("color-scheme", target);
@@ -265,8 +267,8 @@ function initWorkflowTabs() {
       const idx = tabs.indexOf(tab);
       if (idx === -1) return;
       let nextIdx = -1;
-      if (event.key === "ArrowRight" || event.key === "ArrowDown") nextIdx = (idx + 1) % tabs.length;
-      else if (event.key === "ArrowLeft" || event.key === "ArrowUp") nextIdx = (idx - 1 + tabs.length) % tabs.length;
+      if (event.key === "ArrowRight") nextIdx = (idx + 1) % tabs.length;
+      else if (event.key === "ArrowLeft") nextIdx = (idx - 1 + tabs.length) % tabs.length;
       else if (event.key === "Home") nextIdx = 0;
       else if (event.key === "End") nextIdx = tabs.length - 1;
       if (nextIdx !== -1) {
@@ -459,7 +461,7 @@ function initChartZoom() {
     statusEl.textContent = status ? status.textContent : "";
     statusEl.hidden = !statusEl.textContent;
 
-    const canvas = document.createElement("div");
+    const canvas = document.createElement("figure");
     canvas.className = "chart-zoom-canvas";
     if (legend) canvas.append(legend.cloneNode(true));
     canvas.append(list.cloneNode(true));

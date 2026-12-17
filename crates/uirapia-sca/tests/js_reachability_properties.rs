@@ -92,6 +92,27 @@ proptest! {
     }
 
     #[test]
+    fn prop_ts_return_types_asi_and_condition_parens_never_drop_or_fp(
+        pkg in "[a-z][a-z0-9-]{1,12}",
+    ) {
+        let ok_src = format!(
+            "function fn_{pkg_id}(): void {{}} import \"{pkg}\";\n\
+             if (ready) /a`b/.test(s); require(\"{pkg}\");\n\
+             const el = <$Box>x</$Box>;\n",
+            pkg_id = pkg.replace('-', "_"),
+        );
+        let expected = pkg.replace('-', "_");
+        prop_assert!(collect_ts_imports(&ok_src).contains(&expected));
+
+        let fp_src = format!(
+            "if (ready) !/require(\"{pkg}\")/.test(s);\n\
+             function fn(): number {{}} /require(\"{pkg}\")/.test(s);\n\
+             const z = prevVal\n!/require(\"{pkg}\")/.test(s);\n"
+        );
+        prop_assert_eq!(collect_ts_imports(&fp_src).len(), 0);
+    }
+
+    #[test]
     fn prop_js_ts_import_scanner_never_panics_on_arbitrary_input(raw in ".*") {
         fuzz_js_ts_imports(&raw);
     }

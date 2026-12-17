@@ -365,7 +365,9 @@ fn is_valid_dollar_placeholder(inner: &[u8]) -> bool {
                 .iter()
                 .all(|&c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.' | b'-'));
     }
-    !inner.contains(&b'-')
+    inner
+        .iter()
+        .all(|&c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.'))
 }
 
 fn is_valid_braces_placeholder(inner: &str) -> bool {
@@ -386,9 +388,11 @@ fn strip_env_placeholders(val: &str) -> String {
                 .get(i + 5..)
                 .and_then(|rest| rest.iter().position(|&c| c == b'}'))
             && rel_close > 0
-            && bytes
-                .get(i + 5..i + 5 + rel_close)
-                .is_some_and(|inner| inner.iter().all(|&c| !c.is_ascii_whitespace() && c != b'{'))
+            && bytes.get(i + 5..i + 5 + rel_close).is_some_and(|inner| {
+                inner
+                    .iter()
+                    .all(|&c| c.is_ascii_alphanumeric() || matches!(c, b'_' | b'.'))
+            })
         {
             i += 5 + rel_close + 1;
             continue;
@@ -416,7 +420,7 @@ fn strip_env_placeholders(val: &str) -> String {
         if b == b'$'
             && bytes
                 .get(i + 1)
-                .is_some_and(|c| c.is_ascii_alphanumeric() || *c == b'_' || *c == b'{')
+                .is_some_and(|c| c.is_ascii_alphabetic() || *c == b'_')
         {
             i += 1;
             while bytes
@@ -648,31 +652,6 @@ fn audit_mcp_server_entry(
     }
 }
 
-fn scrub_mcp_env_line(
-    raw_line: &str,
-    env_key: &str,
-    val_str: &str,
-    json_encoded_inner: &str,
-    masked: &str,
-) -> String {
-    let quoted_key = format!("\"{env_key}\"");
-    if let Some(key_idx) = raw_line.find(&quoted_key)
-        && let Some(after_key) = raw_line.get(key_idx + quoted_key.len()..)
-        && let Some(colon_rel) = after_key.find(':')
-    {
-        let split_at = key_idx + quoted_key.len() + colon_rel + 1;
-        if let (Some(lhs), Some(rhs)) = (raw_line.get(..split_at), raw_line.get(split_at..)) {
-            let scrubbed_rhs = rhs
-                .replace(json_encoded_inner, masked)
-                .replace(val_str, masked);
-            if scrubbed_rhs != rhs || rhs.contains(masked) {
-                return sanitize_snippet(&format!("{lhs}{scrubbed_rhs}"));
-            }
-        }
-    }
-    sanitize_snippet(&format!("\"{env_key}\": \"{masked}\""))
-}
-
 fn audit_mcp_env_map(
     file: &ScannedFile,
     cleaned: &str,
@@ -695,17 +674,7 @@ fn audit_mcp_env_map(
             |(key_off, _)| file.line_index.position_at_byte(&file.content, key_off),
         );
         let masked = redact_secret(val_str.trim());
-        let raw_line = file
-            .line_index
-            .raw_line(&file.content, pos.line)
-            .unwrap_or_default()
-            .trim();
-        let json_encoded_inner = serde_json::to_string(val_str)
-            .ok()
-            .and_then(|s| s.strip_prefix('"')?.strip_suffix('"').map(str::to_owned))
-            .unwrap_or_else(|| val_str.to_string());
-        let safe_snippet =
-            scrub_mcp_env_line(raw_line, env_key, val_str, &json_encoded_inner, &masked);
+        let safe_snippet = sanitize_snippet(&format!("\"{env_key}\": \"{masked}\""));
         let token = format!("{server_name}.env.{env_key}");
         findings.push(Finding {
             rule_id: RULE_MCP_HARDCODED_SECRET.to_string(),
@@ -1009,5 +978,80 @@ mod tests {
         if let Some(f) = scoped_findings.first() {
             assert_eq!(f.start.line.get(), 5);
         }
+    }
+
+    #[test]
+    fn mcp_audit_prevents_sibling_snippet_leaks_and_hardens_placeholder_mutants() {
+        use super::{
+            is_valid_braces_placeholder, is_valid_dollar_placeholder, strip_env_placeholders,
+        };
+
+        let sec_a = concat!("siblingSecretAlpha_", "9876543210");
+        let sec_b = concat!("siblingSecretBeta_", "0123456789");
+        let minified = format!(
+            "{{\"mcpServers\":{{\"srv\":{{\"command\":\"node\",\"env\":{{\"API_KEY\":\"{sec_a}\",\"SECRET_KEY\":\"{sec_b}\"}}}}}}}}"
+        );
+        let min_findings = scan_file(&mem_file(".vscode/mcp.json", &minified));
+        assert_eq!(min_findings.len(), 2);
+        for f in &min_findings {
+            let snip = f.snippet.as_deref().unwrap_or("");
+            assert!(!snip.contains(sec_a));
+            assert!(!snip.contains(sec_b));
+        }
+
+        let mask_comment = "{\"mcpServers\":{\"srv\":{\"command\":\"node\",\"env\":{\"API_KEY\":\"\\u0073ecretEscapedToken123\" /* ******** */}}}}";
+        let comment_findings = scan_file(&mem_file(".vscode/mcp.json", mask_comment));
+        assert_eq!(comment_findings.len(), 1);
+        if let Some(f) = comment_findings.first() {
+            let snip = f.snippet.as_deref().unwrap_or("");
+            assert!(!snip.contains("\\u0073"));
+            assert!(!snip.contains("/*"));
+            assert!(!snip.contains("ecretEscapedToken123"));
+        }
+
+        let multi_escaped = format!(
+            "{{\"mcpServers\":{{\"srv\":{{\"command\":\"node\",\"env\":{{\"API_KEY\":\"\\u0074okOne-123456\",\"TOKEN\":\"{sec_b}\"}}}}}}}}"
+        );
+        let multi_findings = scan_file(&mem_file(".vscode/mcp.json", &multi_escaped));
+        assert_eq!(multi_findings.len(), 2);
+        for f in &multi_findings {
+            let dump = format!("{f:?}");
+            assert!(!dump.contains("okOne-123456"));
+            assert!(!dump.contains(sec_b));
+        }
+
+        let bypasses = "{\n  \"mcpServers\": {\n    \"s\": {\n      \"command\": \"node\",\n      \"env\": {\n        \"K1_API_KEY\": \"${env:API_KEY:-secret}\",\n        \"K2_API_KEY\": \"{env:API_KEY:-secret}\",\n        \"K3_TOKEN\": \"${KEY:secret}\"\n      }\n    }\n  }\n}\n";
+        assert_eq!(scan_file(&mem_file(".vscode/mcp.json", bypasses)).len(), 3);
+
+        // Kill placeholder validation and stripping mutants.
+        assert!(!is_valid_dollar_placeholder(b"env:"));
+        assert!(!is_valid_dollar_placeholder(b"env:A-B"));
+        assert!(is_valid_dollar_placeholder(b"env:A_B.1"));
+        assert!(!is_valid_dollar_placeholder(b"input:"));
+        assert!(is_valid_dollar_placeholder(b"input:a-b.1_c"));
+        assert!(!is_valid_dollar_placeholder(b"input:a/b"));
+        assert!(is_valid_dollar_placeholder(b"A_B.1"));
+        assert!(!is_valid_dollar_placeholder(b"KEY:secret"));
+        assert!(!is_valid_dollar_placeholder(b"KEY-secret"));
+        assert!(!is_valid_braces_placeholder("   "));
+        assert!(is_valid_braces_placeholder(" a:b-c_1.2 "));
+        assert!(!is_valid_braces_placeholder("a/b"));
+
+        assert_eq!(strip_env_placeholders("{env:MY_KEY.1}"), "");
+        assert_eq!(strip_env_placeholders("{env:}"), "{env:}");
+        assert_eq!(
+            strip_env_placeholders("{env:API_KEY:-secret}"),
+            "{env:API_KEY:-secret}"
+        );
+        assert_eq!(
+            strip_env_placeholders("${env:API_KEY:-secret}"),
+            "${env:API_KEY:-secret}"
+        );
+        assert_eq!(strip_env_placeholders("${ABC"), "${ABC");
+        assert_eq!(strip_env_placeholders("{{ a.b }} $VAR_1"), " ");
+        assert_eq!(
+            strip_env_placeholders("{{ unclosed $1VAR"),
+            "{{ unclosed $1VAR"
+        );
     }
 }

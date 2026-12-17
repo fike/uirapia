@@ -15,6 +15,18 @@
       "severity": "critical"
     },
     {
+      "file": "unsafe/.vscode/mcp.json",
+      "line": 20,
+      "cwe": "CWE-798",
+      "severity": "critical"
+    },
+    {
+      "file": "unsafe/.vscode/mcp.json",
+      "line": 21,
+      "cwe": "CWE-798",
+      "severity": "critical"
+    },
+    {
       "file": "unsafe/opencode.jsonc",
       "line": 18,
       "cwe": "CWE-829",
@@ -23,6 +35,12 @@
     {
       "file": "unsafe/opencode.jsonc",
       "line": 21,
+      "cwe": "CWE-798",
+      "severity": "critical"
+    },
+    {
+      "file": "unsafe/opencode.jsonc",
+      "line": 22,
       "cwe": "CWE-798",
       "severity": "critical"
     },

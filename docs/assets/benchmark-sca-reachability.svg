@@ -54,10 +54,10 @@
   <line class="rule" x1="1" y1="40" x2="959" y2="40"/>
   <text class="mono" x="20" y="25">SCA IMPORT REACHABILITY · SIGNAL VS. TRANSITIVE NOISE (1,610 OSV MATCHES)</text>
 
-  <rect class="bar-reach" x="620" y="13" width="14" height="14"/>
-  <text class="mono-muted" x="640" y="24">reachable: true</text>
-  <rect class="bar-noise" x="760" y="13" width="14" height="14"/>
-  <text class="mono-muted" x="780" y="24">reachable: false (filtered)</text>
+  <rect class="bar-reach" x="580" y="13" width="14" height="14"/>
+  <text class="mono-muted" x="600" y="24">reachable: true</text>
+  <rect class="bar-noise" x="740" y="13" width="14" height="14"/>
+  <text class="mono-muted" x="760" y="24">reachable: false (filtered)</text>
 
   <!-- Plot width = 500px (x=210..710) representing 100% of synced SCA alerts per repo -->
   <!-- Row 1: spring-boot v4.0.1: 10 / 130 (7.69% -> 38.5px), 120 filtered (-92.3%) -->

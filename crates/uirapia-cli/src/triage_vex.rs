@@ -188,16 +188,28 @@ fn resolve_confined_baseline_target(
             "invalid baseline_path `{requested}`: missing parent directory"
         ));
     };
+    ensure_no_symlink_components(allowed_root, &candidate)?;
+
     let canonical_parent = fs::canonicalize(parent).map_err(|err| {
         format!(
             "baseline parent directory for `{requested}` does not exist or cannot be resolved: {err}"
         )
     })?;
-    if !canonical_parent.starts_with(allowed_root) {
-        return Err(format!(
+    let rel_canonical_parent = canonical_parent.strip_prefix(allowed_root).map_err(|_| {
+        format!(
             "baseline_path `{requested}` escapes allowed MCP workspace root `{}`",
             allowed_root.display()
-        ));
+        )
+    })?;
+    for comp in rel_canonical_parent.components() {
+        if let Component::Normal(seg) = comp {
+            let s = seg.to_string_lossy();
+            if matches!(s.as_ref(), ".git" | "target" | "node_modules") {
+                return Err(format!(
+                    "invalid baseline_path `{requested}`: refuses reserved directory `{s}`"
+                ));
+            }
+        }
     }
 
     let resolved = canonical_parent.join(file_name);
@@ -404,6 +416,15 @@ mod tests {
             let mut symlinked = valid_req();
             symlinked.baseline_path = Some("link-baseline.json".to_string());
             assert!(record_confined_triage(&root, &symlinked).is_err());
+
+            let dot_git = root.join(".git");
+            assert!(fs::create_dir_all(&dot_git).is_ok());
+            let sub_link = root.join("sub");
+            assert!(symlink(&dot_git, &sub_link).is_ok());
+            let mut dot_git_bypass = valid_req();
+            dot_git_bypass.baseline_path = Some("sub/hook.json".to_string());
+            assert!(record_confined_triage(&root, &dot_git_bypass).is_err());
+            assert!(!dot_git.join("hook.json").exists());
         }
     }
 

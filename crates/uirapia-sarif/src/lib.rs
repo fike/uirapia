@@ -1349,6 +1349,7 @@ mod tests {
                     status: raw_status.to_string(),
                     justification: "vulnerable_code_not_in_execute_path: Reachability checked"
                         .to_string(),
+                    statement_ordinal: None,
                 }],
                 vex_rules: Vec::new(),
             };
@@ -1441,6 +1442,7 @@ mod tests {
                     rule_id: "UIRAPIA-SCA-001".to_string(),
                     status: "not_affected".to_string(),
                     justification: raw_just.to_string(),
+                    statement_ordinal: None,
                 }],
                 vex_rules: Vec::new(),
             };
@@ -1502,12 +1504,14 @@ mod tests {
                     rule_id: "UIRAPIA-SCA-001".to_string(),
                     status: "fixed".to_string(),
                     justification: "\x1b[31mPatched\u{202E}\x1b[0m downstream".to_string(),
+                    statement_ordinal: None,
                 },
                 BaselineEntry {
                     fingerprint: fp_empty,
                     rule_id: "UIRAPIA-SCA-001".to_string(),
                     status: "false_positive".to_string(),
                     justification: "\x1b[31m\x1b[0m   \t".to_string(),
+                    statement_ordinal: None,
                 },
             ],
             vex_rules: Vec::new(),
@@ -1581,6 +1585,7 @@ mod tests {
             rule_id: "UIRAPIA-SCA-001".to_string(),
             status: "affected".to_string(),
             justification: "Loaded dynamically via reflection".to_string(),
+            statement_ordinal: None,
         });
         bl
     }

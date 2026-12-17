@@ -296,6 +296,7 @@ pub(crate) fn record_confined_triage(
                 rule_id: rule_id.clone(),
                 status: status.to_string(),
                 justification: justification.clone(),
+                statement_ordinal: None,
             });
             let json_out = serde_json::to_string_pretty(&baseline)
                 .map_err(|err| format!("failed serializing baseline JSON: {err}"))?;

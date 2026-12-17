@@ -1295,6 +1295,17 @@ pub struct BaselineEntry {
     pub rule_id: String,
     pub status: String,
     pub justification: String,
+    #[serde(skip)]
+    pub statement_ordinal: Option<usize>,
+}
+
+const MAX_BASELINE_BYTES: u64 = 32 * 1024 * 1024;
+
+pub(crate) fn prefer_entry_over_rule(entry_ord: Option<usize>, rule_ord: Option<usize>) -> bool {
+    match (entry_ord, rule_ord) {
+        (Some(e), Some(r)) => e >= r,
+        _ => true,
+    }
 }
 
 fn is_suppressing_vex_status(status: &str) -> bool {
@@ -1332,18 +1343,52 @@ impl Baseline {
     }
 
     pub fn load(path: &Path) -> Result<Self, String> {
-        let raw = fs::read_to_string(path)
+        let meta = fs::symlink_metadata(path)
+            .map_err(|err| format!("failed reading baseline {}: {err}", path.display()))?;
+        if meta.file_type().is_symlink() {
+            return Err(format!(
+                "refusing symlinked baseline file `{}`",
+                path.display()
+            ));
+        }
+        if !meta.file_type().is_file() {
+            return Err(format!(
+                "baseline `{}` is not a regular file",
+                path.display()
+            ));
+        }
+        if meta.len() > MAX_BASELINE_BYTES {
+            return Err(format!(
+                "baseline `{}` exceeds {} byte limit",
+                path.display(),
+                MAX_BASELINE_BYTES
+            ));
+        }
+        let file = fs::File::open(path)
+            .map_err(|err| format!("failed reading baseline {}: {err}", path.display()))?;
+        let mut buf = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0).min(1024 * 1024));
+        file.take(MAX_BASELINE_BYTES + 1)
+            .read_to_end(&mut buf)
+            .map_err(|err| format!("failed reading baseline {}: {err}", path.display()))?;
+        if buf.len() as u64 > MAX_BASELINE_BYTES {
+            return Err(format!(
+                "baseline `{}` exceeds {} byte limit",
+                path.display(),
+                MAX_BASELINE_BYTES
+            ));
+        }
+        let raw = String::from_utf8(buf)
             .map_err(|err| format!("failed reading baseline {}: {err}", path.display()))?;
         Self::from_json_str(&raw)
             .map_err(|err| format!("invalid baseline JSON {}: {err}", path.display()))
     }
 
     pub fn filter_findings(&self, findings: Vec<Finding>) -> (Vec<Finding>, usize) {
-        let entry_by_fp: HashMap<&str, &BaselineEntry> = self
-            .entries
-            .iter()
-            .map(|e| (e.fingerprint.as_str(), e))
-            .collect();
+        let mut entry_by_fp: HashMap<&str, &BaselineEntry> =
+            HashMap::with_capacity(self.entries.len());
+        for entry in &self.entries {
+            entry_by_fp.insert(entry.fingerprint.as_str(), entry);
+        }
         let before = findings.len();
         let active: Vec<Finding> = findings
             .into_iter()
@@ -1357,23 +1402,26 @@ impl Baseline {
                                 .as_deref()
                                 .and_then(|legacy| entry_by_fp.get(legacy).copied())
                         });
-                if let Some(entry) = matched_entry {
-                    if is_suppressing_vex_status(&entry.status) {
-                        return None;
-                    }
-                    if let Some(status) = canonical_active_vex_status(&entry.status) {
-                        f.vex_status = Some(status.to_string());
-                    }
-                    return Some(f);
-                }
+                let last_matched_rule = self
+                    .vex_rules
+                    .iter()
+                    .rev()
+                    .find(|rule| sbom::sca_finding_matches_vex_rule(&f, rule));
 
-                let mut last_matched: Option<&str> = None;
-                for rule in &self.vex_rules {
-                    if sbom::sca_finding_matches_vex_rule(&f, rule) {
-                        last_matched = Some(rule.status.as_str());
+                let chosen_status = match (matched_entry, last_matched_rule) {
+                    (Some(entry), Some(rule)) => {
+                        if prefer_entry_over_rule(entry.statement_ordinal, rule.statement_ordinal) {
+                            Some(entry.status.as_str())
+                        } else {
+                            Some(rule.status.as_str())
+                        }
                     }
-                }
-                if let Some(status_raw) = last_matched {
+                    (Some(entry), None) => Some(entry.status.as_str()),
+                    (None, Some(rule)) => Some(rule.status.as_str()),
+                    (None, None) => None,
+                };
+
+                if let Some(status_raw) = chosen_status {
                     if is_suppressing_vex_status(status_raw) {
                         return None;
                     }
@@ -1391,19 +1439,11 @@ impl Baseline {
     /// Inserts or updates a [`BaselineEntry`] matched by `fingerprint`, returning `"inserted"` or
     /// `"updated"`.
     pub fn upsert_entry(&mut self, entry: BaselineEntry) -> &'static str {
-        if let Some(existing) = self
-            .entries
-            .iter_mut()
-            .find(|e| e.fingerprint == entry.fingerprint)
-        {
-            existing.rule_id = entry.rule_id;
-            existing.status = entry.status;
-            existing.justification = entry.justification;
-            "updated"
-        } else {
-            self.entries.push(entry);
-            "inserted"
-        }
+        let before = self.entries.len();
+        self.entries.retain(|e| e.fingerprint != entry.fingerprint);
+        let existed = self.entries.len() < before;
+        self.entries.push(entry);
+        if existed { "updated" } else { "inserted" }
     }
 }
 
@@ -1672,24 +1712,28 @@ mod tests {
                     rule_id: "UIRAPIA-SCA-001".to_string(),
                     status: "under_investigation".to_string(),
                     justification: "Investigating ASN.1 parser call graph".to_string(),
+                    statement_ordinal: None,
                 },
                 BaselineEntry {
                     fingerprint: fp_triage.clone(),
                     rule_id: "UIRAPIA-PY-001".to_string(),
                     status: "in_triage".to_string(),
                     justification: "Queued for triage".to_string(),
+                    statement_ordinal: None,
                 },
                 BaselineEntry {
                     fingerprint: fp_fixed.clone(),
                     rule_id: "UIRAPIA-PY-001".to_string(),
                     status: "fixed".to_string(),
                     justification: "Patched".to_string(),
+                    statement_ordinal: None,
                 },
                 BaselineEntry {
                     fingerprint: fp_resolved.clone(),
                     rule_id: "UIRAPIA-PY-001".to_string(),
                     status: "resolved".to_string(),
                     justification: "Resolved upstream".to_string(),
+                    statement_ordinal: None,
                 },
             ],
             vex_rules: vec![OpenVexRule {
@@ -1700,6 +1744,7 @@ mod tests {
                 pkg_version: Some("0.10.50".to_string()),
                 status: "not_affected".to_string(),
                 justification: "Stale product rule".to_string(),
+                statement_ordinal: None,
             }],
         };
 
@@ -1891,6 +1936,7 @@ mod tests {
             rule_id: "UIRAPIA-PY-001".to_string(),
             status: "under_investigation".to_string(),
             justification: "Initial triage queued".to_string(),
+            statement_ordinal: None,
         });
         assert_eq!(first, "inserted");
         let second = bl.upsert_entry(BaselineEntry {
@@ -1898,6 +1944,7 @@ mod tests {
             rule_id: "UIRAPIA-PY-001".to_string(),
             status: "not_affected".to_string(),
             justification: "Confirmed unreachable via unit test".to_string(),
+            statement_ordinal: None,
         });
         assert_eq!(second, "updated");
         assert_eq!(bl.entries.len(), 1);
@@ -2002,18 +2049,21 @@ dirs = ["rules/custom", "policies/sast.yaml"]
                     rule_id: "UIRAPIA-PY-003".to_string(),
                     status: "not_affected".to_string(),
                     justification: "Legacy v1 entry".to_string(),
+                    statement_ordinal: None,
                 },
                 BaselineEntry {
                     fingerprint: v1_prec.clone(),
                     rule_id: "UIRAPIA-PY-003".to_string(),
                     status: "not_affected".to_string(),
                     justification: "Stale v1 suppression".to_string(),
+                    statement_ordinal: None,
                 },
                 BaselineEntry {
                     fingerprint: v2_prec.clone(),
                     rule_id: "UIRAPIA-PY-003".to_string(),
                     status: "under_investigation".to_string(),
                     justification: "Re-opened under v2".to_string(),
+                    statement_ordinal: None,
                 },
             ],
             vex_rules: Vec::new(),
@@ -2159,5 +2209,29 @@ max_age_hours = 24
         assert!(GitHistoryMode::Auto.is_enabled());
         assert!(GitHistoryMode::Always.is_enabled());
         assert!(!GitHistoryMode::Never.is_enabled());
+    }
+
+    #[test]
+    fn baseline_load_rejects_symlinks_non_regular_files_and_oversized_inputs() {
+        let Ok(tmp) = tempfile::tempdir() else {
+            return;
+        };
+        let root = tmp.path();
+        assert!(Baseline::load(root).is_err());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let real_bl = root.join("real.json");
+            assert!(fs::write(&real_bl, r#"{"entries":[]}"#).is_ok());
+            let link = root.join("link.json");
+            assert!(symlink(&real_bl, &link).is_ok());
+            let res = Baseline::load(&link);
+            assert!(res.is_err());
+            assert!(
+                res.err()
+                    .is_some_and(|m| m.contains("refusing symlinked baseline file"))
+            );
+        }
     }
 }

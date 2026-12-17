@@ -859,6 +859,12 @@ pub fn normalize_rel_path(root: &Path, full_path: &Path) -> Option<PathBuf> {
     Some(PathBuf::from(parts.join("/")))
 }
 
+/// Parses `raw` as a `uirapia.toml` [`UirapiaConfig`] document (for fuzz targets and external
+/// callers without direct `toml` dependency coupling).
+pub fn parse_uirapia_config_toml(raw: &str) -> Result<UirapiaConfig, String> {
+    toml::from_str(raw).map_err(|err| format!("invalid TOML: {err}"))
+}
+
 /// Controls how `.git` commit history secret scanning behaves when `.git` metadata is absent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 #[serde(rename_all = "lowercase")]

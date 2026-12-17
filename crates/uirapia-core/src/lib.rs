@@ -647,9 +647,10 @@ pub fn redact_secret(secret: &str) -> String {
 /// capping output length at 240 characters.
 pub fn sanitize_snippet(raw: &str) -> String {
     let mut cleaned = String::with_capacity(raw.len().min(240));
+    let mut char_count = 0usize;
     let mut chars = raw.chars().peekable();
     while let Some(ch) = chars.next() {
-        if cleaned.chars().count() >= 240 {
+        if char_count >= 240 {
             cleaned.push_str("...");
             break;
         }
@@ -666,8 +667,10 @@ pub fn sanitize_snippet(raw: &str) -> String {
         }
         if ch == '\t' {
             cleaned.push(' ');
+            char_count += 1;
         } else if !ch.is_control() && !is_bidi_override(ch) {
             cleaned.push(ch);
+            char_count += 1;
         }
     }
     cleaned
@@ -766,10 +769,22 @@ fn normalize_lexical_components(path: &Path) -> PathBuf {
                     out.push(comp);
                 }
             }
+            Component::Normal(seg) => {
+                out.push(seg);
+                if fs::symlink_metadata(&out).is_ok_and(|m| m.file_type().is_symlink())
+                    && let Ok(canon) = fs::canonicalize(&out)
+                {
+                    out = canon;
+                }
+            }
             other => out.push(other),
         }
     }
-    out
+    if out.as_os_str().is_empty() && !path.as_os_str().is_empty() {
+        PathBuf::from(".")
+    } else {
+        out
+    }
 }
 
 fn absolutize_for_root_discovery(initial: &Path) -> PathBuf {
@@ -962,13 +977,50 @@ pub struct AdvisoriesSectionConfig {
 
 impl UirapiaConfig {
     /// Loads `<workspace_root>/uirapia.toml` if present; returns `Ok(default)` when absent, or
-    /// `Err` if the TOML file is malformed.
+    /// `Err` if the TOML file is symlinked, non-regular, oversized, or malformed.
     pub fn load_from_root(workspace_root: &Path) -> Result<Self, String> {
+        const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
         let cfg_path = workspace_root.join("uirapia.toml");
-        if !cfg_path.is_file() {
-            return Ok(Self::default());
+        let meta = match fs::symlink_metadata(&cfg_path) {
+            Ok(m) => m,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(Self::default()),
+            Err(err) => {
+                return Err(format!("failed inspecting {}: {err}", cfg_path.display()));
+            }
+        };
+        if meta.file_type().is_symlink() {
+            return Err(format!(
+                "refusing symlinked config file `{}`",
+                cfg_path.display()
+            ));
         }
-        let raw = fs::read_to_string(&cfg_path)
+        if !meta.file_type().is_file() {
+            return Err(format!(
+                "config path `{}` is not a regular file",
+                cfg_path.display()
+            ));
+        }
+        if meta.len() > MAX_CONFIG_BYTES {
+            return Err(format!(
+                "config `{}` exceeds {} byte limit",
+                cfg_path.display(),
+                MAX_CONFIG_BYTES
+            ));
+        }
+        let file = fs::File::open(&cfg_path)
+            .map_err(|err| format!("failed reading {}: {err}", cfg_path.display()))?;
+        let mut buf = Vec::with_capacity(usize::try_from(meta.len()).unwrap_or(0));
+        file.take(MAX_CONFIG_BYTES + 1)
+            .read_to_end(&mut buf)
+            .map_err(|err| format!("failed reading {}: {err}", cfg_path.display()))?;
+        if buf.len() as u64 > MAX_CONFIG_BYTES {
+            return Err(format!(
+                "config `{}` exceeds {} byte limit",
+                cfg_path.display(),
+                MAX_CONFIG_BYTES
+            ));
+        }
+        let raw = String::from_utf8(buf)
             .map_err(|err| format!("failed reading {}: {err}", cfg_path.display()))?;
         toml::from_str(&raw).map_err(|err| format!("invalid TOML in {}: {err}", cfg_path.display()))
     }

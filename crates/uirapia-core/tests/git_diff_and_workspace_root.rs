@@ -6,7 +6,9 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use uirapia_core::{discover_workspace_root, git_changed_rel_paths};
+use uirapia_core::{
+    UirapiaConfig, discover_workspace_root, git_changed_rel_paths, sanitize_snippet,
+};
 
 fn run_isolated_git(dir: &Path, args: &[&str]) {
     let null_cfg = if cfg!(windows) { "NUL" } else { "/dev/null" };
@@ -85,4 +87,72 @@ fn discover_workspace_root_handles_bare_relative_filename() {
             "missing uirapia.toml under root {root:?} for `{raw}`"
         );
     }
+
+    let root_escaped = discover_workspace_root(Path::new("/../../nonexistent_dir_123/file.rs"));
+    assert!(root_escaped.is_absolute());
+    assert!(!root_escaped.to_string_lossy().contains(".."));
+}
+
+#[test]
+fn symlinked_dir_parent_discovery_and_config_bounds_work() {
+    let Ok(tmp) = tempfile::tempdir() else {
+        return;
+    };
+    let root = fs::canonicalize(tmp.path()).unwrap_or_else(|_| tmp.path().to_path_buf());
+
+    // Empty and missing uirapia.toml return Ok(default).
+    assert!(UirapiaConfig::load_from_root(&root).is_ok());
+
+    // Oversized uirapia.toml (> 1 MiB) is rejected.
+    let big_cfg = format!("# {}\n", "a".repeat(1024 * 1024 + 16));
+    assert!(fs::write(root.join("uirapia.toml"), big_cfg).is_ok());
+    assert!(UirapiaConfig::load_from_root(&root).is_err());
+    let _ = fs::remove_file(root.join("uirapia.toml"));
+
+    // Non-regular directory named `uirapia.toml` is rejected.
+    assert!(fs::create_dir_all(root.join("uirapia.toml")).is_ok());
+    assert!(UirapiaConfig::load_from_root(&root).is_err());
+    let _ = fs::remove_dir(root.join("uirapia.toml"));
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let sub_ws = root.join("real/sub");
+        assert!(fs::create_dir_all(&sub_ws).is_ok());
+        assert!(
+            fs::write(
+                root.join("real/uirapia.toml"),
+                "[scan]\nfail_on = \"high\"\n"
+            )
+            .is_ok()
+        );
+        assert!(symlink(&sub_ws, root.join("link_sub")).is_ok());
+
+        // `link_sub/../missing.rs` must resolve via symlink target `real/sub/..` = `real`, not lexical `root`.
+        let discovered = discover_workspace_root(&root.join("link_sub/../missing.rs"));
+        assert_eq!(discovered, root.join("real"));
+
+        let cfg_link_dir = root.join("cfg_link");
+        assert!(fs::create_dir_all(&cfg_link_dir).is_ok());
+        assert!(
+            symlink(
+                root.join("real/uirapia.toml"),
+                cfg_link_dir.join("uirapia.toml")
+            )
+            .is_ok()
+        );
+        let sym_cfg = UirapiaConfig::load_from_root(&cfg_link_dir);
+        assert!(sym_cfg.is_err());
+        assert!(
+            sym_cfg
+                .err()
+                .is_some_and(|m| m.contains("refusing symlinked config file"))
+        );
+    }
+
+    // Large unsanitized input caps cleanly at 240 chars + "..." in linear time.
+    let long_raw = format!("prefix\x1b[31m{}\u{202E}tail", "z".repeat(10_000));
+    let sanitized = sanitize_snippet(&long_raw);
+    assert!(sanitized.ends_with("..."));
+    assert_eq!(sanitized.chars().count(), 243);
 }

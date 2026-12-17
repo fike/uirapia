@@ -19,6 +19,7 @@ license: Apache-2.0
    - Always distinguish the two roles of `MCP` (auditing untrusted `mcp.json` vs. serving local offline `uirapia mcp`), explain `<untrusted_code_snippet>` prompt-injection fencing and offline vs. explicit-sync trust boundaries in concrete AppSec terms, and use the honest term **Workspace Import Reachability**.
    - Keep `README.md` concise as a landing page; place full install/attestation recipes, flag catalogs, and architectural deep dives in `docs/`.
    - Ensure all example fingerprints use valid **64-character `SHA-256` hex** strings and all example CI/CLI workflows are copy-paste executable (e.g., installing `uirapia` before running it, targeting release archives with `gh attestation verify`).
+   - **Didactic Clarity & Same-PR Parity:** Update docs in the same PR as code changes—never defer doc updates to release day. Break dense multi-clause parenthetical or italic notes (> 2 sentences) into scannable bullets or decision tables, add concrete before/after or CLI examples for new concepts/flags/rules, and label optional/maintainer-only sections (such as Sumex) explicitly upfront.
 
 3. **Audit Ground Truth Before Writing:**
    - Check live CLI flags and rule metadata:
@@ -43,8 +44,9 @@ license: Apache-2.0
 
 6. **Build & Verify Before Finishing:**
    ```bash
+   cargo xtask check-docs
    cargo xtask build-site
-   cargo xtask sync-agents --check
+   cargo xtask verify
    cargo xtask release-check
    ```
    *(When preparing a version-cut PR, pass `--tag vX.Y.Z` to `cargo xtask release-check`.)*

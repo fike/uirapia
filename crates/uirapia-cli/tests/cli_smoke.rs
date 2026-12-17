@@ -1500,6 +1500,78 @@ fn cli_docs_quickstart_matches_live_init_and_text_output_format() {
     }
 }
 
+#[test]
+fn cli_docs_rules_catalog_and_site_pill_match_live_rules() {
+    let out_res = Command::new(uirapia_bin())
+        .args(["rules", "--format", "json"])
+        .output();
+    assert!(out_res.is_ok());
+    let Ok(out) = out_res else {
+        return;
+    };
+    assert!(out.status.success(), "uirapia rules --format json failed");
+
+    let parsed_res: Result<serde_json::Value, _> = serde_json::from_slice(&out.stdout);
+    assert!(parsed_res.is_ok(), "invalid JSON from uirapia rules");
+    let Ok(parsed) = parsed_res else {
+        return;
+    };
+
+    let Some(items) = parsed.as_array() else {
+        assert!(parsed.is_array(), "expected JSON array from uirapia rules");
+        return;
+    };
+
+    let mut live_ids = std::collections::BTreeSet::new();
+    for item in items {
+        if let Some(id) = item.get("id").and_then(serde_json::Value::as_str)
+            && id.starts_with("UIRAPIA-")
+        {
+            live_ids.insert(id.to_string());
+        }
+    }
+    assert!(!live_ids.is_empty(), "expected non-empty UIRAPIA-* catalog");
+
+    let root = repo_root();
+    let rules_md_res = fs::read_to_string(root.join("docs/reference/rules.md"));
+    assert!(
+        rules_md_res.is_ok(),
+        "failed reading docs/reference/rules.md"
+    );
+    let Ok(rules_md) = rules_md_res else {
+        return;
+    };
+
+    let mut documented_ids = std::collections::BTreeSet::new();
+    for raw_line in rules_md.lines() {
+        let line = raw_line.trim();
+        if let Some(after_pipe) = line.strip_prefix("| `UIRAPIA-")
+            && let Some((suffix, _)) = after_pipe.split_once('`')
+            && !suffix.is_empty()
+            && suffix
+                .bytes()
+                .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'-')
+        {
+            documented_ids.insert(format!("UIRAPIA-{suffix}"));
+        }
+    }
+    assert_eq!(
+        documented_ids, live_ids,
+        "docs/reference/rules.md rule IDs must match live `uirapia rules --format json`"
+    );
+
+    let site_html_res = fs::read_to_string(root.join("site/index.html"));
+    assert!(site_html_res.is_ok(), "failed reading site/index.html");
+    let Ok(site_html) = site_html_res else {
+        return;
+    };
+    let expected_pill = format!("<strong>{}</strong> built-in rules", live_ids.len());
+    assert!(
+        site_html.contains(&expected_pill),
+        "site/index.html missing `{expected_pill}` matching live rule count"
+    );
+}
+
 fn encode_lsp_frame(msg: &serde_json::Value) -> Vec<u8> {
     let body = serde_json::to_vec(msg).unwrap_or_default();
     let mut out = format!("Content-Length: {}\r\n\r\n", body.len()).into_bytes();

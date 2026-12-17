@@ -24,8 +24,9 @@ Closes #
 - [ ] Single logical change (passes the `git revert` test; pure refactors separated from behavior changes where practical; `Refs #<umbrella>` used for tracking issues)
 - [ ] All commits signed off with Developer Certificate of Origin (`git commit -s`)
 - [ ] Every modified/added source, rule, ADR, and skill file carries `Apache-2.0` SPDX metadata (`deny.toml` clean)
-- [ ] `cargo xtask verify` passes locally (formatting, Clippy `-D warnings`, workspace tests, `sync-agents --check`)
+- [ ] `cargo xtask verify` passes locally (formatting, workspace + `fuzz/` Clippy `-D warnings`, workspace & rule-catalog parity tests, `docs/` links, `site/` hygiene, `changelog.d/` check, `sync-agents --check`)
 - [ ] Automated tests added for new functionality and regression tests added for bug fixes (`>= 80%` workspace statement coverage preserved)
 - [ ] Untrusted input boundaries, size/depth bounds, and paired `safe`/`unsafe` tests verified (`cargo run -p uirapia -- scan .` reports `0` findings)
 - [ ] Release binary footprint checked against the `< 20 MiB` budget (`cargo build --release -p uirapia`, when Rust code changed)
-- [ ] Conflict-free changelog fragment added in `changelog.d/<issue>.<category>.md` (or `N/A` for non-user-facing chores) and Diátaxis `docs/` updated where user-facing behavior changed
+- [ ] Conflict-free changelog fragment added in `changelog.d/<issue>.<category>.md` (or `N/A` for non-user-facing chores)
+- [ ] Same-PR Didactic Docs: updated Diátaxis `docs/` (`rules.md`, `cli.md`, `how-to/`, `explanation/`) with concrete examples and scannable bullets/tables (no dense parenthetical walls), or `N/A` for internal-only changes

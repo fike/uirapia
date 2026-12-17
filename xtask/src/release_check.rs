@@ -10,6 +10,19 @@ use std::process::Command;
 
 const MAX_RELEASE_BINARY_BYTES: u64 = 20 * 1024 * 1024;
 
+pub(crate) fn check_fast_repo_parity(root: &Path) -> Result<(), String> {
+    let (_pkg_version, rust_version) = check_cargo_and_version_parity(root, None)?;
+    check_docs_navigation(root)?;
+    check_defensive_js(root)?;
+    check_site_source_hygiene(root)?;
+    let _ = check_fuzz_manifest_parity(root, &rust_version)?;
+    let _ = writeln!(
+        io::stdout(),
+        "xtask: verified fast repo parity (Cargo/MSRV, changelog.d, docs links, site hygiene, fuzz manifest)."
+    );
+    Ok(())
+}
+
 pub(crate) fn run(root: &Path, args: &[String]) -> Result<(), String> {
     let expected_tag = parse_release_tag_arg(args.get(1..).unwrap_or(&[]))?;
 
@@ -518,10 +531,9 @@ fn check_rules_and_corpus_parity(root: &Path, bin_path: &Path) -> Result<(), Str
     Ok(())
 }
 
-fn check_site_html_hygiene(
+fn check_site_common_html_hygiene(
     index_html: &str,
     not_found_html: &str,
-    docs_not_found_html: &str,
     book_css: &str,
 ) -> Result<(), String> {
     if !book_css.contains("--mono-font:") {
@@ -532,7 +544,7 @@ fn check_site_html_hygiene(
     }
     if not_found_html.contains("href=\"./") || not_found_html.contains("src=\"./") {
         return Err(
-            ".site-dist/404.html must use root-scoped `/uirapia/...` paths instead of dot-relative `./` paths that break on nested 404 routes"
+            "404.html must use root-scoped `/uirapia/...` paths instead of dot-relative `./` paths that break on nested 404 routes"
                 .to_string(),
         );
     }
@@ -540,14 +552,7 @@ fn check_site_html_hygiene(
         || !not_found_html.contains("id=\"main-content\"")
     {
         return Err(
-            ".site-dist/404.html missing accessibility skip-link or `#main-content` landmark"
-                .to_string(),
-        );
-    }
-    if !docs_not_found_html.contains("<base href=\"/uirapia/docs/\">") {
-        return Err(
-            ".site-dist/docs/404.html missing `<base href=\"/uirapia/docs/\">` (set `site-url = \"/uirapia/docs/\"` in site/mdbook/book.toml)"
-                .to_string(),
+            "404.html missing accessibility skip-link or `#main-content` landmark".to_string(),
         );
     }
     let data_table_count = index_html.matches("<table class=\"data-table\">").count();
@@ -586,10 +591,39 @@ fn check_site_html_hygiene(
     Ok(())
 }
 
-fn check_site_and_defensive_js(root: &Path) -> Result<(), String> {
-    let dist_dir = root.join(".site-dist");
-    crate::build_site(root, &dist_dir)?;
+fn check_site_source_html_hygiene(
+    index_html: &str,
+    not_found_html: &str,
+    book_css: &str,
+    book_toml: &str,
+) -> Result<(), String> {
+    check_site_common_html_hygiene(index_html, not_found_html, book_css)?;
+    if !book_toml.contains("site-url = \"/uirapia/docs/\"") {
+        return Err(
+            "site/mdbook/book.toml missing `site-url = \"/uirapia/docs/\"` required for nested docs/404.html"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
 
+fn check_site_html_hygiene(
+    index_html: &str,
+    not_found_html: &str,
+    docs_not_found_html: &str,
+    book_css: &str,
+) -> Result<(), String> {
+    check_site_common_html_hygiene(index_html, not_found_html, book_css)?;
+    if !docs_not_found_html.contains("<base href=\"/uirapia/docs/\">") {
+        return Err(
+            ".site-dist/docs/404.html missing `<base href=\"/uirapia/docs/\">` (set `site-url = \"/uirapia/docs/\"` in site/mdbook/book.toml)"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+fn check_defensive_js(root: &Path) -> Result<(), String> {
     for rel_dir in ["site/scripts", "site/mdbook/theme"] {
         let dir = root.join(rel_dir);
         if !dir.is_dir() {
@@ -622,6 +656,21 @@ fn check_site_and_defensive_js(root: &Path) -> Result<(), String> {
             }
         }
     }
+    Ok(())
+}
+
+fn check_site_source_hygiene(root: &Path) -> Result<(), String> {
+    let index_html = read_text(&root.join("site/index.html"))?;
+    let not_found_html = read_text(&root.join("site/404.html"))?;
+    let book_css = read_text(&root.join("site/mdbook/theme/uirapia-book.css"))?;
+    let book_toml = read_text(&root.join("site/mdbook/book.toml"))?;
+    check_site_source_html_hygiene(&index_html, &not_found_html, &book_css, &book_toml)
+}
+
+fn check_site_and_defensive_js(root: &Path) -> Result<(), String> {
+    let dist_dir = root.join(".site-dist");
+    crate::build_site(root, &dist_dir)?;
+    check_defensive_js(root)?;
 
     let index_html = read_text(&dist_dir.join("index.html"))?;
     let not_found_html = read_text(&dist_dir.join("404.html"))?;
@@ -632,8 +681,7 @@ fn check_site_and_defensive_js(root: &Path) -> Result<(), String> {
         &not_found_html,
         &docs_not_found_html,
         &book_css,
-    )?;
-    Ok(())
+    )
 }
 
 fn extract_fuzz_bin_targets(fuzz_toml: &str) -> Vec<String> {
@@ -668,7 +716,7 @@ fn command_succeeds(root: &Path, program: &str, args: &[&str]) -> bool {
         .is_ok_and(|out| out.status.success())
 }
 
-fn check_fuzz_harness(root: &Path, expected_msrv: &str) -> Result<(), String> {
+fn check_fuzz_manifest_parity(root: &Path, expected_msrv: &str) -> Result<Vec<String>, String> {
     let fuzz_toml = read_text(&root.join("fuzz/Cargo.toml"))?;
     let fuzz_msrv = extract_section_value(&fuzz_toml, "[package]", "rust-version")
         .ok_or_else(|| "fuzz/Cargo.toml missing `[package].rust-version`".to_string())?;
@@ -685,6 +733,11 @@ fn check_fuzz_harness(root: &Path, expected_msrv: &str) -> Result<(), String> {
             targets.len()
         ));
     }
+    Ok(targets)
+}
+
+fn check_fuzz_harness(root: &Path, expected_msrv: &str) -> Result<(), String> {
+    let targets = check_fuzz_manifest_parity(root, expected_msrv)?;
 
     crate::run_cmd(
         root,
@@ -838,10 +891,10 @@ fn check_semver_compatibility(
 #[cfg(test)]
 mod tests {
     use super::{
-        check_site_html_hygiene, extract_fuzz_bin_targets, extract_json_string_fields,
-        extract_markdown_targets, extract_released_versions, extract_rules_md_table_ids,
-        extract_section_value, extract_workspace_internal_versions, parse_release_tag_arg,
-        parse_semver_triple, resolve_docs_relative_target,
+        check_site_html_hygiene, check_site_source_html_hygiene, extract_fuzz_bin_targets,
+        extract_json_string_fields, extract_markdown_targets, extract_released_versions,
+        extract_rules_md_table_ids, extract_section_value, extract_workspace_internal_versions,
+        parse_release_tag_arg, parse_semver_triple, resolve_docs_relative_target,
     };
     use std::path::PathBuf;
 
@@ -970,6 +1023,17 @@ path = "fuzz_targets/fuzz_iac_and_oci.rs"
                 good_404,
                 good_docs_404,
                 good_css
+            )
+            .is_err()
+        );
+        let good_book_toml = "site-url = \"/uirapia/docs/\"\n";
+        check_site_source_html_hygiene(good_index, good_404, good_css, good_book_toml)?;
+        assert!(
+            check_site_source_html_hygiene(
+                good_index,
+                good_404,
+                good_css,
+                "title = \"Missing site-url\""
             )
             .is_err()
         );

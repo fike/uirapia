@@ -16,7 +16,7 @@ All contributions—whether authored by humans, AI Code Agents, or both—are li
 Follow [`GOVERNANCE.md`](./GOVERNANCE.md) and [`ROADMAP.md`](./ROADMAP.md) for project-wide governance, milestones, and issue tracking:
 - **Two-Tier Issues (Umbrella vs. Atomic):** Use an **Umbrella / Tracking Issue** (`Refs #<umbrella>`) to coordinate multi-issue audits or cross-crate initiatives, and open or claim **one atomic English GitHub Issue per distinct bug, root cause, or feature** via [`.github/ISSUE_TEMPLATE/`](./.github/ISSUE_TEMPLATE/) before starting non-trivial work (avoid catch-all crate issues). *(Never report suspected security vulnerabilities in public issues—follow [`SECURITY.md`](./SECURITY.md).)*
 - **One Logical Change per PR (`git revert` Test):** Pair each atomic issue with a focused PR (`Closes #<id>`). Apply the **`git revert` test**: if reverting the PR would undo unrelated work, split it. Separate pure preparatory refactors from behavior changes into a preceding PR where practical, and use multiple `Closes #<id>` tags only when issues share the same root cause or are duplicates.
-- **Clean `main` History & Release Isolation:** Maintainers default to **Squash-and-merge** for atomic PRs (preserving DCO `Signed-off-by` trailers) so every commit on `main` compiles, passes `cargo xtask verify`, and stays `git bisect`-safe. Release-cut PRs (`chore/release-vX.Y.Z`) stay strictly separated from functional changes.
+- **Clean `main` History & Release Isolation:** Maintainers default to **Squash-and-merge** for atomic PRs (preserving DCO `Signed-off-by` trailers) so every commit on `main` compiles, passes `cargo xtask verify`, and stays `git bisect`-safe. Release-cut PRs (`chore/release-vX.Y.Z`) stay strictly separated from functional changes. When altering public struct fields or shared signatures across parallel PRs, verify callers across `crates/`, `fuzz/`, and `xtask/` locally via `cargo xtask verify`.
 - **ADRs for Design Decisions:** Non-trivial architectural changes, new workspace crates, public CLI/SARIF/MCP contract changes, or heavy dependencies require an **Architecture Decision Record** in [`docs/adr/`](./docs/adr/) before or alongside implementation. Agents can use the `write-adr-rfd` skill in [`.agents/skills/write-adr-rfd/SKILL.md`](./.agents/skills/write-adr-rfd/SKILL.md).
 
 ## 3. Coding Standards & Automated Enforcement
@@ -24,6 +24,7 @@ Follow [`GOVERNANCE.md`](./GOVERNANCE.md) and [`ROADMAP.md`](./ROADMAP.md) for p
 - **Rust (`crates/`, `xtask/`, `fuzz/`):** Follow the official [Rust Style Guide](https://doc.rust-lang.org/nightly/style-guide/) and [Rust API Guidelines](https://rust-lang.github.io/api-guidelines/). Style and safety rules are enforced automatically on every PR via `cargo fmt --all -- --check` and `cargo clippy --workspace --all-targets -- -D warnings`, together with compiler-enforced `#![forbid(unsafe_code)]` and `deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)`.
 - **POSIX Shell (`install.sh`):** Follow strict POSIX `sh` (`set -eu`) conventions without bashisms or unquoted variable expansions.
 - **Static Web & `mdBook` (`site/`):** Maintain semantic HTML (`<caption>` inside data tables, `<h2>` inside `<dialog>`, runnable-only `Copy` targets, root-scoped `/uirapia/...` paths in `404.html`), keyboard/screen-reader accessibility, zero-CDN defensive DOM-only JavaScript (forbidding `.innerHTML`, `.outerHTML`, `eval()`, `new Function()`, and external `http(s)://` / `@latest` imports), and `PRODUCT.md`/`DESIGN.md` parity. Landing-page binary claims stay aligned with the latest published release tag (cut a patch/minor tag when new CLI capabilities change published artifacts).
+- **Same-PR Didactic Documentation Policy:** Never defer user-facing documentation to release day. Update Diátaxis `docs/` (`rules.md`, `cli.md`, `how-to/`, `explanation/`) in the same PR as code changes. Avoid dense multi-clause parenthetical walls—use scannable bullets, decision tables, explicit callouts labeling optional/advanced sections, and concrete CLI or before/after examples.
 
 ## 4. Mandatory Automated Testing & Coverage Policy
 
@@ -44,17 +45,17 @@ cargo xtask verify
 ```
 
 This checks:
-1. Formatting (`cargo fmt --all -- --check`)
-2. Strict compiler & Clippy lints (`cargo clippy --workspace --all-targets -- -D warnings`)
-3. Unit, integration, and corpus precision tests (`cargo test --workspace`)
-4. Multi-agent configuration parity (`cargo xtask sync-agents --check`)
-5. SPDX Apache-2.0 headers (`.rs`, `Cargo.toml`, and `.sumex/pipeline.ts`) & `AGENTS.md` token/byte budget limits
-6. Conflict-free changelog fragments (`cargo xtask changelog --check` across [`changelog.d/`](./changelog.d/README.md)) and `CHANGELOG.md` `[Unreleased]` syntax
+1. Multi-agent configuration parity (`cargo xtask sync-agents --check`)
+2. SPDX Apache-2.0 headers (`.rs`, `Cargo.toml`, and `.sumex/pipeline.ts`) & `AGENTS.md` byte budgets
+3. Fast continuous release-readiness parity (`cargo xtask check-docs`: Cargo/`fuzz` MSRV and workspace dependency version parity, `changelog.d/` fragments + `CHANGELOG.md` `[Unreleased]` syntax, `docs/` navigation & relative links, and `site/` source HTML/CSS & defensive JS hygiene)
+4. Formatting (`cargo fmt --all -- --check`)
+5. Strict compiler & Clippy lints across workspace crates and fuzz harnesses (`cargo clippy --workspace --all-targets -- -D warnings` & `cargo clippy --manifest-path fuzz/Cargo.toml --bins -- -D warnings`)
+6. Unit, integration, corpus precision, and live doc/rule-catalog parity tests (`cargo test --workspace`)
 7. Supply-chain & license policy verification (`cargo deny check` when `cargo-deny` is installed)
 
 For user-visible changes between releases, add a fragment under `changelog.d/<issue>.<category>.md` (`added`, `changed`, `deprecated`, `removed`, `fixed`, or `security`) rather than editing [`CHANGELOG.md`](./CHANGELOG.md) directly; maintainers compile fragments via `cargo xtask changelog --version X.Y.Z` when cutting a release.
 
-For documentation navigation ([`docs/README.md`](./docs/README.md)) and release preparation, also run `cargo xtask release-check` (or `cargo xtask release-check --tag vX.Y.Z` on the release-cut branch) following the [Pre-Release Readiness Checklist](./docs/reference/releases.md#4-pre-release-readiness-checklist). To audit OpenSSF Scorecard checks against a clean local repository snapshot (requires Docker), run `cargo xtask scorecard-local`.
+For full `mdBook` assembly (`cargo xtask build-site`), `< 20 MiB` release binary sizing, and release-tag preparation, run `cargo xtask release-check` (or `cargo xtask release-check --tag vX.Y.Z` on the release-cut branch) following the [Pre-Release Readiness Checklist](./docs/reference/releases.md#4-pre-release-readiness-checklist). To audit OpenSSF Scorecard checks against a clean local repository snapshot (requires Docker), run `cargo xtask scorecard-local`.
 
 ## 6. Speculative Sumex CI & Two-Plane Hybrid OIDC Architecture
 

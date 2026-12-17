@@ -133,18 +133,18 @@ pub struct OpenVexRule {
     pub pkg_version: Option<String>,
     pub status: String,
     pub justification: String,
+    pub statement_ordinal: Option<usize>,
 }
 
 impl OpenVexRule {
-    /// Returns `true` when this rule applies to `target_purl` (matching `(type, namespace, name, version)`).
-    pub fn matches_purl(&self, target_purl: &str) -> bool {
+    /// Returns `true` when this rule applies to a pre-parsed `PURL` candidate.
+    pub fn matches_parsed_purl(&self, candidate: Option<&ParsedPurl>) -> bool {
         if self.purl_type.is_none() && self.pkg_namespace.is_none() && self.pkg_name.is_none() {
             return true;
         }
-        let (Some(purl_type), Some(name)) = (&self.purl_type, &self.pkg_name) else {
-            return false;
-        };
-        let Some(candidate) = parse_purl(target_purl) else {
+        let (Some(purl_type), Some(name), Some(cand)) =
+            (&self.purl_type, &self.pkg_name, candidate)
+        else {
             return false;
         };
         let rule_purl = ParsedPurl {
@@ -153,7 +153,15 @@ impl OpenVexRule {
             name: name.clone(),
             version: self.pkg_version.clone(),
         };
-        rule_purl.matches(&candidate)
+        rule_purl.matches(cand)
+    }
+
+    /// Returns `true` when this rule applies to `target_purl` (matching `(type, namespace, name, version)`).
+    pub fn matches_purl(&self, target_purl: &str) -> bool {
+        if self.purl_type.is_none() && self.pkg_namespace.is_none() && self.pkg_name.is_none() {
+            return true;
+        }
+        self.matches_parsed_purl(parse_purl(target_purl).as_ref())
     }
 }
 
@@ -530,7 +538,7 @@ pub(crate) fn parse_openvex_statements(
     let mut entries = Vec::new();
     let mut vex_rules = Vec::new();
 
-    for stmt in statements {
+    for (stmt_idx, stmt) in statements.iter().enumerate() {
         let status = stmt
             .get("status")
             .and_then(Value::as_str)
@@ -554,6 +562,7 @@ pub(crate) fn parse_openvex_statements(
         .join(" | ");
 
         let fp_opt = extract_uirapia_fingerprint(&justification);
+        let has_fp = fp_opt.is_some();
         if let Some(fp) = fp_opt {
             entries.push(BaselineEntry {
                 fingerprint: fp,
@@ -564,10 +573,11 @@ pub(crate) fn parse_openvex_statements(
                 },
                 status: status.clone(),
                 justification: justification.clone(),
+                statement_ordinal: Some(stmt_idx),
             });
         }
 
-        if !vuln_id.is_empty() {
+        if !has_fp && !vuln_id.is_empty() {
             let has_products = stmt
                 .get("products")
                 .and_then(Value::as_array)
@@ -585,6 +595,7 @@ pub(crate) fn parse_openvex_statements(
                         pkg_version: None,
                         status,
                         justification,
+                        statement_ordinal: Some(stmt_idx),
                     });
                 }
             } else {
@@ -600,6 +611,7 @@ pub(crate) fn parse_openvex_statements(
                         pkg_version: parsed.version,
                         status: status.clone(),
                         justification: justification.clone(),
+                        statement_ordinal: Some(stmt_idx),
                     });
                 }
             }
@@ -621,8 +633,23 @@ fn normalize_cmp_pkg(s: &str) -> String {
         .collect()
 }
 
+fn extract_sca_message_vuln_id(message: &str) -> Option<&str> {
+    let open_idx = message.find('(')?;
+    let inside = message.get(open_idx + 1..)?;
+    let tok = inside
+        .split(|c: char| matches!(c, ':' | ',' | ')') || c.is_whitespace())
+        .next()?
+        .trim();
+    (!tok.is_empty()).then_some(tok)
+}
+
 pub(crate) fn sca_finding_matches_vex_rule(finding: &Finding, rule: &OpenVexRule) -> bool {
-    if finding.engine != EngineKind::Sca || !finding.message.contains(&rule.vuln_id) {
+    let rule_id = rule.vuln_id.trim();
+    if finding.engine != EngineKind::Sca
+        || rule_id.is_empty()
+        || !extract_sca_message_vuln_id(&finding.message)
+            .is_some_and(|id| id.eq_ignore_ascii_case(rule_id))
+    {
         return false;
     }
     if rule.purl_type.is_none() && rule.pkg_namespace.is_none() && rule.pkg_name.is_none() {
@@ -785,6 +812,50 @@ mod tests {
         assert_eq!(
             kept.get(1).and_then(|f| f.vex_status.as_deref()),
             Some("affected")
+        );
+    }
+
+    #[test]
+    fn exact_vuln_id_prevents_cve_prefix_suppression() {
+        let doc = serde_json::json!({
+            "@context": "https://openvex.dev/ns/v0.2.0",
+            "statements": [
+                {
+                    "vulnerability": { "name": "CVE-2024-1234" },
+                    "products": [{ "@id": "pkg:npm/lodash@4.17.20" }],
+                    "status": "not_affected",
+                    "justification": "vulnerable_code_not_in_execute_path"
+                },
+                {
+                    "vulnerability": { "name": "CVE-2024" },
+                    "status": "not_affected",
+                    "justification": "component_not_present"
+                }
+            ]
+        });
+        let Ok(bl) = Baseline::from_json_str(&doc.to_string()) else {
+            return;
+        };
+        let findings = vec![
+            make_sca_test_finding(
+                "Vulnerable dependency `lodash@4.17.20` (CVE-2024-12345, KEV: prefix bypass)",
+                "package-lock.json",
+                compute_fingerprint("UIRAPIA-SCA-001", "package-lock.json", "lodash-12345"),
+                "pkg:npm/lodash@4.17.20",
+            ),
+            make_sca_test_finding(
+                "Vulnerable dependency `lodash@4.17.20` (cve-2024-1234: exact case-insensitive)",
+                "package-lock.json",
+                compute_fingerprint("UIRAPIA-SCA-001", "package-lock.json", "lodash-1234"),
+                "pkg:npm/lodash@4.17.20",
+            ),
+        ];
+        let (kept, suppressed) = bl.filter_findings(findings);
+        assert_eq!(suppressed, 1);
+        assert_eq!(kept.len(), 1);
+        assert!(
+            kept.first()
+                .is_some_and(|f| f.message.contains("CVE-2024-12345"))
         );
     }
 }

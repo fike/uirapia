@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 use uirapia_core::{
     Baseline, BaselineEntry, SbomReport, SbomVulnerability, compute_fingerprint,
-    current_utc_rfc3339, sanitize_snippet,
+    current_utc_rfc3339, parse_purl, sanitize_snippet,
 };
 
 use crate::cyclonedx::clean_workspace_slug;
@@ -113,20 +113,33 @@ pub(crate) fn find_baseline_override<'a>(
     baseline: Option<&'a Baseline>,
 ) -> Option<(&'a str, &'a str)> {
     let bl = baseline?;
-    if let Some(entry) = bl
+    let matched_entry = bl
         .entries
         .iter()
         .rev()
-        .find(|e| e.fingerprint == vuln.fingerprint)
-    {
-        return Some((entry.status.as_str(), entry.justification.as_str()));
-    }
-    for rule in bl.vex_rules.iter().rev() {
-        if rule.vuln_id == vuln.id && rule.matches_purl(&vuln.purl) {
-            return Some((rule.status.as_str(), rule.justification.as_str()));
+        .find(|e| e.fingerprint == vuln.fingerprint);
+    let parsed_purl = parse_purl(&vuln.purl);
+    let matched_rule = bl.vex_rules.iter().rev().find(|rule| {
+        rule.vuln_id.eq_ignore_ascii_case(&vuln.id)
+            && rule.matches_parsed_purl(parsed_purl.as_ref())
+    });
+
+    match (matched_entry, matched_rule) {
+        (Some(entry), Some(rule)) => {
+            let prefer_entry = match (entry.statement_ordinal, rule.statement_ordinal) {
+                (Some(e), Some(r)) => e >= r,
+                _ => true,
+            };
+            if prefer_entry {
+                Some((entry.status.as_str(), entry.justification.as_str()))
+            } else {
+                Some((rule.status.as_str(), rule.justification.as_str()))
+            }
         }
+        (Some(entry), None) => Some((entry.status.as_str(), entry.justification.as_str())),
+        (None, Some(rule)) => Some((rule.status.as_str(), rule.justification.as_str())),
+        (None, None) => None,
     }
-    None
 }
 
 fn build_statement_for_vuln(
@@ -151,10 +164,11 @@ fn build_statement_for_vuln(
     {
         let ov_status = normalize_openvex_status(raw_status);
         let clean_note = sanitize_snippet(ov_note);
-        let with_fp = if clean_note.contains("uirapia fingerprint:") {
+        let fp_marker = format!("uirapia fingerprint: {}", vuln.fingerprint);
+        let with_fp = if clean_note.contains(&fp_marker) {
             clean_note
         } else {
-            format!("{clean_note} (uirapia fingerprint: {})", vuln.fingerprint)
+            format!("{clean_note} ({fp_marker})")
         };
         match ov_status {
             "not_affected" => (
@@ -220,10 +234,11 @@ fn build_statement_for_extra_baseline(
     let status = normalize_openvex_status(&entry.status);
     let clean_rule = sanitize_snippet(&entry.rule_id);
     let clean_just = sanitize_snippet(&entry.justification);
-    let note_with_fp = if clean_just.contains("uirapia fingerprint:") {
+    let fp_marker = format!("uirapia fingerprint: {}", entry.fingerprint);
+    let note_with_fp = if clean_just.contains(&fp_marker) {
         clean_just
     } else {
-        format!("{clean_just} (uirapia fingerprint: {})", entry.fingerprint)
+        format!("{clean_just} ({fp_marker})")
     };
     let (status_notes, justification, impact_statement, action_statement) = match status {
         "not_affected" => (
@@ -275,15 +290,18 @@ pub fn build_openvex_document(
     }
 
     if let Some(bl) = baseline {
-        for entry in &bl.entries {
-            if !covered_fps.contains(entry.fingerprint.as_str()) {
-                statements.push(build_statement_for_extra_baseline(
+        let mut extra = Vec::new();
+        for entry in bl.entries.iter().rev() {
+            if covered_fps.insert(entry.fingerprint.as_str()) {
+                extra.push(build_statement_for_extra_baseline(
                     entry,
                     &root_product_id,
                     &timestamp,
                 ));
             }
         }
+        extra.reverse();
+        statements.extend(extra);
     }
 
     let seed: String = statements
@@ -435,19 +453,15 @@ pub fn upsert_openvex_triage(
 
     let (mut doc, action) = match existing_doc {
         Some(mut doc) => {
-            let mut action = "inserted";
-            if let Some(pos) = doc
-                .statements
-                .iter()
-                .position(|s| statement_matches_fingerprint(s, &marker))
-            {
-                if let Some(slot) = doc.statements.get_mut(pos) {
-                    *slot = stmt;
-                }
-                action = "updated";
+            let before = doc.statements.len();
+            doc.statements
+                .retain(|s| !statement_matches_fingerprint(s, &marker));
+            let action = if doc.statements.len() < before {
+                "updated"
             } else {
-                doc.statements.push(stmt);
-            }
+                "inserted"
+            };
+            doc.statements.push(stmt);
             doc.timestamp = timestamp;
             doc.version = doc.version.saturating_add(1);
             doc.tooling = format!("uirapia/{}", input.tool_version);

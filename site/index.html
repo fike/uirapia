@@ -6,6 +6,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
   <script>
+    document.documentElement.classList.add("js");
     try {
       const saved = localStorage.getItem("color-scheme");
       if (saved === "light" || saved === "dark") {
@@ -42,6 +43,7 @@
             popovertarget="site-menu"
             popovertargetaction="toggle"
             aria-controls="site-menu"
+            aria-expanded="false"
           >
             <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="square" aria-hidden="true">
               <path d="M4 7h16M4 12h16M4 17h16"/>
@@ -95,7 +97,7 @@
             <li class="tolerance-pill"><strong>56</strong> built-in rules</li>
           </ul>
 
-          <div class="install-console" aria-label="Quick installation commands">
+          <div class="install-console" role="region" aria-label="Quick installation commands">
             <div class="install-console-head">
               <span>INSTALL · LINUX / MACOS / WINDOWS · SHA-256 VERIFIED</span>
               <span>APACHE-2.0</span>
@@ -263,7 +265,7 @@ uirapia scan .
 
 <span class="code-comment"># Incremental PR gate on files modified relative to main + history commits</span>
 uirapia scan . --diff origin/main --git-history --fail-on high</code></pre>
-                <pre class="panel-code-output" aria-label="Sample terminal output"><code><span class="code-ok">uirapia: scanned 4,149 file(s) -&gt; 0 finding(s) (0 &gt;= high, 0 suppressed) [73 ms]</span></code></pre>
+                <pre class="panel-code-output" role="group" aria-label="Sample terminal output"><code><span class="code-ok">uirapia: scanned 4,149 file(s) -&gt; 0 finding(s) (0 &gt;= high, 0 suppressed) [73 ms]</span></code></pre>
               </div>
             </div>
           </div>
@@ -303,7 +305,7 @@ uirapia init --agents
 
 <span class="code-comment"># Point .mcp.json / .vscode/mcp.json at `uirapia mcp` (or editor LSP at `uirapia lsp`)</span>
 uirapia scan . --fail-on high</code></pre>
-                <pre class="panel-code-output" aria-label="Sample agentic finding"><code><span class="code-signal">[HIGH] UIRAPIA-MCP-003 (CWE-74) SKILL.md:7:1 — Hidden HTML comment prompt override</span></code></pre>
+                <pre class="panel-code-output" role="group" aria-label="Sample agentic finding"><code><span class="code-signal">[HIGH] UIRAPIA-MCP-003 (CWE-74) SKILL.md:7:1 — Hidden HTML comment prompt override</span></code></pre>
               </div>
             </div>
           </div>
@@ -343,7 +345,7 @@ uirapia advisories sync .
 
 <span class="code-comment"># Offline scan evaluates lockfiles + Workspace Import Reachability</span>
 uirapia scan . --format json</code></pre>
-                <pre class="panel-code-output" aria-label="Sample JSON finding"><code><span class="code-ok">{ "rule_id": "UIRAPIA-SCA-001", "reachable": true, "kev": true, "epss": 0.89 }</span></code></pre>
+                <pre class="panel-code-output" role="group" aria-label="Sample JSON finding"><code><span class="code-ok">{ "rule_id": "UIRAPIA-SCA-001", "reachable": true, "kev": true, "epss": 0.89 }</span></code></pre>
               </div>
             </div>
           </div>
@@ -399,7 +401,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
           <p>Six-scanner head-to-head baseline recorded on <code>v0.1.0</code> via <code>/usr/bin/time -v</code> on Linux <code>x86_64</code> (<code>AMD Ryzen AI Max+ 395</code>, 32 threads) over eight 2025 flagship releases (<code>django 6.0</code>, <code>nestjs v11.1.11</code>, <code>prometheus v3.8.1</code>, <code>uv 0.9.21</code>, <code>spring-boot v4.0.1</code>, <code>laravel v12.44.0</code>, <code>curl 8.17.0</code>, <code>mastodon v4.5.3</code>); mega-repository scaling below runs <code>v0.2.0</code> (<code>52</code> rules, <code>19.20 MiB</code> binary).</p>
         </div>
 
-        <div class="bench-charts-grid" aria-label="Aggregate throughput and memory charts">
+        <div class="bench-charts-grid" role="group" aria-label="Aggregate throughput and memory charts">
           <figure id="chart-total-time" class="calibration-plate chart-plate" data-zoomable-chart>
             <div class="plate-header">
               <span class="plate-title">TOTAL SCAN TIME · 8 REPOS (37,683 FILES)</span>
@@ -636,7 +638,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
           </table>
         </div>
 
-        <div class="bench-charts-grid bench-charts-secondary" aria-label="Per-repository latency and SCA reachability charts">
+        <div class="bench-charts-grid bench-charts-secondary" role="group" aria-label="Per-repository latency and SCA reachability charts">
           <figure id="chart-repo-latency" class="calibration-plate chart-plate" data-zoomable-chart>
             <div class="plate-header">
               <span class="plate-title">PER-REPO OFFLINE LATENCY · 8 FLAGSHIP REPOS</span>
@@ -1028,7 +1030,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
             </div>
           </article>
 
-          <div role="region" aria-labelledby="releases-table-caption" class="table-wrapper">
+          <div role="region" aria-labelledby="releases-table-caption" class="table-wrapper table-wrapper-compact" tabindex="0">
             <table class="data-table">
               <caption id="releases-table-caption" class="table-caption">Pre-built v0.2.1 release archives (verified with SHA256SUMS.txt &amp; Sigstore Cosign)</caption>
               <thead>

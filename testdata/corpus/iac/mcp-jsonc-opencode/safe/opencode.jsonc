@@ -7,6 +7,7 @@
       "command": ["uirapia", "mcp",],
       "environment": {
         "OPENAI_API_KEY": "{env:OPENAI_API_KEY}",
+        "SAFE_TOKEN": "{env:MY.TOKEN_1}",
       },
     },
   },

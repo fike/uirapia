@@ -17,6 +17,8 @@
       ],
       "env": {
         "OPENAI_API_KEY": "hardcoded-example-token",
+        "FALLBACK_KEY": "${env:API_KEY:-fallback-literal}",
+        "COLON_KEY": "${API_KEY:fallback-literal}",
       },
     },
   },

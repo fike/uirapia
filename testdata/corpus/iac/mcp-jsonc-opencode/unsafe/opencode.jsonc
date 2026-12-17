@@ -19,6 +19,7 @@
       ],
       "environment": {
         "ANTHROPIC_API_KEY": "hardcoded-example-token",
+        "FALLBACK_TOKEN": "{env:TOKEN:-fallback-secret}",
       },
     },
   },

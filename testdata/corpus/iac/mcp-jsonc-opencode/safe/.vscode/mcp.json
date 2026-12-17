@@ -5,6 +5,10 @@
       "type": "stdio",
       "command": "uirapia",
       "args": ["mcp",], // trailing comma inside array
+      "env": {
+        "API_KEY": "${API_KEY}",
+        "INPUT_TOK": "${input:api-token}",
+      },
     },
   },
 }

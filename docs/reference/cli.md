@@ -39,7 +39,7 @@
 - `--require-fresh-advisories`: Fail closed with exit code `2` whenever workspace lockfiles exist without a valid, fresh advisory cache (emits a concise single-line `stderr` notice by default even without this gate; no-op when `0` lockfiles exist).
 - `--max-advisory-age-hours <HOURS>`: Maximum age in hours before `.uirapia-advisories.json` (or `--advisory-db <FILE>`) is treated as stale by `uirapia scan` (default `168` hours / 7 days; separate from the `24h` `sync_recommended` hint in `advisories status`).
 - `--rules <PATH>`: Load declarative YAML `Tree-sitter` custom SAST rule manifests from a `.yaml`/`.yml` file or directory (repeatable; runs on the shared single-pass CST alongside `[rules].dirs`; allows paths outside workspace root while rejecting symlinks).
-- `--`: Explicit POSIX end-of-options separator (`scan`, `image`, `sbom`, `advisories sync|status`, `merge`, `init`, `plugin run`) so paths starting with `-` are never misinterpreted as flags.
+- `--`: Explicit POSIX end-of-options separator (`scan`, `image`, `sbom`, `advisories sync|status`, `merge`, `init`, `rules`, `mcp`, `lsp`, `plugin list|trust|verify|remove|run`) so paths or subcommand arguments starting with `-` are never misinterpreted as flags.
 
 ## Container Image Flags (`uirapia image <ARCHIVE>`)
 

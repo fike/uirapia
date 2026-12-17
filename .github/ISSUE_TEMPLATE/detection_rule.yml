@@ -29,7 +29,7 @@ body:
         - SAST (C / C++)
         - SAST (Ruby / Rails)
         - Secrets (Regex / Entropy / Git History)
-        - IaC (Kubernetes / Helm / Terraform / Dockerfile / GHA / MCP)
+        - IaC (Kubernetes / Helm / Terraform / Dockerfile / GHA / OCI / Sumex / MCP)
         - SCA (Lockfile / Import Reachability)
     validations:
       required: true

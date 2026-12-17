@@ -89,14 +89,14 @@ components:
     textColor: "{colors.carbon-ink}"
     typography: "{typography.label}"
     rounded: "{rounded.none}"
-    padding: "0.3rem 0.65rem"
-    height: "2rem"
+    padding: "0.35rem 0.7rem"
+    height: "2.25rem"
   header-control:
     backgroundColor: "{colors.bright-rag-surface}"
     textColor: "{colors.carbon-ink}"
     rounded: "{rounded.none}"
     padding: "0.45rem 0.8rem"
-    height: "2.5rem"
+    height: "2.75rem"
   pill-tolerance:
     backgroundColor: "{colors.bright-rag-surface}"
     textColor: "{colors.carbon-ink}"
@@ -203,10 +203,10 @@ Every structural container, interactive button, tab, pill, table wrapper, and po
 Components behave like physical calibration hardware: flat matte plates, mechanical `1px` borders, instantaneous state shifts, and zero decorative motion.
 
 ### Buttons
-- **Shape:** Square corners (`0px` radius), minimum `2.75rem` (`44px`) touch height on primary/secondary CTAs (`2.5rem` on header controls, `2rem` on inline copy triggers).
+- **Shape:** Square corners (`0px` radius), minimum `2.75rem` (`44px`) touch height on primary/secondary CTAs and header controls (`2.25rem` on inline `.copy-button` triggers, enlarging to `2.75rem` under `pointer: coarse`).
 - **Primary (`.btn-primary`):** Solid Emerald-Jade (`--emerald`) fill and border with `--emerald-ink` text, `0.65rem 1.2rem` padding, `600` weight `0.94rem` `Work Sans`.
 - **Hover / Focus:** `.btn-primary:hover` inverts cleanly to `--ink` background/border with `--bg` text; `:focus-visible` draws a `2px solid var(--emerald)` outline with `3px` offset.
-- **Secondary & Utility (`.btn-secondary`, `.menu-button`, `.theme-toggle`, `.copy-button`):** Filled with `--surface` (or `--bg` for `.copy-button`), `1px solid --rule-strong` (or `--rule` for header/copy buttons), shifting on hover to `--surface-alt` with `--rule-strong` borders. `.copy-button` swaps inline SVG copy/check icons via `[data-copied]` (emerald tint) and `[data-failed]` (signal tint) while revealing a `.tip` status badge (`opacity` transition `0.16s ease`, disabled under `prefers-reduced-motion: reduce`).
+- **Secondary & Utility (`.btn-secondary`, `.menu-button`, `.theme-toggle`, `.copy-button`):** Filled with `--surface` (or `--bg` for `.copy-button`), `1px solid --rule-strong` (or `--control-border` for header/copy buttons), shifting on hover to `--surface-alt` with `--rule-strong` borders. `.copy-button` swaps inline SVG copy/check icons via `[data-copied]` (emerald tint) and `[data-failed]` (signal tint) while revealing a `.tip` status badge (`opacity` transition `0.16s ease`, disabled under `prefers-reduced-motion: reduce`).
 
 ### Chips
 - **Style:** Square (`0px` radius) monospace micro-tags with `1px` borders: `.tolerance-pill` (`--surface`, `--rule`, `0.25rem 0.55rem`, `0.75rem`), `.channel-badge` (`--surface-alt`, `--rule`, `0.2rem 0.5rem`, `0.75rem`), `.logo-version` (`--surface`, `--rule`, `0.12rem 0.45rem`, `0.72rem`), and `.plate-status` (`--emerald-tint`, `--emerald`, `0.15rem 0.5rem`, `0.76rem`).
@@ -220,10 +220,10 @@ Components behave like physical calibration hardware: flat matte plates, mechani
 - **Internal Padding:** `0.75rem 1rem` inside `.calibration-plate` rows, `0.65rem 0.85rem` inside `.install-row`, `1.15rem` inside `.crate-cell`, `0.85rem 1rem` inside `.chart-list`, and `clamp(1.5rem, 3vw, 2.25rem)` inside `.close-band`.
 
 ### Navigation
-- **Style, typography, default/hover/active states, mobile treatment:** Sticky `.site-header` (`--bg`, `1px solid --rule` bottom border) housing the `Bricolage Grotesque` `800`-weight `.site-logo` (`1.2rem`), `.logo-version` pill, `.site-nav`, and `#theme-toggle`. When links fit horizontally (`.is-wide`), `.site-menu` sits inline (`0.45rem 0.75rem` links, `1px solid transparent` shifting to `--rule` on hover). When space narrows, `#site-menu` becomes a `[popover="auto"]` panel (`min(82dvw, 20rem)`, `--surface`, `1px solid --rule-strong`) anchored below `.menu-button`. In `mdBook`, `.uirapia-home-link` bridges back to `/` using a `1px solid --sidebar-spacer` monospace pill.
+- **Style, typography, default/hover/active states, mobile treatment:** Sticky `.site-header` (`--bg`, `1px solid --rule` bottom border) housing the `Bricolage Grotesque` `800`-weight `.site-logo` (`1.2rem`), `.logo-version` pill, `.site-nav`, and `#theme-toggle`. When links fit horizontally (`.is-wide`), `.site-menu` sits inline (`0.45rem 0.75rem` links, `1px solid transparent` shifting to `--rule` on hover). When space narrows, `#site-menu` becomes a `[popover="auto"]` panel (`min(82dvw, 20rem)`, `--surface`, `1px solid --rule-strong`) anchored below `.menu-button`. In `mdBook`, `.uirapia-home-link` bridges back to `/` using a `1px solid --uirapia-control-border` monospace pill (`min-block-size: 3.6rem` / `4.4rem` under `pointer: coarse`, `0.4rem 0.9rem`).
 
 ### Workflow Bench (`.tabs`)
-- **Style & Behavior:** Full-width `--surface` enclosure framed by `1px solid --rule-strong` with a `--surface-alt` `.tablist` rail. Tabs (`0.9rem 1.25rem`, `600` weight, `1px solid --rule` right dividers) support arrow/Home/End keyboard navigation (`focusgroup="tablist nomemory"`) and horizontal scroll-linked fade masks (`scroll(self inline)`), collapsing to a `2x2` grid below `44rem`. Active `[aria-selected="true"]` tabs switch background to `--surface` with a `3px solid var(--emerald)` flush-bottom bar (`Highlight` in `forced-colors`). Inactive `[role="tabpanel"]` elements use `hidden="until-found"` and auto-activate on browser find-in-page (`beforematch`), keeping layout padding strictly on `.panel-inner`.
+- **Style & Behavior:** Full-width `--surface` enclosure framed by `1px solid --rule-strong` with a `--surface-alt` `.tablist` rail. Tabs (`0.9rem 1.25rem`, `600` weight, `1px solid --rule` right dividers) support `ArrowLeft`/`ArrowRight`/Home/End keyboard navigation (`focusgroup="tablist nomemory"`) and horizontal scroll-linked fade masks (`scroll(self inline)`), tightening to `0.85rem 1rem` padding with `2.75rem` min height while remaining a scrollable horizontal rail below `44rem`. Active `[aria-selected="true"]` tabs switch background to `--surface` with a `3px solid var(--emerald)` flush-bottom bar (`Highlight` in `forced-colors`). Inactive `[role="tabpanel"]` elements use `hidden="until-found"` and auto-activate on browser find-in-page (`beforematch`), keeping layout padding strictly on `.panel-inner`.
 
 ### Calibration Data Tables (`.table-wrapper` / `.data-table`)
 - **Style & Behavior:** Scrollable `--surface` frame (`0.75rem` padding, `1px solid --rule-strong`) with a `--surface-alt` `.table-caption`. Sticky `thead th` cells use uppercase `0.76rem` `JetBrains Mono` (`0.04em` tracking); sticky `tbody th` cells lock row labels on horizontal scroll. Baseline rows (`.row-baseline`) wash with `--emerald-tint`; numeric columns (`.num`) right-align in `tabular-nums`. Below `42rem` container width, rows stack vertically with sticky row headers and generated `data-label` headings.

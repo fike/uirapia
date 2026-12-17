@@ -23,7 +23,7 @@ uirapia init --agents
 ```
 
 Core workflows installed into `.agents/skills/` and `.agents/subagents/`:
-- **`uirapia-scan-guard`:** Runs `uirapia_scan` (or `uirapia scan . --diff <GIT_REF> --git-history`) before commits/PRs and blocks newly introduced high/critical vulnerabilities.
+- **`uirapia-scan-guard`:** Runs `uirapia_scan` (or `uirapia scan . --diff <GIT_REF> --git-history=auto`) before commits/PRs and blocks newly introduced high/critical vulnerabilities cleanly even inside `.git`-less sandboxes.
 - **`uirapia-smart-triage`:** Prioritizes findings using Workspace Import Reachability (`reachable: true`), `FIRST.org EPSS` (`epss` + `epss_percentile`), and `CISA KEV`, and records audited suppressions via `uirapia_triage_vex`.
 - **`uirapia-safe-remediate`:** Guides structural fixes grounded in `uirapia_explain_rule` (parameterized queries, multi-arg process execution, SemVer lockfile upgrades, IaC hardening) verified by re-running `uirapia_scan`.
 - **`uirapia-audit-agentic-config`:** Audits `.mcp.json`, `.vscode/mcp.json`, `*.mcp.jsonc`, `opencode.json*`, `claude_desktop_config.json`, `SKILL.md`, `AGENTS.md`, GitHub Actions, Dockerfiles, Kubernetes/Helm, Terraform/OpenTofu, and `.sumex/pipeline.ts` configs (`UIRAPIA-MCP-001..003`, `GHA-*`, `DOCKER-*`, `K8S-*`, `TF-*`, `SUMEX-001..004`).

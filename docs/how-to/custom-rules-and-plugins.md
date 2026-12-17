@@ -69,6 +69,29 @@ uirapia scan . --rules .uirapia/rules --fail-on high
 
 Once listed in `[rules].dirs`, custom rules automatically participate in `uirapia scan` (including `--format sarif` `driver.rules`), `uirapia rules`, `uirapia lsp`, and `uirapia mcp` (`uirapia_list_rules`, `uirapia_explain_rule`, and `uirapia_scan` with optional confined `rules_dir`).
 
+### 1.3. Test & Debug a Custom Rule (Paired `unsafe` / `safe` Check)
+
+Always test new custom rules against both an **`unsafe` positive fixture** and a **`safe` false-positive trap** so comments or safe APIs never trigger noise:
+
+```bash
+mkdir -p tests
+
+# Positive case: should trigger ORG-PY-001 (exit 1)
+printf 'import hashlib\ndef digest(data):\n    return hashlib.md5(data).hexdigest()\n' > tests/unsafe.py
+
+# Negative case: safe API + commented mention -> should produce 0 findings
+printf 'import hashlib\n# hashlib.md5(data) is banned here\ndef digest(data):\n    return hashlib.sha256(data).hexdigest()\n' > tests/safe.py
+
+uirapia scan ./tests --rules .uirapia/rules --format text
+```
+
+Expected output: `tests/unsafe.py` reports `1` `ORG-PY-001` finding and exits `1`, while `tests/safe.py` reports `0` findings.
+
+If a custom rule does not behave as expected:
+1. **Verify `languages`:** Confirm the `languages` array covers the target extension (`typescript` compiles against both `.ts` and `.tsx`; use `ts` or `tsx` to target one individually).
+2. **Isolate `prefilters`:** Temporarily clear `prefilters` to confirm whether a literal substring skipped the file or the `Tree-sitter` query itself missed the pattern.
+3. **Inspect CST node kinds:** Run `tree-sitter parse tests/unsafe.py` (or the Tree-sitter Playground) to verify exact AST node names and ensure `@finding` wraps the intended node.
+
 ---
 
 ## 2. Managing Zero-Trust External Subprocess Plugins (`uirapia plugin`)

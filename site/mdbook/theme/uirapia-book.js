@@ -4,13 +4,18 @@
 
 (function syncLandingTheme() {
   const html = document.documentElement;
+  const themeClasses = ["light", "rust", "coal", "navy", "ayu"];
   const darkThemes = new Set(["coal", "navy", "ayu"]);
 
-  function applyMdbookTheme(theme) {
-    for (const cls of ["light", "rust", "coal", "navy", "ayu"]) {
+  function setHtmlThemeClass(theme) {
+    for (const cls of themeClasses) {
       html.classList.remove(cls);
     }
     html.classList.add(theme);
+  }
+
+  function applyMdbookTheme(theme) {
+    setHtmlThemeClass(theme);
     try {
       localStorage.setItem("mdbook-theme", theme);
     } catch {
@@ -30,12 +35,22 @@
     // Ignore restricted storage contexts.
   }
 
-  const themeList = document.getElementById("theme-list");
+  const themeList =
+    document.getElementById("mdbook-theme-list") || document.getElementById("theme-list");
   if (themeList) {
     themeList.addEventListener("click", (event) => {
       const btn = event.target instanceof Element ? event.target.closest("button.theme") : null;
       if (!btn || !btn.id) return;
-      const scheme = darkThemes.has(btn.id) ? "dark" : "light";
+      const rawTheme = btn.id.replace(/^mdbook-theme-/, "");
+      if (rawTheme === "default_theme") {
+        try {
+          localStorage.removeItem("color-scheme");
+        } catch {
+          // Ignore restricted storage contexts.
+        }
+        return;
+      }
+      const scheme = darkThemes.has(rawTheme) ? "dark" : "light";
       try {
         localStorage.setItem("color-scheme", scheme);
       } catch {
@@ -43,6 +58,30 @@
       }
     });
   }
+
+  window.addEventListener("storage", (event) => {
+    if (event.key === "color-scheme") {
+      const val = event.newValue;
+      if (val === "light" || val === "dark") {
+        setHtmlThemeClass(val === "dark" ? "coal" : "light");
+      } else {
+        const sysTheme = window.matchMedia("(prefers-color-scheme: dark)").matches
+          ? "coal"
+          : "light";
+        setHtmlThemeClass(sysTheme);
+      }
+    } else if (event.key === "mdbook-theme") {
+      const val = event.newValue;
+      if (val && themeClasses.includes(val)) {
+        setHtmlThemeClass(val);
+      } else if (!val) {
+        const sysTheme = window.matchMedia("(prefers-color-scheme: dark)").matches
+          ? "coal"
+          : "light";
+        setHtmlThemeClass(sysTheme);
+      }
+    }
+  });
 })();
 
 (function attachUirapiaHomeLink() {

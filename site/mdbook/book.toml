@@ -11,6 +11,8 @@ build-dir = "../../.site-dist/docs"
 create-missing = false
 
 [output.html]
+default-theme = "light"
+preferred-dark-theme = "coal"
 site-url = "/uirapia/docs/"
 git-repository-url = "https://github.com/fike/uirapia"
 edit-url-template = "https://github.com/fike/uirapia/edit/main/docs/{path}"

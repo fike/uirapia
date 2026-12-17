@@ -190,7 +190,7 @@ function initThemeToggle() {
         // Ignore storage errors in restricted contexts.
       }
       meta.setAttribute("content", "light dark");
-      syncMdbookStorage(target);
+      syncMdbookStorage(null);
     } else {
       try {
         localStorage.setItem("color-scheme", target);

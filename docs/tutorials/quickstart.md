@@ -133,6 +133,18 @@ Uirapia matches the 64-hex fingerprint, suppresses that specific finding, report
 
 ---
 
+## Troubleshooting Common Exit Codes & Suppressions
+
+| Symptom | Why It Happens | Fix |
+| :--- | :--- | :--- |
+| `exit 2` with `--require-fresh-advisories` | Lockfiles exist without a valid or fresh `.uirapia-advisories.json` (default `168`h TTL). | Run `uirapia advisories sync .` or adjust `--max-advisory-age-hours`. |
+| `exit 2` with `--git-history` | Bare `--git-history` (`always`) requires a `.git` repository directory. | Pass `--git-history=auto` in `.git`-less CI/tarballs to scan files and skip Git history cleanly. |
+| Baseline or OpenVEX did not suppress a finding | Only `not_affected` and `fixed` suppress findings; `under_investigation` and `affected` remain blocking, or the 64-hex `fingerprint` / `purl` did not match. | Check `status` and copy the exact 64-hex `fingerprint` (and full `purl` for OpenVEX SCA) from `uirapia scan . --format json`. |
+| `[scan].exclude` did not skip a target | Exclusions apply when scanning the workspace root so explicit subdirectory or single-file checks still run. | Scan the workspace root (`uirapia scan .`) or pass non-excluded paths directly. |
+| File path starting with `-` rejected as a flag | CLI flags start with `-`. | Place `--` before positional paths: `uirapia scan -- -odd-file.py`. |
+
+---
+
 ## Next Steps (How-To Guides)
 
 Now that your first scan is running, pick the task guide you need next:

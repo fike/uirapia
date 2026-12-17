@@ -60,10 +60,12 @@ Traditional Software Composition Analysis (`SCA`) flags every vulnerable package
 
 | Signal | Source | What It Tells You | How Uirapia Populates It |
 | :--- | :--- | :--- | :--- |
-| **Advisory Match** | [OSV.dev](https://osv.dev/) + Built-in Catalog | Exact affected version ranges and `fixed_version` across 16 lockfile/manifest formats plus OCI `apk`/`dpkg`. | Offline built-in catalog by default; full live sync via `uirapia advisories sync`. |
+| **Advisory Match** | [OSV.dev](https://osv.dev/) + Built-in Catalog | Exact affected version ranges (`introduced`, `fixed`, `last_affected`, `limit`) and `fixed_version` across 16 lockfile/manifest formats plus OCI `apk`/`dpkg`. | Offline built-in catalog by default; full live sync via `uirapia advisories sync`. |
 | **Import Reachability** | Local Workspace Source | Whether your codebase actually imports the vulnerable package (`reachable: true` vs. `false`). | Computed offline on every `uirapia scan` and `uirapia sbom --with-vex`. |
 | **`CISA KEV`** | CISA *Known Exploited Vulnerabilities* Catalog | Confirmed **active exploitation in the wild** (`kev: true`). Treat reachable KEV hits as immediate P0. | Enriched via `uirapia advisories sync` (stored offline in `.uirapia-advisories.json`). |
 | **`FIRST.org EPSS`** | *Exploit Prediction Scoring System* | Probability (`epss`: `0.0–1.0`) that a CVE will be exploited in the next 30 days, plus its relative ranking (`epss_percentile`). | Enriched via `uirapia advisories sync` (pass `--no-enrich` to skip EPSS/KEV). |
+
+> **Multi-Branch OSV Ranges (`introduced`, `fixed`, `last_affected`, `limit`):** Libraries often patch multiple release lines in parallel—for example, `1.x` fixed in `1.2.4` and `2.x` fixed in `2.0.1`. Instead of assuming every version below `2.0.1` is vulnerable, Uirapia evaluates each OSV branch interval independently (`[introduced, fixed)` / `[introduced, limit)` / `[introduced, last_affected]`), so a patched `1.2.5` lockfile entry is **not** falsely flagged as vulnerable.
 
 ### 2.3. `CycloneDX 1.6` SBOM vs. `OpenVEX v0.2.0` vs. `.uirapia-baseline.json`
 
@@ -75,6 +77,21 @@ These three JSON artifacts solve different problems in the AppSec lifecycle:
 - **`OpenVEX v0.2.0` (*Vulnerability Exploitability eXchange*):** A lightweight, standards-based JSON-LD document published by OpenSSF/CISA that communicates whether a vulnerability actually affects a product (`not_affected`, `affected`, `fixed`, `under_investigation`) along with standardized justifications (such as `vulnerable_code_not_in_execute_path`). Use OpenVEX when sharing triage decisions with compliance teams, customers, or external VEX consumers.
 - **`.uirapia-baseline.json` (Uirapia Local Baseline):** A concise repository-root JSON file **auto-discovered** by `uirapia scan .` to suppress reviewed findings across *all* engines (SAST, Secrets, IaC, and SCA) by their 64-character `SHA-256` fingerprint.
   - Both `.uirapia-baseline.json` and standard `OpenVEX v0.2.0` documents work with `--baseline <FILE>` and can be updated safely via the `uirapia_triage_vex` MCP tool. See [SBOM, OpenVEX & SCA Triage How-To](../how-to/sbom-openvex-and-sca-triage.md) for exact recipes.
+  - **Fail-Closed Suppression Statuses:** Only `not_affected` and `fixed` silence matching findings in CI; `under_investigation` and `affected` stay active and blocking (annotated with `vex_status`) so unfinished triage never passes CI silently.
+
+### 2.4. Structural Fingerprints (`uirapia/v2`) & Why Baselines Survive Line Edits
+
+Traditional line-based hashes break as soon as someone adds imports or comments above a finding, causing unrelated PRs to fail CI gates or churn `.uirapia-baseline.json`. Uirapia prevents this with **structural `uirapia/v2` fingerprints** (`partialFingerprints["uirapia/v2"]`):
+
+```python
+# Before (line 2) -> after inserting 5 lines of imports/comments (line 7):
+# Same file path + rule_id + AST construct => identical 64-hex `uirapia/v2` fingerprint
+subprocess.run(cmd, shell=True)
+```
+
+- **AST & IaC Stability:** `SAST` and `IaC` findings hash normalized structural AST/config nodes rather than raw line numbers, so adding or removing lines elsewhere in the file preserves the baseline match.
+- **Collision-Free Salted Secrets:** Secret findings hash a domain-separated salted secret digest instead of masked snippets, so two distinct tokens that scrub to identical masks (such as `sk-l************cdef`) never collide.
+- **Backward Compatibility:** Existing `v0.2.x` baselines using legacy hashes remain valid through automatic `uirapia/v1` fallback matching.
 
 ---
 

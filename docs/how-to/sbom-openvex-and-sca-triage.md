@@ -112,4 +112,4 @@ When combining Uirapia with external scanners (e.g., CodeQL or a custom plugin) 
 uirapia merge uirapia.sarif external.sarif > combined.sarif
 ```
 
-`uirapia merge` consolidates runs and deduplicates overlapping findings by fingerprint deterministically.
+`uirapia merge` preserves distinct per-driver `runs[]` (for example, keeping Uirapia and external scanner runs separate) while collapsing same-driver runs and deduplicating overlapping findings by fingerprint deterministically.

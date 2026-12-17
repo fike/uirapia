@@ -6,6 +6,8 @@
 mod sbom;
 
 use std::collections::{HashMap, HashSet};
+use std::env;
+use std::ffi::OsString;
 use std::fmt;
 use std::fs;
 use std::io::Read;
@@ -394,8 +396,7 @@ fn lsp_utf16_pos_to_byte(text: &str, target_line: usize, target_utf16: usize) ->
     }
     if current_line == target_line {
         let raw_line = text.get(line_start..).unwrap_or("");
-        let content = raw_line.strip_suffix('\r').unwrap_or(raw_line);
-        return line_start + line_utf16_col_to_byte(content, target_utf16);
+        return line_start + line_utf16_col_to_byte(raw_line, target_utf16);
     }
     text.len()
 }
@@ -753,19 +754,69 @@ fn decode_text_owned(mut bytes: Vec<u8>) -> Option<String> {
     String::from_utf8(bytes).ok()
 }
 
-/// Discovers the nearest enclosing workspace root containing `.git` or `uirapia.toml`.
+fn normalize_lexical_components(path: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for comp in path.components() {
+        match comp {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                if matches!(out.components().next_back(), Some(Component::Normal(_))) {
+                    out.pop();
+                } else if !out.has_root() {
+                    out.push(comp);
+                }
+            }
+            other => out.push(other),
+        }
+    }
+    out
+}
+
+fn absolutize_for_root_discovery(initial: &Path) -> PathBuf {
+    if let Ok(canonical) = fs::canonicalize(initial) {
+        return canonical;
+    }
+    let joined = if initial.as_os_str().is_empty() {
+        env::current_dir().unwrap_or_else(|_| PathBuf::from("."))
+    } else if initial.is_relative() {
+        env::current_dir().map_or_else(|_| initial.to_path_buf(), |cwd| cwd.join(initial))
+    } else {
+        initial.to_path_buf()
+    };
+    let candidate = normalize_lexical_components(&joined);
+    let mut tail: Vec<OsString> = Vec::new();
+    let mut cursor = Some(candidate.as_path());
+    while let Some(path) = cursor {
+        if let Ok(canonical) = fs::canonicalize(path) {
+            let mut resolved = canonical;
+            for segment in tail.into_iter().rev() {
+                resolved.push(segment);
+            }
+            return resolved;
+        }
+        let Some(name) = path.file_name() else {
+            break;
+        };
+        tail.push(name.to_os_string());
+        cursor = path.parent();
+    }
+    candidate
+}
+
+/// Discovers the repository or workspace root starting from `start`.
+///
+/// Walks upward from the canonical path (resolving non-existent relative tails against CWD)
+/// until a directory containing `.git` or `uirapia.toml` is found.
 pub fn discover_workspace_root(start: &Path) -> PathBuf {
     let initial = if start.is_file() {
         start
             .parent()
             .filter(|p| !p.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new("."))
-    } else if start.as_os_str().is_empty() {
-        Path::new(".")
     } else {
         start
     };
-    let canonical = fs::canonicalize(initial).unwrap_or_else(|_| initial.to_path_buf());
+    let canonical = absolutize_for_root_discovery(initial);
     for ancestor in canonical.ancestors() {
         if ancestor.join(".git").exists() || ancestor.join("uirapia.toml").is_file() {
             return ancestor.to_path_buf();

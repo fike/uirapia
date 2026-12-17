@@ -8,6 +8,8 @@ Uirapia is a single-binary, zero-Docker Application Security (AppSec) engine in 
 
 - **Full verification gate (run before completing any code/agent task):**
   `cargo xtask verify`
+- **Fast docs, MSRV, changelog, and site hygiene check:**
+  `cargo xtask check-docs`
 - **Pre-release readiness & doc/binary/corpus parity gate:**
   `cargo xtask release-check` (or `cargo xtask release-check --tag vX.Y.Z` when cutting a release)
 - **Validate or compile conflict-free `changelog.d/` fragments:**
@@ -31,7 +33,7 @@ Uirapia is a single-binary, zero-Docker Application Security (AppSec) engine in 
 - `crates/uirapia-sarif`: SARIF 2.1.0, CycloneDX 1.6 SBOM, and OpenVEX v0.2.0 emission/deduplication.
 - `crates/uirapia-lsp` & `crates/uirapia-mcp`: Editor LSP server and AI Agent MCP server (9 tools).
 - `crates/uirapia-cli`: Single binary entry point (`uirapia`, including zero-trust `SHA-256` plugin dispatcher `uirapia plugin`, `ADR 0009`).
-- `xtask`: Deterministic workspace automation (`changelog`, `sync-agents`, `verify`, `release-check`, `build-site`).
+- `xtask`: Deterministic workspace automation (`changelog`, `check-docs`, `sync-agents`, `verify`, `release-check`, `build-site`).
 - `site/` & `docs/SUMMARY.md`: Zero-dependency static website (`/`) and custom-themed `mdBook` configuration reading `docs/` (`/docs/`).
 - `rules/` & `testdata/corpus/`: Apache-2.0 detection rules paired with `safe`/`unsafe` fixtures and ground-truth manifests.
 - `integrations/agent-pack/`: Distributable Apache-2.0 AppSec skills for end-user repositories.
@@ -46,3 +48,4 @@ Uirapia is a single-binary, zero-Docker Application Security (AppSec) engine in 
 6. **Single Source of Truth for Agents:** Never manually edit generated files in `CLAUDE.md`, `.claude/`, `.cursor/`, `.vscode/mcp.json`, or `.github/{agents,copilot-instructions.md}`. Edit `.agents/` or `AGENTS.md` and run `cargo xtask sync-agents`.
 7. **ADRs Required:** Structural changes, new crates, or heavy dependencies require an ADR in `docs/adr/` first (use skill `write-adr-rfd`).
 8. **Issue-First Atomic Governance:** Track every distinct bug, feature, rule, and ADR in its own atomic English GitHub Issue (`GOVERNANCE.md`) paired with one focused PR (`Closes #<id>`, passing the `git revert` test; separate pure refactors from behavior changes). During audits, pre-release reviews, or broad sweeps, **never bundle independent findings into catch-all issues or mega-PRs**—use an umbrella tracking issue (`Refs #<umbrella>`) plus 1 atomic issue and 1 focused PR per root cause. Sign off commits with DCO (`git commit -s`), and record user-visible changes as conflict-free fragments in `changelog.d/<issue>.<category>.md` (compiled into `CHANGELOG.md` at release time via `cargo xtask changelog --version X.Y.Z`).
+9. **Continuous Release-Readiness (Always-Releasable `main`):** Never defer documentation, `fuzz/` caller parity, or regression tests to pre-release audits. Every PR altering user-facing behavior must update Diátaxis `docs/` didactically in the same PR (scannable bullets, decision tables, concrete examples, clear callouts for optional workflows—never dense parenthetical walls), keep `fuzz/` compiling, and pass `cargo xtask verify` (enforcing `fuzz/` Clippy, `docs/` link parity, `site/` hygiene, `changelog.d/` checks, and live rule-catalog parity continuously).

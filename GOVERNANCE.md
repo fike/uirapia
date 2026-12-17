@@ -48,14 +48,15 @@ To guarantee that issue triage, PR merges, and new releases can resume within **
    - Link every PR to its atomic issue (`Closes #<id>`) and optional tracking umbrella (`Refs #<umbrella>`), with the appropriate `v0.x.y` Milestone and `area:*` / `kind:*` labels.
    - Prefer **Squash-and-merge** for atomic PRs (preserving DCO `Signed-off-by` trailers) so every commit on `main` compiles, passes CI, and stays `git bisect`-safe and `git revert`-safe.
    - Keep release-cut PRs (`chore/release-vX.Y.Z`) strictly isolated from functional bug fixes and features.
+   - **Always-Releasable `main` (Continuous Release-Readiness):** Every functional PR ships complete—code, 4-layer regression tests, `fuzz/` caller parity, didactic Diátaxis documentation, and a `changelog.d/` fragment—so `main` remains continuously releasable and cutting `chore/release-vX.Y.Z` stays strictly mechanical without big-bang pre-release sweeps.
 
 ## 4. Contribution Integrity & AI Code Agent Accountability
 
 - **Developer Certificate of Origin (DCO):** Every commit must be signed off (`git commit -s`), certifying compliance with Apache-2.0 terms.
 - **Human Review & Agentic Attribution:** Contributions authored with AI Code Agents (Antigravity, Claude Code, Cursor, GitHub Copilot, OpenAI Codex, OpenCode, etc.) are held to the exact same verification standard; the submitting developer accepts full responsibility for correctness, security, and licensing (`cargo deny check` via [`deny.toml`](./deny.toml)).
-- **Mandatory CI Gate:** No PR is merged unless `cargo xtask verify` (formatting, Clippy `-D warnings`, workspace tests, corpus precision fixtures, `sync-agents --check`, SPDX headers, and `AGENTS.md` size limits) passes completely.
+- **Mandatory CI Gate:** No PR is merged unless `cargo xtask verify` (formatting, workspace + `fuzz/` Clippy `-D warnings`, workspace & live rule-catalog parity tests, `check-docs` `docs/`/`site/`/MSRV parity, `changelog.d/`, `sync-agents --check`, SPDX headers, and `AGENTS.md` size limits) passes completely.
 
 ## 5. Release Management & Security Disclosure
 
-- **Versioning & Changelog:** Releases adhere to [Semantic Versioning 2.0.0](https://semver.org/). User-visible PRs record conflict-free fragments in [`changelog.d/`](./changelog.d/README.md) compiled into [`CHANGELOG.md`](./CHANGELOG.md) at release time via `cargo xtask changelog`, alongside [`docs/reference/releases.md`](./docs/reference/releases.md) and [`ROADMAP.md`](./ROADMAP.md).
+- **Versioning & Changelog:** Releases adhere to [Semantic Versioning 2.0.0](https://semver.org/). User-visible PRs record conflict-free fragments in [`changelog.d/`](./changelog.d/README.md) enforced continuously by `cargo xtask verify` / `cargo xtask check-docs` and compiled mechanically into [`CHANGELOG.md`](./CHANGELOG.md) at release time via `cargo xtask changelog`, alongside [`docs/reference/releases.md`](./docs/reference/releases.md) and [`ROADMAP.md`](./ROADMAP.md).
 - **Security Policy:** Vulnerability reports and Coordinated Vulnerability Disclosure (CVD) SLAs are governed by [`SECURITY.md`](./SECURITY.md), [`docs/security/assurance-case.md`](./docs/security/assurance-case.md), and [`docs/security/threat-model.md`](./docs/security/threat-model.md).

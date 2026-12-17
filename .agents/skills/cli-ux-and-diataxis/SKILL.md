@@ -15,5 +15,6 @@ license: Apache-2.0
 2. Verify exit code semantics: `0` (clean), `1` (security findings blocking gate / `plugin verify` mismatch), `2` (CLI/config/rule/plugin-run validation error), `3` (internal engine failure).
 3. Place documentation in the matching **Diátaxis** directory under `docs/`:
    - `docs/tutorials/` (learning), `docs/how-to/` (task recipes), `docs/reference/` (flags/schemas), `docs/explanation/` (architecture & concepts), plus `docs/security/` and `docs/adr/`.
-   - Register every new or renamed page in **both** `docs/README.md` and `docs/SUMMARY.md` (enforced by `cargo xtask release-check`).
-4. Add or update CLI integration tests under `crates/uirapia-cli/tests/` so documented flags and outputs stay executable.
+   - Update affected `docs/` (`cli.md`, `rules.md`, `how-to/`, `explanation/`) didactically in the **same PR** (use scannable bullets, decision tables, and concrete examples rather than dense parenthetical walls).
+   - Register every new or renamed page in **both** `docs/README.md` and `docs/SUMMARY.md` (enforced continuously by `cargo xtask check-docs` and `cargo xtask verify`).
+4. Add or update executable CLI integration tests under `crates/uirapia-cli/tests/` (such as `cli_docs_quickstart_matches_live_init_and_text_output_format` and `cli_docs_rules_catalog_and_site_pill_match_live_rules`) so docs stay enforced inside `cargo xtask verify`.

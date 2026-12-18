@@ -39,7 +39,7 @@ jobs:
           components: rustfmt, clippy, llvm-tools-preview
       - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
       - name: Install cargo-llvm-cov
-        uses: taiki-e/install-action@b1bff72f9b577aab3eca17ec2d85fb5926c2c457 # v2.90.19
+        uses: taiki-e/install-action@062d82859d20a0f57c83c675991076a8024f2d02 # v2.91.1
         with:
           tool: cargo-llvm-cov
       - name: Run full verification gate
@@ -54,7 +54,7 @@ jobs:
           cargo run --release -p uirapia -- scan . --format sarif > uirapia.sarif
       - name: Upload Uirapia SARIF to GitHub Code Scanning
         if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: uirapia.sarif
           category: uirapia

@@ -48,7 +48,7 @@ To guarantee that issue triage, PR merges, and new releases can resume within **
    - Link every PR to its atomic issue (`Closes #<id>`) and optional tracking umbrella (`Refs #<umbrella>`), with the appropriate `v0.x.y` Milestone and `area:*` / `kind:*` labels.
    - Prefer **Squash-and-merge** for atomic PRs (preserving DCO `Signed-off-by` trailers) so every commit on `main` compiles, passes CI, and stays `git bisect`-safe and `git revert`-safe.
    - Keep release-cut PRs (`chore/release-vX.Y.Z`) strictly isolated from functional bug fixes and features.
-   - **Always-Releasable `main` (Continuous Release-Readiness):** Every functional PR ships complete—code, 4-layer regression tests, `fuzz/` caller parity, didactic Diátaxis documentation, and a `changelog.d/` fragment—so `main` remains continuously releasable and cutting `chore/release-vX.Y.Z` stays strictly mechanical without big-bang pre-release sweeps.
+   - **Always-Releasable `main` (Continuous Release-Readiness):** Every functional PR ships complete—code, 4-layer regression tests, `fuzz/` caller parity, a **4-Surface Documentation Matrix** evaluation in `.github/PULL_REQUEST_TEMPLATE.md` (`docs/` & `threat-model.md`, `rustdoc` doc-tests, navigation/`site/`/`agent-pack/`, and leaving touched docs clearer than found), and a `changelog.d/` fragment—so `main` remains continuously releasable and cutting `chore/release-vX.Y.Z` stays strictly mechanical without big-bang pre-release sweeps.
 
 ## 4. Contribution Integrity & AI Code Agent Accountability
 

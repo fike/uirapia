@@ -30,7 +30,7 @@ pub const fn default_engine_kind() -> EngineKind {
 
 /// Returns metadata for all built-in structural `SAST` rules.
 pub fn builtin_rules() -> Vec<RuleMetadata> {
-    let mut all = Vec::with_capacity(28);
+    let mut all = Vec::with_capacity(29);
     all.extend(python::rules());
     all.extend(js::rules());
     all.extend(go::rules());
@@ -154,7 +154,7 @@ mod tests {
     #[test]
     fn builtin_rules_exposes_all_sast_rules() {
         let rules = builtin_rules();
-        assert_eq!(rules.len(), 28);
+        assert_eq!(rules.len(), 29);
         assert_eq!(subsystem_name(), "uirapia-sast");
         assert_eq!(default_engine_kind(), EngineKind::Sast);
     }
@@ -790,5 +790,146 @@ async fn async_mock() {
         // `#[cfg_attr(feature = "foo", test)]` is still compiled in non-test builds.
         let cond_test = "#[cfg_attr(feature = \"foo\", test)]\nfn h() { let _ = c.danger_accept_invalid_certs(true); }\n";
         assert_eq!(scan_file(&mem_file("src/cond.rs", cond_test)).len(), 1);
+    }
+
+    #[test]
+    fn rust_crypto_rule_detects_hardcoded_keys_nonces_and_ivs() {
+        let unsafe_rs = "\
+use aes_gcm::{Aes256Gcm, Key, KeyInit, Nonce};
+use chacha20poly1305::{ChaCha20Poly1305, XNonce};
+use ring::hmac;
+
+const BYTE_VAL: u8 = 0x42;
+const STATIC_KEY: [u8; 32] = [BYTE_VAL; 32];
+static STATIC_IV: [u8; 16] = [1u8; 16];
+
+fn run() {
+    let local_key = [0u8; 32];
+    let wrapped = Key::<Aes256Gcm>::from_slice(&local_key);
+    let _c1 = Aes256Gcm::new(wrapped);
+    let _c2 = Aes256Gcm::new_from_slice(&STATIC_KEY);
+    let _c3 = ChaCha20Poly1305::new_from_slice(b\"0123456789abcdef0123456789abcdef\");
+    let _n1 = Nonce::from_slice(b\"unique nonce\");
+    let _n2 = XNonce::from_slice(&[0u8; 24]);
+    let _n3 = aws_lc_rs::aead::Nonce::try_assume_unique_for_key([0u8; 12]);
+    let _h1 = hmac::Key::new(hmac::HMAC_SHA256, b\"hardcoded-hmac\");
+    let _cbc = cbc::Encryptor::<aes::Aes128>::new_from_slices(b\"0123456789abcdef\", &STATIC_IV);
+}
+
+#[cfg(not(test))]
+fn prod_only() {
+    let _ = aes_gcm::Nonce::from_slice(b\"0123456789ab\");
+}
+";
+        let findings = scan_file(&mem_file("src/crypto.rs", unsafe_rs));
+        let summary: Vec<(usize, String)> = findings
+            .iter()
+            .filter_map(|f| {
+                assert_eq!(f.rule_id, "UIRAPIA-RS-003");
+                assert_eq!(f.severity, Severity::High);
+                assert_eq!(f.fingerprint.len(), 64);
+                Some((f.start.line.get(), f.cwe?.to_string()))
+            })
+            .collect();
+        assert_eq!(
+            summary,
+            vec![
+                (12, "CWE-321".to_string()),
+                (13, "CWE-321".to_string()),
+                (14, "CWE-321".to_string()),
+                (15, "CWE-1204".to_string()),
+                (16, "CWE-1204".to_string()),
+                (17, "CWE-1204".to_string()),
+                (18, "CWE-321".to_string()),
+                (19, "CWE-321".to_string()),
+                (19, "CWE-1204".to_string()),
+                (24, "CWE-1204".to_string()),
+            ]
+        );
+
+        let wildcard_rs =
+            "use aes_gcm::*;\nfn f() { let _ = Nonce::from_slice(b\"0123456789ab\"); }\n";
+        let wf = scan_file(&mem_file("src/wild.rs", wildcard_rs));
+        assert_eq!(wf.len(), 1);
+        assert_eq!(wf.first().and_then(|f| f.cwe), CweId::new(1204));
+    }
+
+    #[test]
+    fn rust_crypto_rule_handles_mutation_kill_shadowing_and_non_crypto_helpers() {
+        let safe_rs = "\
+use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
+use rand_core::{OsRng, RngCore};
+
+const STATIC_KEY: [u8; 32] = [0x42; 32];
+
+#[allow(non_snake_case)]
+fn safe(key_bytes: &[u8], STATIC_KEY: &[u8], rng_byte: u8, dyn_key: [u8; 32]) {
+    let generated = Aes256Gcm::generate_key(OsRng);
+    let _c1 = Aes256Gcm::new(&generated);
+    let _c2 = Aes256Gcm::new_from_slice(key_bytes);
+    let _c3 = Aes256Gcm::new_from_slice(STATIC_KEY);
+
+    let mut n1 = [0u8; 12];
+    OsRng.fill_bytes(&mut n1);
+    let _ = Nonce::from_slice(&n1);
+
+    let mut n2 = [0u8; 12];
+    OsRng.fill_bytes(&mut n2[..]);
+    let _ = Nonce::from_slice(&n2);
+
+    let mut n3 = [0u8; 12];
+    n3.as_mut_slice();
+    let _ = Nonce::from_slice(&n3);
+
+    let mut n4 = [0u8; 12];
+    n4[0] = rng_byte;
+    let _ = Nonce::from_slice(&n4);
+
+    let mut k = [0u8; 32];
+    k = dyn_key;
+    let _ = Aes256Gcm::new_from_slice(&k);
+
+    {
+        let scoped_key = [0u8; 32];
+        let _ = scoped_key;
+    }
+
+    let _markers = FramingMarkers::with_nonce(\"fuzz0000\");
+}
+
+#[cfg(test)]
+mod tests {
+    use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
+    #[test]
+    fn kat() {
+        let _ = Aes256Gcm::new_from_slice(&[0u8; 32]);
+        let _ = Nonce::from_slice(b\"0123456789ab\");
+    }
+}
+";
+        assert_eq!(scan_file(&mem_file("src/safe_crypto.rs", safe_rs)).len(), 0);
+
+        let non_crypto = "struct Nonce;\nimpl Nonce { fn from_slice(_: &[u8]) {} }\nfn f() { Nonce::from_slice(b\"0123456789ab\"); FramingMarkers::with_nonce(\"fuzz0000\"); }\n";
+        assert_eq!(scan_file(&mem_file("src/framing.rs", non_crypto)).len(), 0);
+
+        let inner_block_shadow = "use aes_gcm::{Aes256Gcm, KeyInit};\nfn f(dyn_key: [u8; 32]) {\n    let scoped = dyn_key;\n    { let scoped = [0u8; 32]; let _ = scoped; }\n    let _ = Aes256Gcm::new_from_slice(&scoped);\n}\n";
+        assert_eq!(
+            scan_file(&mem_file("src/shadow.rs", inner_block_shadow)).len(),
+            0
+        );
+
+        let fuzz_rs =
+            "use aes_gcm::Nonce;\nfn f() { let _ = Nonce::from_slice(b\"0123456789ab\"); }\n";
+        for path in [
+            "tests/kat.rs",
+            "benches/enc.rs",
+            "fuzz/fuzz_targets/fuzz_firecracker_frame.rs",
+            "src/crypto_test.rs",
+        ] {
+            assert_eq!(scan_file(&mem_file(path, fuzz_rs)).len(), 0);
+        }
+
+        let inner_cfg_test = format!("#![cfg(test)]\n{fuzz_rs}");
+        assert_eq!(scan_file(&mem_file("src/kat.rs", &inner_cfg_test)).len(), 0);
     }
 }

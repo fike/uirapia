@@ -1,10 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 // reqwest::Client::builder().danger_accept_invalid_certs(true)
 // Command::new("sh").arg("-c").arg(untrusted)
+// Aes256Gcm::new_from_slice(&[0u8; 32])
 
 use std::process::Command;
 
+use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
 use openssl::ssl::{SslConnector, SslMethod, SslVerifyMode};
+use rand_core::{OsRng, RngCore};
 
 fn run_safe_cmd(host: &str) {
     let _ = Command::new("ping").arg("-c").arg("1").arg(host).status();
@@ -36,8 +39,25 @@ fn build_safe_clients(
     Ok(())
 }
 
+fn encrypt_safe(key_bytes: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
+    let generated = Aes256Gcm::generate_key(OsRng);
+    let _cipher1 = Aes256Gcm::new(&generated);
+    let _cipher2 = Aes256Gcm::new_from_slice(key_bytes)?;
+
+    // Zero-initialized buffer populated via CSPRNG -> must NOT flag (mutation kill).
+    let mut nonce_bytes = [0u8; 12];
+    OsRng.fill_bytes(&mut nonce_bytes);
+    let _nonce = Nonce::from_slice(&nonce_bytes);
+
+    // Non-crypto helper whose name contains `nonce` -> must NOT flag.
+    let _markers = FramingMarkers::with_nonce("fuzz0000");
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
+    use aes_gcm::{Aes256Gcm, KeyInit, Nonce};
+
     #[test]
     fn connects_to_local_self_signed_mock_server() {
         let _ = reqwest::Client::builder()
@@ -50,5 +70,11 @@ mod tests {
         let _ = native_tls::TlsConnector::builder()
             .danger_accept_invalid_hostnames(true)
             .build();
+    }
+
+    #[test]
+    fn rfc_known_answer_test_vector() {
+        let _cipher = Aes256Gcm::new_from_slice(&[0u8; 32]).unwrap();
+        let _nonce = Nonce::from_slice(b"0123456789ab");
     }
 }

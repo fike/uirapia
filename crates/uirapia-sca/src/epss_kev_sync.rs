@@ -11,7 +11,7 @@ use serde_json::Value;
 use ureq::Agent;
 
 use crate::advisories::AdvisoryEntry;
-use crate::osv_sync::validate_api_url;
+use crate::osv_sync::{parse_sync_url, validate_api_url, validate_epss_api_url};
 
 /// Default `FIRST.org` `EPSS` v1 `HTTPS` API endpoint.
 pub const DEFAULT_EPSS_API_URL: &str = "https://api.first.org/data/v1/epss";
@@ -54,10 +54,72 @@ struct KevEntry {
 }
 
 pub(crate) fn is_loopback_http(raw_url: &str) -> bool {
-    let clean = raw_url.trim();
-    clean.starts_with("http://127.0.0.1")
-        || clean.starts_with("http://localhost")
-        || clean.starts_with("http://[::1]")
+    parse_sync_url(raw_url, true).is_ok_and(|v| v.is_loopback_http)
+}
+
+pub(crate) fn ensure_http_success(
+    resp: &ureq::http::Response<ureq::Body>,
+    label: &str,
+) -> Result<(), String> {
+    let status = resp.status();
+    if status.is_redirection() {
+        return Err(format!(
+            "refusing HTTP redirect ({}) from {label}",
+            status.as_u16()
+        ));
+    }
+    if !status.is_success() {
+        return Err(format!(
+            "{label} returned unexpected HTTP status {}",
+            status.as_u16()
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn send_get(
+    agent: &Agent,
+    url: &str,
+    label: &str,
+) -> Result<ureq::http::Response<ureq::Body>, String> {
+    if is_loopback_http(url) {
+        agent
+            .get(url)
+            .config()
+            .https_only(false)
+            .build()
+            .call()
+            .map_err(|e| format!("{label} request failed: {e}"))
+    } else {
+        agent
+            .get(url)
+            .call()
+            .map_err(|e| format!("{label} request failed: {e}"))
+    }
+}
+
+pub(crate) fn send_post_json(
+    agent: &Agent,
+    url: &str,
+    body_json: &str,
+    label: &str,
+) -> Result<ureq::http::Response<ureq::Body>, String> {
+    if is_loopback_http(url) {
+        agent
+            .post(url)
+            .header("Content-Type", "application/json")
+            .config()
+            .https_only(false)
+            .build()
+            .send(body_json)
+            .map_err(|e| format!("{label} request failed: {e}"))
+    } else {
+        agent
+            .post(url)
+            .header("Content-Type", "application/json")
+            .send(body_json)
+            .map_err(|e| format!("{label} request failed: {e}"))
+    }
 }
 
 pub(crate) fn resolve_sync_urls(
@@ -65,7 +127,7 @@ pub(crate) fn resolve_sync_urls(
     default_osv_url: &str,
 ) -> Result<(String, Option<String>, Option<String>), String> {
     let osv_url = validate_api_url(opts.osv_api_url.unwrap_or(default_osv_url))?;
-    let validated_epss = opts.epss_api_url.map(validate_api_url).transpose()?;
+    let validated_epss = opts.epss_api_url.map(validate_epss_api_url).transpose()?;
     let validated_kev = opts.kev_feed_url.map(validate_api_url).transpose()?;
 
     if opts.skip_enrichment {
@@ -173,10 +235,8 @@ fn fetch_epss_scores(
 
     for chunk in cves.chunks(MAX_EPSS_CVE_BATCH) {
         let url = format!("{epss_base}{sep}cve={}", chunk.join(","));
-        let mut resp = agent
-            .get(&url)
-            .call()
-            .map_err(|e| format!("FIRST.org EPSS request failed: {e}"))?;
+        let mut resp = send_get(agent, &url, "FIRST.org EPSS")?;
+        ensure_http_success(&resp, "FIRST.org EPSS")?;
         let body = read_bounded_body(&mut resp, MAX_EPSS_RESPONSE_BYTES, "FIRST.org EPSS")?;
         parse_epss_response(&body, &mut scores)?;
     }
@@ -185,10 +245,8 @@ fn fetch_epss_scores(
 }
 
 fn fetch_kev_cves(agent: &Agent, kev_url: &str) -> Result<BTreeSet<String>, String> {
-    let mut resp = agent
-        .get(kev_url)
-        .call()
-        .map_err(|e| format!("CISA KEV request failed: {e}"))?;
+    let mut resp = send_get(agent, kev_url, "CISA KEV")?;
+    ensure_http_success(&resp, "CISA KEV")?;
     let body = read_bounded_body(&mut resp, MAX_KEV_RESPONSE_BYTES, "CISA KEV")?;
     let catalog: KevCatalog =
         serde_json::from_str(&body).map_err(|e| format!("invalid CISA KEV JSON: {e}"))?;
@@ -504,5 +562,138 @@ mod tests {
         assert!(res.err().unwrap_or_default().contains("byte safety limit"));
 
         let _ = sync_osv_advisories(&[], Some("http://127.0.0.1:1/v1"));
+    }
+
+    #[test]
+    fn is_loopback_http_uses_strict_uri_host_matching() {
+        for non_loopback in [
+            "http://localhost.evil.com/epss",
+            "http://localhost./epss",
+            "http://127.0.0.1@evil.com/epss",
+            "http://user@localhost:8080/epss",
+            "http://127.0.0.2/epss",
+            "http://[::ffff:127.0.0.1]/epss",
+            "https://127.0.0.1/epss",
+            "https://api.first.org/data/v1/epss",
+            "http://localhost:/epss",
+        ] {
+            assert!(
+                !is_loopback_http(non_loopback),
+                "expected is_loopback_http == false for `{non_loopback}`"
+            );
+        }
+
+        for loopback in [
+            "http://127.0.0.1:8080/epss",
+            "http://localhost:8080/epss?scope=public",
+            "http://LOCALHOST/epss",
+            "http://[::1]:8080/kev.json",
+        ] {
+            assert!(
+                is_loopback_http(loopback),
+                "expected is_loopback_http == true for `{loopback}`"
+            );
+        }
+    }
+
+    fn spawn_redirect_mock_server(
+        listener: TcpListener,
+        trap_addr: std::net::SocketAddr,
+    ) -> thread::JoinHandle<()> {
+        thread::spawn(move || {
+            for _ in 0..3 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(buf.get(..n).unwrap_or(&[]));
+                let first_line = req.lines().next().unwrap_or("");
+                let http_reply = if first_line.starts_with("POST /v1/querybatch") {
+                    let body = r#"{"results":[{"vulns":[{"id":"GHSA-lod1"}]}]}"#;
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                } else if first_line.contains("/v1/vulns/GHSA-lod1") {
+                    let body = r#"{"id":"GHSA-lod1","aliases":["CVE-2021-23337"],"summary":"lodash","database_specific":{"severity":"HIGH"},"affected":[{"ranges":[{"events":[{"fixed":"4.17.21"}]}]}]}"#;
+                    format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    )
+                } else {
+                    format!(
+                        "HTTP/1.1 302 Found\r\nLocation: http://{trap_addr}/trap\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                    )
+                };
+                let _ = stream.write_all(http_reply.as_bytes());
+            }
+        })
+    }
+
+    #[test]
+    fn rejects_epss_and_kev_redirects() {
+        let Ok(trap_listener) = TcpListener::bind("127.0.0.1:0") else {
+            return;
+        };
+        let Ok(trap_addr) = trap_listener.local_addr() else {
+            return;
+        };
+        assert!(trap_listener.set_nonblocking(true).is_ok());
+
+        let files = vec![mem_file(
+            "package-lock.json",
+            "{\"packages\":{\"node_modules/lodash\":{\"version\":\"4.17.20\"}}}",
+        )];
+
+        // 1. EPSS returns 302 Found.
+        let Ok(epss_redir_listener) = TcpListener::bind("127.0.0.1:0") else {
+            return;
+        };
+        let Ok(epss_redir_addr) = epss_redir_listener.local_addr() else {
+            return;
+        };
+        let h1 = spawn_redirect_mock_server(epss_redir_listener, trap_addr);
+        let osv_url_1 = format!("http://{epss_redir_addr}/v1");
+        let epss_url_1 = format!("http://{epss_redir_addr}/epss");
+        let epss_res = sync_osv_advisories_with_options(
+            &files,
+            &AdvisorySyncOptions {
+                osv_api_url: Some(&osv_url_1),
+                epss_api_url: Some(&epss_url_1),
+                kev_feed_url: None,
+                skip_enrichment: false,
+            },
+        );
+        let _ = h1.join();
+        assert!(epss_res.is_err());
+        assert!(epss_res.err().unwrap_or_default().contains("redirect"));
+
+        // 2. KEV returns 302 Found.
+        let Ok(kev_redir_listener) = TcpListener::bind("127.0.0.1:0") else {
+            return;
+        };
+        let Ok(kev_redir_addr) = kev_redir_listener.local_addr() else {
+            return;
+        };
+        let h2 = spawn_redirect_mock_server(kev_redir_listener, trap_addr);
+        let osv_url_2 = format!("http://{kev_redir_addr}/v1");
+        let kev_url_2 = format!("http://{kev_redir_addr}/kev.json");
+        let kev_res = sync_osv_advisories_with_options(
+            &files,
+            &AdvisorySyncOptions {
+                osv_api_url: Some(&osv_url_2),
+                epss_api_url: None,
+                kev_feed_url: Some(&kev_url_2),
+                skip_enrichment: false,
+            },
+        );
+        let _ = h2.join();
+        assert!(kev_res.is_err());
+        assert!(kev_res.err().unwrap_or_default().contains("redirect"));
+        assert!(
+            trap_listener.accept().is_err(),
+            "trap listener must receive 0 connections"
+        );
     }
 }

@@ -10,7 +10,9 @@ use std::path::Path;
 use std::time::SystemTime;
 
 use serde::{Deserialize, Serialize};
-use uirapia_core::{CweId, ScanAdvisoriesStatus, Severity, format_unix_utc_rfc3339};
+use uirapia_core::{
+    CweId, DEFAULT_MAX_ADVISORY_AGE_HOURS, ScanAdvisoriesStatus, Severity, format_unix_utc_rfc3339,
+};
 
 /// Inclusive/exclusive version interval representing one affected release branch of an
 /// advisory (`OSV` `introduced`, `fixed`, `last_affected`, and `limit` events).
@@ -1128,8 +1130,12 @@ pub(crate) fn matches_package(advisory: &AdvisoryEntry, ecosystem: &str, dep_nam
 /// Maximum size accepted when inspecting `.uirapia-advisories.json` (`32 MiB`).
 const MAX_ADVISORY_CACHE_BYTES: u64 = 32 * 1024 * 1024;
 
-/// Stale cache recommendation threshold (`24 hours`).
-const STALE_CACHE_THRESHOLD_SECS: u64 = 86_400;
+/// Default advisory cache staleness threshold in seconds (`168 hours` / 7 days),
+/// unified with [`uirapia_core::DEFAULT_MAX_ADVISORY_AGE_HOURS`].
+pub const DEFAULT_STALE_CACHE_THRESHOLD_SECS: u64 = DEFAULT_MAX_ADVISORY_AGE_HOURS * 3600;
+
+/// Maximum tolerated forward clock skew (`5 minutes`) on cache `mtime` before failing closed.
+const MAX_FUTURE_MTIME_SKEW_SECS: u64 = 300;
 
 /// Offline advisory cache and workspace lockfile telemetry returned by `uirapia_advisories_status`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1183,6 +1189,102 @@ fn summarize_advisories(entries: &[AdvisoryEntry]) -> (usize, usize, BTreeMap<St
     (kev_count, high_epss_count, ecosystems)
 }
 
+#[cfg(unix)]
+const fn unix_cache_open_flags() -> i32 {
+    #[cfg(all(
+        target_os = "linux",
+        any(
+            target_arch = "x86_64",
+            target_arch = "x86",
+            target_arch = "riscv64",
+            target_arch = "s390x",
+            target_arch = "loongarch64"
+        )
+    ))]
+    {
+        0o400_000 | 0o4_000
+    }
+    #[cfg(all(
+        target_os = "linux",
+        any(
+            target_arch = "aarch64",
+            target_arch = "arm",
+            target_arch = "powerpc",
+            target_arch = "powerpc64",
+            target_arch = "m68k"
+        )
+    ))]
+    {
+        0o100_000 | 0o4_000
+    }
+    #[cfg(all(target_os = "linux", any(target_arch = "mips", target_arch = "mips64")))]
+    {
+        0o400_000 | 0o200
+    }
+    #[cfg(all(
+        target_os = "linux",
+        any(target_arch = "sparc", target_arch = "sparc64")
+    ))]
+    {
+        0o400_000 | 0o40_000
+    }
+    #[cfg(any(
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    ))]
+    {
+        0x100 | 0x4
+    }
+    #[cfg(not(any(
+        all(
+            target_os = "linux",
+            any(
+                target_arch = "x86_64",
+                target_arch = "x86",
+                target_arch = "riscv64",
+                target_arch = "s390x",
+                target_arch = "loongarch64",
+                target_arch = "aarch64",
+                target_arch = "arm",
+                target_arch = "powerpc",
+                target_arch = "powerpc64",
+                target_arch = "m68k",
+                target_arch = "mips",
+                target_arch = "mips64",
+                target_arch = "sparc",
+                target_arch = "sparc64"
+            )
+        ),
+        target_os = "macos",
+        target_os = "ios",
+        target_os = "freebsd",
+        target_os = "openbsd",
+        target_os = "netbsd",
+        target_os = "dragonfly"
+    )))]
+    {
+        0
+    }
+}
+
+fn open_cache_file_no_follow(cache_file: &Path) -> std::io::Result<fs::File> {
+    let mut opts = fs::OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt as _;
+        let flags = unix_cache_open_flags();
+        if flags != 0 {
+            opts.custom_flags(flags);
+        }
+    }
+    opts.open(cache_file)
+}
+
 fn load_validated_cache_entries(
     cache_file: &Path,
 ) -> Result<(Vec<AdvisoryEntry>, u64, Option<u64>), String> {
@@ -1211,7 +1313,7 @@ fn load_validated_cache_entries(
             meta.len()
         ));
     }
-    let file = fs::File::open(cache_file).map_err(|err| {
+    let file = open_cache_file_no_follow(cache_file).map_err(|err| {
         format!(
             "failed reading advisory cache `{}`: {err}",
             cache_file.display()
@@ -1227,6 +1329,13 @@ fn load_validated_cache_entries(
         return Err(format!(
             "advisory cache `{}` is not a regular file",
             cache_file.display()
+        ));
+    }
+    if opened_meta.len() > MAX_ADVISORY_CACHE_BYTES {
+        return Err(format!(
+            "advisory cache `{}` exceeds 32 MiB limit ({} bytes)",
+            cache_file.display(),
+            opened_meta.len()
         ));
     }
     #[cfg(unix)]
@@ -1281,23 +1390,36 @@ fn load_validated_cache_entries(
     Ok((extra, actual_size, mtime_secs))
 }
 
+fn compute_cache_age_seconds(now_secs: Option<u64>, mtime_secs: Option<u64>) -> Option<u64> {
+    let (Some(now), Some(mod_s)) = (now_secs, mtime_secs) else {
+        return None;
+    };
+    if mod_s > now.saturating_add(MAX_FUTURE_MTIME_SKEW_SECS) {
+        return None;
+    }
+    Some(now.saturating_sub(mod_s))
+}
+
 fn should_recommend_advisory_sync(
     lockfiles_count: usize,
     cache_present: bool,
     cache_valid: bool,
     cache_age_seconds: Option<u64>,
+    max_age_secs: u64,
 ) -> bool {
     lockfiles_count > 0
         && (!cache_present
             || !cache_valid
-            || cache_age_seconds.is_none_or(|age| age > STALE_CACHE_THRESHOLD_SECS))
+            || cache_age_seconds.is_none_or(|age| age > max_age_secs))
 }
 
-/// Inspects the built-in offline catalog alongside `cache_file` (without making any network calls).
-pub fn inspect_advisory_cache(
+/// Inspects the built-in offline catalog alongside `cache_file` (without making any network
+/// calls), evaluating `sync_recommended` against `max_age_hours`.
+pub fn inspect_advisory_cache_with_max_age(
     cache_file: &Path,
     display_cache_path: String,
     workspace_lockfiles: Vec<String>,
+    max_age_hours: u64,
 ) -> AdvisoryDbStatus {
     let builtin = builtin_advisories();
     let builtin_count = builtin.len();
@@ -1325,15 +1447,14 @@ pub fn inspect_advisory_cache(
         .ok()
         .map(|d| d.as_secs());
     let cache_modified_utc = mtime_secs.map(format_unix_utc_rfc3339);
-    let cache_age_seconds = match (now_secs, mtime_secs) {
-        (Some(now), Some(mod_s)) => Some(now.saturating_sub(mod_s)),
-        _ => None,
-    };
+    let cache_age_seconds = compute_cache_age_seconds(now_secs, mtime_secs);
+    let max_age_secs = max_age_hours.saturating_mul(3600);
     let sync_recommended = should_recommend_advisory_sync(
         lockfiles_count,
         cache_present,
         cache_valid,
         cache_age_seconds,
+        max_age_secs,
     );
 
     AdvisoryDbStatus {
@@ -1354,6 +1475,21 @@ pub fn inspect_advisory_cache(
         workspace_lockfiles,
         sync_recommended,
     }
+}
+
+/// Inspects the built-in offline catalog alongside `cache_file` (without making any network calls),
+/// using [`DEFAULT_MAX_ADVISORY_AGE_HOURS`] (`168 hours` / 7 days) as the staleness threshold.
+pub fn inspect_advisory_cache(
+    cache_file: &Path,
+    display_cache_path: String,
+    workspace_lockfiles: Vec<String>,
+) -> AdvisoryDbStatus {
+    inspect_advisory_cache_with_max_age(
+        cache_file,
+        display_cache_path,
+        workspace_lockfiles,
+        DEFAULT_MAX_ADVISORY_AGE_HOURS,
+    )
 }
 
 /// Evaluates whether `cache_file` is `"missing"`, `"fresh"`, `"stale"`, or `"invalid"` against
@@ -1389,10 +1525,7 @@ pub fn evaluate_scan_advisories_status_with_entries(
                     .duration_since(SystemTime::UNIX_EPOCH)
                     .ok()
                     .map(|d| d.as_secs());
-                let age_secs = match (now_secs, mtime_secs) {
-                    (Some(now), Some(mod_s)) => Some(now.saturating_sub(mod_s)),
-                    _ => None,
-                };
+                let age_secs = compute_cache_age_seconds(now_secs, mtime_secs);
                 let cache_age_hours = age_secs.map(|s| s / 3600);
                 let max_age_secs = max_age_hours.saturating_mul(3600);
                 // Fail closed if cache mtime could not be determined cleanly.
@@ -1771,21 +1904,47 @@ mod tests {
         }
 
         // Unreadable/pre-epoch mtime (`cache_age_seconds == None`) and cache_present/valid gates.
-        assert!(!should_recommend_advisory_sync(0, false, false, None));
-        assert!(should_recommend_advisory_sync(1, false, true, Some(0)));
-        assert!(should_recommend_advisory_sync(1, true, false, Some(0)));
-        assert!(should_recommend_advisory_sync(1, true, true, None));
         assert!(!should_recommend_advisory_sync(
+            0,
+            false,
+            false,
+            None,
+            DEFAULT_STALE_CACHE_THRESHOLD_SECS
+        ));
+        assert!(should_recommend_advisory_sync(
+            1,
+            false,
+            true,
+            Some(0),
+            DEFAULT_STALE_CACHE_THRESHOLD_SECS
+        ));
+        assert!(should_recommend_advisory_sync(
             1,
             true,
-            true,
-            Some(STALE_CACHE_THRESHOLD_SECS)
+            false,
+            Some(0),
+            DEFAULT_STALE_CACHE_THRESHOLD_SECS
         ));
         assert!(should_recommend_advisory_sync(
             1,
             true,
             true,
-            Some(STALE_CACHE_THRESHOLD_SECS + 1)
+            None,
+            DEFAULT_STALE_CACHE_THRESHOLD_SECS
+        ));
+        assert!(!should_recommend_advisory_sync(
+            1,
+            true,
+            true,
+            Some(DEFAULT_STALE_CACHE_THRESHOLD_SECS),
+            DEFAULT_STALE_CACHE_THRESHOLD_SECS
+        ));
+        assert!(should_recommend_advisory_sync(
+            1,
+            true,
+            true,
+            Some(DEFAULT_STALE_CACHE_THRESHOLD_SECS + 1),
+            DEFAULT_STALE_CACHE_THRESHOLD_SECS
         ));
 
         let pre_epoch = dir.join("pre_epoch.json");
@@ -1803,6 +1962,161 @@ mod tests {
             assert!(st.cache_valid);
             assert!(st.cache_age_seconds.is_none());
             assert!(st.sync_recommended);
+        }
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn future_mtime_beyond_300s_fails_closed_while_small_skew_remains_fresh() {
+        assert_eq!(compute_cache_age_seconds(Some(1_000), Some(1_300)), Some(0));
+        assert_eq!(compute_cache_age_seconds(Some(1_000), Some(1_301)), None);
+        assert_eq!(compute_cache_age_seconds(Some(1_000), Some(900)), Some(100));
+        assert_eq!(compute_cache_age_seconds(None, Some(900)), None);
+        assert_eq!(compute_cache_age_seconds(Some(1_000), None), None);
+
+        let nanos = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!(
+            "uirapia-sca-future-mtime-{}-{nanos}",
+            std::process::id()
+        ));
+        assert!(fs::create_dir_all(&dir).is_ok());
+        let cache = dir.join(".uirapia-advisories.json");
+        assert!(fs::write(&cache, "[]").is_ok());
+
+        // 1. Far future mtime (+600s > 300s tolerance) fails closed.
+        if let Ok(file) = fs::OpenOptions::new().write(true).open(&cache) {
+            let far_future = SystemTime::now() + std::time::Duration::from_secs(600);
+            assert!(file.set_modified(far_future).is_ok());
+        }
+        let inspected_future = inspect_advisory_cache(
+            &cache,
+            ".uirapia-advisories.json".to_string(),
+            vec!["Cargo.lock".to_string()],
+        );
+        assert!(inspected_future.cache_valid);
+        assert!(inspected_future.cache_age_seconds.is_none());
+        assert!(inspected_future.sync_recommended);
+
+        let (eval_future, eval_err) = evaluate_scan_advisories_status(&cache, 1, 168);
+        assert!(eval_err.is_none());
+        assert_eq!(eval_future.cache_state, "stale");
+        assert!(eval_future.cache_age_hours.is_none());
+        assert!(eval_future.sync_recommended);
+
+        // 2. Small forward skew (+60s <= 300s tolerance) remains fresh.
+        if let Ok(file) = fs::OpenOptions::new().write(true).open(&cache) {
+            let small_skew = SystemTime::now() + std::time::Duration::from_secs(60);
+            assert!(file.set_modified(small_skew).is_ok());
+        }
+        let inspected_skew = inspect_advisory_cache(
+            &cache,
+            ".uirapia-advisories.json".to_string(),
+            vec!["Cargo.lock".to_string()],
+        );
+        assert!(inspected_skew.cache_valid);
+        assert_eq!(inspected_skew.cache_age_seconds, Some(0));
+        assert!(!inspected_skew.sync_recommended);
+
+        let (eval_skew, eval_skew_err) = evaluate_scan_advisories_status(&cache, 1, 168);
+        assert!(eval_skew_err.is_none());
+        assert_eq!(eval_skew.cache_state, "fresh");
+        assert_eq!(eval_skew.cache_age_hours, Some(0));
+        assert!(!eval_skew.sync_recommended);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn inspect_advisory_cache_agrees_with_168h_default_and_custom_max_age() {
+        assert_eq!(DEFAULT_STALE_CACHE_THRESHOLD_SECS, 604_800);
+        let nanos = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!(
+            "uirapia-sca-168h-threshold-{}-{nanos}",
+            std::process::id()
+        ));
+        assert!(fs::create_dir_all(&dir).is_ok());
+        let cache = dir.join(".uirapia-advisories.json");
+        assert!(fs::write(&cache, "[]").is_ok());
+
+        if let Ok(file) = fs::OpenOptions::new().write(true).open(&cache) {
+            let age_48h = SystemTime::now()
+                .checked_sub(std::time::Duration::from_secs(48 * 3600))
+                .unwrap_or(SystemTime::UNIX_EPOCH);
+            assert!(file.set_modified(age_48h).is_ok());
+        }
+
+        let default_status = inspect_advisory_cache(
+            &cache,
+            ".uirapia-advisories.json".to_string(),
+            vec!["Cargo.lock".to_string()],
+        );
+        assert!(default_status.cache_valid);
+        assert!(!default_status.sync_recommended);
+
+        let custom_24h = inspect_advisory_cache_with_max_age(
+            &cache,
+            ".uirapia-advisories.json".to_string(),
+            vec!["Cargo.lock".to_string()],
+            24,
+        );
+        assert!(custom_24h.cache_valid);
+        assert!(custom_24h.sync_recommended);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn open_cache_file_no_follow_rejects_symlink_and_nonblocks_fifo() {
+        let nanos = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!(
+            "uirapia-sca-nofollow-{}-{nanos}",
+            std::process::id()
+        ));
+        assert!(fs::create_dir_all(&dir).is_ok());
+
+        let target = dir.join("real.json");
+        let symlink_path = dir.join("link.json");
+        assert!(fs::write(&target, "[]").is_ok());
+        assert!(std::os::unix::fs::symlink(&target, &symlink_path).is_ok());
+
+        // Kernel O_NOFOLLOW must reject symlink directly even without fs::symlink_metadata.
+        assert_ne!(unix_cache_open_flags(), 0);
+        assert!(
+            open_cache_file_no_follow(&symlink_path).is_err(),
+            "open_cache_file_no_follow must reject symlinks via O_NOFOLLOW"
+        );
+
+        let fifo_path = dir.join("cache.fifo");
+        let mkfifo_ok = std::process::Command::new("mkfifo")
+            .arg(&fifo_path)
+            .status()
+            .is_ok_and(|s| s.success());
+        if mkfifo_ok {
+            let opened = open_cache_file_no_follow(&fifo_path);
+            assert!(
+                opened.is_ok(),
+                "O_NONBLOCK open of FIFO must return immediately without blocking: {opened:?}"
+            );
+            if let Ok(file) = opened {
+                let meta = file.metadata();
+                assert!(meta.is_ok_and(|m| !m.file_type().is_file()));
+            }
+            let load_err = load_validated_cache_entries(&fifo_path);
+            assert!(load_err.is_err());
+            assert!(
+                load_err
+                    .err()
+                    .unwrap_or_default()
+                    .contains("not a regular file")
+            );
         }
 
         let _ = fs::remove_dir_all(&dir);

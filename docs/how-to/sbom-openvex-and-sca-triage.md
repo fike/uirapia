@@ -37,7 +37,7 @@ uirapia advisories status . --format json
 - **OSV Ecosystem Coverage:** `uirapia advisories sync` queries `OSV.dev` for `cargo`, `npm`, `pypi`, `go`, `maven`, `packagist`, and `rubygems` lockfiles plus container `Alpine`/`Debian` OS packages (`--image`). Workspace C/C++ files (`conanfile.txt`, `vcpkg.json`) use the built-in catalog or a custom `--advisory-db`.
 - **Multi-Branch OSV Ranges & CVSS Scoring:** Synced caches filter `OSV` `affected[].package`, preserve multi-branch `introduced`/`fixed`/`last_affected`/`limit` intervals (backward-compatible with legacy `fixed_version`-only JSON), and score `CVSS` v3.0/v3.1 via exact FIRST.org formulas (`CVSS` v4.0 uses a conservative MacroVector upper-bound approximation).
 - **Cache Precedence & CI Freshness Gate:** Synced `.uirapia-advisories.json` records override built-in entries for matched CVEs during `uirapia scan`. Missing, stale, or corrupt caches emit a single-line `stderr` notice by default, or fail closed with exit code `2` when `--require-fresh-advisories` / `[advisories].require_fresh = true` is enforced (`--max-advisory-age-hours` defaults to `168` hours / 7 days).
-- **`advisories status` vs. `scan` Thresholds:** `uirapia advisories status` reports raw built-in + cached totals with a `24h` `sync_recommended` prompt and exits `2` on corrupt cache JSON.
+- **`advisories status` & `scan` Threshold Parity:** `uirapia advisories status` shares the same `168h` default (7 days) and `[advisories].max_age_hours` configuration from `uirapia.toml` as `uirapia scan` for `sync_recommended`, fails closed on future cache `mtime` values more than `300s` ahead of system time, and exits `2` on corrupt or symlinked cache JSON.
 
 ---
 

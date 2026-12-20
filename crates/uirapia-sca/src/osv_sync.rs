@@ -7,6 +7,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
 
 use rayon::prelude::*;
@@ -20,7 +21,7 @@ use crate::advisories::{
 use crate::cvss::{cvss_score_to_severity, parse_cvss_base_score};
 use crate::epss_kev_sync::{
     AdvisorySyncOptions, MAX_OSV_RESPONSE_BYTES, enrich_advisories_with_epss_and_kev,
-    read_bounded_body, resolve_sync_urls,
+    ensure_http_success, read_bounded_body, resolve_sync_urls, send_get, send_post_json,
 };
 use crate::lockfiles::{is_lockfile, parse_lockfile};
 
@@ -31,6 +32,9 @@ const MAX_QUERY_BATCH_SIZE: usize = 500;
 const MAX_EXACT_VERSION_RANGES: usize = 512;
 const HYDRATE_WORKER_THREADS: usize = 6;
 const UNPATCHED_SENTINEL_VERSION: &str = "999999.0.0";
+const MAX_OSV_VULN_ID_LEN: usize = 128;
+pub(crate) const MAX_UNIQUE_OSV_VULN_IDS: usize = 10_000;
+pub(crate) const MAX_TOTAL_HYDRATED_BYTES: u64 = 128 * 1024 * 1024;
 
 /// Summary statistics returned by [`sync_osv_advisories`] and [`sync_osv_advisories_with_options`].
 #[derive(Debug, Clone, PartialEq)]
@@ -186,20 +190,193 @@ fn normalize_osv_query_version(local_eco: &str, raw_ver: &str) -> String {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ValidatedSyncUrl {
+    pub(crate) url: String,
+    pub(crate) is_loopback_http: bool,
+}
+
+fn is_exact_loopback_host(host: &str) -> bool {
+    host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "[::1]"
+}
+
+fn validate_sync_authority<'a>(
+    authority: &'a ureq::http::uri::Authority,
+    raw_url: &str,
+) -> Result<&'a str, String> {
+    let auth_str = authority.as_str();
+    if auth_str.contains('@') {
+        return Err(format!(
+            "refusing advisory sync URL `{raw_url}` containing userinfo `@`"
+        ));
+    }
+    if auth_str.ends_with(':') {
+        return Err(format!(
+            "invalid advisory sync URL `{raw_url}` (empty port separator)"
+        ));
+    }
+    let host = authority.host();
+    if host.is_empty() {
+        return Err(format!(
+            "invalid advisory sync URL `{raw_url}` (missing host)"
+        ));
+    }
+    let Some(auth_suffix) = auth_str.strip_prefix(host) else {
+        return Err(format!(
+            "invalid advisory sync URL `{raw_url}` (malformed authority)"
+        ));
+    };
+    if !auth_suffix.is_empty() {
+        let Some(port_str) = auth_suffix.strip_prefix(':') else {
+            return Err(format!(
+                "invalid advisory sync URL `{raw_url}` (unexpected trailing authority characters)"
+            ));
+        };
+        if port_str.is_empty()
+            || port_str.starts_with('0')
+            || !port_str.bytes().all(|b| b.is_ascii_digit())
+        {
+            return Err(format!(
+                "invalid advisory sync URL `{raw_url}` (invalid port `{port_str}`)"
+            ));
+        }
+        let Ok(port) = port_str.parse::<u16>() else {
+            return Err(format!(
+                "invalid advisory sync URL `{raw_url}` (port out of range `{port_str}`)"
+            ));
+        };
+        if port == 0 || authority.port_u16() != Some(port) {
+            return Err(format!(
+                "invalid advisory sync URL `{raw_url}` (unrecognized port `{port_str}`)"
+            ));
+        }
+    }
+    Ok(host)
+}
+
+pub(crate) fn parse_sync_url(raw_url: &str, allow_query: bool) -> Result<ValidatedSyncUrl, String> {
+    if raw_url.chars().any(char::is_control) {
+        return Err(format!(
+            "invalid advisory sync URL `{}` (control characters are disallowed)",
+            uirapia_core::sanitize_snippet(raw_url)
+        ));
+    }
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() {
+        return Err("advisory sync URL cannot be empty".to_string());
+    }
+    if trimmed.chars().any(char::is_whitespace) {
+        return Err(format!(
+            "invalid advisory sync URL `{}` (whitespace is disallowed)",
+            uirapia_core::sanitize_snippet(trimmed)
+        ));
+    }
+    if trimmed.contains('#') {
+        return Err(format!(
+            "invalid advisory sync URL `{raw_url}` (URL fragments `#` are disallowed)"
+        ));
+    }
+    if trimmed.contains('\\') {
+        return Err(format!(
+            "invalid advisory sync URL `{raw_url}` (backslashes are disallowed)"
+        ));
+    }
+
+    let uri: ureq::http::Uri = trimmed
+        .parse()
+        .map_err(|err| format!("invalid advisory sync URL `{raw_url}`: {err}"))?;
+    let Some(scheme) = uri.scheme_str() else {
+        return Err(format!(
+            "invalid advisory sync URL `{raw_url}` (missing scheme)"
+        ));
+    };
+    if !scheme.eq_ignore_ascii_case("https") && !scheme.eq_ignore_ascii_case("http") {
+        return Err(format!(
+            "refusing unsupported advisory sync URL scheme `{scheme}` in `{raw_url}` (expected `https` or loopback `http`)"
+        ));
+    }
+    let Some(authority) = uri.authority() else {
+        return Err(format!(
+            "invalid advisory sync URL `{raw_url}` (missing authority)"
+        ));
+    };
+    let host = validate_sync_authority(authority, raw_url)?;
+    if !allow_query && uri.query().is_some() {
+        return Err(format!(
+            "invalid advisory sync URL `{raw_url}` (query parameters are disallowed on this endpoint)"
+        ));
+    }
+
+    let is_http = scheme.eq_ignore_ascii_case("http");
+    if is_http && !is_exact_loopback_host(host) {
+        return Err(format!(
+            "refusing insecure non-HTTPS advisory sync URL `{raw_url}` (use `https://` or loopback `http://127.0.0.1` / `http://localhost` / `http://[::1]`)"
+        ));
+    }
+
+    let base = if uri.query().is_none() {
+        trimmed.trim_end_matches('/')
+    } else {
+        trimmed
+    };
+    let scheme_lower = scheme.to_ascii_lowercase();
+    let normalized = match base.get(scheme.len()..) {
+        Some(rest) => format!("{scheme_lower}{rest}"),
+        None => base.to_string(),
+    };
+    Ok(ValidatedSyncUrl {
+        url: normalized,
+        is_loopback_http: is_http,
+    })
+}
+
 pub(crate) fn validate_api_url(raw_url: &str) -> Result<String, String> {
-    let clean = raw_url.trim().trim_end_matches('/');
-    if clean.starts_with("https://") {
-        return Ok(clean.to_string());
+    parse_sync_url(raw_url, false).map(|v| v.url)
+}
+
+pub(crate) fn validate_epss_api_url(raw_url: &str) -> Result<String, String> {
+    parse_sync_url(raw_url, true).map(|v| v.url)
+}
+
+pub(crate) fn validate_osv_vuln_id(raw: &str) -> Result<&str, String> {
+    if raw.is_empty() || raw.len() > MAX_OSV_VULN_ID_LEN {
+        return Err(format!(
+            "invalid OSV vulnerability ID `{}` (expected 1..={MAX_OSV_VULN_ID_LEN} ASCII `[A-Za-z0-9._-]` characters)",
+            uirapia_core::sanitize_snippet(raw)
+        ));
     }
-    if clean.starts_with("http://127.0.0.1")
-        || clean.starts_with("http://localhost")
-        || clean.starts_with("http://[::1]")
+    if raw == "."
+        || raw.contains("..")
+        || !raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
     {
-        return Ok(clean.to_string());
+        return Err(format!(
+            "invalid OSV vulnerability ID `{}` (rejected disallowed path or control characters)",
+            uirapia_core::sanitize_snippet(raw)
+        ));
     }
-    Err(format!(
-        "refusing insecure non-HTTPS OSV API URL `{raw_url}` (use `https://` or `http://127.0.0.1`)"
-    ))
+    Ok(raw)
+}
+
+pub(crate) fn collect_unique_vuln_ids(
+    batch_hits: &[(usize, Vec<String>)],
+    max_ids: usize,
+) -> Result<BTreeSet<String>, String> {
+    let mut unique_ids = BTreeSet::new();
+    for (_, ids) in batch_hits {
+        for id in ids {
+            if !unique_ids.contains(id) {
+                if unique_ids.len() >= max_ids {
+                    return Err(format!(
+                        "OSV `/querybatch` returned more than {max_ids} unique vulnerability IDs (safety limit exceeded)"
+                    ));
+                }
+                unique_ids.insert(id.clone());
+            }
+        }
+    }
+    Ok(unique_ids)
 }
 
 #[allow(deprecated)]
@@ -210,6 +387,8 @@ fn install_tls_provider() {
 fn build_http_agent() -> Agent {
     install_tls_provider();
     Agent::config_builder()
+        .https_only(true)
+        .max_redirects(0)
         .timeout_global(Some(Duration::from_secs(30)))
         .timeout_connect(Some(Duration::from_secs(15)))
         .user_agent(concat!("uirapia/", env!("CARGO_PKG_VERSION")))
@@ -272,11 +451,8 @@ fn query_osv_batches(
         };
         let body_json = serde_json::to_string(&req_payload)
             .map_err(|e| format!("failed serializing OSV batch request: {e}"))?;
-        let mut resp = agent
-            .post(&endpoint)
-            .header("Content-Type", "application/json")
-            .send(body_json.as_str())
-            .map_err(|e| format!("OSV `/querybatch` request failed: {e}"))?;
+        let mut resp = send_post_json(agent, &endpoint, body_json.as_str(), "OSV `/querybatch`")?;
+        ensure_http_success(&resp, "OSV `/querybatch`")?;
         let resp_str = read_bounded_body(&mut resp, MAX_OSV_RESPONSE_BYTES, "OSV `/querybatch`")?;
 
         let parsed: OsvBatchResponse = serde_json::from_str(&resp_str)
@@ -285,7 +461,11 @@ fn query_osv_batches(
         let base_offset = chunk_idx * MAX_QUERY_BATCH_SIZE;
         for (rel_idx, res) in parsed.results.into_iter().enumerate() {
             if !res.vulns.is_empty() {
-                let ids: Vec<String> = res.vulns.into_iter().map(|v| v.id).collect();
+                let mut ids = Vec::with_capacity(res.vulns.len());
+                for stub in res.vulns {
+                    let valid_id = validate_osv_vuln_id(&stub.id)?;
+                    ids.push(valid_id.to_string());
+                }
                 hits.push((base_offset + rel_idx, ids));
             }
         }
@@ -294,24 +474,61 @@ fn query_osv_batches(
     Ok(hits)
 }
 
-fn fetch_single_vuln(agent: &Agent, base_url: &str, id: &str) -> Result<OsvVulnerability, String> {
-    let url = format!("{base_url}/vulns/{id}");
-    let mut resp = agent
-        .get(&url)
-        .call()
-        .map_err(|e| format!("OSV `/vulns/{id}` request failed: {e}"))?;
-    let label = format!("OSV `/vulns/{id}`");
-    let body = read_bounded_body(&mut resp, MAX_OSV_RESPONSE_BYTES, &label)?;
+fn fetch_single_vuln_with_budget(
+    agent: &Agent,
+    base_url: &str,
+    id: &str,
+    total_bytes: &AtomicU64,
+    max_total_bytes: u64,
+) -> Result<OsvVulnerability, String> {
+    let valid_id = validate_osv_vuln_id(id)?;
+    let used = total_bytes.load(Ordering::Acquire);
+    if used >= max_total_bytes {
+        return Err(format!(
+            "cumulative OSV `/vulns` hydration exceeded {max_total_bytes} byte safety limit"
+        ));
+    }
+    let remaining = max_total_bytes.saturating_sub(used);
+    let per_req_cap = MAX_OSV_RESPONSE_BYTES.min(remaining);
+    let url = format!("{base_url}/vulns/{valid_id}");
+    let label = format!("OSV `/vulns/{valid_id}`");
+    let mut resp = send_get(agent, &url, &label)?;
+    ensure_http_success(&resp, &label)?;
+    let body = match read_bounded_body(&mut resp, per_req_cap, &label) {
+        Ok(text) => text,
+        Err(err) if per_req_cap < MAX_OSV_RESPONSE_BYTES && err.contains("byte safety limit") => {
+            return Err(format!(
+                "cumulative OSV `/vulns` hydration exceeded {max_total_bytes} byte safety limit"
+            ));
+        }
+        Err(err) => return Err(err),
+    };
+    let body_len = u64::try_from(body.len()).unwrap_or(u64::MAX);
+    let prev = total_bytes.fetch_add(body_len, Ordering::AcqRel);
+    if prev.saturating_add(body_len) > max_total_bytes {
+        return Err(format!(
+            "cumulative OSV `/vulns` hydration exceeded {max_total_bytes} byte safety limit"
+        ));
+    }
     serde_json::from_str::<OsvVulnerability>(&body)
-        .map_err(|e| format!("invalid OSV `/vulns/{id}` JSON: {e}"))
+        .map_err(|e| format!("invalid OSV `/vulns/{valid_id}` JSON: {e}"))
 }
 
-fn hydrate_vulnerabilities(
+fn hydrate_vulnerabilities_with_limits(
     agent: &Agent,
     base_url: &str,
     vuln_ids: &BTreeSet<String>,
+    max_ids: usize,
+    max_total_bytes: u64,
 ) -> Result<BTreeMap<String, OsvVulnerability>, String> {
+    if vuln_ids.len() > max_ids {
+        return Err(format!(
+            "OSV `/querybatch` returned {} unique vulnerability IDs exceeding {max_ids} safety limit",
+            vuln_ids.len()
+        ));
+    }
     let ids_vec: Vec<&String> = vuln_ids.iter().collect();
+    let total_hydrated_bytes = AtomicU64::new(0);
     let pool = rayon::ThreadPoolBuilder::new()
         .num_threads(HYDRATE_WORKER_THREADS)
         .build()
@@ -321,13 +538,33 @@ fn hydrate_vulnerabilities(
         ids_vec
             .par_iter()
             .map(|id| {
-                let vuln = fetch_single_vuln(agent, base_url, id)?;
+                let vuln = fetch_single_vuln_with_budget(
+                    agent,
+                    base_url,
+                    id,
+                    &total_hydrated_bytes,
+                    max_total_bytes,
+                )?;
                 Ok(((*id).clone(), vuln))
             })
             .collect()
     });
 
     Ok(results?.into_iter().collect())
+}
+
+fn hydrate_vulnerabilities(
+    agent: &Agent,
+    base_url: &str,
+    vuln_ids: &BTreeSet<String>,
+) -> Result<BTreeMap<String, OsvVulnerability>, String> {
+    hydrate_vulnerabilities_with_limits(
+        agent,
+        base_url,
+        vuln_ids,
+        MAX_UNIQUE_OSV_VULN_IDS,
+        MAX_TOTAL_HYDRATED_BYTES,
+    )
 }
 
 fn qualitative_severity(raw: &str) -> Option<Severity> {
@@ -969,12 +1206,7 @@ fn execute_osv_sync(
 
     let agent = build_http_agent();
     let batch_hits = query_osv_batches(&agent, &base_url, targets)?;
-    let mut unique_ids = BTreeSet::new();
-    for (_, ids) in &batch_hits {
-        for id in ids {
-            unique_ids.insert(id.clone());
-        }
-    }
+    let unique_ids = collect_unique_vuln_ids(&batch_hits, MAX_UNIQUE_OSV_VULN_IDS)?;
 
     if unique_ids.is_empty() {
         return Ok(OsvSyncReport {
@@ -1925,5 +2157,369 @@ mod tests {
         assert!(build_advisory_entry(&npm_target("demo", "1.7.0"), &overlapping).is_some());
         assert!(build_advisory_entry(&npm_target("demo", "3.7.0"), &overlapping).is_some());
         assert!(build_advisory_entry(&npm_target("demo", "4.0.0"), &overlapping).is_none());
+    }
+
+    #[test]
+    fn validate_api_url_rejects_ssrf_userinfo_control_chars_fragments_and_non_loopback_http() {
+        for bad in [
+            "http://localhost.evil.com/v1",
+            "http://localhost./v1",
+            "http://127.0.0.1.evil.com/v1",
+            "http://127.0.0.1@evil.com/v1",
+            "http://user@127.0.0.1/v1",
+            "https://user:pass@api.osv.dev/v1",
+            "http://0.0.0.0/v1",
+            "http://169.254.169.254/v1",
+            "http://[::ffff:127.0.0.1]/v1",
+            "http://[::1].evil.com:8080/v1",
+            "http://[::1]evil:8080/v1",
+            "http://localhost:notaport/v1",
+            "http://localhost:0/v1",
+            "http://localhost:08080/v1",
+            "http://[::1]:99999/v1",
+            "https://[::1].evil.com:443/v1",
+            "https://:443/v1",
+            "http://localhost:/v1",
+            "https://api.osv.dev/v1#frag",
+            "https://api.osv.dev/v1?q=1",
+            "https://api.osv.dev/v1\r\n",
+            "https://api.osv.dev/v 1",
+            "https://api.osv.dev\\v1",
+            "ftp://api.osv.dev/v1",
+            "",
+            "   ",
+        ] {
+            assert!(
+                validate_api_url(bad).is_err(),
+                "expected validate_api_url to reject `{bad}`"
+            );
+        }
+
+        assert_eq!(
+            validate_api_url("https://api.osv.dev/v1/").as_deref(),
+            Ok("https://api.osv.dev/v1")
+        );
+        assert_eq!(
+            validate_api_url("HTTPS://api.osv.dev/v1").as_deref(),
+            Ok("https://api.osv.dev/v1")
+        );
+        assert_eq!(
+            validate_api_url("http://127.0.0.1:8080/v1").as_deref(),
+            Ok("http://127.0.0.1:8080/v1")
+        );
+        assert_eq!(
+            validate_api_url("http://localhost:8080/v1").as_deref(),
+            Ok("http://localhost:8080/v1")
+        );
+        assert_eq!(
+            validate_api_url("http://[::1]:8080/v1").as_deref(),
+            Ok("http://[::1]:8080/v1")
+        );
+        assert_eq!(
+            validate_api_url("http://LOCALHOST/v1").as_deref(),
+            Ok("http://LOCALHOST/v1")
+        );
+        assert_eq!(
+            validate_epss_api_url("https://api.first.org/data/v1/epss?scope=public").as_deref(),
+            Ok("https://api.first.org/data/v1/epss?scope=public")
+        );
+    }
+
+    #[test]
+    fn rejects_osv_http_redirects_without_following() {
+        let Ok(listener) = TcpListener::bind("127.0.0.1:0") else {
+            return;
+        };
+        let Ok(addr) = listener.local_addr() else {
+            return;
+        };
+        let Ok(trap_listener) = TcpListener::bind("127.0.0.1:0") else {
+            return;
+        };
+        let Ok(trap_addr) = trap_listener.local_addr() else {
+            return;
+        };
+        assert!(trap_listener.set_nonblocking(true).is_ok());
+
+        let handle = thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 4096];
+                let _ = stream.read(&mut buf);
+                let resp = format!(
+                    "HTTP/1.1 302 Found\r\nLocation: http://{trap_addr}/trap\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let files = vec![mem_file(
+            "package-lock.json",
+            "{\"packages\":{\"node_modules/lodash\":{\"version\":\"4.17.20\"}}}",
+        )];
+        let url = format!("http://{addr}/v1");
+        let res = sync_osv_advisories(&files, Some(&url));
+        let _ = handle.join();
+        assert!(res.is_err(), "expected redirect rejection, got {res:?}");
+        assert!(
+            res.err().unwrap_or_default().contains("redirect"),
+            "expected redirect error message"
+        );
+        assert!(
+            trap_listener.accept().is_err(),
+            "trap listener must receive 0 connections"
+        );
+    }
+
+    #[test]
+    fn validate_osv_vuln_id_rejects_path_traversal_and_special_chars() {
+        let long_bad = "A".repeat(MAX_OSV_VULN_ID_LEN + 1);
+        for bad in [
+            "",
+            ".",
+            "..",
+            "a..b",
+            "../etc/passwd",
+            "GHSA/123",
+            "GHSA\\123",
+            "GHSA?x=1",
+            "GHSA#frag",
+            "GHSA%2f1",
+            "GHSA 1",
+            "GHSA\n1",
+            long_bad.as_str(),
+        ] {
+            assert!(
+                validate_osv_vuln_id(bad).is_err(),
+                "expected validate_osv_vuln_id to reject `{bad}`"
+            );
+        }
+
+        let long_ok = "A".repeat(MAX_OSV_VULN_ID_LEN);
+        for ok in [
+            "GHSA-1234-abcd",
+            "CVE-2026-0001",
+            "RUSTSEC-2026-0001",
+            "PYSEC-2023.1",
+            "a_b-1",
+            long_ok.as_str(),
+        ] {
+            assert_eq!(validate_osv_vuln_id(ok), Ok(ok));
+        }
+    }
+
+    #[test]
+    fn sync_rejects_malformed_vuln_id_from_querybatch_before_hydration() {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicUsize, Ordering as AtomicOrdering},
+        };
+
+        let Ok(listener) = TcpListener::bind("127.0.0.1:0") else {
+            return;
+        };
+        let Ok(addr) = listener.local_addr() else {
+            return;
+        };
+        let vuln_hits = Arc::new(AtomicUsize::new(0));
+        let vuln_hits_clone = Arc::clone(&vuln_hits);
+        let handle = thread::spawn(move || {
+            if let Ok((mut stream, _)) = listener.accept() {
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(buf.get(..n).unwrap_or(&[]));
+                if req.contains("/vulns/") {
+                    vuln_hits_clone.fetch_add(1, AtomicOrdering::Relaxed);
+                }
+                let body = r#"{"results":[{"vulns":[{"id":"../../admin"}]}]}"#;
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let files = vec![mem_file(
+            "package-lock.json",
+            "{\"packages\":{\"node_modules/lodash\":{\"version\":\"4.17.20\"}}}",
+        )];
+        let url = format!("http://{addr}/v1");
+        let res = sync_osv_advisories(&files, Some(&url));
+        let _ = handle.join();
+        assert!(res.is_err());
+        let err = res.err().unwrap_or_default();
+        assert!(
+            err.contains("invalid OSV vulnerability ID"),
+            "unexpected error: {err}"
+        );
+        assert_eq!(vuln_hits.load(AtomicOrdering::Relaxed), 0);
+    }
+
+    fn spawn_cancellable_vuln_mock(
+        listener: TcpListener,
+        raw_response: Vec<u8>,
+    ) -> (
+        std::sync::Arc<std::sync::atomic::AtomicBool>,
+        thread::JoinHandle<()>,
+    ) {
+        use std::sync::{
+            Arc,
+            atomic::{AtomicBool, Ordering as AtomicOrdering},
+        };
+        let stop = Arc::new(AtomicBool::new(false));
+        let stop_flag = Arc::clone(&stop);
+        let handle = thread::spawn(move || {
+            let _ = listener.set_nonblocking(true);
+            while !stop_flag.load(AtomicOrdering::Acquire) {
+                match listener.accept() {
+                    Ok((mut stream, _)) => {
+                        let _ = stream.set_nonblocking(false);
+                        let mut buf = [0u8; 4096];
+                        let _ = stream.read(&mut buf);
+                        let _ = stream.write_all(&raw_response);
+                    }
+                    Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                        thread::sleep(Duration::from_millis(5));
+                    }
+                    Err(_) => break,
+                }
+            }
+        });
+        (stop, handle)
+    }
+
+    #[test]
+    fn collect_unique_vuln_ids_enforces_10000_cap_and_hydrate_enforces_cumulative_byte_cap() {
+        use std::sync::atomic::Ordering as AtomicOrdering;
+
+        let exact_ids: Vec<String> = (0..MAX_UNIQUE_OSV_VULN_IDS)
+            .map(|i| format!("OSV-2026-{i:05}"))
+            .collect();
+        let ok_hits = vec![(0usize, exact_ids.clone())];
+        let collected = collect_unique_vuln_ids(&ok_hits, MAX_UNIQUE_OSV_VULN_IDS);
+        assert!(collected.is_ok());
+        assert_eq!(collected.map(|s| s.len()), Ok(MAX_UNIQUE_OSV_VULN_IDS));
+
+        let mut over_ids = exact_ids;
+        over_ids.push("OSV-2026-10000".to_string());
+        let over_hits = vec![(0usize, over_ids)];
+        let err_res = collect_unique_vuln_ids(&over_hits, MAX_UNIQUE_OSV_VULN_IDS);
+        assert!(err_res.is_err());
+        assert!(err_res.err().unwrap_or_default().contains("10000"));
+
+        let Ok(listener) = TcpListener::bind("127.0.0.1:0") else {
+            return;
+        };
+        let Ok(addr) = listener.local_addr() else {
+            return;
+        };
+        let pad = "a".repeat(200);
+        let body = format!(
+            r#"{{"id":"GHSA-cap-1","summary":"{pad}","affected":[{{"ranges":[{{"events":[{{"fixed":"1.0.1"}}]}}]}}]}}"#
+        );
+        let body_len = u64::try_from(body.len()).unwrap_or(0);
+        let http_resp = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+            body.len()
+        )
+        .into_bytes();
+        let (stop, handle) = spawn_cancellable_vuln_mock(listener, http_resp);
+
+        let agent = build_http_agent();
+        let base_url = format!("http://{addr}/v1");
+
+        // 1. Exact `vuln_ids.len() == max_ids` and exact `body_len == max_total_bytes` succeed.
+        let one_id: BTreeSet<String> = ["GHSA-cap-1"].into_iter().map(String::from).collect();
+        let exact_ok = hydrate_vulnerabilities_with_limits(&agent, &base_url, &one_id, 1, body_len);
+        assert!(
+            exact_ok.is_ok(),
+            "exact max_ids and exact max_total_bytes must succeed: {exact_ok:?}"
+        );
+
+        // 2. `vuln_ids.len() == max_ids + 1` fails closed on the ID cap.
+        let two_ids: BTreeSet<String> = ["GHSA-cap-1", "GHSA-cap-2"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let over_id_cap = hydrate_vulnerabilities_with_limits(
+            &agent,
+            &base_url,
+            &two_ids,
+            1,
+            body_len.saturating_mul(4),
+        );
+        assert!(over_id_cap.is_err());
+        assert!(
+            over_id_cap
+                .err()
+                .unwrap_or_default()
+                .contains("exceeding 1 safety limit")
+        );
+
+        // 3. Single response exceeding `per_req_cap` (`max_total_bytes = body_len - 1 < MAX_OSV_RESPONSE_BYTES`)
+        // reports the cumulative OSV `/vulns` hydration error.
+        let single_over_cap = hydrate_vulnerabilities_with_limits(
+            &agent,
+            &base_url,
+            &one_id,
+            10,
+            body_len.saturating_sub(1),
+        );
+        assert!(single_over_cap.is_err());
+        let single_err = single_over_cap.err().unwrap_or_default();
+        assert!(
+            single_err.contains("cumulative OSV `/vulns` hydration exceeded"),
+            "unexpected error: {single_err}"
+        );
+
+        // 4. Multi-ID cumulative byte cap fails closed without hanging the mock thread.
+        let three_ids: BTreeSet<String> = ["GHSA-cap-1", "GHSA-cap-2", "GHSA-cap-3"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let multi_res = hydrate_vulnerabilities_with_limits(&agent, &base_url, &three_ids, 10, 400);
+        stop.store(true, AtomicOrdering::Release);
+        let _ = handle.join();
+        assert!(multi_res.is_err(), "expected cumulative byte cap failure");
+        let multi_err = multi_res.err().unwrap_or_default();
+        assert!(
+            multi_err.contains("cumulative OSV `/vulns` hydration exceeded 400 byte safety limit"),
+            "unexpected error: {multi_err}"
+        );
+    }
+
+    #[test]
+    fn hydrate_preserves_non_utf8_error_under_cumulative_cap() {
+        use std::sync::atomic::Ordering as AtomicOrdering;
+
+        let Ok(bad_utf8_listener) = TcpListener::bind("127.0.0.1:0") else {
+            return;
+        };
+        let Ok(bad_utf8_addr) = bad_utf8_listener.local_addr() else {
+            return;
+        };
+        let mut bad_utf8_resp =
+            b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n"
+                .to_vec();
+        bad_utf8_resp.extend_from_slice(&[0xff, 0xfe]);
+        let (stop_utf8, handle_utf8) =
+            spawn_cancellable_vuln_mock(bad_utf8_listener, bad_utf8_resp);
+        let agent = build_http_agent();
+        let one_id: BTreeSet<String> = ["GHSA-cap-1"].into_iter().map(String::from).collect();
+        let utf8_res = hydrate_vulnerabilities_with_limits(
+            &agent,
+            &format!("http://{bad_utf8_addr}/v1"),
+            &one_id,
+            10,
+            400,
+        );
+        stop_utf8.store(true, AtomicOrdering::Release);
+        let _ = handle_utf8.join();
+        assert!(utf8_res.is_err());
+        let utf8_err = utf8_res.err().unwrap_or_default();
+        assert!(
+            utf8_err.contains("non-UTF-8"),
+            "expected non-UTF-8 error, got: {utf8_err}"
+        );
     }
 }

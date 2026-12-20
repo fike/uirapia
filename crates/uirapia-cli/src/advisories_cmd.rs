@@ -11,11 +11,11 @@ use std::process::ExitCode;
 
 use rayon::prelude::*;
 use uirapia_core::{
-    DEFAULT_MAX_FILE_BYTES, ScannedFile, UirapiaConfig, WalkConfig, discover_workspace_candidates,
-    discover_workspace_root, load_scanned_file,
+    DEFAULT_MAX_ADVISORY_AGE_HOURS, DEFAULT_MAX_FILE_BYTES, ScannedFile, UirapiaConfig, WalkConfig,
+    discover_workspace_candidates, discover_workspace_root, load_scanned_file,
 };
 use uirapia_sca::{
-    AdvisoryDbStatus, AdvisorySyncOptions, inspect_advisory_cache,
+    AdvisoryDbStatus, AdvisorySyncOptions, inspect_advisory_cache_with_max_age,
     sync_image_osv_advisories_with_options, sync_osv_advisories_with_options,
 };
 
@@ -285,7 +285,16 @@ pub(crate) fn compute_workspace_advisory_status(
         None => (default_cache, DEFAULT_ADVISORY_CACHE_FILENAME.to_string()),
     };
 
-    Ok(inspect_advisory_cache(&cache_path, display_path, lockfiles))
+    let max_age_hours = repo_cfg
+        .advisories
+        .max_age_hours
+        .unwrap_or(DEFAULT_MAX_ADVISORY_AGE_HOURS);
+    Ok(inspect_advisory_cache_with_max_age(
+        &cache_path,
+        display_path,
+        lockfiles,
+        max_age_hours,
+    ))
 }
 
 fn cmd_advisories_status(args: &[String]) -> Result<ExitCode, CliError> {

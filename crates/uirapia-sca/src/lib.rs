@@ -24,11 +24,11 @@ use uirapia_core::{
 };
 
 pub use advisories::{
-    AdvisoryDbStatus, AdvisoryEntry, AdvisoryVersionRange, builtin_advisories,
-    compare_ecosystem_versions, evaluate_scan_advisories_status,
+    AdvisoryDbStatus, AdvisoryEntry, AdvisoryVersionRange, DEFAULT_STALE_CACHE_THRESHOLD_SECS,
+    builtin_advisories, compare_ecosystem_versions, evaluate_scan_advisories_status,
     evaluate_scan_advisories_status_with_entries, fuzz_advisory_entries_json,
-    inspect_advisory_cache, is_ecosystem_version_vulnerable, is_version_vulnerable,
-    parse_semver_tuple,
+    inspect_advisory_cache, inspect_advisory_cache_with_max_age, is_ecosystem_version_vulnerable,
+    is_version_vulnerable, parse_semver_tuple,
 };
 pub use cvss::parse_cvss_base_score;
 pub use epss_kev_sync::{AdvisorySyncOptions, DEFAULT_EPSS_API_URL, DEFAULT_KEV_FEED_URL};

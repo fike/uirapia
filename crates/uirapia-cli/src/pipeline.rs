@@ -495,11 +495,12 @@ pub(crate) fn scan_in_memory_document(path: &Path, text: &str) -> Vec<Finding> {
         .scan_document(path, text)
 }
 
-fn scrub_cross_engine_snippets(findings: &mut [Finding]) {
+pub(crate) fn scrub_cross_engine_snippets(findings: &mut [Finding]) {
     for finding in findings {
         if let Some(snippet) = finding.snippet.take() {
             finding.snippet = Some(uirapia_secrets::scrub_secrets(&snippet));
         }
+        finding.message = uirapia_secrets::scrub_secrets(&finding.message);
     }
 }
 
@@ -648,7 +649,8 @@ fn stream_scan_candidates(
 
     acc.files_scanned += lockfile_acc.files_scanned;
     acc.findings.append(&mut lockfile_acc.findings);
-    let (sca_findings, sbom_report) = sca_plan.finish_with_sbom();
+    let (mut sca_findings, sbom_report) = sca_plan.finish_with_sbom();
+    scrub_cross_engine_snippets(&mut sca_findings);
     acc.findings.extend(sca_findings);
     acc.sbom_report = sbom_report;
     Ok(acc)
@@ -1494,5 +1496,37 @@ query: |
                 .any(|f| f.message.contains("CVE-2023-2650"))
         );
         assert_eq!(scanner.cache_stats().0, 3);
+    }
+
+    #[test]
+    fn scrub_cross_engine_snippets_masks_sca_snippet_and_message() {
+        let tok = concat!("ghp_", "ScaCrossEngineSecretToken12345678901");
+        let mut findings = vec![Finding {
+            rule_id: uirapia_sca::RULE_SCA_VULNERABLE_DEP.to_string(),
+            engine: uirapia_core::EngineKind::Sca,
+            severity: Severity::High,
+            confidence: uirapia_core::Confidence::High,
+            cwe: uirapia_core::CweId::new(1395),
+            owasp: None,
+            message: format!("Vulnerable dep near {tok}"),
+            remediation: None,
+            path: PathBuf::from("package-lock.json"),
+            start: uirapia_core::SourcePosition::from_1_based(1, 1),
+            end_line: Some(uirapia_core::SourcePosition::from_1_based(1, 1).line),
+            snippet: Some(format!("\"registry\": \"https://x:{tok}@npm.example\"")),
+            fingerprint: "0".repeat(64),
+            legacy_fingerprint: None,
+            reachable: None,
+            epss: None,
+            epss_percentile: None,
+            kev: None,
+            purl: None,
+            vex_status: None,
+        }];
+        scrub_cross_engine_snippets(&mut findings);
+        if let Some(f) = findings.first() {
+            assert!(!f.message.contains(tok));
+            assert!(!f.snippet.as_deref().unwrap_or("").contains(tok));
+        }
     }
 }

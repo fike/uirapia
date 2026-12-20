@@ -932,4 +932,21 @@ mod tests {
         let inner_cfg_test = format!("#![cfg(test)]\n{fuzz_rs}");
         assert_eq!(scan_file(&mem_file("src/kat.rs", &inner_cfg_test)).len(), 0);
     }
+
+    #[test]
+    fn php_005_minified_long_line_synthesizes_masked_snippet_without_truncation_leak() {
+        let padding = "/* pad */\t".repeat(26);
+        let raw_pw = "SuperSecretDbPasswordStraddlingByte240XYZ!";
+        let php = format!("<?php {padding}define('DB_PASSWORD', '{raw_pw}');\n");
+        let findings = scan_file(&mem_file("wp-config.php", &php));
+        let php005 = findings.iter().find(|f| f.rule_id == "UIRAPIA-PHP-005");
+        assert!(php005.is_some());
+        if let Some(f) = php005 {
+            let snip = f.snippet.as_deref().unwrap_or("");
+            assert!(snip.starts_with("define('DB_PASSWORD', '"));
+            assert!(!snip.contains(raw_pw));
+            assert!(!snip.contains("StraddlingByte240"));
+            assert!(!format!("{f:?}").contains(raw_pw));
+        }
+    }
 }

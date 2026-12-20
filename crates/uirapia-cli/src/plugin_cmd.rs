@@ -322,6 +322,12 @@ pub(crate) fn list_registered_plugins(plugin_dir: &Path) -> Result<Vec<PluginLis
     Ok(items)
 }
 
+fn sanitize_plugin_stderr(err_bytes: &[u8]) -> String {
+    sanitize_snippet(&uirapia_secrets::scrub_secrets(&String::from_utf8_lossy(
+        err_bytes,
+    )))
+}
+
 fn scrub_plugin_finding(mut f: Finding) -> Finding {
     f.message = sanitize_snippet(&uirapia_secrets::scrub_secrets(&f.message));
     if let Some(rem) = f.remediation.take() {
@@ -480,7 +486,7 @@ pub(crate) fn execute_verified_plugin(
         )));
     }
 
-    let clean_err = sanitize_snippet(&String::from_utf8_lossy(&err_bytes));
+    let clean_err = sanitize_plugin_stderr(&err_bytes);
     let trimmed_err = clean_err.trim();
     if status.code() == Some(0) {
         return parse_plugin_output(&out_bytes).map_err(ScanError::Engine);
@@ -1093,5 +1099,15 @@ mod tests {
         let remove_ok = parse_plugin_target_args(&owned(&["--", "demo"]), "remove");
         assert!(remove_ok.is_ok_and(|p| p.target_name.as_deref() == Some("demo")));
         assert!(parse_plugin_target_args(&owned(&["--", "demo", "extra"]), "remove").is_err());
+    }
+
+    #[test]
+    fn sanitize_plugin_stderr_scrubs_secrets_straddling_truncation_boundary() {
+        let tok = concat!("gho_", "PluginStderrSecretToken1234567890123");
+        let prefix = "e".repeat(225);
+        let raw_stderr = format!("{prefix} token={tok} trailing");
+        let cleaned = sanitize_plugin_stderr(raw_stderr.as_bytes());
+        assert!(!cleaned.contains(tok));
+        assert!(!cleaned.contains("PluginStderrSecretToken"));
     }
 }

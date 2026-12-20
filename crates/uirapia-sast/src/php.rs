@@ -541,9 +541,9 @@ fn check_php_define_secret(
             "Hardcoded credential in `define('{key}', '{masked}')`; load from `getenv()` instead."
         )),
     );
-    if let Some(snip) = f.snippet.take() {
-        f.snippet = Some(snip.replace(val, &masked));
-    }
+    f.snippet = Some(uirapia_core::sanitize_snippet(&format!(
+        "define('{key}', '{masked}')"
+    )));
     findings.push(f);
 }
 

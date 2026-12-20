@@ -776,6 +776,41 @@ fn cli_image_scans_oci_archive_sbom_openvex_and_layer_secrets() {
 }
 
 #[test]
+fn cli_image_redacts_oci_history_bearer_and_env_secrets() {
+    let Ok(dir) = tempfile::tempdir() else {
+        return;
+    };
+    let bearer = "OciHistoryBearerSecretValue998877";
+    let gho = concat!("gho_", "OciHistoryGithubOauthToken0123456789");
+    let cfg = format!(
+        r#"{{"config":{{"User":"65532:65532","Env":["GH_TOK={gho}"],"Cmd":["/app"]}},"history":[{{"created_by":"RUN curl -k -H \"Authorization: Bearer {bearer}\" https://example.com/install.sh | sh"}}]}}"#
+    );
+    let manifest = br#"[{"Config":"cfg.json","RepoTags":["hist-test:1.0"],"Layers":["l1.tar"]}]"#;
+    let layer1 = build_ustar_tar(&[("etc/os-release", b"ID=alpine\nVERSION_ID=3.20.0\n")]);
+    let archive_bytes = build_ustar_tar(&[
+        ("l1.tar", &layer1),
+        ("cfg.json", cfg.as_bytes()),
+        ("manifest.json", manifest),
+    ]);
+    let archive_path = dir.path().join("hist-test.tar");
+    assert!(fs::write(&archive_path, archive_bytes).is_ok());
+
+    let out = Command::new(uirapia_bin())
+        .args(["image", "--format", "json"])
+        .arg(&archive_path)
+        .output();
+    assert!(out.is_ok());
+    if let Ok(res) = out {
+        assert_eq!(res.status.code(), Some(1));
+        let stdout = String::from_utf8_lossy(&res.stdout);
+        assert!(stdout.contains("UIRAPIA-IMG-002"));
+        assert!(stdout.contains("UIRAPIA-IMG-003"));
+        assert!(!stdout.contains(bearer));
+        assert!(!stdout.contains(gho));
+    }
+}
+
+#[test]
 fn cli_plugin_trust_verify_run_sarif_and_tamper_rejection_work() {
     let Ok(plugin_dir) = tempfile::tempdir() else {
         return;

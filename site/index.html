@@ -94,7 +94,7 @@
             <li class="tolerance-pill"><strong>1.29 s</strong> across 37,683 files</li>
             <li class="tolerance-pill"><strong>0</strong> Docker containers</li>
             <li class="tolerance-pill"><strong>-72.5%</strong> SCA alert noise</li>
-            <li class="tolerance-pill"><strong>56</strong> built-in rules</li>
+            <li class="tolerance-pill"><strong>57</strong> built-in rules</li>
           </ul>
 
           <div class="install-console" role="region" aria-label="Quick installation commands">
@@ -163,7 +163,7 @@
               <path d="M130 80h32M162 24v112M162 24h26M162 61h26M162 99h26M162 136h26" stroke="currentColor" stroke-width="1.4" fill="none"/>
 
               <rect x="188" y="9" width="150" height="30" fill="none" stroke="currentColor" stroke-width="1.4"/>
-              <text x="263" y="28" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" fill="currentColor">Tree-sitter SAST (27)</text>
+              <text x="263" y="28" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" fill="currentColor">Tree-sitter SAST (28)</text>
 
               <rect x="188" y="46" width="150" height="30" fill="none" stroke="currentColor" stroke-width="1.4"/>
               <text x="263" y="65" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" fill="currentColor">SIMD Secrets (4)</text>
@@ -188,7 +188,7 @@
             <li class="channel-item">
               <span class="channel-name">Structural AST SAST</span>
               <span class="channel-meta">Python, JS/TS/TSX, Go, Rust, Java, PHP, C/C++, Ruby + YAML packs</span>
-              <span class="channel-badge">27 RULES</span>
+              <span class="channel-badge">28 RULES</span>
             </li>
             <li class="channel-item">
               <span class="channel-name">Contextual SIMD + Entropy Secrets</span>
@@ -857,13 +857,13 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
     <section id="coverage" class="dossier-section" aria-labelledby="coverage-heading">
       <div class="container">
         <div class="section-header">
-          <h2 id="coverage-heading">Language, lockfile, cloud IaC, and agentic coverage (56 rules)</h2>
+          <h2 id="coverage-heading">Language, lockfile, cloud IaC, and agentic coverage (57 rules)</h2>
           <p>Every built-in rule maps to CWE and OWASP categories and ships under Apache-2.0. Inspect the full catalog in <a href="./docs/reference/rules.html">Rules Reference</a> or add org checks via <a href="./docs/how-to/custom-rules-and-plugins.html">Custom YAML Rules &amp; Zero-Trust Plugins</a>.</p>
         </div>
 
         <div role="region" aria-labelledby="coverage-caption" class="table-wrapper">
           <table class="data-table">
-            <caption id="coverage-caption" class="table-caption">Uirapia ecosystem coverage across Tree-sitter SAST, SCA lockfiles, import reachability, Secrets, and Cloud IaC / Container / MCP (56 built-in rules)</caption>
+            <caption id="coverage-caption" class="table-caption">Uirapia ecosystem coverage across Tree-sitter SAST, SCA lockfiles, import reachability, Secrets, and Cloud IaC / Container / MCP (57 built-in rules)</caption>
             <thead>
               <tr>
                 <th scope="col">Ecosystem</th>
@@ -893,7 +893,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
               </tr>
               <tr>
                 <th scope="row">Rust</th>
-                <td data-label="AST / Rule Coverage">Dynamic shell <code>Command::new("sh" | "bash")</code> (<code>RS-001</code>)</td>
+                <td data-label="AST / Rule Coverage">Dynamic shell <code>Command::new("sh" | "bash")</code>, TLS verification bypass (<code>RS-001..002</code>)</td>
                 <td data-label="SCA Lockfiles &amp; Manifests"><code>Cargo.lock</code></td>
                 <td data-label="Import Reachability"><code>use</code>, <code>extern crate</code>, <code>crate_name::</code></td>
               </tr>

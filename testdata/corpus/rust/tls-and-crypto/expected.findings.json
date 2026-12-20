@@ -1,0 +1,45 @@
+{
+  "license": "Apache-2.0",
+  "case": "rust-tls-and-crypto",
+  "expected_findings": [
+    {
+      "file": "unsafe.rs",
+      "line": 8,
+      "cwe": "CWE-78",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe.rs",
+      "line": 13,
+      "cwe": "CWE-295",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe.rs",
+      "line": 17,
+      "cwe": "CWE-295",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe.rs",
+      "line": 21,
+      "cwe": "CWE-295",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe.rs",
+      "line": 24,
+      "cwe": "CWE-295",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe.rs",
+      "line": 25,
+      "cwe": "CWE-295",
+      "severity": "high"
+    }
+  ],
+  "must_be_clean_files": [
+    "safe.rs"
+  ]
+}

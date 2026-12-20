@@ -1,14 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Contextual secret scanner combining `Aho-Corasick` SIMD prefiltering, linear-time `Regex`
-//! automata, `Shannon` entropy scoring, placeholder suppression, and mandatory secret redaction.
+//! Contextual secret scanner combining `Aho-Corasick` SIMD prefiltering, ASCII-bounded
+//! linear-time `Regex` automata (`.unicode(false)`), `Shannon` entropy scoring, placeholder
+//! suppression, and mandatory secret redaction.
 
 use std::collections::{BTreeMap, HashSet};
 use std::ops::Range;
 use std::sync::LazyLock;
 
 use aho_corasick::AhoCorasick;
-use regex::{Regex, RegexBuilder};
+use regex::bytes::{Regex, RegexBuilder};
 use uirapia_core::{
     Confidence, CweId, EngineKind, Finding, RuleMetadata, ScannedFile, Severity,
     compute_fingerprint, compute_secret_fingerprint_v2, disambiguate_v2_fingerprints,
@@ -144,6 +145,7 @@ struct CompiledScanner {
 impl CompiledScanner {
     fn compile_bounded_regex(pattern: &str) -> Option<Regex> {
         RegexBuilder::new(pattern)
+            .unicode(false)
             .dfa_size_limit(512 * 1024)
             .build()
             .ok()
@@ -515,8 +517,10 @@ fn collect_regex_hits<'a>(
     claimed_spans: &mut Vec<Range<usize>>,
     hits: &mut Vec<RawSecretHit<'a>>,
 ) {
-    for mat in re.find_iter(content) {
-        let val = mat.as_str();
+    for mat in re.find_iter(content.as_bytes()) {
+        let Some(val) = content.get(mat.range()) else {
+            continue;
+        };
         if is_placeholder_or_env_ref(val) {
             continue;
         }
@@ -561,7 +565,7 @@ fn collect_sec004_hits<'a>(
     claimed_spans: &mut Vec<Range<usize>>,
     hits: &mut Vec<RawSecretHit<'a>>,
 ) {
-    for caps in re.captures_iter(content) {
+    for caps in re.captures_iter(content.as_bytes()) {
         let Some(full) = caps.get(0) else {
             continue;
         };
@@ -569,7 +573,9 @@ fn collect_sec004_hits<'a>(
             continue;
         };
         let span = val_match.range();
-        let val = val_match.as_str();
+        let Some(val) = content.get(span.clone()) else {
+            continue;
+        };
         if overlaps_any(&span, claimed_spans)
             || is_placeholder_or_env_ref(val)
             || is_non_secret_generic_identifier(val)
@@ -1283,5 +1289,27 @@ api_key: projects/my-proj-123/secrets/api-key/versions/latest
         // Multi-word CamelCase without digits receives `< 4.2` ceiling.
         assert!(is_non_secret_unquoted_value("customApi_KeyName", 4.19));
         assert!(!is_non_secret_unquoted_value("customApi_KeyName", 4.2));
+    }
+
+    #[test]
+    fn ascii_regex_scanner_compiles_and_matches_in_utf8_context() {
+        assert!(super::SCANNER.is_some());
+        let token = format!("ghp_{}", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8");
+        let generic = "Xy9!mK2@pL7#qR4$tV8%wZ1";
+        let source = format!(
+            "// chave pública — credencial de produção\n\
+             const tok = \"{token}\";\n\
+             // configuração sensível\n\
+             api_key = \"{generic}\"\n"
+        );
+        let findings = scan_file(&mem_file("config.js", &source));
+        assert_eq!(findings.len(), 2);
+        assert!(findings.iter().any(|f| f.rule_id == "UIRAPIA-SEC-001"));
+        assert!(findings.iter().any(|f| f.rule_id == "UIRAPIA-SEC-004"));
+        for finding in &findings {
+            let debug_repr = format!("{finding:?}");
+            assert!(!debug_repr.contains(&token));
+            assert!(!debug_repr.contains(generic));
+        }
     }
 }

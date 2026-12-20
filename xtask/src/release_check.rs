@@ -9,6 +9,32 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 pub(crate) const MAX_RELEASE_BINARY_BYTES: u64 = 20 * 1024 * 1024;
+pub(crate) const WARN_RELEASE_BINARY_BYTES: u64 = 18 * 1024 * 1024 + 512 * 1024;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum BinarySizeVerdict {
+    Ok,
+    Warn,
+}
+
+pub(crate) fn check_release_binary_budget(
+    bin_path: &Path,
+    size: u64,
+) -> Result<BinarySizeVerdict, String> {
+    if size == 0 || size >= MAX_RELEASE_BINARY_BYTES {
+        return Err(format!(
+            "release binary {} size {} bytes violates 0 < size < {} B (< 20.00 MiB) budget",
+            bin_path.display(),
+            size,
+            MAX_RELEASE_BINARY_BYTES
+        ));
+    }
+    if size >= WARN_RELEASE_BINARY_BYTES {
+        Ok(BinarySizeVerdict::Warn)
+    } else {
+        Ok(BinarySizeVerdict::Ok)
+    }
+}
 
 pub(crate) fn check_fast_repo_parity(root: &Path) -> Result<(), String> {
     let (_pkg_version, rust_version) = check_cargo_and_version_parity(root, None)?;
@@ -389,16 +415,17 @@ fn build_and_check_release_binary(root: &Path) -> Result<PathBuf, String> {
     let meta = fs::metadata(&bin_path)
         .map_err(|err| format!("failed stating {}: {err}", bin_path.display()))?;
     let size = meta.len();
-    if size == 0 || size >= MAX_RELEASE_BINARY_BYTES {
-        return Err(format!(
-            "release binary {} size {} bytes exceeds < 20 MiB ({MAX_RELEASE_BINARY_BYTES} B) budget",
-            bin_path.display(),
-            size
-        ));
-    }
+    let verdict = check_release_binary_budget(&bin_path, size)?;
     let scaled_mib = (size.saturating_mul(100)) / (1024 * 1024);
     let whole_mib = scaled_mib / 100;
     let frac_mib = scaled_mib % 100;
+    if verdict == BinarySizeVerdict::Warn {
+        let _ = writeln!(
+            io::stderr(),
+            "warning: release binary {} ({size} B / {whole_mib}.{frac_mib:02} MiB) exceeds 18.50 MiB ({WARN_RELEASE_BINARY_BYTES} B) early-warning threshold (hard cap: < 20.00 MiB / {MAX_RELEASE_BINARY_BYTES} B)",
+            bin_path.display()
+        );
+    }
     let _ = writeln!(
         io::stdout(),
         "xtask release-check: release binary size = {size} B ({whole_mib}.{frac_mib:02} MiB < 20.00 MiB)"
@@ -1042,5 +1069,30 @@ path = "fuzz_targets/fuzz_iac_and_oci.rs"
             .is_err()
         );
         Ok(())
+    }
+
+    #[test]
+    fn release_binary_budget_enforces_warn_and_hard_cap() {
+        use super::{
+            BinarySizeVerdict, MAX_RELEASE_BINARY_BYTES, WARN_RELEASE_BINARY_BYTES,
+            check_release_binary_budget,
+        };
+        use std::path::Path;
+
+        let bin = Path::new("target/release/uirapia");
+        assert!(check_release_binary_budget(bin, 0).is_err());
+        assert_eq!(
+            check_release_binary_budget(bin, WARN_RELEASE_BINARY_BYTES - 1),
+            Ok(BinarySizeVerdict::Ok)
+        );
+        assert_eq!(
+            check_release_binary_budget(bin, WARN_RELEASE_BINARY_BYTES),
+            Ok(BinarySizeVerdict::Warn)
+        );
+        assert_eq!(
+            check_release_binary_budget(bin, MAX_RELEASE_BINARY_BYTES - 1),
+            Ok(BinarySizeVerdict::Warn)
+        );
+        assert!(check_release_binary_budget(bin, MAX_RELEASE_BINARY_BYTES).is_err());
     }
 }

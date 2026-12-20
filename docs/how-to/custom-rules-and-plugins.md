@@ -42,11 +42,14 @@ query: |
 ```
 
 Key authoring rules:
-- **Rule IDs:** Use an organization prefix (e.g., `ORG-PY-001`). Colliding with built-in `UIRAPIA-*` IDs or duplicating IDs fails loudly with exit code `2`.
+- **Rule IDs:** Use an organization prefix (e.g., `ORG-PY-001`). The entire `UIRAPIA-` prefix is reserved (case-insensitively); using `UIRAPIA-*` or duplicating rule IDs fails loudly with exit code `2`.
 - **`languages`:** Accepts `python` (`py`), `javascript` (`js`, `jsx`), `typescript` (compiles against **both** `.ts` and `.tsx`), `ts` (`.ts` only), `tsx` (`.tsx` only), `go` (`golang`), `rust` (`rs`), `java`, `php`, `c`, `cpp` (`c++`, `cxx`), and `ruby` (`rb`).
-- **`prefilters` (optional, recommended):** Literal substrings checked before executing the `Tree-sitter` query so non-matching files skip query evaluation completely.
+- **`prefilters` (optional, recommended):** Literal substrings checked in a single `AhoCorasick` pass before executing matching `Tree-sitter` queries so non-matching files or rules skip query evaluation completely.
+- **Supported `Tree-sitter` predicates:** `#eq?`, `#not-eq?`, `#any-eq?`, `#any-not-eq?`, `#match?`, `#not-match?`, `#any-match?`, `#any-not-match?`, `#any-of?`, and `#not-any-of?`. Unsupported predicates or directives (such as `#contains?`, `#equals?`, `#is?`, `#is-not?`, or `#set!`) are rejected at compile time with exit code `2`.
 - **Capture precedence:** Findings anchor on `@finding` -> `@sink` / `@vuln` -> first non-`_` capture.
-- **Security limits:** Files `<= 256 KiB`, queries `<= 32 KiB`, max `512` custom rules, max directory depth `8`, YAML anchors/aliases (`&`/`*`) rejected, and `QueryCursor` capped at `1024` matches per file.
+- **Security limits:** Files `<= 256 KiB` opened as bounded non-symlink regular files (`O_NOFOLLOW`), queries `<= 32 KiB`, block scalars `<= 64 KiB`, max `512` custom rules, max `512` rule files, max `4096` traversed directory entries, max directory depth `8`, duplicate keys and YAML anchors/aliases (`&`/`*`) rejected, `1024` emitted matches per rule per file, and `QueryCursor` capped with a progress work budget.
+
+> **Watch out for the `languages: [typescript]` TSX-only node trap:** Because `typescript` compiles the query against **both** `.ts` and `.tsx` grammars, queries referencing TSX-only CST nodes (`jsx_element`, `jsx_self_closing_element`, `jsx_attribute`) will fail compilation on `.ts`. Target `languages: [tsx]` for JSX/TSX rules or `languages: [ts]` for TypeScript-only rules.
 
 ### 1.2. Enable via `uirapia.toml` or `--rules`
 

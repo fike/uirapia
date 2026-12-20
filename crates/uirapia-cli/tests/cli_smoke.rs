@@ -1317,6 +1317,110 @@ fn cli_custom_rules_fail_explicitly_on_invalid_queries_and_traversal() {
     }
 }
 
+#[test]
+fn cli_custom_rules_reject_unsupported_predicates_reserved_ids_and_malformed_yaml() {
+    let Ok(dir) = TempDir::new() else {
+        return;
+    };
+    let root = dir.path();
+    assert!(fs::write(root.join("uirapia.toml"), "[scan]\nfail_on = \"high\"\n").is_ok());
+    assert!(fs::write(root.join("app.py"), "x = danger('ok')\n").is_ok());
+
+    let run_bad_rule = |name: &str, yaml: &str, expected_snippets: &[&str]| {
+        let rule_path = root.join(name);
+        assert!(fs::write(&rule_path, yaml).is_ok());
+        let out = Command::new(uirapia_bin())
+            .args(["scan", "--rules"])
+            .arg(&rule_path)
+            .arg(root)
+            .output();
+        assert!(out.is_ok(), "failed invoking uirapia for {name}");
+        if let Ok(res) = out {
+            assert_eq!(
+                res.status.code(),
+                Some(2),
+                "expected exit 2 for {name}, stderr={}",
+                String::from_utf8_lossy(&res.stderr)
+            );
+            assert_eq!(res.stdout.len(), 0, "expected empty stdout for {name}");
+            let stderr = String::from_utf8_lossy(&res.stderr);
+            for snippet in expected_snippets {
+                assert!(
+                    stderr.contains(snippet),
+                    "stderr for {name} missing `{snippet}`: {stderr}"
+                );
+            }
+        }
+    };
+
+    // 1. Unsupported/typo Tree-sitter predicates & directives fail at compile time (exit 2).
+    let predicate_cases: &[(&str, &str, &[&str])] = &[
+        (
+            "pred-is.yaml",
+            "((identifier) @finding (#is? @finding local))",
+            &["#is?", "supported:", "#eq?"],
+        ),
+        (
+            "pred-contains.yaml",
+            "((call function: (identifier) @finding) (#contains? @finding \"danger\"))",
+            &["#contains?", "use `#match?`", "supported:"],
+        ),
+        (
+            "pred-not-equals.yaml",
+            "((call function: (identifier) @finding) (#not-equals? @finding \"safe\"))",
+            &["#not-equals?", "use `#not-eq?`", "supported:"],
+        ),
+        (
+            "pred-set.yaml",
+            "((identifier) @finding (#set! @finding foo \"bar\"))",
+            &["#set!", "supported:"],
+        ),
+    ];
+    for (file, query, expected) in predicate_cases {
+        let yaml = format!(
+            "id: ACME-PRED-001\nlanguages: [python]\nseverity: high\nconfidence: high\ncwe: CWE-20\nmessage: \"Bad\"\nremediation: \"Fix\"\nquery: |\n  {query}\n"
+        );
+        run_bad_rule(file, &yaml, expected);
+    }
+
+    // 2. Reserved `UIRAPIA-*` rule IDs (case-insensitive) fail with exit 2.
+    for (file, id) in [
+        ("reserved-upper.yaml", "UIRAPIA-SEC-001"),
+        ("reserved-lower.yaml", "uirapia-py-999"),
+    ] {
+        let yaml = format!(
+            "id: {id}\nlanguages: [python]\nseverity: high\nconfidence: high\ncwe: CWE-20\nmessage: \"Spoof\"\nremediation: \"Fix\"\nquery: (identifier) @finding\n"
+        );
+        run_bad_rule(file, &yaml, &["reserved `UIRAPIA-` prefix", id]);
+    }
+
+    // 3. Malformed YAML manifests (duplicate keys, trailing quote garbage, oversized block scalar).
+    run_bad_rule(
+        "dup-key.yaml",
+        "id: ACME-DUP-001\nlanguages: [python]\nseverity: high\nseverity: low\nconfidence: high\ncwe: CWE-20\nmessage: \"Dup\"\nremediation: \"Fix\"\nquery: (identifier) @finding\n",
+        &["duplicate YAML rule field `severity`"],
+    );
+    run_bad_rule(
+        "trailing-quote.yaml",
+        "id: ACME-QUOTE-001\nlanguages: [python]\nseverity: high\nconfidence: high\ncwe: CWE-20\nmessage: \"Valid\" trailing_garbage\nremediation: \"Fix\"\nquery: (identifier) @finding\n",
+        &["unexpected trailing content after closing `\"`"],
+    );
+
+    let big_line = "  ".to_string() + &"a".repeat(1024) + "\n";
+    let mut big_yaml = String::from(
+        "id: ACME-BIG-001\nlanguages: [python]\nseverity: high\nconfidence: high\ncwe: CWE-20\nmessage: |\n",
+    );
+    for _ in 0..70 {
+        big_yaml.push_str(&big_line);
+    }
+    big_yaml.push_str("remediation: \"Fix\"\nquery: (identifier) @finding\n");
+    run_bad_rule(
+        "oversized-block.yaml",
+        &big_yaml,
+        &["YAML block scalar exceeds"],
+    );
+}
+
 fn spawn_mock_enrichment_server(listener: std::net::TcpListener) -> std::thread::JoinHandle<()> {
     use std::io::{Read as _, Write as _};
     std::thread::spawn(move || {

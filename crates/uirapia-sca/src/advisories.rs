@@ -309,16 +309,28 @@ fn is_alpine_ecosystem(ecosystem: &str) -> bool {
         || lower.starts_with("alpine")
         || lower.starts_with("wolfi")
         || lower.starts_with("chainguard")
+        || lower.starts_with("postmarketos")
 }
 
-fn is_os_ecosystem(ecosystem: &str) -> bool {
+pub(crate) fn is_os_ecosystem(ecosystem: &str) -> bool {
     let lower = ecosystem.trim().to_ascii_lowercase();
-    matches!(lower.as_str(), "apk" | "deb")
-        || lower.starts_with("alpine")
-        || lower.starts_with("wolfi")
-        || lower.starts_with("chainguard")
+    is_alpine_ecosystem(&lower)
+        || matches!(lower.as_str(), "deb")
         || lower.starts_with("debian")
         || lower.starts_with("ubuntu")
+        || lower.starts_with("kali")
+        || lower.starts_with("raspbian")
+        || lower.starts_with("devuan")
+        || lower.starts_with("linuxmint")
+        || lower.starts_with("mint")
+        || lower.starts_with("pop")
+        || lower.starts_with("pureos")
+        || lower.starts_with("tails")
+        || lower.starts_with("parrot")
+        || lower.starts_with("deepin")
+        || lower.starts_with("elementary")
+        || lower.starts_with("zorin")
+        || lower.starts_with("mx")
 }
 
 /// Compares two package version strings using ecosystem-aware ordering (`dpkg`/`apk` epoch + `~`

@@ -50,6 +50,7 @@ pub struct OsvSyncReport {
 struct QueryTarget {
     local_ecosystem: String,
     osv_ecosystem: String,
+    version_ecosystem: String,
     local_name: String,
     osv_name: String,
     local_version: String,
@@ -417,6 +418,7 @@ fn collect_query_targets(files: &[ScannedFile]) -> (usize, Vec<QueryTarget>) {
             set.insert(QueryTarget {
                 local_ecosystem: dep.ecosystem.to_string(),
                 osv_ecosystem: osv_eco.to_string(),
+                version_ecosystem: dep.ecosystem.to_string(),
                 local_name: dep.name,
                 osv_name,
                 local_version: dep.version,
@@ -999,13 +1001,15 @@ fn build_advisory_entry(target: &QueryTarget, vuln: &OsvVulnerability) -> Option
 
     let (ranges, saw_constraint) = extract_ranges_from_affected(
         &matched_affected,
-        &target.local_ecosystem,
+        &target.version_ecosystem,
         &target.local_version,
     );
     let (fixed_version, has_fix) = if saw_constraint {
         let matching_ranges: Vec<&AdvisoryVersionRange> = ranges
             .iter()
-            .filter(|range| range.contains_version(&target.local_ecosystem, &target.local_version))
+            .filter(|range| {
+                range.contains_version(&target.version_ecosystem, &target.local_version)
+            })
             .collect();
         if matching_ranges.is_empty() {
             return None;
@@ -1019,7 +1023,7 @@ fn build_advisory_entry(target: &QueryTarget, vuln: &OsvVulnerability) -> Option
                     .map(str::trim)
                     .filter(|s| !s.is_empty())
             })
-            .min_by(|a, b| compare_ecosystem_versions(&target.local_ecosystem, a, b))
+            .min_by(|a, b| compare_ecosystem_versions(&target.version_ecosystem, a, b))
             .map(str::to_string);
         match best_fix {
             Some(fix) => (fix, true),
@@ -1072,6 +1076,7 @@ pub fn fuzz_osv_vuln_json(raw_json: &str) {
         QueryTarget {
             local_ecosystem: "cargo".to_string(),
             osv_ecosystem: "crates.io".to_string(),
+            version_ecosystem: "cargo".to_string(),
             local_name: "demo".to_string(),
             osv_name: "demo".to_string(),
             local_version: "1.2.3".to_string(),
@@ -1080,6 +1085,7 @@ pub fn fuzz_osv_vuln_json(raw_json: &str) {
         QueryTarget {
             local_ecosystem: "npm".to_string(),
             osv_ecosystem: "npm".to_string(),
+            version_ecosystem: "npm".to_string(),
             local_name: "axios".to_string(),
             osv_name: "axios".to_string(),
             local_version: "0.31.2".to_string(),
@@ -1088,6 +1094,7 @@ pub fn fuzz_osv_vuln_json(raw_json: &str) {
         QueryTarget {
             local_ecosystem: "Debian:12".to_string(),
             osv_ecosystem: "Debian:12".to_string(),
+            version_ecosystem: "Debian:12".to_string(),
             local_name: "openssl".to_string(),
             osv_name: "openssl".to_string(),
             local_version: "1:1.2.11.dfsg-2".to_string(),
@@ -1096,8 +1103,8 @@ pub fn fuzz_osv_vuln_json(raw_json: &str) {
     ];
     for target in &targets {
         if let Some(entry) = build_advisory_entry(target, &vuln) {
-            let _ = entry.matches_version(&target.local_ecosystem, &target.local_version);
-            let _ = entry.effective_fixed_version(&target.local_ecosystem, &target.local_version);
+            let _ = entry.matches_version(&target.version_ecosystem, &target.local_version);
+            let _ = entry.effective_fixed_version(&target.version_ecosystem, &target.local_version);
         }
     }
 }
@@ -1133,44 +1140,59 @@ pub fn sync_image_osv_advisories_with_options(
     archive_path: &Path,
     opts: &AdvisorySyncOptions<'_>,
 ) -> Result<OsvSyncReport, String> {
-    let report =
-        crate::scan_oci_image_archive_with_visitor(archive_path, None, |_, _, _| Vec::new())?;
+    let inventory = crate::oci_image::scan_oci_image_packages_for_sync(archive_path)?;
     let mut targets = BTreeSet::new();
-    for comp in &report.sbom_report.components {
-        let local_name = match (comp.ecosystem.as_str(), &comp.group) {
-            ("npm" | "go" | "packagist", Some(grp)) => format!("{grp}/{}", comp.name),
-            ("maven", Some(grp)) => format!("{grp}:{}", comp.name),
-            _ => comp.name.clone(),
-        };
-        let (local_ecosystem, osv_ecosystem) = if matches!(comp.ecosystem.as_str(), "apk" | "deb") {
-            let distro = report.os_distro.clone().unwrap_or_else(|| {
-                if comp.ecosystem == "apk" {
-                    "Alpine".to_string()
+    for dep in inventory.packages {
+        let (local_ecosystem, osv_ecosystem, version_ecosystem, local_name, osv_name) =
+            if matches!(dep.ecosystem, "apk" | "deb") {
+                let distro = inventory.os_distro.clone().unwrap_or_else(|| {
+                    if dep.ecosystem == "apk" {
+                        "Alpine".to_string()
+                    } else {
+                        "Debian".to_string()
+                    }
+                });
+                let ver_eco = if crate::advisories::is_os_ecosystem(&distro) {
+                    distro.clone()
                 } else {
-                    "Debian".to_string()
-                }
-            });
-            (distro.clone(), distro)
-        } else if let Some(osv_eco) = map_osv_ecosystem(&comp.ecosystem) {
-            (comp.ecosystem.clone(), osv_eco.to_string())
-        } else {
-            continue;
-        };
-        let osv_version = normalize_osv_query_version(&comp.ecosystem, &comp.version);
-        if local_name.is_empty() || osv_version.is_empty() {
+                    dep.ecosystem.to_string()
+                };
+                let query_name = dep.osv_package.unwrap_or_else(|| dep.name.clone());
+                (
+                    distro.clone(),
+                    distro,
+                    ver_eco,
+                    query_name.clone(),
+                    query_name,
+                )
+            } else if let Some(osv_eco) = map_osv_ecosystem(dep.ecosystem) {
+                let query_name = dep.osv_package.unwrap_or_else(|| dep.name.clone());
+                (
+                    dep.ecosystem.to_string(),
+                    osv_eco.to_string(),
+                    dep.ecosystem.to_string(),
+                    dep.name,
+                    query_name,
+                )
+            } else {
+                continue;
+            };
+        let osv_version = normalize_osv_query_version(dep.ecosystem, &dep.version);
+        if local_name.is_empty() || osv_name.is_empty() || osv_version.is_empty() {
             continue;
         }
         targets.insert(QueryTarget {
             local_ecosystem,
             osv_ecosystem,
-            local_name: local_name.clone(),
-            osv_name: local_name,
-            local_version: comp.version.clone(),
+            version_ecosystem,
+            local_name,
+            osv_name,
+            local_version: dep.version,
             osv_version,
         });
     }
     let collected: Vec<QueryTarget> = targets.into_iter().collect();
-    execute_osv_sync(report.layers_scanned, &collected, opts)
+    execute_osv_sync(inventory.layers_scanned, &collected, opts)
 }
 
 /// Inventories packages from an OCI / `docker save` container archive and queries `OSV.dev`
@@ -1249,7 +1271,7 @@ fn execute_osv_sync(
                         }
                     }
                     if compare_ecosystem_versions(
-                        &target.local_ecosystem,
+                        &target.version_ecosystem,
                         &entry.fixed_version,
                         &existing.fixed_version,
                     ) == std::cmp::Ordering::Less
@@ -1712,6 +1734,7 @@ mod tests {
         QueryTarget {
             local_ecosystem: "npm".to_string(),
             osv_ecosystem: "npm".to_string(),
+            version_ecosystem: "npm".to_string(),
             local_name: name.to_string(),
             osv_name: name.to_string(),
             local_version: ver.to_string(),
@@ -1788,6 +1811,7 @@ mod tests {
         let deb12_target = QueryTarget {
             local_ecosystem: "Debian:12".to_string(),
             osv_ecosystem: "Debian:12".to_string(),
+            version_ecosystem: "Debian:12".to_string(),
             local_name: "openssl".to_string(),
             osv_name: "openssl".to_string(),
             local_version: "3.0.10-1~deb12u1".to_string(),
@@ -1812,6 +1836,7 @@ mod tests {
         let py_hit = QueryTarget {
             local_ecosystem: "pypi".to_string(),
             osv_ecosystem: "PyPI".to_string(),
+            version_ecosystem: "pypi".to_string(),
             local_name: "zope_interface".to_string(),
             osv_name: "zope-interface".to_string(),
             local_version: "5.4.1".to_string(),
@@ -1844,6 +1869,7 @@ mod tests {
         let cargo_target = QueryTarget {
             local_ecosystem: "cargo".to_string(),
             osv_ecosystem: "crates.io".to_string(),
+            version_ecosystem: "cargo".to_string(),
             local_name: "serde-json".to_string(),
             osv_name: "serde-json".to_string(),
             local_version: "1.0.60".to_string(),
@@ -1983,6 +2009,7 @@ mod tests {
         let go_target = QueryTarget {
             local_ecosystem: "go".to_string(),
             osv_ecosystem: "Go".to_string(),
+            version_ecosystem: "go".to_string(),
             local_name: "golang.org/x/net".to_string(),
             osv_name: "golang.org/x/net".to_string(),
             local_version: "v1.9.1".to_string(),
@@ -2521,5 +2548,136 @@ mod tests {
             utf8_err.contains("non-UTF-8"),
             "expected non-UTF-8 error, got: {utf8_err}"
         );
+    }
+
+    fn spawn_mock_dpkg_source_osv_server(
+        listener: TcpListener,
+        distro_for_srv: String,
+    ) -> thread::JoinHandle<()> {
+        thread::spawn(move || {
+            for _ in 0..2 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let Ok(cloned) = stream.try_clone() else {
+                    break;
+                };
+                let mut reader = std::io::BufReader::new(cloned);
+                let mut header_block = String::new();
+                let mut content_len = 0usize;
+                loop {
+                    let mut line = String::new();
+                    if std::io::BufRead::read_line(&mut reader, &mut line).unwrap_or(0) == 0 {
+                        break;
+                    }
+                    if let Some((k, v)) = line.split_once(':')
+                        && k.trim().eq_ignore_ascii_case("content-length")
+                    {
+                        content_len = v.trim().parse::<usize>().unwrap_or(0);
+                    }
+                    header_block.push_str(&line);
+                    if line == "\r\n" || line == "\n" {
+                        break;
+                    }
+                }
+                let mut body_buf = vec![0u8; content_len];
+                if content_len > 0 {
+                    let _ = reader.read_exact(&mut body_buf);
+                }
+                let req_body = String::from_utf8_lossy(&body_buf);
+                let body = if header_block.contains("POST /v1/querybatch") {
+                    assert!(req_body.contains("\"name\":\"openssl\""));
+                    assert!(!req_body.contains("\"name\":\"libssl3\""));
+                    assert!(req_body.contains(&format!("\"ecosystem\":\"{distro_for_srv}\"")));
+                    r#"{"results":[{"vulns":[{"id":"DEB-2026-SRC"}]}]}"#.to_string()
+                } else {
+                    format!(
+                        r#"{{"id":"DEB-2026-SRC","aliases":["CVE-2026-7777"],"summary":"Split dpkg source CVE","database_specific":{{"severity":"HIGH","cwe_ids":["CWE-120"]}},"affected":[{{"package":{{"ecosystem":"{distro_for_srv}","name":"openssl"}},"ranges":[{{"type":"ECOSYSTEM","events":[{{"introduced":"0"}},{{"fixed":"1:1.2.11.dfsg-4"}}]}}]}}]}}"#
+                    )
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        })
+    }
+
+    #[test]
+    fn sync_image_osv_advisories_queries_dpkg_source_and_unlisted_distro() {
+        for distro_id in ["customdebian", "kali"] {
+            let Ok(listener) = TcpListener::bind("127.0.0.1:0") else {
+                return;
+            };
+            let Ok(addr) = listener.local_addr() else {
+                return;
+            };
+            let handle = spawn_mock_dpkg_source_osv_server(listener, distro_id.to_string());
+
+            let os_rel = format!("ID={distro_id}\nVERSION_ID=\"2026\"\n");
+            let layer = crate::tests::build_tar_bytes(&[
+                ("etc/os-release", b'0', os_rel.as_bytes(), ""),
+                (
+                    "var/lib/dpkg/status",
+                    b'0',
+                    b"Package: libssl3\nSource: openssl (1:1.2.11.dfsg-2)\nVersion: 1:1.2.11.dfsg-2\nStatus: install ok installed\n\nPackage: libcrypto3\nSource: openssl\nVersion: 1:1.2.11.dfsg-2\nStatus: install ok installed\n\n",
+                    "",
+                ),
+            ]);
+            let manifest =
+                br#"[{"Config":"cfg.json","RepoTags":["custom:deb"],"Layers":["l1.tar"]}]"#;
+            let outer = crate::tests::build_tar_bytes(&[
+                ("l1.tar", b'0', &layer, ""),
+                ("cfg.json", b'0', br"{}", ""),
+                ("manifest.json", b'0', manifest, ""),
+            ]);
+            let Ok(archive_tmp) = tempfile::NamedTempFile::new() else {
+                return;
+            };
+            assert!(std::fs::write(archive_tmp.path(), outer).is_ok());
+
+            let url = format!("http://{addr}/v1");
+            let sync_res = sync_image_osv_advisories(archive_tmp.path(), Some(&url));
+            let _ = handle.join();
+            assert!(
+                sync_res.is_ok(),
+                "image osv sync failed for {distro_id}: {sync_res:?}"
+            );
+            let Ok(sync_report) = sync_res else { return };
+            assert_eq!(sync_report.unique_packages_queried, 1);
+            assert_eq!(sync_report.advisories.len(), 1);
+            assert_eq!(
+                sync_report.advisories.first().map(|a| a.package.as_str()),
+                Some("openssl")
+            );
+            assert_eq!(
+                sync_report
+                    .advisories
+                    .first()
+                    .and_then(|a| a.ecosystem.as_deref()),
+                Some(distro_id)
+            );
+
+            let Ok(db_tmp) = tempfile::NamedTempFile::new() else {
+                return;
+            };
+            let db_json = serde_json::to_string_pretty(&sync_report.advisories).unwrap_or_default();
+            assert!(std::fs::write(db_tmp.path(), db_json).is_ok());
+            let rescan = crate::scan_oci_image_archive_with_visitor(
+                archive_tmp.path(),
+                Some(db_tmp.path()),
+                |_, _, _| Vec::new(),
+            );
+            assert!(rescan.is_ok());
+            if let Ok(ok) = rescan {
+                assert_eq!(ok.sca_findings.len(), 2);
+                assert!(
+                    ok.sca_findings
+                        .iter()
+                        .all(|f| f.message.contains("CVE-2026-7777"))
+                );
+            }
+        }
     }
 }

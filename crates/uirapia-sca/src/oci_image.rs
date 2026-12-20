@@ -13,18 +13,29 @@ use uirapia_core::{
     compute_fingerprint, decode_text_bytes,
 };
 
-use crate::advisories::{AdvisoryEntry, load_advisories, matches_package_with_distro};
+use crate::advisories::{
+    AdvisoryEntry, is_os_ecosystem, load_advisories, matches_package_with_distro,
+};
 use crate::build_sca_finding_from_parts;
 use crate::lockfiles::{ParsedDependency, is_lockfile_path, parse_lockfile};
-use crate::tar_stream::{TarReader, is_tar_header_block, open_decompressed_stream, read_up_to};
+use crate::tar_stream::{
+    StreamBudget, TarReader, is_tar_header_block, open_decompressed_stream, read_up_to,
+};
 
 const IO_BUF_BYTES: usize = 64 * 1024;
 const MAX_JSON_BLOB_BYTES: usize = 2 * 1024 * 1024;
 const TOTAL_JSON_BUDGET_BYTES: usize = 16 * 1024 * 1024;
+const SMALL_JSON_RESERVE_BYTES: usize = 1024 * 1024;
+const SMALL_JSON_BLOB_THRESHOLD_BYTES: usize = 64 * 1024;
 const MAX_METADATA_FILE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_LOCKFILE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_SECRET_FILE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_INDEX_DEPTH: usize = 4;
+const MAX_SCANNED_LAYERS: usize = 256;
+const MAX_TOTAL_IMAGE_PACKAGES: usize = 250_000;
+const MAX_TOTAL_IMAGE_WHITEOUTS: usize = 200_000;
+const MAX_TOTAL_IMAGE_SECRET_FINDINGS: usize = 20_000;
+const MAX_TOTAL_LAYER_SUMMARY_BYTES: usize = 128 * 1024 * 1024;
 
 /// Summary produced by streaming an OCI / `docker save` container image archive.
 #[derive(Debug, Clone, Default)]
@@ -39,13 +50,136 @@ pub struct ImageScanReport {
     pub layer_secret_findings: Vec<Finding>,
 }
 
-#[derive(Debug, Default)]
+pub(crate) struct ImageSyncInventory {
+    pub(crate) os_distro: Option<String>,
+    pub(crate) layers_scanned: usize,
+    pub(crate) packages: Vec<ParsedDependency>,
+}
+
+#[derive(Debug, Default, Clone)]
 struct LayerSummary {
-    pkg_batches: Vec<(String, Vec<ParsedDependency>)>,
+    pkg_batches: BTreeMap<String, Vec<ParsedDependency>>,
+    touched_paths: HashSet<String>,
     whiteouts: HashSet<(String, String)>,
     opaque_dirs: HashSet<String>,
     os_release_distro: Option<String>,
     secret_findings: Vec<Finding>,
+}
+
+#[derive(Debug, Clone)]
+struct LayerMemoryBudget {
+    packages: usize,
+    whiteouts: usize,
+    secret_findings: usize,
+    estimated_bytes: usize,
+    max_packages: usize,
+    max_whiteouts: usize,
+    max_secret_findings: usize,
+    max_bytes: usize,
+}
+
+impl Default for LayerMemoryBudget {
+    fn default() -> Self {
+        Self {
+            packages: 0,
+            whiteouts: 0,
+            secret_findings: 0,
+            estimated_bytes: 0,
+            max_packages: MAX_TOTAL_IMAGE_PACKAGES,
+            max_whiteouts: MAX_TOTAL_IMAGE_WHITEOUTS,
+            max_secret_findings: MAX_TOTAL_IMAGE_SECRET_FINDINGS,
+            max_bytes: MAX_TOTAL_LAYER_SUMMARY_BYTES,
+        }
+    }
+}
+
+impl LayerMemoryBudget {
+    #[cfg(test)]
+    fn with_max_bytes(max_bytes: usize) -> Self {
+        Self {
+            max_bytes,
+            ..Self::default()
+        }
+    }
+
+    fn memory_limit_err() -> String {
+        "container image metadata exceeded memory safety limit".to_string()
+    }
+
+    fn charge_bytes(&mut self, bytes: usize) -> Result<(), String> {
+        self.estimated_bytes = self.estimated_bytes.saturating_add(bytes);
+        if self.estimated_bytes > self.max_bytes {
+            return Err(Self::memory_limit_err());
+        }
+        Ok(())
+    }
+
+    fn add_touched_path(&mut self, path: &str) -> Result<(), String> {
+        self.charge_bytes(path.len().saturating_add(32))
+    }
+
+    fn add_whiteout(&mut self, parent: &str, name: &str) -> Result<(), String> {
+        self.whiteouts = self.whiteouts.saturating_add(1);
+        if self.whiteouts > self.max_whiteouts {
+            return Err(Self::memory_limit_err());
+        }
+        self.charge_bytes(parent.len().saturating_add(name.len()).saturating_add(48))
+    }
+
+    fn add_opaque_dir(&mut self, parent: &str) -> Result<(), String> {
+        self.whiteouts = self.whiteouts.saturating_add(1);
+        if self.whiteouts > self.max_whiteouts {
+            return Err(Self::memory_limit_err());
+        }
+        self.charge_bytes(parent.len().saturating_add(32))
+    }
+
+    fn batch_cost(path: &str, deps: &[ParsedDependency]) -> usize {
+        let deps_bytes: usize = deps
+            .iter()
+            .map(|d| {
+                d.name
+                    .len()
+                    .saturating_add(d.version.len())
+                    .saturating_add(d.osv_package.as_ref().map_or(0, String::len))
+                    .saturating_add(128)
+            })
+            .sum();
+        path.len().saturating_add(32).saturating_add(deps_bytes)
+    }
+
+    fn add_pkg_batch(&mut self, path: &str, deps: &[ParsedDependency]) -> Result<(), String> {
+        self.packages = self.packages.saturating_add(deps.len());
+        if self.packages > self.max_packages {
+            return Err(Self::memory_limit_err());
+        }
+        self.charge_bytes(Self::batch_cost(path, deps))
+    }
+
+    fn refund_pkg_batch(&mut self, path: &str, deps: &[ParsedDependency]) {
+        self.packages = self.packages.saturating_sub(deps.len());
+        self.estimated_bytes = self
+            .estimated_bytes
+            .saturating_sub(Self::batch_cost(path, deps));
+    }
+
+    fn add_secrets(&mut self, findings: &[Finding]) -> Result<(), String> {
+        self.secret_findings = self.secret_findings.saturating_add(findings.len());
+        if self.secret_findings > self.max_secret_findings {
+            return Err(Self::memory_limit_err());
+        }
+        let bytes: usize = findings
+            .iter()
+            .map(|f| {
+                f.message
+                    .len()
+                    .saturating_add(f.path.as_os_str().len())
+                    .saturating_add(f.snippet.as_ref().map_or(0, String::len))
+                    .saturating_add(256)
+            })
+            .sum();
+        self.charge_bytes(bytes)
+    }
 }
 
 struct PrefixBlockReader<R> {
@@ -71,13 +205,134 @@ impl<R: Read> Read for PrefixBlockReader<R> {
     }
 }
 
+struct ScannedArchiveCore {
+    resolved: ResolvedManifest,
+    os_distro: Option<String>,
+    layers_scanned: usize,
+    final_manifests: Vec<(String, Vec<ParsedDependency>)>,
+    layer_secret_findings: Vec<Finding>,
+}
+
 /// Scans an OCI or `docker save` container archive (`.tar`, `.tar.gz`, `.tar.zst`) in one
 /// streaming pass without extracting any files to disk.
 pub fn scan_oci_image_archive_with_visitor<F>(
     archive_path: &Path,
     custom_advisory_db: Option<&Path>,
-    mut on_layer_text_file: F,
+    on_layer_text_file: F,
 ) -> Result<ImageScanReport, String>
+where
+    F: FnMut(&str, &Path, &str) -> Vec<Finding>,
+{
+    let core = scan_oci_image_archive_core(archive_path, on_layer_text_file)?;
+    let purl_distro = core
+        .os_distro
+        .as_deref()
+        .map_or_else(|| "linux".to_string(), os_distro_to_purl_namespace);
+
+    let advisories = load_advisories(custom_advisory_db)?;
+    let (sbom_report, sca_findings) = evaluate_image_packages(
+        &core.final_manifests,
+        core.os_distro.as_deref(),
+        &purl_distro,
+        &advisories,
+    );
+
+    Ok(ImageScanReport {
+        image_name: core.resolved.image_name,
+        os_distro: core.os_distro,
+        layers_scanned: core.layers_scanned,
+        config_path: core.resolved.config_path,
+        config_json: core.resolved.config_json,
+        sbom_report,
+        sca_findings,
+        layer_secret_findings: core.layer_secret_findings,
+    })
+}
+
+pub(crate) fn scan_oci_image_packages_for_sync(
+    archive_path: &Path,
+) -> Result<ImageSyncInventory, String> {
+    let core = scan_oci_image_archive_core(archive_path, |_, _, _| Vec::new())?;
+    let packages = core
+        .final_manifests
+        .into_iter()
+        .flat_map(|(_, deps)| deps)
+        .collect();
+    Ok(ImageSyncInventory {
+        os_distro: core.os_distro,
+        layers_scanned: core.layers_scanned,
+        packages,
+    })
+}
+
+fn maybe_store_outer_json_blob<R: Read>(
+    entry_path: String,
+    first_chunk: &[u8],
+    decoded: R,
+    json_blobs: &mut HashMap<String, String>,
+    total_json_bytes: &mut usize,
+) -> Result<(), String> {
+    let looks_json = first_chunk
+        .iter()
+        .find(|b| !b.is_ascii_whitespace())
+        .is_some_and(|&b| matches!(b, b'{' | b'['));
+    if !looks_json {
+        return Ok(());
+    }
+
+    let is_root_manifest = matches!(entry_path.as_str(), "manifest.json" | "index.json");
+    let is_metadata_json = is_root_manifest
+        || entry_path.starts_with("blobs/")
+        || (!entry_path.contains('/')
+            && Path::new(&entry_path)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("json")));
+    let precheck_cap = if is_metadata_json {
+        TOTAL_JSON_BUDGET_BYTES
+    } else {
+        TOTAL_JSON_BUDGET_BYTES.saturating_sub(SMALL_JSON_RESERVE_BYTES)
+    };
+    if !is_root_manifest && *total_json_bytes >= precheck_cap {
+        return Ok(());
+    }
+
+    let mut raw_buf = first_chunk.to_vec();
+    let remaining_cap = MAX_JSON_BLOB_BYTES.saturating_sub(raw_buf.len());
+    let mut limited =
+        decoded.take(u64::try_from(remaining_cap.saturating_add(1)).unwrap_or(u64::MAX));
+    limited
+        .read_to_end(&mut raw_buf)
+        .map_err(|err| format!("failed reading JSON blob `{entry_path}`: {err}"))?;
+    if raw_buf.len() > MAX_JSON_BLOB_BYTES {
+        if is_root_manifest {
+            return Err(format!(
+                "invalid `{entry_path}`: exceeds {MAX_JSON_BLOB_BYTES} byte limit"
+            ));
+        }
+        return Ok(());
+    }
+    if let Some(txt) = decode_text_bytes(&raw_buf) {
+        if is_root_manifest {
+            json_blobs.insert(entry_path, txt);
+        } else {
+            let budget_limit = if is_metadata_json && txt.len() <= SMALL_JSON_BLOB_THRESHOLD_BYTES {
+                TOTAL_JSON_BUDGET_BYTES
+            } else {
+                TOTAL_JSON_BUDGET_BYTES.saturating_sub(SMALL_JSON_RESERVE_BYTES)
+            };
+            if total_json_bytes.saturating_add(txt.len()) <= budget_limit {
+                *total_json_bytes = total_json_bytes.saturating_add(txt.len());
+                json_blobs.insert(entry_path, txt);
+            }
+        }
+    }
+    Ok(())
+}
+
+fn scan_oci_image_archive_core<F>(
+    archive_path: &Path,
+    mut on_layer_text_file: F,
+) -> Result<ScannedArchiveCore, String>
 where
     F: FnMut(&str, &Path, &str) -> Vec<Finding>,
 {
@@ -90,6 +345,8 @@ where
     let buffered = BufReader::with_capacity(IO_BUF_BYTES, file);
     let stream = open_decompressed_stream(buffered)?;
     let mut outer_tar = TarReader::new(stream);
+    let shared_budget = outer_tar.budget();
+    let mut summary_budget = LayerMemoryBudget::default();
 
     let mut json_blobs: HashMap<String, String> = HashMap::new();
     let mut total_json_bytes = 0usize;
@@ -103,6 +360,12 @@ where
 
         if entry.typeflag == b'2' {
             if let Some(target) = resolve_archive_symlink(&clean_path, &entry.linkname) {
+                blob_aliases.insert(clean_path, target);
+            }
+            continue;
+        }
+        if entry.typeflag == b'1' {
+            if let Some(target) = normalize_archive_path(&entry.linkname) {
                 blob_aliases.insert(clean_path, target);
             }
             continue;
@@ -123,58 +386,162 @@ where
             }
 
             if got == 512 && is_tar_header_block(&first_block) {
+                if !layers.contains_key(&entry_path) && layers.len() >= MAX_SCANNED_LAYERS {
+                    return Err(format!(
+                        "image archive exceeded maximum supported layer limit ({MAX_SCANNED_LAYERS})"
+                    ));
+                }
                 let prefixed = PrefixBlockReader {
                     block: first_block,
                     pos: 0,
                     inner: decoded,
                 };
-                let summary = scan_inner_layer_tar(&entry_path, prefixed, &mut on_layer_text_file)?;
+                let summary = scan_inner_layer_tar(
+                    &entry_path,
+                    prefixed,
+                    shared_budget.clone(),
+                    &mut summary_budget,
+                    &mut on_layer_text_file,
+                )?;
                 layers.insert(entry_path, summary);
                 return Ok(());
             }
 
             if got == 512 && first_block.iter().all(|&b| b == 0) {
+                if !layers.contains_key(&entry_path) && layers.len() >= MAX_SCANNED_LAYERS {
+                    return Err(format!(
+                        "image archive exceeded maximum supported layer limit ({MAX_SCANNED_LAYERS})"
+                    ));
+                }
                 layers.insert(entry_path, LayerSummary::default());
                 return Ok(());
             }
 
             let first_chunk = first_block.get(..got).unwrap_or(&[]);
-            let looks_json = first_chunk
-                .iter()
-                .find(|b| !b.is_ascii_whitespace())
-                .is_some_and(|&b| matches!(b, b'{' | b'['));
-
-            if looks_json
-                && entry.size <= u64::try_from(MAX_JSON_BLOB_BYTES).unwrap_or(u64::MAX)
-                && total_json_bytes < TOTAL_JSON_BUDGET_BYTES
-            {
-                let mut raw_buf = first_chunk.to_vec();
-                let remaining_cap = MAX_JSON_BLOB_BYTES.saturating_sub(raw_buf.len());
-                let mut limited = decoded.take(u64::try_from(remaining_cap).unwrap_or(0));
-                limited
-                    .read_to_end(&mut raw_buf)
-                    .map_err(|err| format!("failed reading JSON blob `{entry_path}`: {err}"))?;
-                if let Some(txt) = decode_text_bytes(&raw_buf) {
-                    total_json_bytes = total_json_bytes.saturating_add(txt.len());
-                    json_blobs.insert(entry_path, txt);
-                }
-            }
-            Ok(())
+            maybe_store_outer_json_blob(
+                entry_path,
+                first_chunk,
+                decoded,
+                &mut json_blobs,
+                &mut total_json_bytes,
+            )
         })?;
     }
 
-    assemble_image_report(
-        archive_path,
-        custom_advisory_db,
-        &json_blobs,
-        &blob_aliases,
-        layers,
-    )
+    assemble_image_core(archive_path, &json_blobs, &blob_aliases, &layers)
+}
+
+fn handle_layer_whiteout(
+    rel_path: &Path,
+    summary: &mut LayerSummary,
+    summary_budget: &mut LayerMemoryBudget,
+) -> Result<bool, String> {
+    let Some(file_name) = rel_path.file_name().and_then(|s| s.to_str()) else {
+        return Ok(false);
+    };
+    let parent = rel_path
+        .parent()
+        .map(|p| p.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_default();
+    if file_name == ".wh..wh..opq" {
+        if summary.opaque_dirs.insert(parent.clone()) {
+            summary_budget.add_opaque_dir(&parent)?;
+        }
+        let keys_to_remove: Vec<String> = if parent.is_empty() {
+            summary.pkg_batches.keys().cloned().collect()
+        } else {
+            let prefix = format!("{parent}/");
+            summary
+                .pkg_batches
+                .keys()
+                .filter(|k| k.starts_with(&prefix))
+                .cloned()
+                .collect()
+        };
+        for key in keys_to_remove {
+            if let Some(prev) = summary.pkg_batches.remove(&key) {
+                summary_budget.refund_pkg_batch(&key, &prev);
+            }
+        }
+        return Ok(true);
+    }
+    if let Some(deleted_name) = file_name.strip_prefix(".wh.")
+        && !deleted_name.is_empty()
+    {
+        if summary
+            .whiteouts
+            .insert((parent.clone(), deleted_name.to_string()))
+        {
+            summary_budget.add_whiteout(&parent, deleted_name)?;
+        }
+        let target_path = if parent.is_empty() {
+            deleted_name.to_string()
+        } else {
+            format!("{parent}/{deleted_name}")
+        };
+        if let Some(prev) = summary.pkg_batches.remove(&target_path) {
+            summary_budget.refund_pkg_batch(&target_path, &prev);
+        }
+        let dir_prefix = format!("{target_path}/");
+        let sub_keys: Vec<String> = summary
+            .pkg_batches
+            .keys()
+            .filter(|k| k.starts_with(&dir_prefix))
+            .cloned()
+            .collect();
+        for key in sub_keys {
+            if let Some(prev) = summary.pkg_batches.remove(&key) {
+                summary_budget.refund_pkg_batch(&key, &prev);
+            }
+        }
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+fn record_layer_packages(
+    clean_rel: &str,
+    rel_path: &Path,
+    text: &str,
+    summary: &mut LayerSummary,
+    summary_budget: &mut LayerMemoryBudget,
+) -> Result<(), String> {
+    if is_os_release_path(clean_rel)
+        && let Some(distro) = parse_os_release(text)
+    {
+        summary.os_release_distro = Some(distro);
+    }
+    let deps = if clean_rel == "lib/apk/db/installed" {
+        parse_apk_installed(text)
+    } else if is_dpkg_status_path(clean_rel) {
+        parse_dpkg_status(text)
+    } else if is_lockfile_path(rel_path) {
+        let sf = ScannedFile {
+            abs_path: rel_path.to_path_buf(),
+            rel_path: rel_path.to_path_buf(),
+            content: text.to_string(),
+            line_index: LineIndex::lazy(),
+        };
+        parse_lockfile(&sf)
+    } else if is_python_dist_info_metadata(clean_rel) {
+        parse_python_dist_info_metadata(text).into_iter().collect()
+    } else if is_node_modules_package_json(clean_rel) {
+        parse_node_modules_package_json(text).into_iter().collect()
+    } else {
+        Vec::new()
+    };
+    if !deps.is_empty() {
+        summary_budget.add_pkg_batch(clean_rel, &deps)?;
+        summary.pkg_batches.insert(clean_rel.to_string(), deps);
+    }
+    Ok(())
 }
 
 fn scan_inner_layer_tar<R: Read, F>(
     layer_entry_path: &str,
     inner_reader: R,
+    shared_budget: StreamBudget,
+    summary_budget: &mut LayerMemoryBudget,
     on_layer_text_file: &mut F,
 ) -> Result<LayerSummary, String>
 where
@@ -182,34 +549,25 @@ where
 {
     let short_id = short_layer_id(layer_entry_path);
     let mut summary = LayerSummary::default();
-    let mut inner_tar = TarReader::new(inner_reader);
+    let mut inner_tar = TarReader::with_budget(inner_reader, shared_budget);
 
     while let Some(entry) = inner_tar.next_entry()? {
-        if !matches!(entry.typeflag, b'0' | 0) {
-            continue;
-        }
         let Some(clean_rel) = normalize_archive_path(&entry.path) else {
             continue;
         };
         let rel_path = Path::new(&clean_rel);
-        if let Some(file_name) = rel_path.file_name().and_then(|s| s.to_str()) {
-            let parent = rel_path
-                .parent()
-                .map(|p| p.to_string_lossy().replace('\\', "/"))
-                .unwrap_or_default();
-            if file_name == ".wh..wh..opq" {
-                summary.opaque_dirs.insert(parent);
-                continue;
-            }
-            if let Some(deleted_name) = file_name.strip_prefix(".wh.")
-                && !deleted_name.is_empty()
-            {
-                summary.whiteouts.insert((parent, deleted_name.to_string()));
-                continue;
-            }
+        if handle_layer_whiteout(rel_path, &mut summary, summary_budget)? {
+            continue;
         }
 
-        if entry.size == 0 {
+        if summary.touched_paths.insert(clean_rel.clone()) {
+            summary_budget.add_touched_path(&clean_rel)?;
+        }
+        if let Some(prev) = summary.pkg_batches.remove(&clean_rel) {
+            summary_budget.refund_pkg_batch(&clean_rel, &prev);
+        }
+
+        if !matches!(entry.typeflag, b'0' | 0) || entry.size == 0 {
             continue;
         }
 
@@ -238,35 +596,7 @@ where
             continue;
         };
 
-        if is_os_rel && let Some(distro) = parse_os_release(&text) {
-            summary.os_release_distro = Some(distro);
-        }
-        if is_apk_db {
-            let deps = parse_apk_installed(&text);
-            if !deps.is_empty() {
-                summary.pkg_batches.push((clean_rel.clone(), deps));
-            }
-        } else if is_dpkg_db {
-            let deps = parse_dpkg_status(&text);
-            if !deps.is_empty() {
-                summary.pkg_batches.push((clean_rel.clone(), deps));
-            }
-        } else if is_lock {
-            let sf = ScannedFile {
-                abs_path: rel_path.to_path_buf(),
-                rel_path: rel_path.to_path_buf(),
-                content: text.clone(),
-                line_index: LineIndex::lazy(),
-            };
-            let deps = parse_lockfile(&sf);
-            if !deps.is_empty() {
-                summary.pkg_batches.push((clean_rel.clone(), deps));
-            }
-        } else if is_py_meta && let Some(dep) = parse_python_dist_info_metadata(&text) {
-            summary.pkg_batches.push((clean_rel.clone(), vec![dep]));
-        } else if is_node_pkg && let Some(dep) = parse_node_modules_package_json(&text) {
-            summary.pkg_batches.push((clean_rel.clone(), vec![dep]));
-        }
+        record_layer_packages(&clean_rel, rel_path, &text, &mut summary, summary_budget)?;
 
         if scan_secrets {
             let mut found = on_layer_text_file(&short_id, rel_path, &text);
@@ -277,6 +607,7 @@ where
                 }
                 f.fingerprint = compute_fingerprint(&f.rule_id, &clean_rel, &f.fingerprint);
             }
+            summary_budget.add_secrets(&found)?;
             summary.secret_findings.extend(found);
         }
     }
@@ -284,21 +615,35 @@ where
     Ok(summary)
 }
 
-fn assemble_image_report(
+fn assemble_image_core(
     archive_path: &Path,
-    custom_advisory_db: Option<&Path>,
     json_blobs: &HashMap<String, String>,
     blob_aliases: &HashMap<String, String>,
-    mut layers: HashMap<String, LayerSummary>,
-) -> Result<ImageScanReport, String> {
+    layers: &HashMap<String, LayerSummary>,
+) -> Result<ScannedArchiveCore, String> {
     let resolved = resolve_image_manifest(archive_path, json_blobs, blob_aliases)?;
-    let mut ordered_layers = Vec::with_capacity(resolved.layer_paths.len());
+    if resolved.layer_paths.len() > MAX_SCANNED_LAYERS {
+        return Err(format!(
+            "image manifest exceeded maximum supported layer limit ({MAX_SCANNED_LAYERS})"
+        ));
+    }
+
+    let mut ordered_layers: Vec<&LayerSummary> = Vec::with_capacity(resolved.layer_paths.len());
+    let mut seen_secret_layers: HashSet<String> = HashSet::new();
+    let mut os_distro = None;
+    let mut secret_findings = Vec::new();
 
     for raw_layer_path in &resolved.layer_paths {
-        if let Some(target_key) = resolve_alias_key(blob_aliases, &layers, raw_layer_path)
-            && let Some(layer) = layers.remove(&target_key)
+        if let Some(target_key) = resolve_alias_key(blob_aliases, layers, raw_layer_path)
+            && let Some(layer) = layers.get(&target_key)
         {
             ordered_layers.push(layer);
+            if let Some(d) = &layer.os_release_distro {
+                os_distro = Some(d.clone());
+            }
+            if seen_secret_layers.insert(target_key) {
+                secret_findings.extend(layer.secret_findings.iter().cloned());
+            }
         }
     }
 
@@ -308,36 +653,13 @@ fn assemble_image_report(
         );
     }
 
-    let mut os_distro = None;
-    let mut secret_findings = Vec::new();
-    for layer in &mut ordered_layers {
-        if let Some(d) = &layer.os_release_distro {
-            os_distro = Some(d.clone());
-        }
-        secret_findings.append(&mut layer.secret_findings);
-    }
-
     let final_manifests = fold_layer_package_batches(&ordered_layers);
-    let purl_distro = os_distro
-        .as_deref()
-        .map_or_else(|| "linux".to_string(), os_distro_to_purl_namespace);
 
-    let advisories = load_advisories(custom_advisory_db)?;
-    let (sbom_report, sca_findings) = evaluate_image_packages(
-        &final_manifests,
-        os_distro.as_deref(),
-        &purl_distro,
-        &advisories,
-    );
-
-    Ok(ImageScanReport {
-        image_name: resolved.image_name,
+    Ok(ScannedArchiveCore {
+        resolved,
         os_distro,
         layers_scanned: ordered_layers.len(),
-        config_path: resolved.config_path,
-        config_json: resolved.config_json,
-        sbom_report,
-        sca_findings,
+        final_manifests,
         layer_secret_findings: secret_findings,
     })
 }
@@ -360,7 +682,7 @@ fn resolve_image_manifest(
         .unwrap_or("image.tar")
         .to_string();
 
-    if let Some(manifest_raw) = json_blobs.get("manifest.json")
+    if let Some(manifest_raw) = resolve_json_blob(json_blobs, blob_aliases, "manifest.json")
         && let Ok(arr) = serde_json::from_str::<Vec<Value>>(manifest_raw)
         && let Some(first) = arr.first()
     {
@@ -398,7 +720,7 @@ fn resolve_image_manifest(
         });
     }
 
-    if let Some(index_raw) = json_blobs.get("index.json")
+    if let Some(index_raw) = resolve_json_blob(json_blobs, blob_aliases, "index.json")
         && let Some(resolved) =
             resolve_from_oci_index(index_raw, json_blobs, blob_aliases, &fallback_name, 0)
     {
@@ -520,7 +842,7 @@ fn resolve_json_blob<'a>(
     blobs.get(&resolved)
 }
 
-fn fold_layer_package_batches(layers: &[LayerSummary]) -> Vec<(String, Vec<ParsedDependency>)> {
+fn fold_layer_package_batches(layers: &[&LayerSummary]) -> Vec<(String, Vec<ParsedDependency>)> {
     let mut active: Vec<(usize, String, Vec<ParsedDependency>)> = Vec::new();
     for (idx, layer) in layers.iter().enumerate() {
         for (manifest_path, deps) in &layer.pkg_batches {
@@ -535,7 +857,7 @@ fn fold_layer_package_batches(layers: &[LayerSummary]) -> Vec<(String, Vec<Parse
         .collect()
 }
 
-fn is_superseded_or_whiteout(layer_idx: usize, path_str: &str, layers: &[LayerSummary]) -> bool {
+fn is_superseded_or_whiteout(layer_idx: usize, path_str: &str, layers: &[&LayerSummary]) -> bool {
     let Some(later_layers) = layers.get(layer_idx + 1..) else {
         return false;
     };
@@ -550,7 +872,7 @@ fn is_superseded_or_whiteout(layer_idx: usize, path_str: &str, layers: &[LayerSu
         .unwrap_or(path_str);
 
     for later in later_layers {
-        if later.pkg_batches.iter().any(|(p, _)| p == path_str) {
+        if later.touched_paths.contains(path_str) {
             return true;
         }
         if later
@@ -621,10 +943,21 @@ fn evaluate_image_packages(
 
             let distro_hint = is_os_pkg.then_some(os_distro).flatten();
             for adv in advisories {
-                if !matches_package_with_distro(adv, dep.ecosystem, distro_hint, &dep.name) {
+                let matched_name =
+                    matches_package_with_distro(adv, dep.ecosystem, distro_hint, &dep.name)
+                        || dep.osv_package.as_deref().is_some_and(|src| {
+                            src != dep.name
+                                && matches_package_with_distro(adv, dep.ecosystem, distro_hint, src)
+                        });
+                if !matched_name {
                     continue;
                 }
-                let effective_eco = adv.ecosystem.as_deref().unwrap_or(dep.ecosystem);
+                let raw_eco = adv.ecosystem.as_deref().unwrap_or(dep.ecosystem);
+                let effective_eco = if is_os_pkg && !is_os_ecosystem(raw_eco) {
+                    dep.ecosystem
+                } else {
+                    raw_eco
+                };
                 if !adv.matches_version(effective_eco, &dep.version) {
                     continue;
                 }
@@ -907,51 +1240,73 @@ fn os_distro_to_purl_namespace(os_distro: &str) -> String {
 fn parse_apk_installed(content: &str) -> Vec<ParsedDependency> {
     let mut out = Vec::new();
     let mut pkg_name = String::new();
+    let mut pkg_origin: Option<String> = None;
     let mut pkg_ver = String::new();
     let mut start_line = 1usize;
 
-    let flush =
-        |name: &mut String, ver: &mut String, line_no: usize, dst: &mut Vec<ParsedDependency>| {
-            if !name.is_empty() && !ver.is_empty() {
-                dst.push(ParsedDependency {
-                    name: std::mem::take(name),
-                    osv_package: None,
-                    version: std::mem::take(ver),
-                    ecosystem: "apk",
-                    pos: SourcePosition::from_1_based(line_no.max(1), 1),
-                });
-            } else {
-                name.clear();
-                ver.clear();
-            }
-        };
+    let flush = |name: &mut String,
+                 origin: &mut Option<String>,
+                 ver: &mut String,
+                 line_no: usize,
+                 dst: &mut Vec<ParsedDependency>| {
+        if !name.is_empty() && !ver.is_empty() {
+            dst.push(ParsedDependency {
+                name: std::mem::take(name),
+                osv_package: origin.take(),
+                version: std::mem::take(ver),
+                ecosystem: "apk",
+                pos: SourcePosition::from_1_based(line_no.max(1), 1),
+            });
+        } else {
+            name.clear();
+            *origin = None;
+            ver.clear();
+        }
+    };
 
     for (idx, line) in content.lines().enumerate() {
         let trimmed = line.trim_end();
         if trimmed.is_empty() {
-            flush(&mut pkg_name, &mut pkg_ver, start_line, &mut out);
+            flush(
+                &mut pkg_name,
+                &mut pkg_origin,
+                &mut pkg_ver,
+                start_line,
+                &mut out,
+            );
             start_line = idx + 2;
             continue;
         }
         if let Some(val) = trimmed.strip_prefix("P:") {
             pkg_name = val.trim().to_string();
             start_line = idx + 1;
+        } else if let Some(val) = trimmed.strip_prefix("o:") {
+            let clean = val.trim();
+            pkg_origin = (!clean.is_empty()).then(|| clean.to_string());
         } else if let Some(val) = trimmed.strip_prefix("V:") {
             pkg_ver = val.trim().to_string();
         }
     }
-    flush(&mut pkg_name, &mut pkg_ver, start_line, &mut out);
+    flush(
+        &mut pkg_name,
+        &mut pkg_origin,
+        &mut pkg_ver,
+        start_line,
+        &mut out,
+    );
     out
 }
 
 fn parse_dpkg_status(content: &str) -> Vec<ParsedDependency> {
     let mut out = Vec::new();
     let mut pkg_name = String::new();
+    let mut pkg_source: Option<String> = None;
     let mut pkg_ver = String::new();
     let mut status = String::new();
     let mut start_line = 1usize;
 
     let flush = |name: &mut String,
+                 source: &mut Option<String>,
                  ver: &mut String,
                  st: &mut String,
                  line_no: usize,
@@ -964,13 +1319,14 @@ fn parse_dpkg_status(content: &str) -> Vec<ParsedDependency> {
         if active && !name.is_empty() && !ver.is_empty() {
             dst.push(ParsedDependency {
                 name: std::mem::take(name),
-                osv_package: None,
+                osv_package: source.take(),
                 version: std::mem::take(ver),
                 ecosystem: "deb",
                 pos: SourcePosition::from_1_based(line_no.max(1), 1),
             });
         }
         name.clear();
+        *source = None;
         ver.clear();
         st.clear();
     };
@@ -980,6 +1336,7 @@ fn parse_dpkg_status(content: &str) -> Vec<ParsedDependency> {
         if trimmed.is_empty() {
             flush(
                 &mut pkg_name,
+                &mut pkg_source,
                 &mut pkg_ver,
                 &mut status,
                 start_line,
@@ -991,6 +1348,14 @@ fn parse_dpkg_status(content: &str) -> Vec<ParsedDependency> {
         if let Some(val) = trimmed.strip_prefix("Package:") {
             pkg_name = val.trim().to_string();
             start_line = idx + 1;
+        } else if let Some(val) = trimmed.strip_prefix("Source:") {
+            let raw_src = val.trim();
+            let src_name = raw_src
+                .split(|c: char| c.is_ascii_whitespace() || c == '(')
+                .next()
+                .unwrap_or("")
+                .trim();
+            pkg_source = (!src_name.is_empty()).then(|| src_name.to_string());
         } else if let Some(val) = trimmed.strip_prefix("Version:") {
             pkg_ver = val.trim().to_string();
         } else if let Some(val) = trimmed.strip_prefix("Status:") {
@@ -999,6 +1364,7 @@ fn parse_dpkg_status(content: &str) -> Vec<ParsedDependency> {
     }
     flush(
         &mut pkg_name,
+        &mut pkg_source,
         &mut pkg_ver,
         &mut status,
         start_line,
@@ -1050,4 +1416,872 @@ fn parse_node_modules_package_json(content: &str) -> Option<ParsedDependency> {
         ecosystem: "npm",
         pos: SourcePosition::from_1_based(1, 1),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Write as _;
+    use uirapia_core::{Confidence, CweId, EngineKind, Severity};
+
+    fn write_octal(field: &mut [u8], val: u64) {
+        let width = field.len().saturating_sub(1);
+        let formatted = format!("{val:0width$o}");
+        let bytes = formatted.as_bytes();
+        let copy_len = bytes.len().min(width);
+        if let (Some(dst), Some(src)) = (field.get_mut(..copy_len), bytes.get(..copy_len)) {
+            dst.copy_from_slice(src);
+        }
+        if let Some(last) = field.get_mut(width) {
+            *last = 0;
+        }
+    }
+
+    fn build_tar_with_magic(entries: &[(&str, u8, &[u8], &str)], ustar_magic: bool) -> Vec<u8> {
+        let mut out = Vec::new();
+        for (name, tf, data, link) in entries {
+            let mut hdr = [0u8; 512];
+            let nb = name.as_bytes();
+            let nlen = nb.len().min(100);
+            if let (Some(dst), Some(src)) = (hdr.get_mut(..nlen), nb.get(..nlen)) {
+                dst.copy_from_slice(src);
+            }
+            if let Some(mode) = hdr.get_mut(100..108) {
+                write_octal(mode, 0o644);
+            }
+            if let Some(sz) = hdr.get_mut(124..136) {
+                write_octal(sz, data.len() as u64);
+            }
+            if let Some(tf_slot) = hdr.get_mut(156) {
+                *tf_slot = *tf;
+            }
+            let lb = link.as_bytes();
+            let llen = lb.len().min(100);
+            if let (Some(dst), Some(src)) = (hdr.get_mut(157..157 + llen), lb.get(..llen)) {
+                dst.copy_from_slice(src);
+            }
+            if ustar_magic {
+                if let Some(m) = hdr.get_mut(257..263) {
+                    m.copy_from_slice(b"ustar\0");
+                }
+                if let Some(v) = hdr.get_mut(263..265) {
+                    v.copy_from_slice(b"00");
+                }
+            } else {
+                if let Some(m) = hdr.get_mut(257..265) {
+                    m.copy_from_slice(b"ustar  \0");
+                }
+                if let Some(atime) = hdr.get_mut(345..357) {
+                    write_octal(atime, 0o1_234_567);
+                }
+            }
+            if let Some(ck) = hdr.get_mut(148..156) {
+                ck.copy_from_slice(b"        ");
+            }
+            let sum: u64 = hdr.iter().map(|&b| u64::from(b)).sum();
+            let ck_str = format!("{sum:06o}\0 ");
+            if let Some(ck) = hdr.get_mut(148..156) {
+                ck.copy_from_slice(ck_str.as_bytes());
+            }
+            out.extend_from_slice(&hdr);
+            out.extend_from_slice(data);
+            let rem = data.len() % 512;
+            if rem != 0 {
+                out.resize(out.len() + (512 - rem), 0);
+            }
+        }
+        out.resize(out.len() + 1024, 0);
+        out
+    }
+
+    fn gzip_bytes(data: &[u8]) -> Vec<u8> {
+        let mut out = Vec::new();
+        let mut enc = flate2::write::GzEncoder::new(&mut out, flate2::Compression::fast());
+        let _ = enc.write_all(data);
+        let _ = enc.finish();
+        out
+    }
+
+    fn write_temp_archive(bytes: &[u8]) -> Option<tempfile::NamedTempFile> {
+        let tmp = tempfile::NamedTempFile::new().ok()?;
+        std::fs::write(tmp.path(), bytes).ok()?;
+        Some(tmp)
+    }
+
+    #[test]
+    fn shared_budget_stops_multi_layer_bomb_and_ratio_ceiling() {
+        let layer1 = build_tar_with_magic(
+            &[("app/package-lock.json", b'0', br#"{"packages":{}}"#, "")],
+            true,
+        );
+        let layer2 = build_tar_with_magic(&[("app/other.txt", b'0', b"payload", "")], true);
+        let shared = StreamBudget::new(3_000);
+        let mut mem = LayerMemoryBudget::default();
+        assert!(
+            scan_inner_layer_tar(
+                "l1",
+                io::Cursor::new(layer1),
+                shared.clone(),
+                &mut mem,
+                &mut |_, _, _| Vec::new(),
+            )
+            .is_ok()
+        );
+        let res2 = scan_inner_layer_tar(
+            "l2",
+            io::Cursor::new(layer2),
+            shared,
+            &mut mem,
+            &mut |_, _, _| Vec::new(),
+        );
+        assert!(res2.is_err());
+        if let Err(msg) = res2 {
+            assert!(msg.contains("byte safety limit"));
+        }
+
+        // Inner layer >100:1 after 4 MiB floor (5 MiB zero-filled tar) fails ratio ceiling
+        let big_zeros = vec![0u8; 5 * 1024 * 1024];
+        let inner_tar = build_tar_with_magic(&[("big.bin", b'0', &big_zeros, "")], true);
+        let inner_gz = gzip_bytes(&inner_tar);
+        let manifest = br#"[{"Config":"cfg.json","RepoTags":["bomb:v1"],"Layers":["l1.tar.gz"]}]"#;
+        let outer = build_tar_with_magic(
+            &[
+                ("l1.tar.gz", b'0', &inner_gz, ""),
+                ("cfg.json", b'0', br"{}", ""),
+                ("manifest.json", b'0', manifest, ""),
+            ],
+            true,
+        );
+        let Some(tmp) = write_temp_archive(&outer) else {
+            return;
+        };
+        let res = scan_oci_image_archive_with_visitor(tmp.path(), None, |_, _, _| Vec::new());
+        assert!(res.is_err());
+        if let Err(msg) = res {
+            assert!(msg.contains("decompression ratio exceeded 100:1"));
+        }
+    }
+
+    fn assert_outer_layer_cap_with_blob(blob: &[u8]) {
+        let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
+        for i in 0..MAX_SCANNED_LAYERS {
+            entries.push((format!("layers/l{i}.tar"), blob.to_vec()));
+        }
+        // Overwriting existing key `layers/l0.tar` at len == MAX_SCANNED_LAYERS must succeed
+        entries.push(("layers/l0.tar".to_string(), blob.to_vec()));
+        let manifest_ok =
+            br#"[{"Config":"cfg.json","RepoTags":["ok:v1"],"Layers":["layers/l0.tar"]}]"#;
+        let mut ok_borrowed: Vec<(&str, u8, &[u8], &str)> = entries
+            .iter()
+            .map(|(n, b)| (n.as_str(), b'0', b.as_slice(), ""))
+            .collect();
+        ok_borrowed.push(("cfg.json", b'0', br"{}", ""));
+        ok_borrowed.push(("manifest.json", b'0', manifest_ok, ""));
+        if let Some(tmp) = write_temp_archive(&build_tar_with_magic(&ok_borrowed, true)) {
+            assert!(
+                scan_oci_image_archive_with_visitor(tmp.path(), None, |_, _, _| Vec::new()).is_ok()
+            );
+        }
+
+        entries.push((format!("layers/l{MAX_SCANNED_LAYERS}.tar"), blob.to_vec()));
+        let err_borrowed: Vec<(&str, u8, &[u8], &str)> = entries
+            .iter()
+            .map(|(n, b)| (n.as_str(), b'0', b.as_slice(), ""))
+            .collect();
+        if let Some(tmp) = write_temp_archive(&build_tar_with_magic(&err_borrowed, true)) {
+            let res = scan_oci_image_archive_with_visitor(tmp.path(), None, |_, _, _| Vec::new());
+            assert!(res.is_err());
+            if let Err(msg) = res {
+                assert!(msg.contains("maximum supported layer limit"));
+            }
+        }
+    }
+
+    #[test]
+    fn layer_count_and_summary_ram_caps_reject_bombs() {
+        // 1. > MAX_SCANNED_LAYERS outer all-zero layers (400) and tar-header layers (378) fail
+        let empty_tar = vec![0u8; 1024];
+        assert_outer_layer_cap_with_blob(&empty_tar);
+        let real_tar = build_tar_with_magic(&[("a.txt", b'0', b"1", "")], true);
+        assert_outer_layer_cap_with_blob(&real_tar);
+
+        // 2. > MAX_SCANNED_LAYERS manifest-referenced reused layers fails
+        let layer_list = vec!["\"l0.tar\""; MAX_SCANNED_LAYERS + 1];
+        let manifest_json = format!(
+            "[{{\"Config\":\"cfg.json\",\"RepoTags\":[\"dup:v1\"],\"Layers\":[{}]}}]",
+            layer_list.join(",")
+        );
+        let dup_outer = build_tar_with_magic(
+            &[
+                ("l0.tar", b'0', &empty_tar, ""),
+                ("cfg.json", b'0', br"{}", ""),
+                ("manifest.json", b'0', manifest_json.as_bytes(), ""),
+            ],
+            true,
+        );
+        if let Some(tmp) = write_temp_archive(&dup_outer) {
+            let res = scan_oci_image_archive_with_visitor(tmp.path(), None, |_, _, _| Vec::new());
+            assert!(res.is_err());
+            if let Err(msg) = res {
+                assert!(msg.contains("maximum supported layer limit"));
+            }
+        }
+
+        // 3. LayerMemoryBudget cap rejects excess & refunds on same-layer overwrite
+        let mut small_budget = LayerMemoryBudget::with_max_bytes(450);
+        let lock = br#"{"packages":{"node_modules/lodash":{"version":"4.17.20"}}}"#;
+        let overwrite_layer = build_tar_with_magic(
+            &[
+                ("app/package-lock.json", b'0', lock, ""),
+                ("app/.wh.package-lock.json", b'0', b"", ""),
+                ("app/package-lock.json", b'0', lock, ""),
+            ],
+            true,
+        );
+        assert!(
+            scan_inner_layer_tar(
+                "l1",
+                io::Cursor::new(overwrite_layer),
+                StreamBudget::default_limit(),
+                &mut small_budget,
+                &mut |_, _, _| Vec::new(),
+            )
+            .is_ok()
+        );
+        let lock2 = br#"{"packages":{"node_modules/a":{"version":"1.0.0"},"node_modules/b":{"version":"1.0.0"}}}"#;
+        let second_layer =
+            build_tar_with_magic(&[("app2/package-lock.json", b'0', lock2, "")], true);
+        let over_res = scan_inner_layer_tar(
+            "l2",
+            io::Cursor::new(second_layer),
+            StreamBudget::default_limit(),
+            &mut small_budget,
+            &mut |_, _, _| Vec::new(),
+        );
+        assert!(over_res.is_err());
+        if let Err(msg) = over_res {
+            assert!(msg.contains("memory safety limit"));
+        }
+    }
+
+    #[test]
+    fn decoy_json_blobs_do_not_evict_root_manifests_or_small_oci_blobs() {
+        let decoy_payload = format!("{{\"padding\":\"{}\"}}", "x".repeat(2 * 1024 * 1024 - 32));
+        let mut decoy_entries: Vec<(String, Vec<u8>)> = Vec::new();
+        for i in 0..9 {
+            decoy_entries.push((
+                format!("blobs/sha256/decoy{i}"),
+                decoy_payload.as_bytes().to_vec(),
+            ));
+        }
+        // Also an oversized >2 MiB non-root JSON blob (must be skipped without failing scan)
+        let huge_non_root = format!("{{\"sbom\":\"{}\"}}", "y".repeat(MAX_JSON_BLOB_BYTES + 128));
+        let layer1 = build_tar_with_magic(
+            &[(
+                "app/package-lock.json",
+                b'0',
+                br#"{"packages":{"node_modules/lodash":{"version":"4.17.20"}}}"#,
+                "",
+            )],
+            true,
+        );
+        let oci_manifest = br#"{"schemaVersion":2,"config":{"digest":"sha256:cfg001"},"layers":[{"digest":"sha256:lay001"}]}"#;
+        let oci_config = br#"{"config":{"User":"app"}}"#;
+        let oci_index = br#"{"schemaVersion":2,"manifests":[{"digest":"sha256:man001","platform":{"os":"linux","architecture":"amd64"},"annotations":{"org.opencontainers.image.ref.name":"decoy-safe:v1"}}]}"#;
+
+        let mut tar_entries: Vec<(&str, u8, &[u8], &str)> = decoy_entries
+            .iter()
+            .map(|(n, b)| (n.as_str(), b'0', b.as_slice(), ""))
+            .collect();
+        tar_entries.push(("blobs/sha256/big_sbom", b'0', huge_non_root.as_bytes(), ""));
+        tar_entries.push(("blobs/sha256/lay001", b'0', &layer1, ""));
+        tar_entries.push(("blobs/sha256/cfg001", b'0', oci_config, ""));
+        tar_entries.push(("blobs/sha256/man001", b'0', oci_manifest, ""));
+        tar_entries.push(("index.json", b'0', oci_index, ""));
+
+        let outer = build_tar_with_magic(&tar_entries, true);
+        let Some(tmp) = write_temp_archive(&outer) else {
+            return;
+        };
+        let res = scan_oci_image_archive_with_visitor(tmp.path(), None, |_, _, _| Vec::new());
+        assert!(res.is_ok(), "decoy scan failed: {res:?}");
+        if let Ok(report) = res {
+            assert_eq!(report.image_name, "decoy-safe:v1");
+            assert!(report.config_json.is_some());
+            assert!(
+                report
+                    .sbom_report
+                    .components
+                    .iter()
+                    .any(|c| c.purl == "pkg:npm/lodash@4.17.20")
+            );
+        }
+
+        // Oversized root manifest.json (> 2 MiB) must fail closed with `invalid manifest.json`
+        let huge_root = format!(
+            "[{{\"Config\":\"{}\"}}]",
+            "z".repeat(MAX_JSON_BLOB_BYTES + 64)
+        );
+        let bad_outer =
+            build_tar_with_magic(&[("manifest.json", b'0', huge_root.as_bytes(), "")], true);
+        if let Some(bad_tmp) = write_temp_archive(&bad_outer) {
+            let err =
+                scan_oci_image_archive_with_visitor(bad_tmp.path(), None, |_, _, _| Vec::new());
+            assert!(err.is_err());
+            if let Err(msg) = err {
+                assert!(msg.contains("invalid `manifest.json`"));
+            }
+        }
+    }
+
+    #[test]
+    fn small_decoy_json_blobs_do_not_exhaust_budget_for_oci_or_docker_metadata() {
+        let small_decoy = format!("{{\"d\":\"{}\"}}", "x".repeat(16 * 1024 - 8));
+        let mut decoy_entries: Vec<(String, Vec<u8>)> = Vec::new();
+        for i in 0..1_024 {
+            decoy_entries.push((
+                format!("decoys/d_{i}.json"),
+                small_decoy.as_bytes().to_vec(),
+            ));
+        }
+        let layer1 = build_tar_with_magic(
+            &[(
+                "app/package-lock.json",
+                b'0',
+                br#"{"packages":{"node_modules/lodash":{"version":"4.17.20"}}}"#,
+                "",
+            )],
+            true,
+        );
+
+        // 1. OCI layout: index.json + blobs/sha256/<manifest> + blobs/sha256/<config>
+        let oci_manifest = br#"{"schemaVersion":2,"config":{"digest":"sha256:cfg001"},"layers":[{"digest":"sha256:lay001"}]}"#;
+        let oci_config = br#"{"config":{"User":"app"}}"#;
+        let oci_index = br#"{"schemaVersion":2,"manifests":[{"digest":"sha256:man001","platform":{"os":"linux","architecture":"amd64"},"annotations":{"org.opencontainers.image.ref.name":"small-decoy-oci:v1"}}]}"#;
+        let mut oci_entries: Vec<(&str, u8, &[u8], &str)> = decoy_entries
+            .iter()
+            .map(|(n, b)| (n.as_str(), b'0', b.as_slice(), ""))
+            .collect();
+        oci_entries.push(("blobs/sha256/lay001", b'0', &layer1, ""));
+        oci_entries.push(("blobs/sha256/cfg001", b'0', oci_config, ""));
+        oci_entries.push(("blobs/sha256/man001", b'0', oci_manifest, ""));
+        oci_entries.push(("index.json", b'0', oci_index, ""));
+        if let Some(tmp) = write_temp_archive(&build_tar_with_magic(&oci_entries, true)) {
+            let res = scan_oci_image_archive_with_visitor(tmp.path(), None, |_, _, _| Vec::new());
+            assert!(res.is_ok(), "small decoy OCI scan failed: {res:?}");
+            if let Ok(report) = res {
+                assert_eq!(report.image_name, "small-decoy-oci:v1");
+                assert!(report.config_json.is_some());
+                assert!(
+                    report
+                        .sbom_report
+                        .components
+                        .iter()
+                        .any(|c| c.purl == "pkg:npm/lodash@4.17.20")
+                );
+            }
+        }
+
+        // 2. Docker save layout: manifest.json + top-level cfg.json
+        let docker_manifest =
+            br#"[{"Config":"cfg.json","RepoTags":["small-decoy-docker:v1"],"Layers":["l1.tar"]}]"#;
+        let mut docker_entries: Vec<(&str, u8, &[u8], &str)> = decoy_entries
+            .iter()
+            .map(|(n, b)| (n.as_str(), b'0', b.as_slice(), ""))
+            .collect();
+        docker_entries.push(("l1.tar", b'0', &layer1, ""));
+        docker_entries.push(("cfg.json", b'0', oci_config, ""));
+        docker_entries.push(("manifest.json", b'0', docker_manifest, ""));
+        if let Some(tmp) = write_temp_archive(&build_tar_with_magic(&docker_entries, true)) {
+            let res = scan_oci_image_archive_with_visitor(tmp.path(), None, |_, _, _| Vec::new());
+            assert!(res.is_ok(), "small decoy Docker scan failed: {res:?}");
+            if let Ok(report) = res {
+                assert_eq!(report.image_name, "small-decoy-docker:v1");
+                assert!(report.config_json.is_some());
+                assert!(
+                    report
+                        .sbom_report
+                        .components
+                        .iter()
+                        .any(|c| c.purl == "pkg:npm/lodash@4.17.20")
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn multi_frame_zstd_and_oldgnu_layers_scan_completely() {
+        let part1 = build_tar_with_magic(
+            &[(
+                "etc/os-release",
+                b'0',
+                b"ID=alpine\nVERSION_ID=3.20.0\n",
+                "",
+            )],
+            false,
+        );
+        // Strip the 1024-byte EOF trailer from part1 so concatenated frames form one tar stream
+        let part1_body = part1.get(..part1.len().saturating_sub(1024)).unwrap_or(&[]);
+        let part2 = build_tar_with_magic(
+            &[
+                (
+                    "lib/apk/db/installed",
+                    b'0',
+                    b"P:busybox\nV:1.34.1-r0\n\n",
+                    "",
+                ),
+                ("app/.env", b'0', b"TOKEN=synthetic\n", ""),
+            ],
+            false,
+        );
+
+        let f1 = ruzstd::encoding::compress_to_vec(
+            part1_body,
+            ruzstd::encoding::CompressionLevel::Fastest,
+        );
+        let f2 = ruzstd::encoding::compress_to_vec(
+            &part2[..],
+            ruzstd::encoding::CompressionLevel::Fastest,
+        );
+        let mut skippable = Vec::new();
+        skippable.extend_from_slice(&0x184D_2A52u32.to_le_bytes());
+        skippable.extend_from_slice(&4u32.to_le_bytes());
+        skippable.extend_from_slice(b"meta");
+
+        let mut layer_zst = Vec::new();
+        layer_zst.extend_from_slice(&f1);
+        layer_zst.extend_from_slice(&skippable);
+        layer_zst.extend_from_slice(&f2);
+
+        let manifest =
+            br#"[{"Config":"cfg.json","RepoTags":["zstd-oldgnu:v1"],"Layers":["l1.tar.zst"]}]"#;
+        let outer = build_tar_with_magic(
+            &[
+                ("l1.tar.zst", b'0', &layer_zst, ""),
+                ("cfg.json", b'0', br"{}", ""),
+                ("manifest.json", b'0', manifest, ""),
+            ],
+            true,
+        );
+        let Some(tmp) = write_temp_archive(&outer) else {
+            return;
+        };
+        let res = scan_oci_image_archive_with_visitor(tmp.path(), None, |_, rel, _| {
+            if rel == Path::new("app/.env") {
+                vec![Finding {
+                    rule_id: "UIRAPIA-SEC-001".to_string(),
+                    engine: EngineKind::Secrets,
+                    severity: Severity::High,
+                    confidence: Confidence::High,
+                    cwe: CweId::new(798),
+                    owasp: None,
+                    message: "secret found".to_string(),
+                    remediation: None,
+                    path: rel.to_path_buf(),
+                    start: SourcePosition::from_1_based(1, 1),
+                    end_line: std::num::NonZero::new(1),
+                    snippet: None,
+                    fingerprint: "fp1".to_string(),
+                    legacy_fingerprint: None,
+                    reachable: None,
+                    epss: None,
+                    epss_percentile: None,
+                    kev: None,
+                    purl: None,
+                    vex_status: None,
+                }]
+            } else {
+                Vec::new()
+            }
+        });
+        assert!(res.is_ok(), "multi-frame zstd oldgnu scan failed: {res:?}");
+        if let Ok(report) = res {
+            assert_eq!(report.os_distro.as_deref(), Some("Alpine:v3.20"));
+            assert!(
+                report
+                    .sbom_report
+                    .components
+                    .iter()
+                    .any(|c| c.purl == "pkg:apk/alpine/busybox@1.34.1-r0")
+            );
+            assert_eq!(report.layer_secret_findings.len(), 1);
+        }
+    }
+
+    #[test]
+    fn layer_overwrites_supersede_lower_layers_and_last_entry_wins() {
+        let lock_v1 = br#"{"packages":{"node_modules/lodash":{"version":"4.17.20"}}}"#;
+        let lock_v2 = br#"{"packages":{"node_modules/lodash":{"version":"4.17.21"}}}"#;
+        let lock_empty = br#"{"packages":{}}"#;
+
+        let l1 = build_tar_with_magic(
+            &[
+                ("zero/package-lock.json", b'0', lock_v1, ""),
+                ("empty/package-lock.json", b'0', lock_v1, ""),
+                ("sym/package-lock.json", b'0', lock_v1, ""),
+                ("hard/package-lock.json", b'0', lock_v1, ""),
+                ("dirkeep/package-lock.json", b'0', lock_v1, ""),
+                ("opq/package-lock.json", b'0', lock_v1, ""),
+            ],
+            true,
+        );
+        let l2_no_root_opq = build_tar_with_magic(
+            &[
+                ("zero/package-lock.json", b'0', b"", ""),
+                ("empty/package-lock.json", b'0', lock_empty, ""),
+                ("sym/package-lock.json", b'2', b"", "/dev/null"),
+                ("hard/package-lock.json", b'1', b"", "other/file"),
+                ("dirkeep/", b'5', b"", ""),
+                ("same/package-lock.json", b'0', lock_v1, ""),
+                ("same/package-lock.json", b'0', lock_v2, ""),
+            ],
+            true,
+        );
+        let manifest =
+            br#"[{"Config":"cfg.json","RepoTags":["ov:v1"],"Layers":["l1.tar","l2.tar"]}]"#;
+        let outer = build_tar_with_magic(
+            &[
+                ("l1.tar", b'0', &l1, ""),
+                ("l2.tar", b'0', &l2_no_root_opq, ""),
+                ("cfg.json", b'0', br"{}", ""),
+                ("manifest.json", b'0', manifest, ""),
+            ],
+            true,
+        );
+        let Some(tmp) = write_temp_archive(&outer) else {
+            return;
+        };
+        let res = scan_oci_image_archive_with_visitor(tmp.path(), None, |_, _, _| Vec::new());
+        assert!(res.is_ok(), "layer overwrite scan failed: {res:?}");
+        if let Ok(report) = res {
+            let comps = &report.sbom_report.components;
+            let v1_comp = comps.iter().find(|c| c.purl == "pkg:npm/lodash@4.17.20");
+            assert!(v1_comp.is_some());
+            if let Some(c) = v1_comp {
+                assert_eq!(
+                    c.manifest_paths,
+                    vec!["dirkeep/package-lock.json", "opq/package-lock.json"]
+                );
+            }
+            let v2_comp = comps.iter().find(|c| c.purl == "pkg:npm/lodash@4.17.21");
+            assert!(v2_comp.is_some());
+            if let Some(c) = v2_comp {
+                assert_eq!(c.manifest_paths, vec!["same/package-lock.json"]);
+            }
+        }
+    }
+
+    #[test]
+    fn root_opaque_whiteout_clears_lower_and_earlier_same_layer_entries() {
+        let lock_v1 = br#"{"packages":{"node_modules/lodash":{"version":"4.17.20"}}}"#;
+        let lock_v2 = br#"{"packages":{"node_modules/lodash":{"version":"4.17.21"}}}"#;
+        let l1 = build_tar_with_magic(&[("opq/package-lock.json", b'0', lock_v1, "")], true);
+        let l2 = build_tar_with_magic(
+            &[
+                ("same_root/package-lock.json", b'0', lock_v1, ""),
+                (".wh..wh..opq", b'0', b"", ""),
+                ("post_opq/package-lock.json", b'0', lock_v2, ""),
+            ],
+            true,
+        );
+        let manifest =
+            br#"[{"Config":"cfg.json","RepoTags":["opq:v1"],"Layers":["l1.tar","l2.tar"]}]"#;
+        let outer_opq = build_tar_with_magic(
+            &[
+                ("l1.tar", b'0', &l1, ""),
+                ("l2.tar", b'0', &l2, ""),
+                ("cfg.json", b'0', br"{}", ""),
+                ("manifest.json", b'0', manifest, ""),
+            ],
+            true,
+        );
+        if let Some(opq_tmp) = write_temp_archive(&outer_opq) {
+            let res_opq =
+                scan_oci_image_archive_with_visitor(opq_tmp.path(), None, |_, _, _| Vec::new());
+            assert!(res_opq.is_ok());
+            if let Ok(report) = res_opq {
+                assert!(
+                    !report
+                        .sbom_report
+                        .components
+                        .iter()
+                        .any(|c| c.version == "4.17.20")
+                );
+                let v2 = report
+                    .sbom_report
+                    .components
+                    .iter()
+                    .find(|c| c.version == "4.17.21");
+                assert_eq!(
+                    v2.map(|c| c.manifest_paths.as_slice()),
+                    Some(&["post_opq/package-lock.json".to_string()][..])
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn reused_layer_digest_and_outer_hardlink_resolve() {
+        let layer_tar = build_tar_with_magic(
+            &[
+                (
+                    "app/package-lock.json",
+                    b'0',
+                    br#"{"packages":{"node_modules/lodash":{"version":"4.17.20"}}}"#,
+                    "",
+                ),
+                ("app/.env", b'0', b"SECRET=val\n", ""),
+            ],
+            true,
+        );
+        let manifest = br#"[{"Config":"cfg.json","RepoTags":["reused:v1"],"Layers":["l1/layer.tar","l2/layer.tar"]}]"#;
+        let outer = build_tar_with_magic(
+            &[
+                ("blobs/sha256/real_layer", b'0', &layer_tar, ""),
+                // Outer tar hardlinks (`b'1'`) use archive-root-relative linkname
+                ("l1/layer.tar", b'1', b"", "blobs/sha256/real_layer"),
+                ("l2/layer.tar", b'1', b"", "./blobs/sha256/real_layer"),
+                (
+                    "blobs/sha256/real_cfg",
+                    b'0',
+                    br#"{"config":{"User":"app"}}"#,
+                    "",
+                ),
+                ("cfg.json", b'1', b"", "blobs/sha256/real_cfg"),
+                ("blobs/sha256/real_manifest", b'0', manifest, ""),
+                ("manifest.json", b'1', b"", "blobs/sha256/real_manifest"),
+            ],
+            true,
+        );
+        let Some(tmp) = write_temp_archive(&outer) else {
+            return;
+        };
+        let res = scan_oci_image_archive_with_visitor(tmp.path(), None, |_, rel, _| {
+            if rel == Path::new("app/.env") {
+                vec![Finding {
+                    rule_id: "UIRAPIA-SEC-001".to_string(),
+                    engine: EngineKind::Secrets,
+                    severity: Severity::High,
+                    confidence: Confidence::High,
+                    cwe: CweId::new(798),
+                    owasp: None,
+                    message: "secret found".to_string(),
+                    remediation: None,
+                    path: rel.to_path_buf(),
+                    start: SourcePosition::from_1_based(1, 1),
+                    end_line: std::num::NonZero::new(1),
+                    snippet: None,
+                    fingerprint: "fp1".to_string(),
+                    legacy_fingerprint: None,
+                    reachable: None,
+                    epss: None,
+                    epss_percentile: None,
+                    kev: None,
+                    purl: None,
+                    vex_status: None,
+                }]
+            } else {
+                Vec::new()
+            }
+        });
+        assert!(res.is_ok(), "reused digest + hardlink scan failed: {res:?}");
+        if let Ok(report) = res {
+            assert_eq!(report.layers_scanned, 2);
+            // Secret findings deduplicated by resolved layer digest
+            assert_eq!(report.layer_secret_findings.len(), 1);
+            assert!(
+                report
+                    .sbom_report
+                    .components
+                    .iter()
+                    .any(|c| c.purl == "pkg:npm/lodash@4.17.20")
+            );
+        }
+    }
+
+    #[test]
+    fn dpkg_source_and_apk_origin_match_split_package_cves_and_unlisted_debian_distro() {
+        // Verify stanza isolation: Source:/o: must not bleed into next stanza
+        let dpkg_parsed = parse_dpkg_status(
+            "Package: libssl3\nSource: openssl (3.0.11-1~deb12u2)\nVersion: 3.0.11-1~deb12u1\nStatus: install ok installed\n\nPackage: zlib1g\nVersion: 1:1.2.11.dfsg-2\nStatus: install ok installed\n\n",
+        );
+        assert_eq!(dpkg_parsed.len(), 2);
+        assert_eq!(
+            dpkg_parsed.first().and_then(|d| d.osv_package.as_deref()),
+            Some("openssl")
+        );
+        assert_eq!(
+            dpkg_parsed.get(1).and_then(|d| d.osv_package.as_deref()),
+            None
+        );
+
+        let apk_parsed = parse_apk_installed(
+            "P:libcrypto3\no:openssl\nV:3.1.4-r1\n\nP:busybox\nV:1.36.1-r0\n\nP:orphan_name\n\nV:1.0.0-r0\n\n",
+        );
+        assert_eq!(apk_parsed.len(), 2);
+        assert_eq!(
+            apk_parsed.first().and_then(|d| d.osv_package.as_deref()),
+            Some("openssl")
+        );
+        assert_eq!(
+            apk_parsed.get(1).and_then(|d| d.osv_package.as_deref()),
+            None
+        );
+
+        // Verify postmarketos pre-release ordering via is_alpine_ecosystem
+        assert_eq!(
+            crate::advisories::compare_ecosystem_versions("postmarketos", "1.0_rc1-r0", "1.0-r0"),
+            std::cmp::Ordering::Less
+        );
+
+        // Scan genuinely unlisted distro `ID=customdebian` and known `ID=kali`
+        for distro_id in ["customdebian", "kali"] {
+            let os_rel = format!("ID={distro_id}\nVERSION_ID=\"2026\"\n");
+            let layer = build_tar_with_magic(
+                &[
+                    ("etc/os-release", b'0', os_rel.as_bytes(), ""),
+                    (
+                        "var/lib/dpkg/status",
+                        b'0',
+                        b"Package: libssl3\nSource: openssl (3.0.11-1~deb12u2)\nVersion: 3.0.11-1~deb12u1\nStatus: install ok installed\n\nPackage: zlib1g\nVersion: 1:1.2.11.dfsg-2\nStatus: install ok installed\n\nPackage: zlib1g-safe\nVersion: 1:1.2.11.dfsg-10\nStatus: install ok installed\n\n",
+                        "",
+                    ),
+                ],
+                true,
+            );
+            let manifest =
+                br#"[{"Config":"cfg.json","RepoTags":["deb-test:v1"],"Layers":["l1.tar"]}]"#;
+            let outer = build_tar_with_magic(
+                &[
+                    ("l1.tar", b'0', &layer, ""),
+                    ("cfg.json", b'0', br"{}", ""),
+                    ("manifest.json", b'0', manifest, ""),
+                ],
+                true,
+            );
+            let adv_json = format!(
+                r#"[
+                    {{"package":"openssl","ecosystem":"{distro_id}","fixed_version":"3.0.11-1~deb12u2","cve":"CVE-2026-1001","severity":"high","epss":0.5,"kev":false,"summary":"OpenSSL split source CVE"}},
+                    {{"package":"zlib1g","ecosystem":"{distro_id}","fixed_version":"1:1.2.11.dfsg-4","cve":"CVE-2026-1002","severity":"high","epss":0.5,"kev":false,"summary":"Zlib numeric deb ordering"}},
+                    {{"package":"zlib1g-safe","ecosystem":"{distro_id}","fixed_version":"1:1.2.11.dfsg-4","cve":"CVE-2026-1003","severity":"high","epss":0.5,"kev":false,"summary":"Should not match -10 >= -4"}}
+                ]"#
+            );
+            let Some(archive_tmp) = write_temp_archive(&outer) else {
+                return;
+            };
+            let Some(adv_tmp) = write_temp_archive(adv_json.as_bytes()) else {
+                return;
+            };
+            let res = scan_oci_image_archive_with_visitor(
+                archive_tmp.path(),
+                Some(adv_tmp.path()),
+                |_, _, _| Vec::new(),
+            );
+            assert!(res.is_ok(), "scan failed for {distro_id}: {res:?}");
+            if let Ok(report) = res {
+                let cves: Vec<&str> = report
+                    .sbom_report
+                    .vulnerabilities
+                    .iter()
+                    .map(|v| v.id.as_str())
+                    .collect();
+                assert!(
+                    cves.contains(&"CVE-2026-1001"),
+                    "missing source-package match for {distro_id}"
+                );
+                assert!(
+                    cves.contains(&"CVE-2026-1002"),
+                    "missing deb epoch match for {distro_id}"
+                );
+                assert!(
+                    !cves.contains(&"CVE-2026-1003"),
+                    "lexicographic -10 < -4 regression for {distro_id}"
+                );
+                let expected_purl = format!("pkg:deb/{distro_id}/libssl3@3.0.11-1~deb12u1");
+                assert!(
+                    report
+                        .sbom_report
+                        .components
+                        .iter()
+                        .any(|c| c.purl == expected_purl)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn layer_memory_budget_enforces_touched_whiteout_opaque_and_secret_caps() {
+        let mut touched_cap = LayerMemoryBudget::with_max_bytes(40);
+        assert!(touched_cap.add_touched_path("a").is_ok());
+        assert!(touched_cap.add_touched_path("long/path/overflow").is_err());
+
+        let mut whiteout_cap = LayerMemoryBudget {
+            max_whiteouts: 1,
+            ..LayerMemoryBudget::default()
+        };
+        assert!(whiteout_cap.add_whiteout("app", "one").is_ok());
+        assert!(whiteout_cap.add_whiteout("app", "two").is_err());
+
+        let mut opaque_cap = LayerMemoryBudget {
+            max_whiteouts: 1,
+            ..LayerMemoryBudget::default()
+        };
+        assert!(opaque_cap.add_opaque_dir("app").is_ok());
+        assert!(opaque_cap.add_opaque_dir("app2").is_err());
+
+        let dummy_finding = Finding {
+            rule_id: "UIRAPIA-SEC-001".to_string(),
+            engine: EngineKind::Secrets,
+            severity: Severity::High,
+            confidence: Confidence::High,
+            cwe: CweId::new(798),
+            owasp: None,
+            message: "secret".to_string(),
+            remediation: None,
+            path: PathBuf::from("a.env"),
+            start: SourcePosition::from_1_based(1, 1),
+            end_line: std::num::NonZero::new(1),
+            snippet: None,
+            fingerprint: "fp".to_string(),
+            legacy_fingerprint: None,
+            reachable: None,
+            epss: None,
+            epss_percentile: None,
+            kev: None,
+            purl: None,
+            vex_status: None,
+        };
+        let mut secret_cap = LayerMemoryBudget {
+            max_secret_findings: 1,
+            ..LayerMemoryBudget::default()
+        };
+        assert!(
+            secret_cap
+                .add_secrets(std::slice::from_ref(&dummy_finding))
+                .is_ok()
+        );
+        assert!(
+            secret_cap
+                .add_secrets(std::slice::from_ref(&dummy_finding))
+                .is_err()
+        );
+
+        let mut pkg_cap = LayerMemoryBudget {
+            max_packages: 1,
+            ..LayerMemoryBudget::default()
+        };
+        let dep = ParsedDependency {
+            name: "a".to_string(),
+            osv_package: None,
+            version: "1.0.0".to_string(),
+            ecosystem: "npm",
+            pos: SourcePosition::from_1_based(1, 1),
+        };
+        assert!(
+            pkg_cap
+                .add_pkg_batch("p", std::slice::from_ref(&dep))
+                .is_ok()
+        );
+        assert!(pkg_cap.add_pkg_batch("p2", &[dep]).is_err());
+    }
 }

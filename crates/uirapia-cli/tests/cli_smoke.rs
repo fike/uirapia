@@ -2712,3 +2712,202 @@ fn cli_image_bad_advisory_db_merge_flags_and_help_edge_cases_exit_two() {
         assert_eq!(nested_help.stderr.len(), 0);
     }
 }
+
+fn push_ustar_entry_typed(
+    dst: &mut Vec<u8>,
+    path: &str,
+    typeflag: u8,
+    linkname: &str,
+    data: &[u8],
+) {
+    let mut hdr = [0u8; 512];
+    let nb = path.as_bytes();
+    let clen = nb.len().min(100);
+    if let (Some(d), Some(s)) = (hdr.get_mut(..clen), nb.get(..clen)) {
+        d.copy_from_slice(s);
+    }
+    let mode = if typeflag == b'5' {
+        b"0000755\0"
+    } else {
+        b"0000644\0"
+    };
+    if let Some(m) = hdr.get_mut(100..108) {
+        m.copy_from_slice(mode);
+    }
+    if let Some(u) = hdr.get_mut(108..116) {
+        u.copy_from_slice(b"0000000\0");
+    }
+    if let Some(g) = hdr.get_mut(116..124) {
+        g.copy_from_slice(b"0000000\0");
+    }
+    let sz_str = format!("{:011o}\0", data.len());
+    if let Some(sz) = hdr.get_mut(124..136) {
+        sz.copy_from_slice(sz_str.as_bytes());
+    }
+    if let Some(mt) = hdr.get_mut(136..148) {
+        mt.copy_from_slice(b"00000000000\0");
+    }
+    if let Some(ck) = hdr.get_mut(148..156) {
+        ck.fill(b' ');
+    }
+    if let Some(tf) = hdr.get_mut(156) {
+        *tf = typeflag;
+    }
+    let lb = linkname.as_bytes();
+    let llen = lb.len().min(100);
+    if let (Some(d), Some(s)) = (hdr.get_mut(157..157 + llen), lb.get(..llen)) {
+        d.copy_from_slice(s);
+    }
+    if let Some(mg) = hdr.get_mut(257..263) {
+        mg.copy_from_slice(b"ustar\0");
+    }
+    if let Some(v) = hdr.get_mut(263..265) {
+        v.copy_from_slice(b"00");
+    }
+    let sum: u32 = hdr.iter().map(|&b| u32::from(b)).sum();
+    let ck_str = format!("{sum:06o}\0 ");
+    if let Some(ck) = hdr.get_mut(148..156) {
+        ck.copy_from_slice(ck_str.as_bytes());
+    }
+    dst.extend_from_slice(&hdr);
+    if !data.is_empty() {
+        dst.extend_from_slice(data);
+        let pad = (512 - (data.len() % 512)) % 512;
+        dst.resize(dst.len() + pad, 0);
+    }
+}
+
+fn build_dpkg_split_and_overwrite_archive() -> Vec<u8> {
+    let dpkg_status = concat!(
+        "Package: libssl3\n",
+        "Status: install ok installed\n",
+        "Source: openssl (3.0.11-1~deb12u2)\n",
+        "Version: 3.0.11-1~deb12u1\n",
+        "Architecture: amd64\n\n",
+        "Package: bash\n",
+        "Status: install ok installed\n",
+        "Version: 5.2.15-2\n",
+        "Architecture: amd64\n\n",
+    );
+    let layer1 = build_ustar_tar(&[
+        ("etc/os-release", b"ID=customdebian\nVERSION_ID=12\n"),
+        ("var/lib/dpkg/status", dpkg_status.as_bytes()),
+        (
+            "app/package-lock.json",
+            br#"{"name":"app","packages":{"node_modules/lodash":{"version":"4.17.20"}}}"#,
+        ),
+        (
+            "keep/package-lock.json",
+            br#"{"name":"keep","packages":{"node_modules/minimist":{"version":"1.2.6"}}}"#,
+        ),
+    ]);
+    let mut layer2 = Vec::new();
+    // 0-byte overwrite supersedes Layer 1's `app/package-lock.json`, while `keep/` directory header must not wipe `keep/package-lock.json`.
+    push_ustar_entry_typed(&mut layer2, "app/package-lock.json", b'0', "", b"");
+    push_ustar_entry_typed(&mut layer2, "keep/", b'5', "", b"");
+    layer2.resize(layer2.len() + 1024, 0);
+
+    let cfg = br#"{"config":{"User":"65532","Cmd":["/app"]}}"#;
+    let manifest =
+        br#"[{"Config":"cfg.json","RepoTags":["deb-split:1.0"],"Layers":["l1.tar","l2.tar"]}]"#;
+
+    let mut archive_bytes = Vec::new();
+    push_ustar_entry_typed(&mut archive_bytes, "l1.tar", b'0', "", &layer1);
+    push_ustar_entry_typed(&mut archive_bytes, "l2.tar", b'0', "", &layer2);
+    push_ustar_entry_typed(&mut archive_bytes, "cfg.json", b'0', "", cfg);
+    push_ustar_entry_typed(&mut archive_bytes, "real-manifest.json", b'0', "", manifest);
+    push_ustar_entry_typed(
+        &mut archive_bytes,
+        "manifest.json",
+        b'1',
+        "real-manifest.json",
+        b"",
+    );
+    archive_bytes.resize(archive_bytes.len() + 1024, 0);
+    archive_bytes
+}
+
+#[test]
+fn cli_image_dpkg_source_split_pkg_and_layer_overwrites_work() {
+    let Ok(dir) = TempDir::new() else {
+        return;
+    };
+    let root = dir.path();
+
+    let archive_path = root.join("deb-split.tar");
+    assert!(fs::write(&archive_path, build_dpkg_split_and_overwrite_archive()).is_ok());
+
+    let adv_db_path = root.join("custom-adv.json");
+    let adv_db = serde_json::json!([
+        {
+            "package": "openssl",
+            "ecosystem": "customdebian",
+            "fixed_version": "3.0.11-1~deb12u2",
+            "cve": "CVE-2099-9001",
+            "severity": "high",
+            "epss": 0.5,
+            "kev": false,
+            "summary": "Demo OpenSSL split-package advisory"
+        }
+    ]);
+    assert!(fs::write(&adv_db_path, adv_db.to_string()).is_ok());
+
+    // 1. `uirapia image` matches `libssl3` via `Source: openssl` on unlisted Debian derivative and excludes superseded `lodash`.
+    let scan_out = Command::new(uirapia_bin())
+        .args(["image", "--format", "json", "--advisory-db"])
+        .arg(&adv_db_path)
+        .arg(&archive_path)
+        .output();
+    assert!(scan_out.is_ok());
+    if let Ok(out) = scan_out {
+        assert_eq!(out.status.code(), Some(1));
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.contains("CVE-2099-9001"));
+        assert!(stdout.contains("libssl3"));
+        assert!(!stdout.contains("bash"));
+        assert!(!stdout.contains("lodash"));
+    }
+
+    // 2. `uirapia sbom --image` retains `libssl3`, `bash`, and `minimist`, while `lodash` stays superseded.
+    let sbom_out = Command::new(uirapia_bin())
+        .args(["sbom", "--image"])
+        .arg(&archive_path)
+        .output();
+    assert!(sbom_out.is_ok());
+    if let Ok(out) = sbom_out {
+        assert_eq!(out.status.code(), Some(0));
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.contains("pkg:deb/customdebian/libssl3@3.0.11-1~deb12u1"));
+        assert!(stdout.contains("pkg:deb/customdebian/bash@5.2.15-2"));
+        assert!(stdout.contains("pkg:npm/minimist@1.2.6"));
+        assert!(!stdout.contains("lodash"));
+    }
+
+    // 3. Manifest referencing >256 layers triggers engine limit error with exit code 3.
+    let layer1 = build_ustar_tar(&[("etc/os-release", b"ID=debian\nVERSION_ID=12\n")]);
+    let cfg = br#"{"config":{"User":"65532","Cmd":["/app"]}}"#;
+    let repeated_layers = vec!["l1.tar"; 257];
+    let over_manifest = serde_json::json!([{
+        "Config": "cfg.json",
+        "RepoTags": ["too-many-layers:1.0"],
+        "Layers": repeated_layers,
+    }])
+    .to_string();
+    let over_archive = build_ustar_tar(&[
+        ("l1.tar", &layer1),
+        ("cfg.json", cfg),
+        ("manifest.json", over_manifest.as_bytes()),
+    ]);
+    let over_path = root.join("over-layers.tar");
+    assert!(fs::write(&over_path, over_archive).is_ok());
+    let over_out = Command::new(uirapia_bin())
+        .args(["image", "--format", "json"])
+        .arg(&over_path)
+        .output();
+    assert!(over_out.is_ok());
+    if let Ok(out) = over_out {
+        assert_eq!(out.status.code(), Some(3));
+        assert_eq!(out.stdout.len(), 0);
+        assert!(String::from_utf8_lossy(&out.stderr).contains("layer limit"));
+    }
+}

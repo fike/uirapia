@@ -117,7 +117,13 @@ pub(crate) fn build_sca_finding_from_parts(
     } else {
         adv.summary.as_str()
     };
-    let effective_eco = adv.ecosystem.as_deref().unwrap_or(dep.ecosystem);
+    let raw_eco = adv.ecosystem.as_deref().unwrap_or(dep.ecosystem);
+    let effective_eco =
+        if matches!(dep.ecosystem, "apk" | "deb") && !crate::advisories::is_os_ecosystem(raw_eco) {
+            dep.ecosystem
+        } else {
+            raw_eco
+        };
     let fixed_ver = adv.effective_fixed_version(effective_eco, &dep.version);
     let message = format!(
         "Vulnerable dependency `{}@{}` ({}{kev_tag}: {detail}; upgrade to >= `{fixed_ver}`; {reach_note})",

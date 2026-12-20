@@ -12,7 +12,10 @@ use std::io::{self, Read as _, Write as _};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
-use crate::release_check::{MAX_RELEASE_BINARY_BYTES, extract_section_value, validate_semver_tag};
+use crate::release_check::{
+    BinarySizeVerdict, MAX_RELEASE_BINARY_BYTES, WARN_RELEASE_BINARY_BYTES,
+    check_release_binary_budget, extract_section_value, validate_semver_tag,
+};
 
 const DEFAULT_OSXCROSS_ROOT: &str = "/opt/osxcross";
 const DEFAULT_OUT_REL: &str = "dist/macos";
@@ -568,11 +571,15 @@ fn validate_macho_release_binary(bin_path: &Path) -> Result<u64, String> {
     let meta = fs::metadata(bin_path)
         .map_err(|err| format!("failed stating {}: {err}", bin_path.display()))?;
     let size = meta.len();
-    if size == 0 || size >= MAX_RELEASE_BINARY_BYTES {
-        return Err(format!(
-            "release binary {} size {size} bytes violates 0 < size < {MAX_RELEASE_BINARY_BYTES} B (< 20 MiB) budget",
+    if check_release_binary_budget(bin_path, size)? == BinarySizeVerdict::Warn {
+        let scaled_mib = (size.saturating_mul(100)) / (1024 * 1024);
+        let whole_mib = scaled_mib / 100;
+        let frac_mib = scaled_mib % 100;
+        let _ = writeln!(
+            io::stderr(),
+            "warning: release binary {} ({size} B / {whole_mib}.{frac_mib:02} MiB) exceeds 18.50 MiB ({WARN_RELEASE_BINARY_BYTES} B) early-warning threshold (hard cap: < 20.00 MiB / {MAX_RELEASE_BINARY_BYTES} B)",
             bin_path.display()
-        ));
+        );
     }
 
     let mut file = File::open(bin_path)

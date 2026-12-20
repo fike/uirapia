@@ -74,6 +74,24 @@ jobs:
           CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_LINKER: rust-lld.exe
         run: cargo build --release --locked -p uirapia --target "$TARGET"
 
+      - name: Enforce < 20 MiB release binary budget (warn >= 18.5 MiB)
+        shell: bash
+        env:
+          BIN_PATH: target/${{ matrix.target }}/release/uirapia${{ matrix.ext }}
+        run: |
+          BYTES=$(wc -c < "$BIN_PATH" | tr -d '[:space:]')
+          MAX_BYTES=20971520
+          WARN_BYTES=19398656
+          MIB=$(awk -v b="$BYTES" 'BEGIN { printf "%.2f", b / 1048576 }')
+          echo "Release binary size (${BIN_PATH}): ${BYTES} B (${MIB} MiB; warn >= 18.50 MiB, hard cap < 20.00 MiB)"
+          if [ "$BYTES" -eq 0 ] || [ "$BYTES" -ge "$MAX_BYTES" ]; then
+            echo "::error::Release binary ${BIN_PATH} (${BYTES} B / ${MIB} MiB) exceeds < 20.00 MiB (${MAX_BYTES} B) budget"
+            exit 1
+          fi
+          if [ "$BYTES" -ge "$WARN_BYTES" ]; then
+            echo "::warning::Release binary ${BIN_PATH} (${BYTES} B / ${MIB} MiB) exceeds 18.50 MiB (${WARN_BYTES} B) early-warning threshold"
+          fi
+
       - name: Smoke-test native binary
         if: matrix.smoke == 'true'
         shell: bash
@@ -133,6 +151,25 @@ jobs:
           target/aarch64-apple-darwin/release/uirapia --version
           target/aarch64-apple-darwin/release/uirapia rules > /dev/null
           cargo build --release --locked -p uirapia --target x86_64-apple-darwin
+
+      - name: Enforce < 20 MiB macOS release binary budget (warn >= 18.5 MiB)
+        shell: bash
+        run: |
+          MAX_BYTES=20971520
+          WARN_BYTES=19398656
+          for TARGET in aarch64-apple-darwin x86_64-apple-darwin; do
+            BIN_PATH="target/${TARGET}/release/uirapia"
+            BYTES=$(wc -c < "$BIN_PATH" | tr -d '[:space:]')
+            MIB=$(awk -v b="$BYTES" 'BEGIN { printf "%.2f", b / 1048576 }')
+            echo "Release binary size (${BIN_PATH}): ${BYTES} B (${MIB} MiB; warn >= 18.50 MiB, hard cap < 20.00 MiB)"
+            if [ "$BYTES" -eq 0 ] || [ "$BYTES" -ge "$MAX_BYTES" ]; then
+              echo "::error::Release binary ${BIN_PATH} (${BYTES} B / ${MIB} MiB) exceeds < 20.00 MiB (${MAX_BYTES} B) budget"
+              exit 1
+            fi
+            if [ "$BYTES" -ge "$WARN_BYTES" ]; then
+              echo "::warning::Release binary ${BIN_PATH} (${BYTES} B / ${MIB} MiB) exceeds 18.50 MiB (${WARN_BYTES} B) early-warning threshold"
+            fi
+          done
 
       - name: Package macOS release archives
         shell: bash

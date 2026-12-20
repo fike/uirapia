@@ -61,7 +61,7 @@ flate2 = "1.1"
 ignore = "0.4"
 proptest = "1.6"
 rayon = "1.10"
-regex = "1.11"
+regex = { version = "1.11", default-features = false, features = ["std", "perf"] }
 rustls = { version = "0.23.48", default-features = false, features = ["ring", "std", "tls12"] }
 ruzstd = "0.9"
 serde = { version = "1.0.230", features = ["derive"] }
@@ -83,6 +83,37 @@ tree-sitter-rust = "0.24"
 tree-sitter-typescript = "0.23"
 
 [profile.release]
-lto = "thin"
+opt-level = "z"
+lto = "fat"
+panic = "abort"
 strip = "symbols"
 codegen-units = 1
+
+# Keep hot single-pass scanning crates at full speed (`opt-level = 3`) while cold networking,
+# config, CLI/server, and generated grammar wrapper crates optimize for size (`opt-level = "z"`).
+[profile.release.package.uirapia-core]
+opt-level = 3
+
+[profile.release.package.uirapia-sast]
+opt-level = 3
+
+[profile.release.package.uirapia-secrets]
+opt-level = 3
+
+[profile.release.package.uirapia-iac]
+opt-level = 3
+
+[profile.release.package.uirapia-sca]
+opt-level = 3
+
+[profile.release.package.aho-corasick]
+opt-level = 3
+
+[profile.release.package.memchr]
+opt-level = 3
+
+[profile.release.package.tree-sitter]
+opt-level = 3
+
+[profile.release.package.rayon]
+opt-level = 3

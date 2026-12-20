@@ -136,3 +136,16 @@ Run this repeatable four-phase gate before cutting every release tag (`vX.Y.Z`):
    - Validate paired `testdata/corpus` precision (`100%`, `0` false positives on `safe.*`) and Mega-Repository scale checks (`PostgreSQL`, `Kubernetes`, `Linux Kernel`, holding `Max RSS < 350 MiB` and binary `< 20 MiB`).
 4. **Version Cut & Signed Tag Publication:**
    - Bump `[workspace.package].version` in `Cargo.toml` (`+ Cargo.lock`), run `cargo xtask changelog --version X.Y.Z` to compile `changelog.d/` fragments and promote `## [Unreleased]` into `## [X.Y.Z] - YYYY-MM-DD` in `CHANGELOG.md`, update `docs/reference/releases.md` tables and `site/{index.html,404.html}` (`.logo-version` + `#releases`), pass `cargo xtask release-check --tag vX.Y.Z`, merge via PR (`Closes #<id>`), push annotated signed tag `vX.Y.Z` (triggering `release.yml` Linux/Windows SLSA/Cosign artifacts and `docs.yml` GitHub Pages deployment), and run Sumex `cross-build-macos` + `publish-macos-release` (`UIRAPIA_RELEASE_TAG=vX.Y.Z cargo xtask release-macos --upload`, or `release.yml` `workflow_dispatch` `include_macos=true` fallback), with `publish-crates.yml` dispatched manually via `workflow_dispatch`.
+
+### Release Binary Footprint Budget (`< 20 MiB`)
+
+Every PR, release build, and `xtask` check enforces Uirapia's compact core binary budget ([ADR 0003](../adr/0003-modular-plugins-and-roadmap.md)) using portable byte checks (`wc -c` + `awk` in workflows, `check_release_binary_budget` in `xtask`):
+
+| Gate / Setting | Threshold or Value | Where Enforced |
+| :--- | :--- | :--- |
+| **Early warning** | `>= 18.50 MiB` (`19,398,656 B`) | `ci.yml`, `release.yml`, `cargo xtask release-check`, `cargo xtask release-macos` |
+| **Hard cap** | `< 20.00 MiB` (`20,971,520 B`) | Fails `ci.yml`, `release.yml`, `cargo xtask release-check`, `cargo xtask release-macos` |
+| **Global release profile** | `opt-level = "z"`, `lto = "fat"`, `panic = "abort"`, `strip = "symbols"`, `codegen-units = 1` | `Cargo.toml` (`[profile.release]`) |
+| **Hot-path overrides (`opt-level = 3`)** | `uirapia-core`, `uirapia-sast`, `uirapia-secrets`, `uirapia-iac`, `uirapia-sca`, `aho-corasick`, `memchr`, `tree-sitter`, `rayon` | `Cargo.toml` (`[profile.release.package.*]`) |
+
+Keeping hot single-pass scanning crates at `opt-level = 3` preserves scan throughput and startup latency while cold networking, CLI/server, and configuration crates compile for minimal binary size.

@@ -1407,7 +1407,7 @@ jobs:
         );
         for f in &findings {
             let dump = format!("{f:?}");
-            for secret in [
+            for (idx, secret) in [
                 rsa_body,
                 ec_body,
                 pkcs8_body,
@@ -1418,10 +1418,13 @@ jobs:
                 bearer_tok,
                 basic_cred,
                 url_pass,
-            ] {
+            ]
+            .into_iter()
+            .enumerate()
+            {
                 assert!(
                     !dump.contains(secret),
-                    "rule {} leaked secret `{secret}` in {dump}",
+                    "rule {} leaked synthetic secret #{idx} in finding output",
                     f.rule_id
                 );
             }

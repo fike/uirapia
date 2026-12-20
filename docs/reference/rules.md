@@ -42,10 +42,10 @@ Run `uirapia rules` (or `uirapia rules --format json`) to inspect all `58` built
 
 | Rule ID | Default Severity | Primary CWE | Summary |
 | :--- | :--- | :--- | :--- |
-| `UIRAPIA-SEC-001` | `critical` | `CWE-798` | Hardcoded cloud or VCS credential (`AWS` access key or `GitHub` PAT). |
-| `UIRAPIA-SEC-002` | `critical` | `CWE-798` | Hardcoded AI, payment, or collaboration API token (`Anthropic`, `OpenAI`/`Stripe`, `Slack`). |
-| `UIRAPIA-SEC-003` | `critical` | `CWE-798` | Hardcoded `PEM` private key block with validated key body. |
-| `UIRAPIA-SEC-004` | `high` | `CWE-798` | High-entropy secret literal assigned to a credential identifier. |
+| `UIRAPIA-SEC-001` | `critical` | `CWE-798` | Hardcoded cloud or VCS credential (`AWS` `AKIA`/`ASIA` access key or `GitHub` `ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_`/`github_pat_` token). |
+| `UIRAPIA-SEC-002` | `critical` | `CWE-798` | Hardcoded AI, payment, or collaboration API token (`Anthropic`, `OpenAI` `sk-proj-`/`sk-svcacct-`/`sk-admin-`, `Stripe` `sk_live_`/`rk_live_` + legacy `sk-live-`, `Slack`). |
+| `UIRAPIA-SEC-003` | `critical` | `CWE-798` | Hardcoded `PEM` private key block (`RSA`/`EC`/`OPENSSH`/`DSA`/`PKCS#8 ENCRYPTED PRIVATE KEY`) with validated key body and full multiline/escaped-block scrubbing. |
+| `UIRAPIA-SEC-004` | `high` | `CWE-798` | High-entropy secret literal assigned to a quoted or unquoted credential identifier (JSON, YAML, `.env`, dict, `=>` hashrocket), retaining uppercase hex/Base32 keys while suppressing constants and `{env:...}`/`{file:...}` placeholders. |
 
 ## 3. Reachable Software Composition Analysis (`uirapia-sca` — 1 Rule)
 

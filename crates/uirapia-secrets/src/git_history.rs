@@ -13,7 +13,9 @@ use uirapia_core::{
     is_path_excluded, redact_secret, validate_git_ref,
 };
 
-use crate::{CompiledScanner, SCANNER, collect_secret_hits, redacted_line_snippet};
+use crate::{
+    CompiledScanner, SCANNER, build_redaction_spans, collect_secret_hits, redacted_line_snippet,
+};
 
 /// Default commit traversal cap when `--git-history` is enabled without `--max-commits`.
 pub const DEFAULT_MAX_HISTORY_COMMITS: usize = 500;
@@ -163,9 +165,7 @@ impl<'a> StreamState<'a> {
 
         let hits = collect_secret_hits(self.scanner, &self.hunk.text);
         if !hits.is_empty() {
-            let mut all_secrets: Vec<&str> = hits.iter().map(|h| h.secret_value).collect();
-            all_secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
-            all_secrets.dedup();
+            let spans = build_redaction_spans(&hits);
 
             let rel_str = rel_path.to_string_lossy().replace('\\', "/");
             let line_index = LineIndex::new(&self.hunk.text);
@@ -194,7 +194,12 @@ impl<'a> StreamState<'a> {
                 start.line = actual_line;
 
                 let redacted = redact_secret(hit.secret_value);
-                let snippet = redacted_line_snippet(&self.hunk.text, hit.anchor_byte, &all_secrets);
+                let snippet = redacted_line_snippet(
+                    &self.hunk.text,
+                    hit.anchor_byte,
+                    hit.secret_value,
+                    &spans,
+                );
                 let legacy_fingerprint =
                     Some(compute_fingerprint(hit.spec.id, &rel_str, &redacted));
                 let message = if short_hash.is_empty() {

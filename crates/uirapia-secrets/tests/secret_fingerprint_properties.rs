@@ -45,7 +45,7 @@ proptest! {
     fn prop_unquoted_non_secrets_never_trigger_sec_004(
         seg1 in "[a-z0-9]{3,10}",
         seg2 in "[a-z0-9]{3,10}",
-        upper in "[A-Z][A-Z0-9_]{16,28}",
+        upper in "[A-Z]{2,8}_[A-Z0-9_]{14,24}",
     ) {
         let src = format!(
             "api_key=https://{seg1}.example.com/{seg2}/token\n\
@@ -80,5 +80,24 @@ proptest! {
     fn prop_scan_file_and_scrub_secrets_never_panic_on_arbitrary_utf8(raw in ".*") {
         let _ = scrub_secrets(&raw);
         let _ = scan_file(&mem_file("fuzz.env", &raw));
+    }
+
+    #[test]
+    fn prop_scrub_secrets_masks_multiline_pem_and_quoted_json_secrets(
+        body in "[A-Za-z0-9+/]{32,48}",
+        tail_key in "[A-Za-z0-9]{20,28}",
+    ) {
+        let pem = format!(
+            "-----BEGIN ENCRYPTED {}-----\nMIIFDjBABgkqhkiG9w0BBQ0wMzAbBgkqhkiG9w0BBQww\n{body}\n-----END ENCRYPTED {}-----\n",
+            "PRIVATE KEY", "PRIVATE KEY"
+        );
+        let scrubbed_pem = scrub_secrets(&pem);
+        prop_assert!(!scrubbed_pem.contains(&body));
+        prop_assert!(!scrubbed_pem.contains("-----END ENCRYPTED"));
+
+        let stripe = format!("{}{tail_key}", "sk_live_");
+        let json = format!(r#"{{"api_key": "{stripe}"}}"#);
+        let scrubbed_json = scrub_secrets(&json);
+        prop_assert!(!scrubbed_json.contains(&stripe));
     }
 }

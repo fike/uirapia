@@ -30,7 +30,7 @@ pub const fn default_engine_kind() -> EngineKind {
 
 /// Returns metadata for all built-in structural `SAST` rules.
 pub fn builtin_rules() -> Vec<RuleMetadata> {
-    let mut all = Vec::with_capacity(27);
+    let mut all = Vec::with_capacity(28);
     all.extend(python::rules());
     all.extend(js::rules());
     all.extend(go::rules());
@@ -152,9 +152,9 @@ mod tests {
     }
 
     #[test]
-    fn builtin_rules_exposes_all_twenty_seven_sast_rules() {
+    fn builtin_rules_exposes_all_sast_rules() {
         let rules = builtin_rules();
-        assert_eq!(rules.len(), 27);
+        assert_eq!(rules.len(), 28);
         assert_eq!(subsystem_name(), "uirapia-sast");
         assert_eq!(default_engine_kind(), EngineKind::Sast);
     }
@@ -291,6 +291,7 @@ fn safe(host: &str) {
         verify_corpus_dir("testdata/corpus/php/web-vulns");
         verify_corpus_dir("testdata/corpus/cpp/memory-and-format");
         verify_corpus_dir("testdata/corpus/ruby/rails-vulns");
+        verify_corpus_dir("testdata/corpus/rust/tls-and-crypto");
     }
 
     #[test]
@@ -650,5 +651,144 @@ query: |
                 c2.first().map(|f| &f.legacy_fingerprint)
             );
         }
+    }
+
+    #[test]
+    fn rust_tls_rule_detects_bypasses_and_line_shift_resilient_fingerprints() {
+        let unsafe_rs = "\
+use openssl::ssl::{SslConnector, SslMethod, SslVerifyMode};
+
+fn build_clients() {
+    let _c = reqwest::Client::builder()
+        .danger_accept_invalid_certs(true)
+        .build();
+    let _h = native_tls::TlsConnector::builder()
+        .danger_accept_invalid_hostnames((true))
+        .build();
+    let mut ssl = SslConnector::builder(SslMethod::tls()).ok();
+    if let Some(ref mut b) = ssl {
+        b.set_verify(openssl::ssl::SslVerifyMode::NONE);
+    }
+    let mut easy = curl::easy::Easy::new();
+    let _ = easy.ssl_verify_peer(false);
+    let _ = easy.ssl_verify_host(false);
+}
+
+#[cfg(not(test))]
+fn prod_only_client() {
+    let _ = reqwest::Client::builder()
+        .danger_accept_invalid_certs(true)
+        .build();
+}
+";
+        let findings = scan_file(&mem_file("src/client.rs", unsafe_rs));
+        assert_eq!(findings.len(), 6);
+        let expected: &[(usize, usize)] =
+            &[(5, 10), (8, 10), (12, 11), (15, 18), (16, 18), (22, 10)];
+        for (idx, &(exp_line, exp_col)) in expected.iter().enumerate() {
+            let found = findings.get(idx);
+            assert!(found.is_some());
+            if let Some(f) = found {
+                assert_eq!(f.rule_id, "UIRAPIA-RS-002");
+                assert_eq!(f.cwe, CweId::new(295));
+                assert_eq!(f.severity, Severity::High);
+                assert_eq!(f.start.line.get(), exp_line);
+                assert_eq!(f.start.column.get(), exp_col);
+                assert_eq!(f.fingerprint.len(), 64);
+            }
+        }
+
+        let shifted = format!("\n\n{unsafe_rs}");
+        let shifted_findings = scan_file(&mem_file("src/client.rs", &shifted));
+        assert_eq!(
+            findings.first().map(|f| &f.fingerprint),
+            shifted_findings.first().map(|f| &f.fingerprint)
+        );
+    }
+
+    #[test]
+    fn rust_tls_rule_suppresses_safe_and_test_contexts() {
+        let safe_rs = "\
+// danger_accept_invalid_certs(true)
+fn safe(flag: bool, cert: reqwest::Certificate) {
+    let _s = \"ssl_verify_peer(false)\";
+    let _c = reqwest::Client::builder()
+        .add_root_certificate(cert)
+        .danger_accept_invalid_certs(false)
+        .danger_accept_invalid_hostnames(false)
+        .danger_accept_invalid_certs(flag)
+        .build();
+    let _ssl = SslVerifyMode::PEER;
+    ssl.set_verify(SslVerifyMode::PEER);
+    easy.ssl_verify_peer(true);
+    easy.ssl_verify_host(true);
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn mock() {
+        let _ = reqwest::Client::builder()
+            .danger_accept_invalid_certs(true)
+            .build();
+    }
+}
+
+#[cfg(all(unix, test))]
+fn unix_test_helper() {
+    let _ = reqwest::Client::builder()
+        .danger_accept_invalid_certs(true)
+        .build();
+}
+
+#[cfg(any(test, feature = \"test-utils\"))]
+fn test_util_helper() {
+    let _ = reqwest::Client::builder()
+        .danger_accept_invalid_certs(true)
+        .build();
+}
+
+#[cfg_attr(test, allow(dead_code))]
+fn cfg_attr_test_helper() {
+    let _ = reqwest::Client::builder()
+        .danger_accept_invalid_certs(true)
+        .build();
+}
+
+#[tokio::test]
+async fn async_mock() {
+    let _ = native_tls::TlsConnector::builder()
+        .danger_accept_invalid_hostnames(true)
+        .build();
+}
+";
+        assert_eq!(scan_file(&mem_file("src/safe.rs", safe_rs)).len(), 0);
+
+        let inner_cfg_test =
+            "#![cfg(test)]\nfn h() { let _ = c.danger_accept_invalid_certs(true); }\n";
+        assert_eq!(
+            scan_file(&mem_file("src/test_helpers.rs", inner_cfg_test)).len(),
+            0
+        );
+
+        let prod_in_test_paths = "fn h() { let _ = c.danger_accept_invalid_certs(true); }\n";
+        for path in [
+            "tests/integration.rs",
+            "crates/foo/tests/http.rs",
+            "benches/tls.rs",
+            "fuzz/fuzz_targets/fuzz_tls.rs",
+            "src/client_test.rs",
+            "src/client_tests.rs",
+        ] {
+            assert_eq!(
+                scan_file(&mem_file(path, prod_in_test_paths)).len(),
+                0,
+                "expected test/fuzz path `{path}` to suppress UIRAPIA-RS-002"
+            );
+        }
+
+        // `#[cfg_attr(feature = "foo", test)]` is still compiled in non-test builds.
+        let cond_test = "#[cfg_attr(feature = \"foo\", test)]\nfn h() { let _ = c.danger_accept_invalid_certs(true); }\n";
+        assert_eq!(scan_file(&mem_file("src/cond.rs", cond_test)).len(), 1);
     }
 }

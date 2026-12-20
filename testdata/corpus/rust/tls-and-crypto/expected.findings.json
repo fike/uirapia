@@ -4,38 +4,86 @@
   "expected_findings": [
     {
       "file": "unsafe.rs",
-      "line": 8,
+      "line": 13,
       "cwe": "CWE-78",
       "severity": "high"
     },
     {
       "file": "unsafe.rs",
-      "line": 13,
+      "line": 18,
       "cwe": "CWE-295",
       "severity": "high"
     },
     {
       "file": "unsafe.rs",
-      "line": 17,
+      "line": 22,
       "cwe": "CWE-295",
       "severity": "high"
     },
     {
       "file": "unsafe.rs",
-      "line": 21,
+      "line": 26,
       "cwe": "CWE-295",
       "severity": "high"
     },
     {
       "file": "unsafe.rs",
-      "line": 24,
+      "line": 29,
       "cwe": "CWE-295",
       "severity": "high"
     },
     {
       "file": "unsafe.rs",
-      "line": 25,
+      "line": 30,
       "cwe": "CWE-295",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe.rs",
+      "line": 37,
+      "cwe": "CWE-321",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe.rs",
+      "line": 38,
+      "cwe": "CWE-321",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe.rs",
+      "line": 39,
+      "cwe": "CWE-1204",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe.rs",
+      "line": 40,
+      "cwe": "CWE-321",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe.rs",
+      "line": 41,
+      "cwe": "CWE-1204",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe.rs",
+      "line": 42,
+      "cwe": "CWE-321",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe.rs",
+      "line": 44,
+      "cwe": "CWE-321",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe.rs",
+      "line": 45,
+      "cwe": "CWE-1204",
       "severity": "high"
     }
   ],

@@ -12,7 +12,7 @@
 | `uirapia advisories sync [PATH\|--image TAR]` | Query `OSV.dev`, `FIRST.org` `EPSS` (`epss` + `epss_percentile`), and `CISA KEV` for lockfiles or OCI archives (`--api-url`, `--epss-url`, `--kev-url`, `--no-enrich`, `--output\|-o <FILE\|->`) into `.uirapia-advisories.json`. |
 | `uirapia advisories status [PATH] [--advisory-db <FILE>] [--format\|-f text\|json]` | Inspect offline built-in + cached advisory telemetry (`KEV`/`EPSS`, lockfiles, cache age, `24h` `sync_recommended` threshold) without network calls; exits `2` on corrupt cache JSON. |
 | `uirapia plugin <list\|trust\|verify\|remove\|run>` | Manage and execute `SHA-256`-verified external subprocess plugins (`uirapia-<name>`) isolated from scanned repositories ([ADR 0009](../adr/0009-zero-trust-subprocess-plugin-dispatcher.md)). |
-| `uirapia rules [--format\|-f text\|json] [--rules <PATH>]` | List all [57 built-in rules](./rules.md) plus any workspace or `--rules` declarative YAML custom rules. |
+| `uirapia rules [--format\|-f text\|json] [--rules <PATH>]` | List all [58 built-in rules](./rules.md) plus any workspace or `--rules` declarative YAML custom rules. |
 | `uirapia merge [--] <SARIF...>` | Preserve distinct per-driver `runs[]` (OASIS SARIF 2.1.0 §3.14) while collapsing same-driver runs and deduplicating findings by fingerprint. |
 | `uirapia mcp` | Start the JSON-RPC 2.0 Model Context Protocol (`2024-11-05`) server over `stdio` ([9 tools](#mcp-protocol-tools-uirapia-mcp); see [MCP Setup Guide](../how-to/ai-agents-and-ci.md#2-configure-the-model-context-protocol-mcp-server)). |
 | `uirapia lsp` | Start the JSON-RPC 2.0 Language Server Protocol (`Content-Length` stdio) server ([LSP Methods](#lsp-protocol-methods-uirapia-lsp)). |

@@ -1,10 +1,10 @@
-# Built-in Detection Rules Catalog (57 Rules)
+# Built-in Detection Rules Catalog (58 Rules)
 
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 
-Run `uirapia rules` (or `uirapia rules --format json`) to inspect all `57` built-in rules (`39` in `v0.1.0`, `10` Kubernetes/Helm/Terraform IaC rules in [ADR 0005](../adr/0005-zero-alloc-k8s-helm-terraform-iac.md), `3` OCI Container Image posture rules in [ADR 0008](../adr/0008-streaming-oci-container-image-inspection.md), `4` Sumex pipeline security rules, and `1` Rust TLS verification rule). To add organization-specific `Tree-sitter` YAML SAST rules, see [Custom YAML SAST Rules & Zero-Trust Plugins](../how-to/custom-rules-and-plugins.md).
+Run `uirapia rules` (or `uirapia rules --format json`) to inspect all `58` built-in rules (`39` in `v0.1.0`, `10` Kubernetes/Helm/Terraform IaC rules in [ADR 0005](../adr/0005-zero-alloc-k8s-helm-terraform-iac.md), `3` OCI Container Image posture rules in [ADR 0008](../adr/0008-streaming-oci-container-image-inspection.md), `4` Sumex pipeline security rules, and `2` Rust TLS & cryptography rules). To add organization-specific `Tree-sitter` YAML SAST rules, see [Custom YAML SAST Rules & Zero-Trust Plugins](../how-to/custom-rules-and-plugins.md).
 
-## 1. Structural SAST (`uirapia-sast` — 28 Rules)
+## 1. Structural SAST (`uirapia-sast` — 29 Rules)
 
 | Rule ID | Ecosystem | Default Severity | Primary CWE | Summary |
 | :--- | :--- | :--- | :--- | :--- |
@@ -19,6 +19,7 @@ Run `uirapia rules` (or `uirapia rules --format json`) to inspect all `57` built
 | `UIRAPIA-GO-003` | Go | `medium` | `CWE-327` | Use of broken cryptographic hash (`crypto/md5` or `crypto/sha1`). |
 | `UIRAPIA-RS-001` | Rust | `high` | `CWE-78` | `Command::new("sh" \| "bash")` chained with `-c` and a non-literal command string. |
 | `UIRAPIA-RS-002` | Rust | `high` | `CWE-295` | `TLS` certificate or hostname verification disabled (`danger_accept_invalid_certs(true)`, `danger_accept_invalid_hostnames(true)`, `SslVerifyMode::NONE`, `ssl_verify_peer(false)`, `ssl_verify_host(false)`). |
+| `UIRAPIA-RS-003` | Rust | `high` | `CWE-321` / `CWE-1204` | Hardcoded cryptographic key, nonce, or IV passed to a recognized Rust cryptography crate (`aes-gcm`, `chacha20poly1305`, `aead`, `ring`, `aws-lc-rs`, `hmac`, `aes`, `cipher`, `cbc`, `ctr`, `orion`) with mutable-buffer kill and test/fuzz exclusion. |
 | `UIRAPIA-JAVA-001` | Java | `high` | `CWE-78` | Dynamic OS command passed to `Runtime.exec()` or shell `ProcessBuilder`. |
 | `UIRAPIA-JAVA-002` | Java | `high` | `CWE-89` | JDBC / JPA SQL or JPQL query constructed via string concatenation or `String.format`. |
 | `UIRAPIA-JAVA-003` | Java | `high` | `CWE-295` / `CWE-327` | Permissive `X509TrustManager` / `NoopHostnameVerifier` TLS bypass or weak `MD5`/`SHA-1`/`ECB` cryptography. |

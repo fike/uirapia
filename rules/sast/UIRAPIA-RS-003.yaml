@@ -1,0 +1,29 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-RS-003
+license: Apache-2.0
+engine: sast
+languages:
+  - rust
+severity: high
+confidence: high
+cwe: CWE-321
+owasp: A02:2021
+message: "Hardcoded cryptographic key, nonce, or IV passed to a Rust cryptography primitive."
+remediation: "Generate keys and nonces/IVs dynamically with a CSPRNG (`OsRng`, `getrandom`, `ring::rand::SystemRandom`) or load key material from a secret manager/environment."
+ast_matcher:
+  node_kind: call_expression
+  require_crypto_crate_provenance: true
+  sinks:
+    - Nonce::from_slice
+    - XNonce::from_slice
+    - Nonce::assume_unique_for_key
+    - Aes256Gcm::new_from_slice
+    - ChaCha20Poly1305::new_from_slice
+    - UnboundKey::new
+    - hmac::Key::new
+    - Hmac::new_from_slice
+    - KeyIvInit::new_from_slices
+  exclude_test_contexts: true
+references:
+  - https://cwe.mitre.org/data/definitions/321.html
+  - https://cwe.mitre.org/data/definitions/1204.html

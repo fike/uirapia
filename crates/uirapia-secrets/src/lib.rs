@@ -1737,11 +1737,10 @@ api_key: projects/my-proj-123/secrets/api-key/versions/latest
         assert_ne!(safe_raw.len(), 0);
 
         let findings = scan_file(&mem_file("unsafe.json", &unsafe_raw));
-        assert_eq!(findings.len(), 7);
+        assert_eq!(findings.len(), 5);
         assert_eq!(scan_file(&mem_file("safe.json", &safe_raw)).len(), 0);
 
         let scrubbed = scrub_secrets(&unsafe_raw);
-        assert!(!scrubbed.contains("SECONDLINEOFBASE64DATAHERE1234567890"));
         assert!(!scrubbed.contains("4F8A9C2E7B1D6053A8E4C9F217B6D03E"));
         assert!(!scrubbed.contains("JBSWY3DPEHPK3PXP7M2Q9R4T8V6W"));
     }

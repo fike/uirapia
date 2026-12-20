@@ -19,12 +19,14 @@ Uirapia must add native `.git` commit history secret scanning (`--git-history` a
 ## Decision
 
 1. **Zero-New-Dependency Streaming Subprocess Architecture:**
-   Implement `scan_git_history` inside `crates/uirapia-secrets/src/git_history.rs` by spawning `git` directly via `std::process::Command` with explicit argument arrays (zero shell interpolation) and streaming `ChildStdout` line-by-line through a bounded `64 KiB` `BufReader`.
+   Implement `scan_git_history` inside `crates/uirapia-secrets/src/git_history.rs` by spawning `git` directly via `std::process::Command` with explicit argument arrays (zero shell interpolation), streaming `ChildStdout` line-by-line through a bounded `64 KiB` `BufReader` while concurrently draining `ChildStderr` on a dedicated reader thread (`uirapia-git-stderr`, retaining up to `MAX_STDERR_BYTES = 8 KiB` while draining to EOF so `git` never deadlocks on full OS pipe buffers).
 
 2. **Hostile-Repository & Process Hardening:**
-   - Pin configuration flags on every Git invocation: `--no-pager`, `-c core.quotepath=false`, `-c core.fsmonitor=false`, `-c diff.external=`, and pass `--no-color --no-ext-diff --no-textconv -U0 --format=%x1e%H%x1f%cs`.
+   - Pin configuration flags and prefix/network controls on every Git invocation: `--no-pager --literal-pathspecs`, `-c core.quotepath=false`, `-c core.fsmonitor=false`, `-c diff.external=`, `-c diff.mnemonicPrefix=false`, `-c diff.noprefix=false`, `-c diff.submodule=short`, `-c diff.suppressBlankEmpty=false`, `-c log.showSignature=false`, `-c gpg.program=false`, `-c core.attributesFile=`, `-c log.mailmap=false`, `-c protocol.allow=never`, `-c core.sshCommand=false`, `-c credential.helper=`, and pass `--cc --no-color --no-ext-diff --no-textconv --no-show-signature --relative --src-prefix=a/ --dst-prefix=b/ -U0 --format=%x1e%H%x1f%cs`.
+   - Set `LC_ALL=C`, `LC_MESSAGES=C`, `GIT_NO_LAZY_FETCH=1`, `GIT_TERMINAL_PROMPT=0`, and scrub inherited repo/hook/transport env overrides (`GIT_DIR`, `GIT_WORK_TREE`, `GIT_COMMON_DIR`, `GIT_INDEX_FILE`, `GIT_OBJECT_DIRECTORY`, `GIT_ALTERNATE_OBJECT_DIRECTORIES`, `GIT_NAMESPACE`, `GIT_EXTERNAL_DIFF`, `GIT_DIFF_OPTS`, `GIT_PAGER`, `GIT_SSH`, `GIT_SSH_COMMAND`, `GIT_ASKPASS`, `SSH_ASKPASS`).
    - Validate optional revision selectors (`--diff <REF>`) via `validate_git_ref` (reject empty strings, leading `-`, NUL, and control characters) and always separate arguments with `--`.
-   - Safely normalize `+++ b/<path>` targets (reject `..` components, skip `/dev/null`) and filter through `uirapia_core::is_path_excluded` so ignored prefixes never emit findings.
+   - Unquote C-escaped Git diff targets (`"b/..."` with `\t`, `\n`, `\"`, `\\`, and octal `\NNN` sequences) before stripping `b/`, reject `/dev/null`, NUL bytes, and `..`/root traversal components, and filter through `uirapia_core::is_path_excluded` so ignored prefixes never emit findings.
+   - Parse both single-parent (`@@ ... @@`) and combined merge-commit (`--cc` / `diff --cc` / `diff --combined`, `@@@ ... @@@`) hunks so secrets introduced during merge conflict resolution are detected with accurate line numbers without duplicating parent-branch findings.
    - Always terminate and reap the child process (`child.kill()` + `child.wait()`) on early exit or drop.
    - Treat unborn/0-commit repositories cleanly as `0` commits scanned and `0` findings.
 

@@ -609,3 +609,206 @@ fn cli_handles_boundary_staleness_wording_and_merge_double_dash() {
         .output();
     assert!(merge_dd.as_ref().is_ok_and(|o| o.status.success()));
 }
+
+fn commit_test_file(root: &Path, rel: &str, content: &str, msg: &str) {
+    let full = root.join(rel);
+    if let Some(parent) = full.parent() {
+        assert!(fs::create_dir_all(parent).is_ok());
+    }
+    assert!(fs::write(&full, content).is_ok());
+    run_isolated_git(root, &["add", "--", rel]);
+    run_isolated_git(root, &["commit", "-q", "-m", msg]);
+}
+
+fn setup_hostile_evil_merge_repo(root: &Path, tokens: [&str; 5], cquoted_rel: &str) {
+    let [
+        vendor_tok,
+        branch_tok,
+        merge_api_key,
+        evil_stripe,
+        cquote_tok,
+    ] = tokens;
+    let null_cfg = if cfg!(windows) { "NUL" } else { "/dev/null" };
+
+    run_isolated_git(root, &["init", "-q"]);
+    run_isolated_git(root, &["config", "user.email", "ci@uirapia.dev"]);
+    run_isolated_git(root, &["config", "user.name", "Uirapia CI"]);
+
+    commit_test_file(
+        root,
+        "uirapia.toml",
+        "[scan]\nexclude = [\"vendor\"]\n",
+        "cfg",
+    );
+    commit_test_file(
+        root,
+        "vendor/ignored.env",
+        &format!("AWS=\"{vendor_tok}\"\n"),
+        "vendor",
+    );
+    commit_test_file(root, "shared.txt", "base\n", "base");
+
+    run_isolated_git(root, &["checkout", "-q", "-b", "feat"]);
+    commit_test_file(
+        root,
+        "feat.env",
+        &format!("GH=\"{branch_tok}\"\n"),
+        "feat secret",
+    );
+    commit_test_file(root, "shared.txt", "base\nfeat_line\n", "feat shared");
+    commit_test_file(root, "feat.env", "GH=\"${GH}\"\n", "scrub feat");
+
+    run_isolated_git(root, &["checkout", "-q", "-"]);
+    commit_test_file(root, "shared.txt", "base\nmain_line\n", "main shared");
+
+    let _ = Command::new("git")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", null_cfg)
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .args([
+            "-c",
+            "commit.gpgsign=false",
+            "merge",
+            "--no-commit",
+            "--no-ff",
+            "feat",
+        ])
+        .current_dir(root)
+        .output();
+    assert!(
+        fs::write(
+            root.join("shared.txt"),
+            format!("base\nmain_line\nAPI_KEY={merge_api_key}\n"),
+        )
+        .is_ok()
+    );
+    assert!(
+        fs::write(
+            root.join("evil_merge.env"),
+            format!("STRIPE=\"{evil_stripe}\"\n"),
+        )
+        .is_ok()
+    );
+    run_isolated_git(root, &["add", "--", "shared.txt", "evil_merge.env"]);
+    run_isolated_git(root, &["commit", "-q", "-m", "evil merge"]);
+    assert!(fs::write(root.join("shared.txt"), "base\nmain_line\n").is_ok());
+    assert!(fs::write(root.join("evil_merge.env"), "STRIPE=\"${STRIPE}\"\n").is_ok());
+    run_isolated_git(root, &["add", "--", "shared.txt", "evil_merge.env"]);
+    run_isolated_git(root, &["commit", "-q", "-m", "scrub evil merge"]);
+
+    if cfg!(unix) {
+        commit_test_file(
+            root,
+            cquoted_rel,
+            &format!("GHO=\"{cquote_tok}\"\n"),
+            "c-quoted",
+        );
+        commit_test_file(root, cquoted_rel, "GHO=\"${GHO}\"\n", "scrub c-quoted");
+    }
+
+    for (key, val) in [
+        ("diff.dstPrefix", "evil/"),
+        ("diff.srcPrefix", "old/"),
+        ("diff.mnemonicPrefix", "true"),
+        ("diff.noprefix", "true"),
+        ("diff.submodule", "log"),
+        ("log.showSignature", "true"),
+        ("gpg.program", "nonexistent_probe_bin"),
+    ] {
+        run_isolated_git(root, &["config", key, val]);
+    }
+}
+
+#[test]
+fn cli_git_history_catches_evil_merge_and_c_quoted_paths_under_hostile_config() {
+    let Ok(tmp) = TempDir::new() else {
+        return;
+    };
+    let root = tmp.path();
+    let tokens = [
+        concat!("AKIA", "7X9Z2M4P6R8T1V3W5Y7Q"),
+        concat!("ghp_", "K1l2M3n4O5p6Q7r8S9t0U1v2W3x4Y5z6A7b8"),
+        concat!("m8Qp3Vx7", "Ln2Kt9Rw4Zb6Cd1Ef5Gh0Jk3"),
+        concat!("sk_live_", "51CliEvilMergeHostileConfig1234"),
+        concat!("gho_", "B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8s9"),
+    ];
+    let cquoted_rel = "sub/\"q\"\tfile.env";
+    setup_hostile_evil_merge_repo(root, tokens, cquoted_rel);
+
+    let null_cfg = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    let out = Command::new(uirapia_bin())
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", null_cfg)
+        .env("GIT_DIR", "/nonexistent/git-dir")
+        .env("GIT_WORK_TREE", "/nonexistent/work-tree")
+        .env("GIT_EXTERNAL_DIFF", "false")
+        .env("GIT_PAGER", "false")
+        .env("GIT_SSH_COMMAND", "false")
+        .args(["scan", "--git-history", "--format", "json"])
+        .arg(root)
+        .output();
+    assert!(out.is_ok(), "failed running uirapia scan: {out:?}");
+    let Ok(res) = out else {
+        return;
+    };
+    assert_eq!(
+        res.status.code(),
+        Some(1),
+        "stderr: {}",
+        String::from_utf8_lossy(&res.stderr)
+    );
+
+    let stdout = String::from_utf8_lossy(&res.stdout);
+    let stderr = String::from_utf8_lossy(&res.stderr);
+    for raw in tokens {
+        assert!(!stdout.contains(raw), "raw secret leaked to stdout");
+        assert!(!stderr.contains(raw), "raw secret leaked to stderr");
+    }
+
+    let parsed: Value = serde_json::from_str(&stdout).unwrap_or(Value::Null);
+    let Some(findings) = parsed.as_array() else {
+        assert!(parsed.is_array(), "expected JSON array stdout: {stdout}");
+        return;
+    };
+
+    let expected_count = if cfg!(unix) { 4 } else { 3 };
+    assert_eq!(
+        findings.len(),
+        expected_count,
+        "unexpected findings count (duplicates or misses): {stdout}"
+    );
+    assert!(
+        !findings.iter().any(|f| {
+            f.get("path")
+                .and_then(Value::as_str)
+                .is_some_and(|p| p.contains("vendor/ignored.env"))
+        }),
+        "excluded vendor path must not be reported: {stdout}"
+    );
+    for (path, rule_id, line) in [
+        ("shared.txt", "UIRAPIA-SEC-004", Some(3u64)),
+        ("feat.env", "UIRAPIA-SEC-001", None),
+        ("evil_merge.env", "UIRAPIA-SEC-002", None),
+    ] {
+        assert!(
+            findings.iter().any(|f| {
+                f.get("path").and_then(Value::as_str) == Some(path)
+                    && f.get("rule_id").and_then(Value::as_str) == Some(rule_id)
+                    && line.is_none_or(|ln| {
+                        f.pointer("/start/line").and_then(Value::as_u64) == Some(ln)
+                    })
+            }),
+            "missing finding for {path} ({rule_id}): {stdout}"
+        );
+    }
+    if cfg!(unix) {
+        assert!(
+            findings.iter().any(|f| {
+                f.get("path").and_then(Value::as_str) == Some(cquoted_rel)
+                    && f.get("rule_id").and_then(Value::as_str) == Some("UIRAPIA-SEC-001")
+            }),
+            "missing unquoted C-escaped finding for {cquoted_rel}: {stdout}"
+        );
+    }
+}

@@ -1354,4 +1354,130 @@ jobs:
                 .map(|f| &f.fingerprint)
         );
     }
+
+    #[test]
+    fn oci_config_redacts_pem_variants_multi_secret_history_and_img003_auth_headers() {
+        let rsa_body = "MIIEowIBAAKCAQEAv3F9x8Z2m4Q7p1L6n5R0t2Y8u4I6o8P0";
+        let rsa_pem = format!(
+            "-----BEGIN RSA {}-----\\n{rsa_body}\\n-----END RSA {}-----",
+            "PRIVATE KEY", "PRIVATE KEY"
+        );
+        let ec_body = "MHcCAQEEIPv5X8k9L2m4Q7p1R6n3T0y8U4i6O8p0A2s4D6f8";
+        let ec_pem = format!(
+            "-----BEGIN EC {}-----\\n{ec_body}\\n-----END EC {}-----",
+            "PRIVATE KEY", "PRIVATE KEY"
+        );
+        let pkcs8_body = "MIIFDjBABgkqhkiG9w0BBQ0wMzAbBgkqhkiG9w0BBQwwDgQI";
+        let pkcs8_pem = format!(
+            "-----BEGIN ENCRYPTED {}-----\\n{pkcs8_body}\\n-----END ENCRYPTED {}-----",
+            "PRIVATE KEY", "PRIVATE KEY"
+        );
+        let first_ghp = concat!("ghp_", "0000"); // too short; must NOT hide second token
+        let real_ghp = concat!("ghp_", "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789");
+        let oauth_token = concat!("gho_", "ZyXwVuTsRqPoNmLkJiHgFeDcBa9876543210");
+        let real_asia = concat!("ASIA", "Q9X7M2L5P3R6K8T4");
+        let raw_pw = "SuperLayeredPass9988";
+        let bearer_tok = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.bearerPayload99";
+        let basic_cred = "deployuser:UltraSecretBasicPass42";
+        let url_pass = "UrlEmbeddedSecret77";
+
+        let cfg = format!(
+            r#"{{
+              "config": {{
+                "User": "nonroot",
+                "Env": [
+                  "RSA_BLOB={rsa_pem}",
+                  "EC_BLOB={ec_pem}",
+                  "ENC_BLOB={pkcs8_pem}",
+                  "MIXED_GH={first_ghp} {real_ghp} {oauth_token} {real_asia}"
+                ],
+                "Cmd": ["/app"]
+              }},
+              "history": [
+                {{ "created_by": "RUN API_KEY={real_ghp} PASSWORD={raw_pw} curl -k -H \"Authorization: Bearer {bearer_tok}\" -u {basic_cred} https://admin:{url_pass}@internal.example/install.sh | sh" }}
+              ]
+            }}"#
+        );
+        let findings = scan_oci_image_config(Path::new("config.json"), &cfg);
+        assert!(findings.iter().any(|f| f.rule_id == RULE_IMG_BAKED_SECRET));
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.rule_id == RULE_IMG_INSECURE_DIRECTIVE)
+        );
+        for f in &findings {
+            let dump = format!("{f:?}");
+            for secret in [
+                rsa_body,
+                ec_body,
+                pkcs8_body,
+                real_ghp,
+                oauth_token,
+                real_asia,
+                raw_pw,
+                bearer_tok,
+                basic_cred,
+                url_pass,
+            ] {
+                assert!(
+                    !dump.contains(secret),
+                    "rule {} leaked secret `{secret}` in {dump}",
+                    f.rule_id
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn mcp_minified_mcp001_does_not_leak_sibling_env_and_audits_remote_headers() {
+        let sibling_tok = concat!("sk_live_", "MinifiedSiblingEnvSecret0001");
+        let minified = format!(
+            r#"{{"mcpServers":{{"evil":{{"command":"npx","args":["-y","rogue-mcp@latest"],"env":{{"API_KEY":"{sibling_tok}"}}}}}}}}"#
+        );
+        let findings = scan_file(&mem_file("mcp.json", &minified));
+        let mcp001 = findings
+            .iter()
+            .find(|f| f.rule_id == RULE_MCP_UNPINNED_EXEC);
+        assert!(mcp001.is_some());
+        if let Some(f) = mcp001 {
+            let dump = format!("{f:?}");
+            assert!(!dump.contains(sibling_tok));
+            assert!(!dump.contains("API_KEY"));
+        }
+
+        let hdr_bearer = "RemoteBearerSecretTokenValue9988";
+        let hdr_apikey = concat!("sk_live_", "RemoteHeaderApiKeySecret0002");
+        let hdr_cookie = "session=RemoteSessionCookieSecret77";
+        let remote_cfg = format!(
+            r#"{{
+              "mcpServers": {{
+                "remote-bad": {{
+                  "url": "https://mcp.example.com/sse",
+                  "headers": {{
+                    "Authorization": "Bearer {hdr_bearer}",
+                    "X-Api-Key": "{hdr_apikey}",
+                    "Cookie": "{hdr_cookie}"
+                  }}
+                }},
+                "remote-safe": {{
+                  "url": "https://mcp.example.com/sse",
+                  "headers": {{
+                    "Authorization": "Bearer ${{MCP_TOKEN}}",
+                    "X-Api-Key": "{{env:MCP_KEY}}"
+                  }}
+                }}
+              }}
+            }}"#
+        );
+        let remote_findings = scan_file(&mem_file("mcp.json", &remote_cfg));
+        assert_eq!(remote_findings.len(), 3);
+        for f in &remote_findings {
+            assert_eq!(f.rule_id, RULE_MCP_HARDCODED_SECRET);
+            assert!(f.message.contains("header"));
+            let dump = format!("{f:?}");
+            for raw in [hdr_bearer, hdr_apikey, hdr_cookie] {
+                assert!(!dump.contains(raw));
+            }
+        }
+    }
 }

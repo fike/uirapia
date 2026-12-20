@@ -340,6 +340,7 @@ fn is_sensitive_env_key(key: &str) -> bool {
         "AUTH",
         "CREDENTIAL",
         "PRIVATE",
+        "COOKIE",
     ]
     .iter()
     .any(|needle| upper.contains(needle))
@@ -614,7 +615,12 @@ fn audit_mcp_server_entry(
             server_val_offset
         };
         let pos = find_token_pos(cleaned, file, exec_offset, tok);
-        let snippet = file.line_index.sanitized_line(&file.content, pos.line);
+        let snippet_raw = if tok == cmd {
+            format!("\"{server_name}\": command=\"{cmd}\"")
+        } else {
+            format!("\"{server_name}\": command=\"{cmd}\" arg=\"{tok}\"")
+        };
+        let snippet = Some(sanitize_snippet(&snippet_raw));
         findings.push(Finding {
             rule_id: RULE_MCP_UNPINNED_EXEC.to_string(),
             engine: EngineKind::Iac,
@@ -644,10 +650,18 @@ fn audit_mcp_server_entry(
         });
     }
 
-    for env_field in ["env", "environment"] {
-        if let Some(env_map) = server_obj.get(env_field).and_then(Value::as_object) {
-            let env_offset = find_key_value_offset(cleaned, server_val_offset, env_field);
-            audit_mcp_env_map(file, cleaned, server_name, env_offset, env_map, findings);
+    for map_field in ["env", "environment", "headers"] {
+        if let Some(env_map) = server_obj.get(map_field).and_then(Value::as_object) {
+            let env_offset = find_key_value_offset(cleaned, server_val_offset, map_field);
+            audit_mcp_env_map(
+                file,
+                cleaned,
+                server_name,
+                map_field,
+                env_offset,
+                env_map,
+                findings,
+            );
         }
     }
 }
@@ -656,11 +670,15 @@ fn audit_mcp_env_map(
     file: &ScannedFile,
     cleaned: &str,
     server_name: &str,
+    map_field: &str,
     env_offset: usize,
     env_map: &Map<String, Value>,
     findings: &mut Vec<Finding>,
 ) {
     let rel = file.rel_path_str();
+    let is_headers = map_field == "headers";
+    let fp_section = if is_headers { "headers" } else { "env" };
+    let msg_section = if is_headers { "header" } else { "env" };
 
     for (env_key, env_val) in env_map {
         let Some(val_str) = env_val.as_str() else {
@@ -675,7 +693,7 @@ fn audit_mcp_env_map(
         );
         let masked = redact_secret(val_str.trim());
         let safe_snippet = sanitize_snippet(&format!("\"{env_key}\": \"{masked}\""));
-        let token = format!("{server_name}.env.{env_key}");
+        let token = format!("{server_name}.{fp_section}.{env_key}");
         findings.push(Finding {
             rule_id: RULE_MCP_HARDCODED_SECRET.to_string(),
             engine: EngineKind::Iac,
@@ -684,7 +702,7 @@ fn audit_mcp_env_map(
             cwe: CweId::new(798),
             owasp: Some("A07:2021-Identification and Authentication Failures".to_string()),
             message: format!(
-                "Hardcoded secret in MCP server `{server_name}` env `{env_key}` (`{masked}`); use environment variable interpolation."
+                "Hardcoded secret in MCP server `{server_name}` {msg_section} `{env_key}` (`{masked}`); use environment variable interpolation."
             ),
             remediation: Some(format!(
                 "Remove the literal credential from `{env_key}` and reference `${{{env_key}}}` or OS keychain storage."
@@ -710,6 +728,7 @@ fn is_mcp_server_entry(obj: &Map<String, Value>) -> bool {
         || obj.contains_key("env")
         || obj.contains_key("environment")
         || obj.contains_key("url")
+        || obj.contains_key("headers")
         || obj.contains_key("type")
 }
 

@@ -12,7 +12,7 @@ use uirapia_core::{
     Baseline, LineIndex, ScannedFile, Severity, UirapiaConfig, discover_workspace_root,
 };
 
-use crate::pipeline::{ScanError, ScanReport, dedup_and_sort};
+use crate::pipeline::{ScanError, ScanReport, dedup_and_sort, scrub_cross_engine_snippets};
 use crate::{CliError, OutputFormat, render_scan_report, use_ansi_color};
 
 const IMAGE_USAGE: &str = "\
@@ -143,6 +143,7 @@ pub(crate) fn execute_image_scan(inv: &ImageScanInvocation) -> Result<ImageCmdRe
         ));
     }
 
+    scrub_cross_engine_snippets(&mut all_findings);
     let sorted = dedup_and_sort(all_findings);
     let loaded_baseline = if let Some(bp) = &resolved_bl {
         Some(Baseline::load(bp).map_err(ScanError::ConfigOrInput)?)

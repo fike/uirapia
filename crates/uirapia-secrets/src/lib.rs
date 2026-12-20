@@ -31,13 +31,24 @@ const MASK_SEC_002: u8 = 0b0010;
 const MASK_SEC_003: u8 = 0b0100;
 const MASK_SEC_004: u8 = 0b1000;
 
+const MAX_SNIPPET_WINDOW_BYTES: usize = 1024;
+
 const PREFILTER_NEEDLES: &[(&str, u8)] = &[
     ("akia", MASK_SEC_001),
+    ("asia", MASK_SEC_001),
     ("ghp_", MASK_SEC_001),
+    ("gho_", MASK_SEC_001),
+    ("ghu_", MASK_SEC_001),
+    ("ghs_", MASK_SEC_001),
+    ("ghr_", MASK_SEC_001),
     ("github_pat_", MASK_SEC_001),
     ("sk-ant-", MASK_SEC_002),
     ("sk-live-", MASK_SEC_002),
     ("sk-proj-", MASK_SEC_002),
+    ("sk-svcacct-", MASK_SEC_002),
+    ("sk-admin-", MASK_SEC_002),
+    ("sk_live_", MASK_SEC_002),
+    ("rk_live_", MASK_SEC_002),
     ("xoxb-", MASK_SEC_002),
     ("xoxa-", MASK_SEC_002),
     ("xoxp-", MASK_SEC_002),
@@ -62,11 +73,11 @@ const PREFILTER_NEEDLES: &[(&str, u8)] = &[
 ];
 
 const PATTERN_SEC_001: &str =
-    r"\b(?:AKIA[0-9A-Z]{16}|ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{50,})\b";
-const PATTERN_SEC_002: &str = r"\b(?:sk-ant-api[A-Za-z0-9_-]{20,}|sk-(?:live|proj)-[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{16,})\b";
-const PATTERN_SEC_003: &str = r"-----BEGIN (?:RSA |EC |OPENSSH |DSA |PRIVATE )?PRIVATE KEY-----(?:\\r?\\n|\r?\n)(?:Proc-Type:[ \t]*4,ENCRYPTED|[A-Za-z0-9+/=]{24,})[^\r\n]*";
-const PATTERN_SEC_004: &str = r#"(?i)(?:api[_-]?key|secret[_-]?key|client[_-]?secret|access[_-]?token|jwt[_-]?secret)[ \t]*[:=][ \t]*["']([^"'\s]{16,})["']"#;
-const PATTERN_SEC_004_UNQUOTED: &str = r#"(?im)^[ \t]*(?:export[ \t]+|-[ \t]+)?(?:[A-Za-z0-9_.-]*[_.-])?(?:api[_-]?key|secret[_-]?key|client[_-]?secret|access[_-]?token|jwt[_-]?secret)[ \t]*[:=][ \t]*([^\s"'#`()\[\]{}<>;,|&!?*\\:=][^\s"'#`()\[\]{}<>;,|&!?*\\]{15,})[ \t]*(?:#[^\r\n]*)?\r?$"#;
+    r"\b(?:(?:AKIA|ASIA)[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{50,})\b";
+const PATTERN_SEC_002: &str = r"\b(?:sk-ant-(?:api|admin)[A-Za-z0-9_-]{20,}|sk-(?:live|proj|svcacct|admin)-[A-Za-z0-9_-]{16,}|(?:sk|rk)_live_[A-Za-z0-9]{16,}|xox[baprs]-[A-Za-z0-9-]{16,})\b";
+const PATTERN_SEC_003: &str = r#"-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED |PRIVATE )?PRIVATE KEY-----(?:(?:\\r\\n|\\n)(?:Proc-Type:[ \t]*4,ENCRYPTED|[A-Za-z0-9+/=]{24,})[^\\\r\n"']*|(?:\r?\n)(?:Proc-Type:[ \t]*4,ENCRYPTED|[A-Za-z0-9+/=]{24,})[^\r\n]*)"#;
+const PATTERN_SEC_004: &str = r#"(?i)(?:api[_-]?key|secret[_-]?key|client[_-]?secret|access[_-]?token|jwt[_-]?secret)["']?[ \t]*(?::|=>|=)[ \t]*["']([^"'\s]{16,})["']"#;
+const PATTERN_SEC_004_UNQUOTED: &str = r#"(?im)^[ \t]*(?:export[ \t]+|-[ \t]+)?["']?(?:[A-Za-z0-9_.-]*[_.-])?(?:api[_-]?key|secret[_-]?key|client[_-]?secret|access[_-]?token|jwt[_-]?secret)["']?[ \t]*[:=][ \t]*([^\s"'#`()\[\]{}<>;,|&!?*\\:=][^\s"'#`()\[\]{}<>;,|&!?*\\]{15,})[ \t]*(?:#[^\r\n]*)?\r?$"#;
 
 #[derive(Debug, Clone, Copy)]
 struct SecretRuleSpec {
@@ -83,7 +94,7 @@ const SEC_001: SecretRuleSpec = SecretRuleSpec {
     severity: Severity::Critical,
     confidence: Confidence::High,
     owasp: "A07:2021",
-    description: "Hardcoded cloud or VCS credential (`AWS` access key or `GitHub` PAT) detected",
+    description: "Hardcoded cloud or VCS credential (`AWS` `AKIA`/`ASIA` key or `GitHub` token) detected",
     remediation: "Revoke the credential immediately and inject short-lived `OIDC` or secret-manager tokens.",
 };
 
@@ -186,11 +197,18 @@ impl CompiledScanner {
 pub(crate) static SCANNER: LazyLock<Option<CompiledScanner>> =
     LazyLock::new(CompiledScanner::build);
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub(crate) struct RawSecretHit<'a> {
     pub(crate) spec: &'static SecretRuleSpec,
     pub(crate) anchor_byte: usize,
     pub(crate) secret_value: &'a str,
+    pub(crate) redact_range: Range<usize>,
+}
+
+#[derive(Debug, Clone)]
+pub(crate) struct RedactionSpan {
+    pub(crate) range: Range<usize>,
+    pub(crate) replacement: String,
 }
 
 /// Returns the canonical identifier of the `secrets` subsystem.
@@ -285,6 +303,22 @@ fn has_at_least_four_distinct_chars(s: &str) -> bool {
     false
 }
 
+fn is_opencode_placeholder(trimmed: &str) -> bool {
+    let Some(inner) = trimmed.strip_prefix('{').and_then(|s| s.strip_suffix('}')) else {
+        return false;
+    };
+    if inner.contains(['{', '}']) {
+        return false;
+    }
+    if let Some(var) = inner.strip_prefix("env:") {
+        return !var.is_empty() && !var.contains(":-");
+    }
+    if let Some(path) = inner.strip_prefix("file:") {
+        return !path.is_empty();
+    }
+    false
+}
+
 fn is_placeholder_or_env_ref(candidate: &str) -> bool {
     let trimmed = candidate.trim();
     if trimmed.is_empty()
@@ -295,6 +329,7 @@ fn is_placeholder_or_env_ref(candidate: &str) -> bool {
         || trimmed.contains("%s")
         || trimmed.contains('<')
         || trimmed.contains('>')
+        || is_opencode_placeholder(trimmed)
     {
         return true;
     }
@@ -340,12 +375,19 @@ fn is_non_secret_generic_identifier(candidate: &str) -> bool {
     {
         return true;
     }
-    // Exclude SCREAMING_SNAKE_CASE / storage-key constants (e.g. `HORUSEC_KEYCLOAK_CLIENT_SECRET`, `@HORUSEC:TOKEN`).
-    let all_screaming = trimmed.chars().all(|c| {
+    // Exclude SCREAMING_SNAKE_CASE / storage-key constants (e.g. `HORUSEC_KEYCLOAK_CLIENT_SECRET`, `@HORUSEC:TOKEN`)
+    // and pure-letter uppercase words, while retaining bare uppercase hex/Base32 keys containing digits.
+    let all_screaming_alphabet = trimmed.chars().all(|c| {
         c.is_ascii_uppercase() || c.is_ascii_digit() || matches!(c, '_' | ':' | '@' | '.' | '-')
     });
-    if all_screaming {
-        return true;
+    if all_screaming_alphabet {
+        let has_separator = trimmed
+            .bytes()
+            .any(|b| matches!(b, b'_' | b':' | b'@' | b'.' | b'-'));
+        let has_digit = trimmed.bytes().any(|b| b.is_ascii_digit());
+        if has_separator || !has_digit {
+            return true;
+        }
     }
     // Exclude plain snake_case / dotted config keys lacking uppercase or digits.
     trimmed
@@ -486,10 +528,209 @@ fn overlaps_any(span: &Range<usize>, claimed: &[Range<usize>]) -> bool {
         .any(|existing| span.start < existing.end && existing.start < span.end)
 }
 
+fn floor_char_boundary(s: &str, idx: usize) -> usize {
+    let mut out = idx.min(s.len());
+    while out > 0 && !s.is_char_boundary(out) {
+        out -= 1;
+    }
+    out
+}
+
+fn ceil_char_boundary(s: &str, idx: usize) -> usize {
+    let mut out = idx.min(s.len());
+    while out < s.len() && !s.is_char_boundary(out) {
+        out += 1;
+    }
+    out
+}
+
+fn is_pem_end_marker(line: &str) -> bool {
+    let trimmed = line.trim();
+    trimmed.starts_with("-----END ") && trimmed.ends_with("PRIVATE KEY-----")
+}
+
+fn is_pem_header_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    trimmed.starts_with("Proc-Type:") || trimmed.starts_with("DEK-Info:")
+}
+
+fn is_pem_base64_line(line: &str) -> bool {
+    let trimmed = line.trim();
+    !trimmed.is_empty()
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b' ' | b'\t'))
+}
+
+fn expand_pem_block_end(content: &str, match_start: usize, match_end: usize) -> usize {
+    let mut cursor = match_end;
+    let mut saw_header = content
+        .get(match_start..match_end)
+        .is_some_and(|prefix| prefix.contains("Proc-Type:"));
+
+    if content
+        .get(cursor..)
+        .is_some_and(|rest| rest.starts_with("\\r\\n") || rest.starts_with("\\n"))
+    {
+        while let Some(rest) = content.get(cursor..) {
+            let delim_len = if rest.starts_with("\\r\\n") {
+                4
+            } else if rest.starts_with("\\n") {
+                2
+            } else {
+                break;
+            };
+            let seg_start = cursor + delim_len;
+            let Some(after_delim) = content.get(seg_start..) else {
+                break;
+            };
+            let seg_end_rel = after_delim
+                .find("\\r\\n")
+                .into_iter()
+                .chain(after_delim.find("\\n"))
+                .chain(after_delim.find(['"', '\'', '\r', '\n']))
+                .min()
+                .unwrap_or(after_delim.len());
+            let Some(seg) = after_delim.get(..seg_end_rel) else {
+                break;
+            };
+            if is_pem_end_marker(seg) {
+                cursor = seg_start + seg_end_rel;
+                break;
+            }
+            if is_pem_header_line(seg) {
+                saw_header = true;
+                cursor = seg_start + seg_end_rel;
+                continue;
+            }
+            if saw_header && seg.trim().is_empty() {
+                saw_header = false;
+                cursor = seg_start + seg_end_rel;
+                continue;
+            }
+            if is_pem_base64_line(seg) {
+                cursor = seg_start + seg_end_rel;
+                continue;
+            }
+            break;
+        }
+        return cursor;
+    }
+
+    while let Some(rest) = content.get(cursor..) {
+        let delim_len = if rest.starts_with("\r\n") {
+            2
+        } else if rest.starts_with('\n') {
+            1
+        } else {
+            break;
+        };
+        let line_start = cursor + delim_len;
+        let Some(after_delim) = content.get(line_start..) else {
+            break;
+        };
+        let line_len = after_delim.find('\n').unwrap_or(after_delim.len());
+        let Some(raw_line) = after_delim.get(..line_len) else {
+            break;
+        };
+        let line = raw_line.trim_end_matches('\r');
+        let line_end = line_start + line.len();
+        if is_pem_end_marker(line) {
+            cursor = line_end;
+            break;
+        }
+        if is_pem_header_line(line) {
+            saw_header = true;
+            cursor = line_end;
+            continue;
+        }
+        if saw_header && line.trim().is_empty() {
+            saw_header = false;
+            cursor = line_end;
+            continue;
+        }
+        if is_pem_base64_line(line) {
+            cursor = line_end;
+            continue;
+        }
+        break;
+    }
+    cursor
+}
+
+pub(crate) fn build_redaction_spans(hits: &[RawSecretHit<'_>]) -> Vec<RedactionSpan> {
+    if hits.is_empty() {
+        return Vec::new();
+    }
+    let mut items: Vec<RedactionSpan> = hits
+        .iter()
+        .filter(|h| !h.redact_range.is_empty())
+        .map(|h| RedactionSpan {
+            range: h.redact_range.clone(),
+            replacement: redact_secret(h.secret_value),
+        })
+        .collect();
+    items.sort_by(|a, b| {
+        (a.range.start, std::cmp::Reverse(a.range.end))
+            .cmp(&(b.range.start, std::cmp::Reverse(b.range.end)))
+    });
+    let mut merged: Vec<RedactionSpan> = Vec::with_capacity(items.len());
+    for item in items {
+        if let Some(last) = merged.last_mut()
+            && item.range.start < last.range.end
+        {
+            if item.range.end > last.range.end {
+                last.range.end = item.range.end;
+            }
+            continue;
+        }
+        merged.push(item);
+    }
+    merged
+}
+
+fn redact_slice_in_range(
+    content: &str,
+    slice_range: Range<usize>,
+    spans: &[RedactionSpan],
+) -> String {
+    let start = floor_char_boundary(content, slice_range.start);
+    let end = ceil_char_boundary(content, slice_range.end);
+    if start >= end {
+        return String::new();
+    }
+    let first_idx = spans.partition_point(|s| s.range.end <= start);
+    let mut out = String::with_capacity(end - start);
+    let mut cursor = start;
+    for span in spans.get(first_idx..).unwrap_or(&[]) {
+        if span.range.start >= end {
+            break;
+        }
+        let red_start = floor_char_boundary(content, span.range.start.max(start));
+        let red_end = ceil_char_boundary(content, span.range.end.min(end));
+        if red_start > cursor
+            && let Some(prefix) = content.get(cursor..red_start)
+        {
+            out.push_str(prefix);
+        }
+        if red_start < red_end {
+            out.push_str(&span.replacement);
+            cursor = cursor.max(red_end);
+        }
+    }
+    if cursor < end
+        && let Some(tail) = content.get(cursor..end)
+    {
+        out.push_str(tail);
+    }
+    out
+}
+
 pub(crate) fn redacted_line_snippet(
     content: &str,
     byte_offset: usize,
-    secrets_sorted: &[&str],
+    hit_secret: &str,
+    spans: &[RedactionSpan],
 ) -> Option<String> {
     let clamped = byte_offset.min(content.len());
     let line_start = content.get(..clamped)?.rfind('\n').map_or(0, |idx| idx + 1);
@@ -497,22 +738,26 @@ pub(crate) fn redacted_line_snippet(
         .get(clamped..)?
         .find('\n')
         .map_or(content.len(), |rel| clamped + rel);
-    let mut line = content
-        .get(line_start..line_end)?
-        .trim_end_matches('\r')
-        .trim()
-        .to_string();
-    for secret in secrets_sorted {
-        if !secret.is_empty() && line.contains(secret) {
-            line = line.replace(secret, &redact_secret(secret));
-        }
+    let (win_start, win_end) = if line_end.saturating_sub(line_start) > MAX_SNIPPET_WINDOW_BYTES {
+        let half = MAX_SNIPPET_WINDOW_BYTES / 2;
+        (
+            floor_char_boundary(content, clamped.saturating_sub(half).max(line_start)),
+            ceil_char_boundary(content, clamped.saturating_add(half).min(line_end)),
+        )
+    } else {
+        (line_start, line_end)
+    };
+    let mut line = redact_slice_in_range(content, win_start..win_end, spans);
+    if !hit_secret.is_empty() && line.contains(hit_secret) {
+        line = line.replace(hit_secret, &redact_secret(hit_secret));
     }
-    Some(sanitize_snippet(&line))
+    Some(sanitize_snippet(line.trim_end_matches('\r').trim()))
 }
 
 fn collect_regex_hits<'a>(
     re: &Regex,
     spec: &'static SecretRuleSpec,
+    expand_pem: bool,
     content: &'a str,
     claimed_spans: &mut Vec<Range<usize>>,
     hits: &mut Vec<RawSecretHit<'a>>,
@@ -524,17 +769,37 @@ fn collect_regex_hits<'a>(
         if is_placeholder_or_env_ref(val) {
             continue;
         }
-        claimed_spans.push(mat.range());
+        let redact_end = if expand_pem {
+            expand_pem_block_end(content, mat.start(), mat.end())
+        } else {
+            mat.end()
+        };
+        let redact_range = mat.start()..redact_end;
+        claimed_spans.push(redact_range.clone());
         hits.push(RawSecretHit {
             spec,
             anchor_byte: mat.start(),
             secret_value: val,
+            redact_range,
         });
     }
 }
 
-/// Scrubs any detected secret tokens from an arbitrary snippet string (used for cross-engine
-/// snippet redaction so `SAST`/`IaC` findings never leak co-located credentials).
+/// Scrubs any detected secret tokens from an arbitrary snippet string in a single linear pass
+/// (used for cross-engine snippet redaction so `SAST`/`IaC` findings never leak co-located
+/// credentials or multiline `PEM` private key blocks).
+///
+/// # Examples
+///
+/// ```
+/// use uirapia_secrets::scrub_secrets;
+///
+/// let token = format!("{}{}", "gho_", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8");
+/// let raw = format!(r#"{{"token": "{token}"}}"#);
+/// let scrubbed = scrub_secrets(&raw);
+/// assert!(!scrubbed.contains(&token));
+/// assert!(scrubbed.contains("gho_"));
+/// ```
 pub fn scrub_secrets(raw: &str) -> String {
     if raw.is_empty() {
         return String::new();
@@ -546,16 +811,8 @@ pub fn scrub_secrets(raw: &str) -> String {
     if hits.is_empty() {
         return raw.to_string();
     }
-    let mut to_mask: Vec<&str> = hits.into_iter().map(|h| h.secret_value).collect();
-    to_mask.sort_by_key(|s| std::cmp::Reverse(s.len()));
-    to_mask.dedup();
-    let mut out = raw.to_string();
-    for secret in to_mask {
-        if !secret.is_empty() && out.contains(secret) {
-            out = out.replace(secret, &redact_secret(secret));
-        }
-    }
-    out
+    let spans = build_redaction_spans(&hits);
+    redact_slice_in_range(raw, 0..raw.len(), &spans)
 }
 
 fn collect_sec004_hits<'a>(
@@ -588,11 +845,12 @@ fn collect_sec004_hits<'a>(
         {
             continue;
         }
-        claimed_spans.push(span);
+        claimed_spans.push(span.clone());
         hits.push(RawSecretHit {
             spec: &SEC_004,
             anchor_byte: full.start(),
             secret_value: val,
+            redact_range: span,
         });
     }
 }
@@ -613,6 +871,7 @@ pub(crate) fn collect_secret_hits<'a>(
         collect_regex_hits(
             &scanner.sec_001,
             &SEC_001,
+            false,
             content,
             &mut claimed_spans,
             &mut hits,
@@ -622,6 +881,7 @@ pub(crate) fn collect_secret_hits<'a>(
         collect_regex_hits(
             &scanner.sec_002,
             &SEC_002,
+            false,
             content,
             &mut claimed_spans,
             &mut hits,
@@ -631,6 +891,7 @@ pub(crate) fn collect_secret_hits<'a>(
         collect_regex_hits(
             &scanner.sec_003,
             &SEC_003,
+            true,
             content,
             &mut claimed_spans,
             &mut hits,
@@ -672,9 +933,7 @@ fn build_redacted_findings(file: &ScannedFile, hits: &[RawSecretHit<'_>]) -> Vec
     if hits.is_empty() {
         return Vec::new();
     }
-    let mut all_secrets: Vec<&str> = hits.iter().map(|h| h.secret_value).collect();
-    all_secrets.sort_by_key(|s| std::cmp::Reverse(s.len()));
-    all_secrets.dedup();
+    let spans = build_redaction_spans(hits);
 
     let rel_path = file.rel_path_str();
     let mut findings: Vec<Finding> = hits
@@ -684,7 +943,8 @@ fn build_redacted_findings(file: &ScannedFile, hits: &[RawSecretHit<'_>]) -> Vec
                 .line_index
                 .position_at_byte(&file.content, hit.anchor_byte);
             let redacted = redact_secret(hit.secret_value);
-            let snippet = redacted_line_snippet(&file.content, hit.anchor_byte, &all_secrets);
+            let snippet =
+                redacted_line_snippet(&file.content, hit.anchor_byte, hit.secret_value, &spans);
             let legacy_fingerprint = Some(compute_fingerprint(hit.spec.id, &rel_path, &redacted));
             let fingerprint =
                 compute_secret_fingerprint_v2(hit.spec.id, &rel_path, hit.secret_value);
@@ -1311,5 +1571,217 @@ api_key: projects/my-proj-123/secrets/api-key/versions/latest
             assert!(!debug_repr.contains(&token));
             assert!(!debug_repr.contains(generic));
         }
+    }
+
+    #[test]
+    fn detects_and_scrubs_quoted_json_dict_and_hashrocket_sec004_secrets() {
+        let hex_key = concat!("4F8A9C2E7B1D6053", "A8E4C9F217B6D03E");
+        let b32_key = concat!("JBSWY3DPEHPK3PXP", "7M2Q9R4T8V6W");
+        let php_key = "m8Qp3Vr6Wn9Yt2Zb5Cd8Ef1Gh4Jk7Lm0";
+        let payload = format!(
+            "{{\n  \"api_key\": \"{hex_key}\",\n  \"client_secret\": \"{b32_key}\"\n}}\n\
+             $cfg = ['secret_key' => '{php_key}'];\n"
+        );
+        let findings = scan_file(&mem_file("config.json", &payload));
+        assert_eq!(findings.len(), 3);
+        assert!(findings.iter().all(|f| f.rule_id == "UIRAPIA-SEC-004"));
+
+        let scrubbed = scrub_secrets(&payload);
+        for raw in [hex_key, b32_key, php_key] {
+            assert!(!scrubbed.contains(raw));
+        }
+        assert!(scrubbed.contains("\"api_key\": \"4F8A"));
+        assert!(scrubbed.contains("\"client_secret\": \"JBSW"));
+    }
+
+    #[test]
+    fn detects_stripe_aws_asia_github_tokens_and_pkcs8_encrypted_pem() {
+        let asia = concat!("ASIA", "Q9X7M2L5P3R6K8T4");
+        let gho = concat!("gho_", "1234567890abcdefghijklmnopqrstuvwxyz");
+        let ghu = concat!("ghu_", "abcdef1234567890ghijklmnopqrstuvwxyz");
+        let ghs = concat!("ghs_", "zyxwvutsrqponmlkjihgfedcba0987654321");
+        let ghr = concat!("ghr_", "0123456789ABCDEFGHIJKLMNOPQRSTUVWXyz");
+        let sk_live = concat!("sk_live_", "51AbCdEfGhIjKlMnOpQrStUvWx");
+        let rk_live = concat!("rk_live_", "51ZyXwVuTsRqPoNmLkJiHgFeDc");
+        let svcacct = concat!("sk-svcacct-", "AbCdEfGhIjKlMnOpQrSt1234");
+        let openai_admin = concat!("sk-admin-", "ZyXwVuTsRqPoNmLkJiHg5678");
+        let ant_admin = concat!("sk-ant-admin01-", "AbCdEfGhIjKlMnOpQrStUvWx1234");
+        let pkcs8 = concat!(
+            "-----BEGIN ENCRYPTED ",
+            "PRIVATE KEY-----\nMIIFDjBABgkqhkiG9w0BBQ0wMzAbBgkqhkiG9w0BBQww\n-----END ENCRYPTED PRIVATE KEY-----"
+        );
+        let src = format!(
+            "a={asia}\nb={gho}\nc={ghu}\nd={ghs}\ne={ghr}\nf={sk_live}\ng={rk_live}\nh={svcacct}\ni={openai_admin}\nj={ant_admin}\n{pkcs8}\n"
+        );
+        let findings = scan_file(&mem_file("tokens.env", &src));
+        assert_eq!(findings.len(), 11);
+        let sec001 = findings
+            .iter()
+            .filter(|f| f.rule_id == "UIRAPIA-SEC-001")
+            .count();
+        let sec002 = findings
+            .iter()
+            .filter(|f| f.rule_id == "UIRAPIA-SEC-002")
+            .count();
+        let sec003 = findings
+            .iter()
+            .filter(|f| f.rule_id == "UIRAPIA-SEC-003")
+            .count();
+        assert_eq!((sec001, sec002, sec003), (5, 5, 1));
+    }
+
+    #[test]
+    fn scrub_secrets_redacts_full_multiline_and_escaped_pem_blocks() {
+        let line3 = "SECONDLINEBASE64MATERIALABCDEF0123456789";
+        let line4 = "THIRDLINEBASE64MATERIALZYXWVU9876543210==";
+        let full_pem = format!(
+            "-----BEGIN RSA {}-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-128-CBC,0123456789ABCDEF\n\n{line3}\n{line4}\n-----END RSA {}-----\ntrailing = true\n",
+            "PRIVATE KEY", "PRIVATE KEY"
+        );
+        let scrubbed_full = scrub_secrets(&full_pem);
+        assert!(!scrubbed_full.contains(line3));
+        assert!(!scrubbed_full.contains(line4));
+        assert!(!scrubbed_full.contains("DEK-Info:"));
+        assert!(!scrubbed_full.contains("-----END RSA"));
+        assert!(scrubbed_full.contains("trailing = true"));
+
+        let trunc_pem = format!(
+            "-----BEGIN EC {}-----\nMHcCAQEEIPv5X8k9L2m4Q7p1R6n3T0y8U4i6O8p0A2s4D6f8G0h2\n{line3}\n{line4}\n# end comment\n",
+            "PRIVATE KEY"
+        );
+        let scrubbed_trunc = scrub_secrets(&trunc_pem);
+        assert!(!scrubbed_trunc.contains(line3));
+        assert!(!scrubbed_trunc.contains(line4));
+        assert!(scrubbed_trunc.contains("# end comment"));
+
+        let escaped_json = format!(
+            "{{\"key\": \"-----BEGIN ENCRYPTED {}-----\\nMIIFDjBABgkqhkiG9w0BBQ0wMzAbBgkqhkiG9w0BBQww\\n{line3}\\n-----END ENCRYPTED {}-----\", \"service\": \"api\"}}",
+            "PRIVATE KEY", "PRIVATE KEY"
+        );
+        let scrubbed_json = scrub_secrets(&escaped_json);
+        assert!(!scrubbed_json.contains(line3));
+        assert!(!scrubbed_json.contains("-----END ENCRYPTED"));
+        assert!(scrubbed_json.contains("\"service\": \"api\""));
+    }
+
+    #[test]
+    fn retains_uppercase_hex_and_base32_keys_while_suppressing_constants_and_opencode_env() {
+        assert!(super::is_opencode_placeholder("{env:OPENAI_API_KEY}"));
+        assert!(super::is_opencode_placeholder("{file:/run/secrets/key}"));
+        assert!(!super::is_opencode_placeholder(
+            "{env:TOKEN:-fallback-secret}"
+        ));
+        assert!(!super::is_opencode_placeholder("{env:}"));
+        assert!(!super::is_opencode_placeholder("{file:}"));
+        assert!(!super::is_opencode_placeholder("{env:FOO}{bar}"));
+        assert!(!super::is_opencode_placeholder("plain"));
+
+        assert!(super::is_non_secret_generic_identifier(
+            "HORUSEC_KEYCLOAK_CLIENT_SECRET"
+        ));
+        assert!(super::is_non_secret_generic_identifier("@HORUSEC:TOKEN"));
+        assert!(super::is_non_secret_generic_identifier(
+            "PLACEHOLDERCONSTANT"
+        ));
+        assert!(!super::is_non_secret_generic_identifier(
+            "4F8A9C2E7B1D6053A8E4C9F217B6D03E"
+        ));
+        assert!(!super::is_non_secret_generic_identifier(
+            "JBSWY3DPEHPK3PXP7M2Q9R4T8V6W"
+        ));
+    }
+
+    #[test]
+    fn dense_multi_secret_redaction_scales_linearly_without_leaks() {
+        use std::fmt::Write;
+        use std::time::Instant;
+
+        let mut tokens = Vec::with_capacity(500);
+        let mut single_line = String::with_capacity(32_768);
+        let mut multi_line = String::with_capacity(32_768);
+        for i in 0..500usize {
+            let tok = format!("sk_live_Tok{i:04}AbCdEfGhIjKlMnOpQr");
+            let _ = write!(single_line, "\"k{i}\":\"{tok}\",");
+            let _ = writeln!(multi_line, "k{i}={tok}");
+            tokens.push(tok);
+        }
+
+        let start = Instant::now();
+        let single_findings = scan_file(&mem_file("minified.json", &single_line));
+        let single_scrubbed = scrub_secrets(&single_line);
+        let multi_findings = scan_file(&mem_file("dense.env", &multi_line));
+        let elapsed = start.elapsed();
+
+        assert_eq!(single_findings.len(), 500);
+        assert_eq!(multi_findings.len(), 500);
+        for tok in &tokens {
+            assert!(!single_scrubbed.contains(tok));
+        }
+        for f in single_findings.iter().chain(multi_findings.iter()) {
+            let snip = f.snippet.as_deref().unwrap_or("");
+            assert!(!snip.contains("AbCdEfGhIjKlMnOpQr"));
+        }
+        assert!(
+            elapsed.as_secs() < 5,
+            "dense multi-secret redaction took too long: {elapsed:?}"
+        );
+    }
+
+    #[test]
+    fn json_and_provider_tokens_corpus_fixture_matches_expected_and_keeps_safe_clean() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../testdata/corpus/secrets/json-and-provider-tokens");
+        let unsafe_raw = fs::read_to_string(dir.join("unsafe.json")).unwrap_or_default();
+        let safe_raw = fs::read_to_string(dir.join("safe.json")).unwrap_or_default();
+        assert_ne!(unsafe_raw.len(), 0);
+        assert_ne!(safe_raw.len(), 0);
+
+        let findings = scan_file(&mem_file("unsafe.json", &unsafe_raw));
+        assert_eq!(findings.len(), 7);
+        assert_eq!(scan_file(&mem_file("safe.json", &safe_raw)).len(), 0);
+
+        let scrubbed = scrub_secrets(&unsafe_raw);
+        assert!(!scrubbed.contains("SECONDLINEOFBASE64DATAHERE1234567890"));
+        assert!(!scrubbed.contains("4F8A9C2E7B1D6053A8E4C9F217B6D03E"));
+        assert!(!scrubbed.contains("JBSWY3DPEHPK3PXP7M2Q9R4T8V6W"));
+    }
+
+    #[test]
+    fn pem_header_expansion_and_overlapping_span_merging_kill_mutants() {
+        // 1. Escaped single-line JSON PEM with Proc-Type / DEK-Info headers and blank separator.
+        let line3 = "ESCAPEDBODYBASE64LINE0123456789ABCDEF";
+        let escaped_hdr = format!(
+            "{{\"k\": \"-----BEGIN RSA {}-----\\nProc-Type: 4,ENCRYPTED\\nDEK-Info: AES-128-CBC,0123456789ABCDEF\\n\\n{line3}\\n-----END RSA {}-----\", \"ok\": 1}}",
+            "PRIVATE KEY", "PRIVATE KEY"
+        );
+        let scrubbed_esc = scrub_secrets(&escaped_hdr);
+        assert!(!scrubbed_esc.contains("DEK-Info:"));
+        assert!(!scrubbed_esc.contains(line3));
+        assert!(!scrubbed_esc.contains("-----END RSA"));
+        assert!(scrubbed_esc.contains("\"ok\": 1"));
+
+        // 2. Truncated multiline PEM stops at a blank line when no header separator is active.
+        let trailing_token = "KEEPTHISAFTERBLANKLINE1234567890";
+        let blank_break = format!(
+            "-----BEGIN EC {}-----\nMHcCAQEEIPv5X8k9L2m4Q7p1R6n3T0y8U4i6O8p0A2s4D6f8G0h2\n\n{trailing_token}\n",
+            "PRIVATE KEY"
+        );
+        let scrubbed_blank = scrub_secrets(&blank_break);
+        assert!(!scrubbed_blank.contains("MHcCAQEEIPv5"));
+        assert!(scrubbed_blank.contains(trailing_token));
+
+        // 3. Direct span merging: partial overlap, nested span, and adjacent non-overlap.
+        let mk = |range: Range<usize>| RawSecretHit {
+            spec: &SEC_001,
+            anchor_byte: range.start,
+            secret_value: concat!("AKIA", "1234567890ABCDEF"),
+            redact_range: range,
+        };
+        let merged =
+            build_redaction_spans(&[mk(0..4), mk(4..8), mk(10..16), mk(12..20), mk(13..15)]);
+        assert_eq!(merged.len(), 3);
+        assert_eq!(merged.first().map(|s| &s.range), Some(&(0..4)));
+        assert_eq!(merged.get(1).map(|s| &s.range), Some(&(4..8)));
+        assert_eq!(merged.get(2).map(|s| &s.range), Some(&(10..20)));
     }
 }

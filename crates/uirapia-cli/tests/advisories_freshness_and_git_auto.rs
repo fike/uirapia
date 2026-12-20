@@ -812,3 +812,231 @@ fn cli_git_history_catches_evil_merge_and_c_quoted_paths_under_hostile_config() 
         );
     }
 }
+
+fn run_advisories_status_json(root: &Path) -> Value {
+    let out = Command::new(uirapia_bin())
+        .args(["advisories", "status", "--format", "json"])
+        .arg(root)
+        .output();
+    assert!(out.as_ref().is_ok_and(|o| o.status.code() == Some(0)));
+    let stdout = out
+        .map(|o| String::from_utf8_lossy(&o.stdout).into_owned())
+        .unwrap_or_default();
+    serde_json::from_str(&stdout).unwrap_or(Value::Null)
+}
+
+#[test]
+fn cli_and_advisories_status_fail_closed_on_future_mtime() {
+    let Ok(tmp) = TempDir::new() else {
+        return;
+    };
+    let root = tmp.path();
+    write_clean_lockfiles(root);
+
+    let cache_path = root.join(".uirapia-advisories.json");
+    assert!(fs::write(&cache_path, "[]\n").is_ok());
+
+    if let Ok(file) = fs::OpenOptions::new().write(true).open(&cache_path) {
+        let future = SystemTime::now() + Duration::from_secs(3600);
+        assert!(file.set_modified(future).is_ok());
+    }
+
+    let future_scan = Command::new(uirapia_bin()).arg("scan").arg(root).output();
+    assert!(
+        future_scan
+            .as_ref()
+            .is_ok_and(|o| o.status.code() == Some(0))
+    );
+    if let Ok(output) = &future_scan {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("stale advisory cache") && stderr.contains("unknown cache age"),
+            "expected stale/unknown-age note on future mtime, got: {stderr}"
+        );
+    }
+
+    let future_strict = Command::new(uirapia_bin())
+        .args(["scan", "--require-fresh-advisories"])
+        .arg(root)
+        .output();
+    assert!(
+        future_strict
+            .as_ref()
+            .is_ok_and(|o| o.status.code() == Some(2))
+    );
+    if let Ok(output) = &future_strict {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("unverified modification time"),
+            "expected unverified modification time message, got: {stderr}"
+        );
+    }
+
+    let parsed = run_advisories_status_json(root);
+    assert_eq!(parsed.get("cache_valid"), Some(&json!(true)));
+    assert!(
+        parsed.get("cache_age_seconds").is_none(),
+        "future mtime must omit cache_age_seconds: {parsed}"
+    );
+    assert_eq!(parsed.get("sync_recommended"), Some(&json!(true)));
+}
+
+#[test]
+fn cli_and_advisories_status_honor_168h_default_and_max_age_hours() {
+    let Ok(tmp) = TempDir::new() else {
+        return;
+    };
+    let root = tmp.path();
+    write_clean_lockfiles(root);
+
+    let cache_path = root.join(".uirapia-advisories.json");
+    assert!(fs::write(&cache_path, "[]\n").is_ok());
+    if let Ok(file) = fs::OpenOptions::new().write(true).open(&cache_path) {
+        let age_48h = SystemTime::now()
+            .checked_sub(Duration::from_secs(48 * 3600))
+            .unwrap_or(SystemTime::UNIX_EPOCH);
+        assert!(file.set_modified(age_48h).is_ok());
+    }
+
+    let default_status = run_advisories_status_json(root);
+    assert_eq!(
+        default_status.get("sync_recommended"),
+        Some(&json!(false)),
+        "48h cache should be fresh under 168h default: {default_status}"
+    );
+
+    let default_scan_strict = Command::new(uirapia_bin())
+        .args(["scan", "--require-fresh-advisories"])
+        .arg(root)
+        .output();
+    assert!(
+        default_scan_strict
+            .as_ref()
+            .is_ok_and(|o| o.status.code() == Some(0))
+    );
+    if let Ok(output) = &default_scan_strict {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            !stderr.contains("uirapia note:"),
+            "unexpected note: {stderr}"
+        );
+    }
+
+    assert!(
+        fs::write(
+            root.join("uirapia.toml"),
+            "[advisories]\nmax_age_hours = 24\n"
+        )
+        .is_ok()
+    );
+    let custom_status = run_advisories_status_json(root);
+    assert_eq!(
+        custom_status.get("sync_recommended"),
+        Some(&json!(true)),
+        "48h cache must trigger sync_recommended with max_age_hours = 24: {custom_status}"
+    );
+
+    let custom_scan_strict = Command::new(uirapia_bin())
+        .args(["scan", "--require-fresh-advisories"])
+        .arg(root)
+        .output();
+    assert!(
+        custom_scan_strict
+            .as_ref()
+            .is_ok_and(|o| o.status.code() == Some(2))
+    );
+}
+
+#[test]
+fn cli_advisories_sync_rejects_ssrf_urls_and_http_redirects() {
+    use std::io::Read as _;
+    use std::net::TcpListener;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::thread;
+
+    let Ok(tmp) = TempDir::new() else {
+        return;
+    };
+    let root = tmp.path();
+    write_clean_lockfiles(root);
+    let cache_path = root.join(".uirapia-advisories.json");
+
+    for (flag, url) in [
+        ("--api-url", "http://localhost./v1"),
+        ("--api-url", "http://localhost.evil.com/v1"),
+        ("--api-url", "http://127.0.0.1@evil.com/v1"),
+        ("--api-url", "https://user:pass@api.osv.dev/v1"),
+        ("--epss-url", "http://localhost./epss"),
+        ("--epss-url", "http://user@127.0.0.1/epss"),
+        ("--kev-url", "http://localhost.evil.com/kev.json"),
+    ] {
+        let out = Command::new(uirapia_bin())
+            .args(["advisories", "sync", "--no-enrich", flag, url])
+            .arg(root)
+            .output();
+        assert!(
+            out.as_ref().is_ok_and(|o| o.status.code() == Some(3)
+                && String::from_utf8_lossy(&o.stderr).contains("refusing")),
+            "expected exit code 3 and refusal message for {flag} {url}: {out:?}"
+        );
+        assert!(
+            !cache_path.exists(),
+            "cache file must not be created on rejected URL {url}"
+        );
+    }
+
+    let Ok(redir_listener) = TcpListener::bind("127.0.0.1:0") else {
+        return;
+    };
+    let Ok(redir_addr) = redir_listener.local_addr() else {
+        return;
+    };
+    let Ok(trap_listener) = TcpListener::bind("127.0.0.1:0") else {
+        return;
+    };
+    let Ok(trap_addr) = trap_listener.local_addr() else {
+        return;
+    };
+    let _ = trap_listener.set_nonblocking(true);
+
+    let trap_hits = Arc::new(AtomicUsize::new(0));
+    let trap_hits_srv = Arc::clone(&trap_hits);
+    let redir_srv = thread::spawn(move || {
+        if let Ok((mut stream, _)) = redir_listener.accept() {
+            let mut buf = [0u8; 1024];
+            let _ = stream.read(&mut buf);
+            let resp = format!(
+                "HTTP/1.1 302 Found\r\nLocation: http://{trap_addr}/trap\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        }
+        if trap_listener.accept().is_ok() {
+            trap_hits_srv.fetch_add(1, Ordering::SeqCst);
+        }
+    });
+
+    let api_url = format!("http://{redir_addr}/v1");
+    let redir_out = Command::new(uirapia_bin())
+        .args(["advisories", "sync", "--no-enrich", "--api-url", &api_url])
+        .arg(root)
+        .output();
+    let _ = redir_srv.join();
+    assert!(
+        redir_out.as_ref().is_ok_and(|o| o.status.code() == Some(3)),
+        "expected exit code 3 on HTTP redirect: {redir_out:?}"
+    );
+    if let Ok(output) = &redir_out {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            stderr.contains("redirect"),
+            "expected redirect refusal on stderr, got: {stderr}"
+        );
+    }
+    assert_eq!(
+        trap_hits.load(Ordering::SeqCst),
+        0,
+        "redirect trap listener must receive 0 connections"
+    );
+    assert!(!cache_path.exists());
+}

@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use uirapia_core::{
-    UirapiaConfig, discover_workspace_root, git_changed_rel_paths, sanitize_snippet,
+    UirapiaConfig, discover_workspace_root, git_changed_rel_paths, has_symlink_between,
+    parse_uirapia_config_toml, read_bounded_regular_file, safe_write_file_atomic_no_symlink,
+    sanitize_snippet,
 };
 
 fn run_isolated_git(dir: &Path, args: &[&str]) {
@@ -155,4 +157,45 @@ fn symlinked_dir_parent_discovery_and_config_bounds_work() {
     let sanitized = sanitize_snippet(&long_raw);
     assert!(sanitized.ends_with("..."));
     assert_eq!(sanitized.chars().count(), 243);
+}
+
+#[test]
+fn uirapia_config_strict_schema_and_bounded_io_integration() {
+    let Ok(tmp) = tempfile::tempdir() else {
+        return;
+    };
+    let root = fs::canonicalize(tmp.path()).unwrap_or_else(|_| tmp.path().to_path_buf());
+
+    assert!(parse_uirapia_config_toml("[scan]\nmax_file_bytes = 0\n").is_err());
+    assert!(parse_uirapia_config_toml("[scan]\nunknown_key = 1\n").is_err());
+
+    let cfg_path = root.join("uirapia.toml");
+    assert!(safe_write_file_atomic_no_symlink(&cfg_path, b"[scan]\nmax_file_bytes = 0\n").is_ok());
+    assert!(UirapiaConfig::load_from_root(&root).is_err());
+
+    assert!(safe_write_file_atomic_no_symlink(&cfg_path, b"[scan]\nfail-on = \"high\"\n").is_ok());
+    assert!(UirapiaConfig::load_from_root(&root).is_err());
+
+    assert!(
+        safe_write_file_atomic_no_symlink(&cfg_path, b"[scan]\nmax_file_bytes = 1024\n").is_ok()
+    );
+    assert!(UirapiaConfig::load_from_root(&root).is_ok());
+
+    let payload = read_bounded_regular_file(&cfg_path, 1024, true);
+    assert!(payload.is_ok());
+    assert!(read_bounded_regular_file(&cfg_path, 4, true).is_err());
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let ws = root.join("ws");
+        assert!(fs::create_dir_all(ws.join("src")).is_ok());
+        assert!(fs::write(ws.join("src/app.py"), "x = 1\n").is_ok());
+        let alias = root.join("alias");
+        assert!(symlink(&root, &alias).is_ok());
+        assert!(!has_symlink_between(&ws, &alias.join("ws/src/app.py")));
+        let interior_link = ws.join("src_link");
+        assert!(symlink(ws.join("src"), &interior_link).is_ok());
+        assert!(has_symlink_between(&ws, &interior_link.join("app.py")));
+    }
 }

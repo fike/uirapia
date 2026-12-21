@@ -97,6 +97,7 @@ dirs = ["rules/custom"]
 ```
 
 - `uirapia init` generates a minimal starter `uirapia.toml` containing `fail_on`, `max_file_bytes`, and commented starter sections for `# git_history = "auto"`, `# [advisories]`, and `# [rules]`.
+- **Fail-closed schema & validation:** `uirapia.toml` enforces `#[serde(deny_unknown_fields)]` across the top-level document and `[scan]`, `[rules]`, and `[advisories]` sections, rejects symlinks/non-regular files and configs exceeding `1 MiB`, and requires `scan.max_file_bytes > 0` whenever specified (`exit 2` on unknown keys, `max_file_bytes = 0`, or malformed TOML).
 - `[scan].exclude` applies when scanning the workspace root (`canonical_target == workspace_root`); scanning an explicit subdirectory or single file bypasses root exclusions so targeted checks still work.
 - `[rules].dirs` accepts both directories and individual `.yaml`/`.yml` file paths strictly confined inside the workspace root with no symlink traversal.
 

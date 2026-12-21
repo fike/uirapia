@@ -15,9 +15,8 @@ mod triage_vex;
 
 use std::collections::HashSet;
 use std::env;
-use std::fs;
 use std::io::{self, IsTerminal, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use pipeline::{
@@ -25,7 +24,8 @@ use pipeline::{
     scan_in_memory_document,
 };
 use uirapia_core::{
-    Finding, GitHistoryMode, SbomReport, Severity, UirapiaConfig, discover_workspace_root,
+    Finding, GitHistoryMode, MAX_SARIF_INPUT_BYTES, SbomReport, Severity, UirapiaConfig,
+    discover_workspace_root, read_bounded_regular_file,
 };
 use uirapia_sarif::{
     build_cyclonedx_bom_with_baseline, build_openvex_document, findings_to_sarif, merge_sarif_logs,
@@ -613,8 +613,11 @@ fn cmd_merge(args: &[String]) -> Result<ExitCode, CliError> {
     let paths = parse_merge_paths(args)?;
     let mut logs = Vec::with_capacity(paths.len());
     for path in paths {
-        let raw = fs::read_to_string(path)
+        let bytes = read_bounded_regular_file(Path::new(path), MAX_SARIF_INPUT_BYTES, true)
             .map_err(|err| CliError::Usage(format!("failed reading SARIF `{path}`: {err}")))?;
+        let raw = String::from_utf8(bytes).map_err(|err| {
+            CliError::Usage(format!("failed reading SARIF `{path}` as UTF-8: {err}"))
+        })?;
         logs.push(parse_sarif_json(&raw).map_err(CliError::Usage)?);
     }
     let merged = merge_sarif_logs(&logs, VERSION);

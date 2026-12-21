@@ -4,7 +4,10 @@
 //! Apache-2.0 `AppSec` Agent Skills pack into a target workspace.
 
 use std::fs;
+use std::io;
 use std::path::Path;
+
+use uirapia_core::{create_dir_all_no_symlink, safe_write_file_atomic_no_symlink};
 
 const STARTER_CONFIG_TOML: &str = "\
 # SPDX-License-Identifier: Apache-2.0
@@ -56,38 +59,54 @@ const EMBEDDED_SUBAGENTS: &[(&str, &str)] = &[(
 )];
 
 /// Initializes `uirapia.toml` and (when `install_agents` is true) installs `.agents/skills/*`
-/// and `.agents/subagents/*`.
+/// and `.agents/subagents/*` atomically without following symlinks.
 pub(crate) fn run_init(target_dir: &Path, install_agents: bool) -> Result<Vec<String>, String> {
-    if !target_dir.exists() {
-        fs::create_dir_all(target_dir)
-            .map_err(|err| format!("failed creating {}: {err}", target_dir.display()))?;
-    }
+    create_dir_all_no_symlink(None, target_dir)
+        .map_err(|err| format!("failed preparing {}: {err}", target_dir.display()))?;
 
     let mut created = Vec::new();
     let cfg_path = target_dir.join("uirapia.toml");
-    if !cfg_path.exists() {
-        fs::write(&cfg_path, STARTER_CONFIG_TOML)
-            .map_err(|err| format!("failed writing {}: {err}", cfg_path.display()))?;
-        created.push(cfg_path.display().to_string());
+    match fs::symlink_metadata(&cfg_path) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            safe_write_file_atomic_no_symlink(&cfg_path, STARTER_CONFIG_TOML.as_bytes())
+                .map_err(|err| format!("failed writing {}: {err}", cfg_path.display()))?;
+            created.push(cfg_path.display().to_string());
+        }
+        Ok(meta) if meta.file_type().is_symlink() => {
+            return Err(format!(
+                "refusing symlinked config file `{}`",
+                cfg_path.display()
+            ));
+        }
+        Ok(meta) if !meta.file_type().is_file() => {
+            return Err(format!(
+                "config path `{}` is not a regular file",
+                cfg_path.display()
+            ));
+        }
+        Ok(_) => {}
+        Err(err) => {
+            return Err(format!("failed inspecting {}: {err}", cfg_path.display()));
+        }
     }
 
     if install_agents {
         for (skill_name, skill_body) in EMBEDDED_SKILLS {
             let skill_dir = target_dir.join(".agents/skills").join(skill_name);
-            fs::create_dir_all(&skill_dir)
+            create_dir_all_no_symlink(Some(target_dir), &skill_dir)
                 .map_err(|err| format!("failed creating {}: {err}", skill_dir.display()))?;
             let skill_file = skill_dir.join("SKILL.md");
-            fs::write(&skill_file, skill_body)
+            safe_write_file_atomic_no_symlink(&skill_file, skill_body.as_bytes())
                 .map_err(|err| format!("failed writing {}: {err}", skill_file.display()))?;
             created.push(skill_file.display().to_string());
         }
 
         let subagents_dir = target_dir.join(".agents/subagents");
-        fs::create_dir_all(&subagents_dir)
+        create_dir_all_no_symlink(Some(target_dir), &subagents_dir)
             .map_err(|err| format!("failed creating {}: {err}", subagents_dir.display()))?;
         for (subagent_file_name, subagent_body) in EMBEDDED_SUBAGENTS {
             let subagent_file = subagents_dir.join(subagent_file_name);
-            fs::write(&subagent_file, subagent_body)
+            safe_write_file_atomic_no_symlink(&subagent_file, subagent_body.as_bytes())
                 .map_err(|err| format!("failed writing {}: {err}", subagent_file.display()))?;
             created.push(subagent_file.display().to_string());
         }

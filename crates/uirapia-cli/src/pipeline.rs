@@ -13,8 +13,8 @@ use std::time::SystemTime;
 use rayon::prelude::*;
 use uirapia_core::{
     Baseline, DEFAULT_MAX_ADVISORY_AGE_HOURS, DEFAULT_MAX_FILE_BYTES, Finding, GitHistoryMode,
-    LineIndex, RuleMetadata, SbomReport, ScanAdvisoriesStatus, ScannedFile, Severity,
-    UirapiaConfig, WalkConfig, discover_workspace_candidates, discover_workspace_root,
+    LineIndex, MAX_BASELINE_BYTES, RuleMetadata, SbomReport, ScanAdvisoriesStatus, ScannedFile,
+    Severity, UirapiaConfig, WalkConfig, discover_workspace_candidates, discover_workspace_root,
     load_scanned_file, normalize_rel_path, sort_findings_deterministic,
 };
 use uirapia_mcp::{McpBackend, McpScanOutcome, TriageVexRequest};
@@ -271,7 +271,7 @@ impl CachedWorkspaceRules {
         let baseline_path = ws_root.join(".uirapia-baseline.json");
         let baseline_stamp = EntryStamp::capture(&baseline_path);
         let baseline = match &baseline_stamp {
-            EntryStamp::File { len, .. } if *len <= DEFAULT_MAX_FILE_BYTES => {
+            EntryStamp::File { len, .. } if *len <= MAX_BASELINE_BYTES => {
                 Baseline::load(&baseline_path).ok()
             }
             _ => None,

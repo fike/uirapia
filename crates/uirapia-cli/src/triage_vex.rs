@@ -7,8 +7,8 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Value, json};
 use uirapia_core::{
-    Baseline, BaselineEntry, DEFAULT_MAX_FILE_BYTES, is_bidi_override, normalize_rel_path,
-    sanitize_snippet, validate_finding_fingerprint,
+    Baseline, BaselineEntry, MAX_BASELINE_BYTES, is_bidi_override, normalize_rel_path,
+    read_bounded_regular_file, sanitize_snippet, validate_finding_fingerprint,
 };
 use uirapia_mcp::TriageVexRequest;
 use uirapia_sarif::{
@@ -218,34 +218,21 @@ fn resolve_confined_baseline_target(
 }
 
 fn read_existing_triage_file(target: &Path) -> Result<Option<String>, String> {
-    match fs::symlink_metadata(target) {
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(err) => Err(format!("failed inspecting `{}`: {err}", target.display())),
-        Ok(meta) => {
-            if meta.file_type().is_symlink() {
-                return Err(format!(
-                    "refusing symlinked baseline file `{}`",
-                    target.display()
-                ));
-            }
-            if !meta.file_type().is_file() {
-                return Err(format!(
-                    "baseline target `{}` is not a regular file",
-                    target.display()
-                ));
-            }
-            if meta.len() > DEFAULT_MAX_FILE_BYTES {
-                return Err(format!(
-                    "baseline file `{}` exceeds {} byte limit",
-                    target.display(),
-                    DEFAULT_MAX_FILE_BYTES
-                ));
-            }
-            let raw = fs::read_to_string(target)
-                .map_err(|err| format!("failed reading `{}`: {err}", target.display()))?;
-            Ok(Some(raw))
-        }
+    if let Err(err) = fs::symlink_metadata(target)
+        && err.kind() == std::io::ErrorKind::NotFound
+    {
+        return Ok(None);
     }
+    let bytes = read_bounded_regular_file(target, MAX_BASELINE_BYTES, true).map_err(|err| {
+        if err.contains("refusing symlinked file") {
+            format!("refusing symlinked baseline file `{}`", target.display())
+        } else {
+            err
+        }
+    })?;
+    let raw = String::from_utf8(bytes)
+        .map_err(|err| format!("failed reading `{}` as UTF-8: {err}", target.display()))?;
+    Ok(Some(raw))
 }
 
 fn detect_format_and_validate(

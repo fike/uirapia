@@ -4,7 +4,6 @@
 //! a normalized JSON advisory bundle for offline `uirapia scan` execution.
 
 use std::env;
-use std::fs;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -12,7 +11,8 @@ use std::process::ExitCode;
 use rayon::prelude::*;
 use uirapia_core::{
     DEFAULT_MAX_ADVISORY_AGE_HOURS, DEFAULT_MAX_FILE_BYTES, ScannedFile, UirapiaConfig, WalkConfig,
-    discover_workspace_candidates, discover_workspace_root, load_scanned_file,
+    create_dir_all_no_symlink, discover_workspace_candidates, discover_workspace_root,
+    load_scanned_file, safe_write_file_atomic_no_symlink,
 };
 use uirapia_sca::{
     AdvisoryDbStatus, AdvisorySyncOptions, inspect_advisory_cache_with_max_age,
@@ -399,6 +399,7 @@ fn write_sync_output(
             report.kev_enriched_count
         );
     } else {
+        let is_default_dest = output.is_none();
         let dest = output.map_or_else(
             || ws_root.join(DEFAULT_ADVISORY_CACHE_FILENAME),
             PathBuf::from,
@@ -406,11 +407,16 @@ fn write_sync_output(
         if let Some(parent) = dest.parent()
             && !parent.as_os_str().is_empty()
         {
-            fs::create_dir_all(parent).map_err(|e| {
+            let confined_root = if is_default_dest || parent.strip_prefix(ws_root).is_ok() {
+                Some(ws_root)
+            } else {
+                None
+            };
+            create_dir_all_no_symlink(confined_root, parent).map_err(|e| {
                 CliError::Engine(format!("failed creating `{}`: {e}", parent.display()))
             })?;
         }
-        fs::write(&dest, format!("{json}\n"))
+        safe_write_file_atomic_no_symlink(&dest, format!("{json}\n").as_bytes())
             .map_err(|e| CliError::Engine(format!("failed writing `{}`: {e}", dest.display())))?;
         let _ = writeln!(
             io::stderr(),

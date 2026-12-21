@@ -895,21 +895,21 @@ fn extract_string_array<'a>(
     Some(items)
 }
 
-fn bin_basename_lower(raw_cmd: &str) -> String {
+pub(crate) fn bin_basename_lower(raw_cmd: &str) -> String {
     let trimmed = raw_cmd.trim().trim_matches(['"', '\'']);
     let base = trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed);
     let lower = base.to_ascii_lowercase();
     lower.strip_suffix(".exe").unwrap_or(&lower).to_string()
 }
 
-fn is_shell_bin_name(base: &str) -> bool {
+pub(crate) fn is_shell_bin_name(base: &str) -> bool {
     matches!(
         base,
         "sh" | "bash" | "zsh" | "dash" | "ksh" | "ash" | "pwsh" | "powershell" | "cmd"
     )
 }
 
-fn is_shell_inline_exec_flag(arg: &str) -> bool {
+pub(crate) fn is_shell_inline_exec_flag(arg: &str) -> bool {
     let lower = arg.trim().to_ascii_lowercase();
     if matches!(
         lower.as_str(),
@@ -977,14 +977,14 @@ fn segment_starts_with_shell(seg_lower: &str) -> bool {
     false
 }
 
-fn has_remote_fetcher_token(before_pipe_lower: &str) -> bool {
+pub(crate) fn has_remote_fetcher_token(before_pipe_lower: &str) -> bool {
     before_pipe_lower
         .split(|c: char| c.is_ascii_whitespace() || matches!(c, ';' | '&' | '(' | ')' | '|'))
         .filter(|tok| !tok.is_empty())
         .any(|tok| matches!(bin_basename_lower(tok).as_str(), "curl" | "wget"))
 }
 
-fn contains_remote_pipe_to_shell(cmd_text: &str) -> bool {
+pub(crate) fn contains_remote_pipe_to_shell(cmd_text: &str) -> bool {
     let lower = cmd_text.to_ascii_lowercase();
     let normalized = lower.replace("||", "\n").replace("&&", "\n");
     for chain in normalized.split(['\n', ';']) {
@@ -1001,7 +1001,7 @@ fn contains_remote_pipe_to_shell(cmd_text: &str) -> bool {
     false
 }
 
-fn contains_inline_shell_exec_text(cmd_text: &str) -> bool {
+pub(crate) fn contains_inline_shell_exec_text(cmd_text: &str) -> bool {
     let tokens: Vec<&str> = cmd_text.split_whitespace().collect();
     for (idx, tok) in tokens.iter().enumerate() {
         let base = bin_basename_lower(tok);

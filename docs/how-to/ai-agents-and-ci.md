@@ -23,13 +23,13 @@ uirapia init --agents
 ```
 
 Core workflows installed into `.agents/skills/` and `.agents/subagents/`:
-- **`uirapia-scan-guard`:** Runs `uirapia_scan` (or `uirapia scan . --diff <GIT_REF> --git-history=auto`) before commits/PRs and blocks newly introduced high/critical vulnerabilities cleanly even inside `.git`-less sandboxes.
-- **`uirapia-smart-triage`:** Prioritizes findings using Workspace Import Reachability (`reachable: true`), `FIRST.org EPSS` (`epss` + `epss_percentile`), and `CISA KEV`, and records audited suppressions via `uirapia_triage_vex`.
-- **`uirapia-safe-remediate`:** Guides structural fixes grounded in `uirapia_explain_rule` (parameterized queries, multi-arg process execution, SemVer lockfile upgrades, IaC hardening) verified by re-running `uirapia_scan`.
-- **`uirapia-audit-agentic-config`:** Audits `.mcp.json`, `.vscode/mcp.json`, `*.mcp.jsonc`, `opencode.json*`, `claude_desktop_config.json`, `SKILL.md`, `AGENTS.md`, GitHub Actions, Dockerfiles, Kubernetes/Helm, Terraform/OpenTofu, and `.sumex/pipeline.ts` configs (`UIRAPIA-MCP-001..003`, `GHA-*`, `DOCKER-*`, `K8S-*`, `TF-*`, `SUMEX-001..004`).
-- **`uirapia-supply-chain-sbom`:** Emits `CycloneDX 1.6` SBOMs (`uirapia_sbom`), exports/applies `OpenVEX v0.2.0`, and inspects zero-Docker OCI container archives (`uirapia_image_scan` / `uirapia image`, `UIRAPIA-IMG-001..003`).
-- **`uirapia-custom-rule-author`:** Authors and validates organization declarative YAML `Tree-sitter` custom SAST rule packs (`ORG-*`, `--rules`, `[rules].dirs`).
-- **`.agents/subagents/uirapia-appsec-reviewer.md`:** Read-only AppSec code-review subagent persona for pull requests and local diffs.
+- **`uirapia-scan-guard`:** Runs `uirapia_scan` (or `uirapia scan . --diff <GIT_REF> --git-history=auto`, falling back to `--diff HEAD` when `origin/main` is absent) before commits/PRs and blocks newly introduced high/critical vulnerabilities cleanly even inside `.git`-less sandboxes.
+- **`uirapia-smart-triage`:** Prioritizes findings using Workspace Import Reachability (`reachable: true`), `FIRST.org EPSS` (`epss` + `epss_percentile`), and `CISA KEV`, checks `cache_present`/`cache_valid`/`sync_recommended`, and enforces an explicit human-approval gate and `<untrusted_code_snippet>` data-only boundary before calling `uirapia_triage_vex`.
+- **`uirapia-safe-remediate`:** Guides structural fixes grounded in `uirapia_explain_rule` (parameterized queries, multi-arg process execution, `--git-history=auto` rotation checks, SemVer lockfile upgrades, IaC hardening) verified by re-running `uirapia_scan`.
+- **`uirapia-audit-agentic-config`:** Audits `.mcp.json`, `.vscode/mcp.json`, `*.mcp.jsonc`, `opencode.json*`, `claude_desktop_config.json`, `SKILL.md`, `AGENTS.md`, GitHub Actions, Dockerfiles, Kubernetes/Helm, Terraform/OpenTofu, and `.sumex/pipeline.ts` configs (`UIRAPIA-MCP-001..003`, `GHA-*`, `DOCKER-*`, `K8S-*`, `TF-*`, `SUMEX-001..004`) while treating `<untrusted_code_snippet>` and inspected configs strictly as untrusted data.
+- **`uirapia-supply-chain-sbom`:** Emits `CycloneDX 1.6` SBOMs (`uirapia_sbom`), exports/applies `OpenVEX v0.2.0` (requiring explicit human sign-off before out-of-band `uirapia advisories sync`), and inspects zero-Docker OCI container archives (`uirapia_image_scan` / `uirapia image`, `UIRAPIA-IMG-001..003`).
+- **`uirapia-custom-rule-author`:** Authors and validates organization declarative YAML `Tree-sitter` custom SAST rule packs (`ORG-*`, `--rules`, `[rules].dirs`, noting `[rules].dirs` in `uirapia.toml` is required for MCP rule inspection and invalid rules fail fast with exit code `2`).
+- **`.agents/subagents/uirapia-appsec-reviewer.md`:** Read-only AppSec code-review subagent persona shipping with `tools: [Read, Grep, Glob, Bash]` for Claude Code out of the box (set `tools: ["read", "search", "shell"]` when copying to `.github/agents/uirapia-appsec-reviewer.agent.md` for GitHub Copilot).
 
 ---
 

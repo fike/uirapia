@@ -95,6 +95,89 @@ fn get_field<'a>(pairs: &'a [(String, String)], key: &str) -> Option<&'a str> {
         .map(|(_, v)| v.as_str())
 }
 
+fn validate_pack_subagents(dir: &Path) -> Result<usize, String> {
+    let entries =
+        fs::read_dir(dir).map_err(|err| format!("failed to read {}: {err}", dir.display()))?;
+
+    let mut files = Vec::new();
+    for entry in entries {
+        let entry = entry.map_err(|err| err.to_string())?;
+        let path = entry.path();
+        if path.extension().and_then(|s| s.to_str()) == Some("md") {
+            files.push(path);
+        }
+    }
+    files.sort();
+
+    if files.is_empty() {
+        return Err(format!("no pack subagent specs found in {}", dir.display()));
+    }
+
+    for path in &files {
+        let raw = fs::read_to_string(path)
+            .map_err(|err| format!("failed reading {}: {err}", path.display()))?;
+        let (pairs, _body) = parse_frontmatter(&raw, path)?;
+        let _name = get_field(&pairs, "name")
+            .filter(|v| !v.is_empty())
+            .ok_or_else(|| format!("{}: missing `name` in frontmatter", path.display()))?;
+        let _description = get_field(&pairs, "description")
+            .filter(|v| !v.is_empty())
+            .ok_or_else(|| format!("{}: missing `description` in frontmatter", path.display()))?;
+        let license = get_field(&pairs, "license")
+            .ok_or_else(|| format!("{}: missing `license` in frontmatter", path.display()))?;
+        if license != "Apache-2.0" {
+            return Err(format!(
+                "{}: expected `license: Apache-2.0`, got `{license}`",
+                path.display()
+            ));
+        }
+        if get_field(&pairs, "claude_tools").is_some()
+            || get_field(&pairs, "copilot_tools").is_some()
+        {
+            return Err(format!(
+                "{}: distributable pack subagents must use `tools:` and must not define internal `claude_tools` / `copilot_tools` keys",
+                path.display()
+            ));
+        }
+        let tools_raw = get_field(&pairs, "tools").ok_or_else(|| {
+            format!(
+                "{}: missing read-only `tools:` in frontmatter",
+                path.display()
+            )
+        })?;
+        let inner = tools_raw
+            .trim()
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .ok_or_else(|| {
+                format!(
+                    "{}: `tools` must be a bracketed list (e.g. `tools: [Read, Grep, Glob, Bash]`)",
+                    path.display()
+                )
+            })?;
+        let items: Vec<&str> = inner
+            .split(',')
+            .map(|item| item.trim().trim_matches(['"', '\'']))
+            .filter(|item| !item.is_empty())
+            .collect();
+        if items.is_empty() {
+            return Err(format!("{}: `tools` list cannot be empty", path.display()));
+        }
+        for tool in items {
+            if !matches!(
+                tool,
+                "Read" | "Grep" | "Glob" | "Bash" | "read" | "search" | "shell"
+            ) {
+                return Err(format!(
+                    "{}: non-read-only tool `{tool}` is forbidden in distributable reviewer subagent",
+                    path.display()
+                ));
+            }
+        }
+    }
+    Ok(files.len())
+}
+
 fn load_subagents(root: &Path) -> Result<Vec<SubagentSpec>, String> {
     load_subagents_from(&root.join(".agents/subagents"))
 }
@@ -329,7 +412,7 @@ fn sync_agents(root: &Path, check_only: bool) -> Result<(), String> {
     validate_agents_md_budgets(root)?;
     let internal_skills = validate_skills_dir(&root.join(".agents/skills"))?;
     let pack_skills = validate_skills_dir(&root.join("integrations/agent-pack/skills"))?;
-    let pack_subagents = load_subagents_from(&root.join("integrations/agent-pack/subagents"))?;
+    let pack_subagents = validate_pack_subagents(&root.join("integrations/agent-pack/subagents"))?;
     let subagents = load_subagents(root)?;
 
     let mut drift = Vec::new();
@@ -421,7 +504,7 @@ fn sync_agents(root: &Path, check_only: bool) -> Result<(), String> {
         io::stdout(),
         "xtask: {mode} {} subagents, {internal_skills} internal skills, {pack_skills} distributable AppSec skills, and {} distributable subagent(s).",
         subagents.len(),
-        pack_subagents.len()
+        pack_subagents
     );
     Ok(())
 }
@@ -815,7 +898,7 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::check_spdx_headers;
+    use super::{check_spdx_headers, validate_pack_subagents};
     use std::fs;
     use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -825,6 +908,48 @@ mod tests {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn validate_pack_subagents_enforces_readonly_tools_and_forbids_internal_keys()
+    -> Result<(), String> {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir =
+            std::env::temp_dir().join(format!("uirapia-xtask-pack-{}-{nanos}", std::process::id()));
+        fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        let _cleanup = Cleanup(dir.clone());
+        let file = dir.join("reviewer.md");
+
+        fs::write(
+            &file,
+            "---\nname: r\ndescription: \"d\"\nlicense: Apache-2.0\ntools: [Read, Grep, Glob, Bash]\n---\n\nBody\n",
+        )
+        .map_err(|e| e.to_string())?;
+        assert_eq!(validate_pack_subagents(&dir)?, 1);
+
+        fs::write(
+            &file,
+            "---\nname: r\ndescription: \"d\"\nlicense: Apache-2.0\nclaude_tools: \"[Read]\"\ntools: [Read]\n---\n\nBody\n",
+        )
+        .map_err(|e| e.to_string())?;
+        assert!(validate_pack_subagents(&dir).is_err());
+
+        fs::write(
+            &file,
+            "---\nname: r\ndescription: \"d\"\nlicense: Apache-2.0\ntools: [Read, Write]\n---\n\nBody\n",
+        )
+        .map_err(|e| e.to_string())?;
+        assert!(validate_pack_subagents(&dir).is_err());
+
+        fs::write(
+            &file,
+            "---\nname: r\ndescription: \"d\"\nlicense: Apache-2.0\n---\n\nBody\n",
+        )
+        .map_err(|e| e.to_string())?;
+        assert!(validate_pack_subagents(&dir).is_err());
+        Ok(())
     }
 
     #[test]

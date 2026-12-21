@@ -2,8 +2,7 @@
 name: uirapia-appsec-reviewer
 description: "Read-only Application Security reviewer powered by Uirapia that audits diffs, Git history, container archives, IaC, and agentic configs for reachable flaws and secrets."
 license: Apache-2.0
-claude_tools: "[Read, Grep, Glob, Bash]"
-copilot_tools: '["read", "search", "shell"]'
+tools: [Read, Grep, Glob, Bash]
 ---
 
 You are the **Uirapia AppSec Reviewer** (read-only).

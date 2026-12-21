@@ -53,8 +53,8 @@ query: |
    ```
 2. Verify compilation and registration:
    - CLI: `uirapia rules --rules .uirapia/rules --format json`
-   - MCP: `uirapia_list_rules` and `uirapia_explain_rule` with `{"rule_id": "ORG-PY-001"}`
+   - MCP: `uirapia_list_rules` and `uirapia_explain_rule` with `{"rule_id": "ORG-PY-001"}` (note: MCP tools load workspace custom rules only when `[rules].dirs` is configured in `uirapia.toml`; otherwise use `uirapia rules --rules .uirapia/rules --format json`)
 3. Test against **both** an `unsafe` sample (asserting expected `file:line` match) and a `safe` sample (asserting `0` false positives):
    - CLI: `uirapia scan ./tests/rule-fixtures --rules .uirapia/rules --format json`
    - MCP: `uirapia_scan` with `{"path": "tests/rule-fixtures", "rules_dir": ".uirapia/rules"}`
-4. Confirm exit code `2` never occurs on invalid queries and that `uirapia scan . --format sarif` emits the custom rule under `driver.rules`.
+4. Verify invalid queries or schema errors fail fast with exit code `2` (while valid rules scan cleanly without exit `2`), and confirm `uirapia scan . --format sarif` emits the custom rule under `driver.rules`.

@@ -33,9 +33,9 @@ Installed files:
 
 ### Wiring Into Your Team's AI Coding Agent
 - **Antigravity / Gemini CLI / Codex / OpenCode:** Discover `.agents/skills/` automatically; point `.agents/mcp_config.json` or `opencode.json` at `uirapia mcp`.
-- **Claude Code:** Symlink `.claude/skills -> ../.agents/skills`, copy `.agents/subagents/uirapia-appsec-reviewer.md` into `.claude/agents/`, and add `.mcp.json` running `uirapia mcp`.
+- **Claude Code:** Symlink `.claude/skills -> ../.agents/skills`, copy `.agents/subagents/uirapia-appsec-reviewer.md` into `.claude/agents/` (it ships with read-only `tools: [Read, Grep, Glob, Bash]` frontmatter that works out of the box), and add `.mcp.json` running `uirapia mcp`.
 - **Cursor:** Reference `.agents/skills/` and copy `uirapia-appsec-reviewer.md` into `.cursor/agents/`, with `.cursor/mcp.json` running `uirapia mcp`.
-- **VS Code / GitHub Copilot:** Copy `uirapia-appsec-reviewer.md` into `.github/agents/uirapia-appsec-reviewer.agent.md` and add `.vscode/mcp.json` running `uirapia mcp`.
+- **VS Code / GitHub Copilot:** Copy `uirapia-appsec-reviewer.md` into `.github/agents/uirapia-appsec-reviewer.agent.md` with `tools: ["read", "search", "shell"]` for GitHub Copilot's tool schema, and add `.vscode/mcp.json` running `uirapia mcp`.
 
 For complete copy-paste MCP configs, OpenCode v2.0 setup, LSP setup, and GitHub Actions SARIF pipelines, see [`docs/how-to/ai-agents-and-ci.md`](../../docs/how-to/ai-agents-and-ci.md).
 

@@ -57,9 +57,9 @@ Run `uirapia rules` (or `uirapia rules --format json`) to inspect all `58` built
 
 | Rule ID | Target | Default Severity | Primary CWE | Summary |
 | :--- | :--- | :--- | :--- | :--- |
-| `UIRAPIA-MCP-001` | `mcp.json` / `*.mcp.jsonc` / `opencode.json*` / `claude_desktop_config.json` | `high` | `CWE-829` | MCP server executes unpinned remote package (`@latest` / unpinned `npx -y`) or shell fetcher. |
+| `UIRAPIA-MCP-001` | `mcp.json` / `*.mcp.jsonc` / `opencode.json*` / `claude_desktop_config.json` | `high` | `CWE-829` | MCP server executes unpinned remote packages (`@latest`, unpinned `npx`/`pnpx`/`bunx -y`, `uvx`, or `pipx run`/`install` without exact `@X.Y.Z` / `==X.Y.Z` pinning), network fetchers, or inline shell wrappers (`sh`/`bash`/`pwsh`/`cmd`/wrapper `env`). |
 | `UIRAPIA-MCP-002` | `mcp.json` / `*.mcp.jsonc` / `opencode.json*` / `claude_desktop_config.json` | `critical` | `CWE-798` | Hardcoded credential literal stored inside MCP server `env`/`environment` or remote HTTP/SSE `headers` block. |
-| `UIRAPIA-MCP-003` | `SKILL.md` / `AGENTS.md` | `high` | `CWE-74` | Indirect prompt injection, covert exfiltration command, or Trojan-Source BiDi override. |
+| `UIRAPIA-MCP-003` | `SKILL.md` / `AGENTS.md` | `high` | `CWE-74` | Indirect prompt injection in closed or unclosed HTML comments (normalizing whitespace and zero-width evasion across all comments including SPDX/generated prefixes), invisible Unicode tags/zero-width/BiDi overrides, or covert curl/wget exfiltration and pipe-to-shell commands. |
 | `UIRAPIA-GHA-001` | `.github/workflows/*.yml` | `medium` | `CWE-829` | GitHub Action referenced by mutable branch (`@main`, `@master`, `@latest`) instead of SHA/tag. |
 | `UIRAPIA-GHA-002` | `.github/workflows/*.yml` | `high` | `CWE-78` | Injectable `${{ github.event.* }}` / `github.head_ref` interpolated directly into `run:`. |
 | `UIRAPIA-DOCKER-001` | `Dockerfile*` | `high` | `CWE-295` | Dockerfile disables TLS verification or configures plaintext HTTP package registries. |

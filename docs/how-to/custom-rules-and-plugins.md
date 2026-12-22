@@ -99,12 +99,12 @@ If a custom rule does not behave as expected:
 
 ## 2. Managing Zero-Trust External Subprocess Plugins (`uirapia plugin`)
 
-External plugins follow the `uirapia-<name>` naming convention and live strictly in the operator's trusted plugin directory (`~/.uirapia/plugins/` by default, overridable via `--plugin-dir <DIR>` or `UIRAPIA_PLUGIN_DIR`, which rejects relative `.` / `./` paths with exit `2`). Uirapia **never** loads plugins from a scanned repository.
+External plugins follow the `uirapia-<name>` naming convention and live strictly in the operator's trusted plugin directory (`~/.uirapia/plugins/` by default, overridable via `--plugin-dir <DIR>` or `UIRAPIA_PLUGIN_DIR`, which must be an absolute path without `..` — empty, relative, or parent-traversing values are rejected with exit `2`). On Unix, Uirapia creates missing plugin directories and trusted plugin binaries with `0o700` permissions and `plugins.toml` atomically with `0o600` permissions, and refuses any symlinked or group/world-writable (`0o022`) plugin directory, registry, or binary. Uirapia **never** loads plugins from a scanned repository.
 
 ### 2.1. Register (`trust`) and Verify (`verify` / `list`) a Plugin
 
 ```bash
-# Copy a verified plugin binary into ~/.uirapia/plugins/ and pin its SHA-256 in plugins.toml
+# Copy a verified plugin binary into ~/.uirapia/plugins/ (mode 0700) and pin its SHA-256 in plugins.toml (mode 0600)
 uirapia plugin trust ./bin/uirapia-aws-cspm \
   --name aws-cspm \
   --version 0.4.0 \
@@ -121,7 +121,7 @@ uirapia plugin verify aws-cspm
 
 ### 2.2. Run a Verified Plugin (`uirapia plugin run`)
 
-Before spawning the subprocess, Uirapia re-verifies the binary's `SHA-256` digest against `plugins.toml` (exiting `2` on any mismatch or symlink), caps `stdout` (`32 MiB`) and `stderr` (`64 KiB`), enforces a timeout (`--timeout-secs`, default `120`s), ingests `SARIF 2.1.0` or Uirapia `Finding` JSON, and runs cross-engine secret/ANSI/BiDi scrubbing:
+Before spawning the subprocess, Uirapia re-verifies the binary's `SHA-256` digest against `plugins.toml` (exiting `2` on any mismatch, symlink, or group/world-writable mode), caps `stdout` (`32 MiB`) while draining `stderr` completely with `64 KiB` bounded retention, enforces `--timeout-secs >= 1` (default `120`s; `0` fails with exit `2`) across output reading and process exit without blocking on detached grandchildren, ingests `SARIF 2.1.0` or Uirapia `Finding` JSON, and runs cross-engine secret/ANSI/BiDi scrubbing across all finding string fields (`rule_id`, `path`, `owasp`, `message`, `remediation`, `snippet`, `fingerprint`, `legacy_fingerprint`, `purl`, `vex_status`) as well as `stderr`:
 
 ```bash
 # Execute the verified plugin and pass plugin-specific flags after `--`

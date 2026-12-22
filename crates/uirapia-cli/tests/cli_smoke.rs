@@ -973,6 +973,11 @@ fn cli_plugin_trust_verify_run_sarif_and_tamper_rejection_work() {
     let Ok(plugin_dir) = tempfile::tempdir() else {
         return;
     };
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert!(fs::set_permissions(plugin_dir.path(), fs::Permissions::from_mode(0o700)).is_ok());
+    }
 
     // Empty plugin registry lists cleanly with exit 0.
     let empty_list = Command::new(uirapia_bin())
@@ -1064,11 +1069,12 @@ fn cli_plugin_trust_verify_run_sarif_and_tamper_rejection_work() {
 #[cfg(unix)]
 #[test]
 fn cli_plugin_rejects_tampered_and_symlinked_binaries() {
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs::{PermissionsExt, symlink};
 
     let Ok(plugin_dir) = tempfile::tempdir() else {
         return;
     };
+    assert!(fs::set_permissions(plugin_dir.path(), fs::Permissions::from_mode(0o700)).is_ok());
     let Ok(staging_dir) = tempfile::tempdir() else {
         return;
     };

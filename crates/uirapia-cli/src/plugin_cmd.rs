@@ -5,17 +5,17 @@
 use std::env;
 use std::fs;
 use std::io::{self, Read, Write};
-#[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::process::{Child, Command, ExitCode, Stdio};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::thread;
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use uirapia_core::{
-    Baseline, Finding, SbomReport, Severity, discover_workspace_root, sanitize_snippet,
+    Baseline, Finding, SbomReport, Severity, discover_workspace_root, open_regular_file_for_read,
+    read_bounded_regular_file, safe_write_file_atomic_no_symlink_with_mode, sanitize_snippet,
     sha256_file_hex, validate_plugin_name,
 };
 use uirapia_sarif::{parse_sarif_json, sarif_to_findings};
@@ -26,6 +26,7 @@ use crate::{CliError, OutputFormat, render_scan_report, use_ansi_color};
 
 const REGISTRY_FILENAME: &str = "plugins.toml";
 const DEFAULT_PLUGIN_TIMEOUT_SECS: u64 = 120;
+const MAX_PLUGIN_REGISTRY_BYTES: u64 = 1024 * 1024;
 const MAX_PLUGIN_STDOUT_BYTES: usize = 32 * 1024 * 1024;
 const MAX_PLUGIN_STDERR_BYTES: usize = 64 * 1024;
 
@@ -105,7 +106,7 @@ OPTIONS:
     -f, --format <FORMAT>      Output format: text, json, sarif, cyclonedx|cdx, openvex|vex (default: text)
     --fail-on <SEVERITY>       Exit 1 if findings >= info|low|medium|high|critical (default: high)
     --baseline <FILE>          Suppress findings via .uirapia-baseline.json or OpenVEX JSON
-    --timeout-secs <N>         Plugin execution timeout in seconds (default: 120)
+    --timeout-secs <N>         Plugin execution timeout in seconds (>= 1, default: 120)
     -h, --help                 Print this help message
 ";
 
@@ -158,20 +159,25 @@ impl ChildGuard {
         Self { child: Some(child) }
     }
 
+    fn try_wait(&mut self) -> Result<Option<std::process::ExitStatus>, String> {
+        let Some(child) = self.child.as_mut() else {
+            return Err("plugin child handle already consumed".to_string());
+        };
+        match child.try_wait() {
+            Ok(Some(status)) => {
+                self.child = None;
+                Ok(Some(status))
+            }
+            Ok(None) => Ok(None),
+            Err(err) => Err(format!("failed polling plugin process: {err}")),
+        }
+    }
+
     fn kill_and_wait(&mut self) {
         if let Some(mut child) = self.child.take() {
             let _ = child.kill();
             let _ = child.wait();
         }
-    }
-
-    fn wait_exit(mut self) -> Result<std::process::ExitStatus, String> {
-        let Some(mut child) = self.child.take() else {
-            return Err("plugin child handle already consumed".to_string());
-        };
-        child
-            .wait()
-            .map_err(|err| format!("failed waiting for plugin process: {err}"))
     }
 }
 
@@ -179,6 +185,21 @@ impl Drop for ChildGuard {
     fn drop(&mut self) {
         self.kill_and_wait();
     }
+}
+
+fn validate_plugin_dir_env(raw: &str) -> Result<PathBuf, String> {
+    let clean = raw.trim();
+    if clean.is_empty() {
+        return Err("`UIRAPIA_PLUGIN_DIR` cannot be empty".to_string());
+    }
+    let path = Path::new(clean);
+    if !path.is_absolute() || path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err(
+            "refusing relative or parent-traversing `UIRAPIA_PLUGIN_DIR` (must be an absolute path without `..`)"
+                .to_string(),
+        );
+    }
+    Ok(path.to_path_buf())
 }
 
 pub(crate) fn resolve_trusted_plugin_dir(explicit: Option<&Path>) -> Result<PathBuf, String> {
@@ -189,21 +210,78 @@ pub(crate) fn resolve_trusted_plugin_dir(explicit: Option<&Path>) -> Result<Path
         return Ok(dir.to_path_buf());
     }
     if let Some(env_dir) = env::var_os("UIRAPIA_PLUGIN_DIR") {
-        let trimmed = env_dir.to_string_lossy();
-        let clean = trimmed.trim();
-        if !clean.is_empty() {
-            if clean == "." || clean.starts_with("./") || clean.starts_with(".\\") {
-                return Err(
-                    "refusing relative `UIRAPIA_PLUGIN_DIR` inside working directory".to_string(),
-                );
-            }
-            return Ok(PathBuf::from(clean));
-        }
+        let raw = env_dir.to_string_lossy();
+        return validate_plugin_dir_env(&raw);
     }
     let home = env::var_os("HOME")
         .or_else(|| env::var_os("USERPROFILE"))
         .ok_or_else(|| "cannot resolve `$HOME` for `~/.uirapia/plugins`".to_string())?;
     Ok(PathBuf::from(home).join(".uirapia").join("plugins"))
+}
+
+fn validate_existing_plugin_dir(plugin_dir: &Path) -> Result<PathBuf, String> {
+    let meta = fs::symlink_metadata(plugin_dir).map_err(|err| {
+        format!(
+            "failed inspecting plugin directory `{}`: {err}",
+            plugin_dir.display()
+        )
+    })?;
+    if meta.file_type().is_symlink() {
+        return Err(format!(
+            "refusing symlinked plugin directory `{}`",
+            plugin_dir.display()
+        ));
+    }
+    if !meta.file_type().is_dir() {
+        return Err(format!(
+            "plugin directory `{}` is not a directory",
+            plugin_dir.display()
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = meta.permissions().mode();
+        if mode & 0o022 != 0 {
+            return Err(format!(
+                "refusing group- or world-writable plugin directory `{}` (mode {:04o}; expected owner-only `0o700`)",
+                plugin_dir.display(),
+                mode & 0o7777
+            ));
+        }
+    }
+    fs::canonicalize(plugin_dir).map_err(|err| {
+        format!(
+            "failed canonicalizing plugin directory `{}`: {err}",
+            plugin_dir.display()
+        )
+    })
+}
+
+fn ensure_or_validate_plugin_dir(plugin_dir: &Path) -> Result<PathBuf, String> {
+    match fs::symlink_metadata(plugin_dir) {
+        Ok(_) => validate_existing_plugin_dir(plugin_dir),
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            let mut builder = fs::DirBuilder::new();
+            builder.recursive(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::DirBuilderExt as _;
+                builder.mode(0o700);
+            }
+            builder.create(plugin_dir).map_err(|create_err| {
+                format!(
+                    "failed creating plugin directory `{}`: {create_err}",
+                    plugin_dir.display()
+                )
+            })?;
+            validate_existing_plugin_dir(plugin_dir)
+        }
+        Err(err) => Err(format!(
+            "failed inspecting plugin directory `{}`: {err}",
+            plugin_dir.display()
+        )),
+    }
 }
 
 fn plugin_binary_filename(name: &str) -> String {
@@ -215,41 +293,68 @@ fn is_valid_sha256_hex(raw: &str) -> bool {
 }
 
 fn load_registry(plugin_dir: &Path) -> Result<PluginRegistry, String> {
-    let reg_path = plugin_dir.join(REGISTRY_FILENAME);
-    if !reg_path.exists() {
-        return Ok(PluginRegistry::default());
+    match fs::symlink_metadata(plugin_dir) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            return Ok(PluginRegistry::default());
+        }
+        Err(err) => {
+            return Err(format!(
+                "failed inspecting plugin directory `{}`: {err}",
+                plugin_dir.display()
+            ));
+        }
+        Ok(_) => {
+            validate_existing_plugin_dir(plugin_dir)?;
+        }
     }
-    let meta = fs::symlink_metadata(&reg_path)
-        .map_err(|err| format!("failed inspecting {}: {err}", reg_path.display()))?;
+    let reg_path = plugin_dir.join(REGISTRY_FILENAME);
+    let meta = match fs::symlink_metadata(&reg_path) {
+        Ok(m) => m,
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            return Ok(PluginRegistry::default());
+        }
+        Err(err) => {
+            return Err(format!("failed inspecting {}: {err}", reg_path.display()));
+        }
+    };
     if meta.file_type().is_symlink() {
         return Err(format!(
             "refusing symlinked plugin registry {}",
             reg_path.display()
         ));
     }
-    let raw = fs::read_to_string(&reg_path)
-        .map_err(|err| format!("failed reading {}: {err}", reg_path.display()))?;
+    if !meta.file_type().is_file() {
+        return Err(format!(
+            "plugin registry `{}` is not a regular file",
+            reg_path.display()
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = meta.permissions().mode();
+        if mode & 0o022 != 0 {
+            return Err(format!(
+                "refusing group- or world-writable plugin registry `{}` (mode {:04o}; expected owner-only `0o600`)",
+                reg_path.display(),
+                mode & 0o7777
+            ));
+        }
+    }
+    let bytes = read_bounded_regular_file(&reg_path, MAX_PLUGIN_REGISTRY_BYTES, true)?;
+    let raw = String::from_utf8(bytes)
+        .map_err(|err| format!("invalid UTF-8 in {}: {err}", reg_path.display()))?;
     toml::from_str(&raw).map_err(|err| format!("invalid TOML in {}: {err}", reg_path.display()))
 }
 
 fn save_registry(plugin_dir: &Path, reg: &PluginRegistry) -> Result<(), String> {
-    fs::create_dir_all(plugin_dir)
-        .map_err(|err| format!("failed creating {}: {err}", plugin_dir.display()))?;
+    ensure_or_validate_plugin_dir(plugin_dir)?;
     let reg_path = plugin_dir.join(REGISTRY_FILENAME);
-    if reg_path.exists()
-        && fs::symlink_metadata(&reg_path).is_ok_and(|m| m.file_type().is_symlink())
-    {
-        return Err(format!(
-            "refusing to write symlinked registry {}",
-            reg_path.display()
-        ));
-    }
     let mut sorted = reg.clone();
     sorted.plugins.sort_by(|a, b| a.name.cmp(&b.name));
     let serialized = toml::to_string_pretty(&sorted)
         .map_err(|err| format!("failed serializing plugin registry: {err}"))?;
-    fs::write(&reg_path, serialized)
-        .map_err(|err| format!("failed writing {}: {err}", reg_path.display()))
+    safe_write_file_atomic_no_symlink_with_mode(&reg_path, serialized.as_bytes(), Some(0o600))
 }
 
 fn verify_plugin_binary(plugin_dir: &Path, entry: &TrustedPluginEntry) -> Result<PathBuf, String> {
@@ -260,9 +365,8 @@ fn verify_plugin_binary(plugin_dir: &Path, entry: &TrustedPluginEntry) -> Result
             entry.sha256, REGISTRY_FILENAME
         ));
     }
-    let canonical_dir = fs::canonicalize(plugin_dir)
-        .map_err(|err| format!("failed canonicalizing {}: {err}", plugin_dir.display()))?;
-    let candidate = plugin_dir.join(plugin_binary_filename(valid_name));
+    let canonical_dir = validate_existing_plugin_dir(plugin_dir)?;
+    let candidate = canonical_dir.join(plugin_binary_filename(valid_name));
     let meta = fs::symlink_metadata(&candidate).map_err(|err| {
         format!(
             "missing trusted plugin binary `{}`: {err}",
@@ -275,11 +379,23 @@ fn verify_plugin_binary(plugin_dir: &Path, entry: &TrustedPluginEntry) -> Result
             candidate.display()
         ));
     }
-    if !meta.is_file() {
+    if !meta.file_type().is_file() {
         return Err(format!(
             "plugin target `{}` is not a regular file",
             candidate.display()
         ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = meta.permissions().mode();
+        if mode & 0o022 != 0 {
+            return Err(format!(
+                "refusing group- or world-writable plugin executable `{}` (mode {:04o}; expected owner-only `0o700`)",
+                candidate.display(),
+                mode & 0o7777
+            ));
+        }
     }
     let canonical_bin = fs::canonicalize(&candidate)
         .map_err(|err| format!("failed canonicalizing `{}`: {err}", candidate.display()))?;
@@ -301,8 +417,17 @@ fn verify_plugin_binary(plugin_dir: &Path, entry: &TrustedPluginEntry) -> Result
 }
 
 pub(crate) fn list_registered_plugins(plugin_dir: &Path) -> Result<Vec<PluginListItem>, String> {
-    if !plugin_dir.exists() {
-        return Ok(Vec::new());
+    match fs::symlink_metadata(plugin_dir) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(err) => {
+            return Err(format!(
+                "failed inspecting plugin directory `{}`: {err}",
+                plugin_dir.display()
+            ));
+        }
+        Ok(_) => {
+            validate_existing_plugin_dir(plugin_dir)?;
+        }
     }
     let reg = load_registry(plugin_dir)?;
     let mut items = Vec::with_capacity(reg.plugins.len());
@@ -328,20 +453,29 @@ fn sanitize_plugin_stderr(err_bytes: &[u8]) -> String {
     )))
 }
 
+fn scrub_optional_field(opt: Option<String>) -> Option<String> {
+    opt.and_then(|raw| {
+        let clean = sanitize_snippet(&uirapia_secrets::scrub_secrets(&raw));
+        (!clean.is_empty()).then_some(clean)
+    })
+}
+
 fn scrub_plugin_finding(mut f: Finding) -> Finding {
+    f.rule_id = sanitize_snippet(&uirapia_secrets::scrub_secrets(&f.rule_id));
+    f.owasp = scrub_optional_field(f.owasp.take());
     f.message = sanitize_snippet(&uirapia_secrets::scrub_secrets(&f.message));
     if let Some(rem) = f.remediation.take() {
         f.remediation = Some(sanitize_snippet(&uirapia_secrets::scrub_secrets(&rem)));
     }
+    let clean_path = sanitize_snippet(&uirapia_secrets::scrub_secrets(&f.path.to_string_lossy()));
+    f.path = PathBuf::from(clean_path);
     if let Some(snip) = f.snippet.take() {
         f.snippet = Some(sanitize_snippet(&uirapia_secrets::scrub_secrets(&snip)));
     }
-    if let Some(leg) = f.legacy_fingerprint.take() {
-        let clean = sanitize_snippet(&leg);
-        if !clean.is_empty() {
-            f.legacy_fingerprint = Some(clean);
-        }
-    }
+    f.fingerprint = sanitize_snippet(&uirapia_secrets::scrub_secrets(&f.fingerprint));
+    f.legacy_fingerprint = scrub_optional_field(f.legacy_fingerprint.take());
+    f.purl = scrub_optional_field(f.purl.take());
+    f.vex_status = scrub_optional_field(f.vex_status.take());
     f
 }
 
@@ -400,6 +534,103 @@ fn spawn_bounded_reader<R: Read + Send + 'static>(
     (handle, rx)
 }
 
+fn spawn_bounded_stderr_reader<R: Read + Send + 'static>(
+    mut pipe: R,
+    limit: usize,
+) -> (
+    thread::JoinHandle<()>,
+    mpsc::Receiver<Result<Vec<u8>, String>>,
+) {
+    let (tx, rx) = mpsc::channel();
+    let handle = thread::spawn(move || {
+        let mut retained = Vec::new();
+        let mut chunk = [0u8; 8192];
+        let res = loop {
+            match pipe.read(&mut chunk) {
+                Ok(0) => break Ok(retained),
+                Ok(n) => {
+                    if retained.len() < limit
+                        && let Some(slice) = chunk.get(..n)
+                    {
+                        let remaining = limit - retained.len();
+                        let take = remaining.min(slice.len());
+                        if let Some(head) = slice.get(..take) {
+                            retained.extend_from_slice(head);
+                        }
+                    }
+                }
+                Err(err) => {
+                    break Err(format!("failed reading plugin stderr stream: {err}"));
+                }
+            }
+        };
+        let _ = tx.send(res);
+    });
+    (handle, rx)
+}
+
+fn wait_for_plugin_exit(
+    guard: &mut ChildGuard,
+    valid_name: &str,
+    timeout_secs: u64,
+    deadline: Instant,
+) -> Result<std::process::ExitStatus, ScanError> {
+    loop {
+        match guard.try_wait() {
+            Ok(Some(status)) => return Ok(status),
+            Ok(None) => {
+                let remaining = deadline.saturating_duration_since(Instant::now());
+                if remaining.is_zero() {
+                    guard.kill_and_wait();
+                    return Err(ScanError::Engine(format!(
+                        "plugin `{valid_name}` timed out after {timeout_secs}s"
+                    )));
+                }
+                thread::sleep(remaining.min(Duration::from_millis(10)));
+            }
+            Err(err) => {
+                guard.kill_and_wait();
+                return Err(ScanError::Engine(err));
+            }
+        }
+    }
+}
+
+fn read_plugin_stdout_bounded(
+    out_rx: &mpsc::Receiver<Result<Vec<u8>, String>>,
+    guard: &mut ChildGuard,
+    valid_name: &str,
+    timeout_secs: u64,
+    deadline: Instant,
+) -> Result<Vec<u8>, ScanError> {
+    let out_bytes = match out_rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(err)) => {
+            guard.kill_and_wait();
+            return Err(ScanError::Engine(err));
+        }
+        Err(mpsc::RecvTimeoutError::Timeout) => {
+            guard.kill_and_wait();
+            return Err(ScanError::Engine(format!(
+                "plugin `{valid_name}` timed out after {timeout_secs}s"
+            )));
+        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => {
+            guard.kill_and_wait();
+            return Err(ScanError::Engine(
+                "plugin stdout reader disconnected unexpectedly".to_string(),
+            ));
+        }
+    };
+    if out_bytes.len() > MAX_PLUGIN_STDOUT_BYTES {
+        guard.kill_and_wait();
+        return Err(ScanError::Engine(format!(
+            "plugin `{valid_name}` stdout exceeded {MAX_PLUGIN_STDOUT_BYTES} byte safety limit"
+        )));
+    }
+    Ok(out_bytes)
+}
+
 pub(crate) fn execute_verified_plugin(
     plugin_dir: &Path,
     name: &str,
@@ -407,6 +638,11 @@ pub(crate) fn execute_verified_plugin(
     plugin_args: &[String],
     timeout_secs: u64,
 ) -> Result<Vec<Finding>, ScanError> {
+    if timeout_secs == 0 {
+        return Err(ScanError::ConfigOrInput(
+            "`--timeout-secs` must be >= 1".to_string(),
+        ));
+    }
     let valid_name = validate_plugin_name(name).map_err(ScanError::ConfigOrInput)?;
     let reg = load_registry(plugin_dir).map_err(ScanError::ConfigOrInput)?;
     let entry = reg
@@ -445,7 +681,7 @@ pub(crate) fn execute_verified_plugin(
     let mut guard = ChildGuard::new(child);
 
     let (out_handle, out_rx) = spawn_bounded_reader(stdout_pipe, MAX_PLUGIN_STDOUT_BYTES);
-    let (err_handle, err_rx) = spawn_bounded_reader(stderr_pipe, MAX_PLUGIN_STDERR_BYTES);
+    let (err_handle, err_rx) = spawn_bounded_stderr_reader(stderr_pipe, MAX_PLUGIN_STDERR_BYTES);
 
     if let Some(mut stdin) = stdin_pipe {
         let req = PluginRequestEnvelope {
@@ -459,32 +695,26 @@ pub(crate) fn execute_verified_plugin(
         }
     }
 
-    let deadline = Instant::now() + Duration::from_secs(timeout_secs.max(1));
+    let deadline = Instant::now() + Duration::from_secs(timeout_secs);
     let out_bytes =
-        if let Ok(res) = out_rx.recv_timeout(deadline.saturating_duration_since(Instant::now())) {
-            res.map_err(ScanError::Engine)?
-        } else {
-            guard.kill_and_wait();
-            let _ = out_handle.join();
-            let _ = err_handle.join();
+        read_plugin_stdout_bounded(&out_rx, &mut guard, valid_name, timeout_secs, deadline)?;
+    let status = wait_for_plugin_exit(&mut guard, valid_name, timeout_secs, deadline)?;
+
+    let err_wait = deadline
+        .saturating_duration_since(Instant::now())
+        .max(Duration::from_millis(100));
+    let err_bytes = match err_rx.recv_timeout(err_wait) {
+        Ok(Ok(bytes)) => bytes,
+        Ok(Err(err)) => return Err(ScanError::Engine(err)),
+        Err(mpsc::RecvTimeoutError::Timeout) => {
             return Err(ScanError::Engine(format!(
                 "plugin `{valid_name}` timed out after {timeout_secs}s"
             )));
-        };
-    let err_bytes = err_rx
-        .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-        .ok()
-        .and_then(Result::ok)
-        .unwrap_or_default();
+        }
+        Err(mpsc::RecvTimeoutError::Disconnected) => Vec::new(),
+    };
     let _ = out_handle.join();
     let _ = err_handle.join();
-    let status = guard.wait_exit().map_err(ScanError::Engine)?;
-
-    if out_bytes.len() > MAX_PLUGIN_STDOUT_BYTES {
-        return Err(ScanError::Engine(format!(
-            "plugin `{valid_name}` stdout exceeded {MAX_PLUGIN_STDOUT_BYTES} byte safety limit"
-        )));
-    }
 
     let clean_err = sanitize_plugin_stderr(&err_bytes);
     let trimmed_err = clean_err.trim();
@@ -568,7 +798,7 @@ fn cmd_plugin_list(args: &[String]) -> Result<ExitCode, CliError> {
 
     let plugin_dir =
         resolve_trusted_plugin_dir(parsed.plugin_dir.as_deref()).map_err(CliError::Usage)?;
-    let items = list_registered_plugins(&plugin_dir).map_err(CliError::Engine)?;
+    let items = list_registered_plugins(&plugin_dir).map_err(CliError::Usage)?;
     let mut stdout = io::stdout().lock();
     if parsed.json_fmt {
         let json = serde_json::to_string_pretty(&items)
@@ -672,13 +902,149 @@ fn parse_plugin_trust_args(args: &[String]) -> Result<PluginTrustArgs, CliError>
     })
 }
 
+fn copy_plugin_binary_atomic_0700(
+    src: &Path,
+    canonical_dir: &Path,
+    dest: &Path,
+) -> Result<String, CliError> {
+    static PLUGIN_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+    let mut src_file = open_regular_file_for_read(src, false).map_err(CliError::Usage)?;
+    let pid = std::process::id();
+    let subsec = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map_or(0, |d| d.subsec_nanos());
+
+    let mut opened: Option<(fs::File, PathBuf)> = None;
+    let mut last_err: Option<io::Error> = None;
+    for _ in 0..16 {
+        let seq = PLUGIN_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+        let tmp_path = canonical_dir.join(format!(".uirapia-plugin-tmp-{pid}-{seq}-{subsec}"));
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt as _;
+            opts.mode(0o700);
+        }
+        match opts.open(&tmp_path) {
+            Ok(file) => {
+                opened = Some((file, tmp_path));
+                break;
+            }
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {
+                last_err = Some(err);
+            }
+            Err(err) => {
+                return Err(CliError::Engine(format!(
+                    "failed creating temporary plugin binary in `{}`: {err}",
+                    canonical_dir.display()
+                )));
+            }
+        }
+    }
+
+    let Some((mut tmp_file, tmp_path)) = opened else {
+        return Err(CliError::Engine(format!(
+            "failed creating unique temporary plugin binary in `{}`: {}",
+            canonical_dir.display(),
+            last_err.map_or_else(|| "AlreadyExists".to_string(), |e| e.to_string())
+        )));
+    };
+
+    let copy_res = (|| -> io::Result<()> {
+        io::copy(&mut src_file, &mut tmp_file)?;
+        tmp_file.flush()?;
+        tmp_file.sync_all()?;
+        Ok(())
+    })();
+    drop(tmp_file);
+    if let Err(err) = copy_res {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(CliError::Engine(format!(
+            "failed installing plugin `{}`: {err}",
+            dest.display()
+        )));
+    }
+
+    let sha256 = match sha256_file_hex(&tmp_path) {
+        Ok(hex) => hex,
+        Err(err) => {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(CliError::Engine(err));
+        }
+    };
+
+    if let Err(err) = fs::rename(&tmp_path, dest) {
+        let _ = fs::remove_file(&tmp_path);
+        return Err(CliError::Engine(format!(
+            "failed installing plugin `{}`: {err}",
+            dest.display()
+        )));
+    }
+
+    Ok(sha256)
+}
+
+fn is_same_trust_file(src: &Path, src_meta: &fs::Metadata, dest: &Path) -> Result<bool, CliError> {
+    let dest_meta = match fs::symlink_metadata(dest) {
+        Ok(m) => {
+            if m.file_type().is_symlink() {
+                return Err(CliError::Usage(format!(
+                    "refusing to overwrite symlink `{}`",
+                    dest.display()
+                )));
+            }
+            if !m.file_type().is_file() {
+                return Err(CliError::Usage(format!(
+                    "plugin destination `{}` is not a regular file",
+                    dest.display()
+                )));
+            }
+            Some(m)
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => None,
+        Err(err) => {
+            return Err(CliError::Engine(format!(
+                "failed inspecting destination `{}`: {err}",
+                dest.display()
+            )));
+        }
+    };
+
+    let canon_src = fs::canonicalize(src).map_err(|e| {
+        CliError::Usage(format!(
+            "failed canonicalizing plugin source `{}`: {e}",
+            src.display()
+        ))
+    })?;
+    let canon_dest = dest_meta.as_ref().and_then(|_| fs::canonicalize(dest).ok());
+    let mut same_file = canon_dest.as_deref() == Some(canon_src.as_path());
+    #[cfg(unix)]
+    if !same_file && let Some(ref dm) = dest_meta {
+        use std::os::unix::fs::MetadataExt as _;
+        if (src_meta.dev(), src_meta.ino()) == (dm.dev(), dm.ino()) {
+            same_file = true;
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = src_meta;
+    Ok(same_file)
+}
+
 fn cmd_plugin_trust(args: &[String]) -> Result<ExitCode, CliError> {
     if crate::has_help_flag(args) {
         return crate::write_help(PLUGIN_TRUST_USAGE);
     }
     let parsed = parse_plugin_trust_args(args)?;
     let src = parsed.source;
-    if !src.is_file() {
+    let src_meta = fs::metadata(&src).map_err(|err| {
+        CliError::Usage(format!(
+            "plugin binary does not exist or is not a file: {} ({err})",
+            src.display()
+        ))
+    })?;
+    if !src_meta.file_type().is_file() {
         return Err(CliError::Usage(format!(
             "plugin binary does not exist or is not a file: {}",
             src.display()
@@ -693,33 +1059,31 @@ fn cmd_plugin_trust(args: &[String]) -> Result<ExitCode, CliError> {
         .to_string();
     let plugin_dir =
         resolve_trusted_plugin_dir(parsed.plugin_dir.as_deref()).map_err(CliError::Usage)?;
-    fs::create_dir_all(&plugin_dir)
-        .map_err(|e| CliError::Engine(format!("failed creating {}: {e}", plugin_dir.display())))?;
+    let canonical_dir = ensure_or_validate_plugin_dir(&plugin_dir).map_err(CliError::Usage)?;
+    let mut reg = load_registry(&canonical_dir).map_err(CliError::Usage)?;
 
-    let sha256 = sha256_file_hex(&src).map_err(CliError::Engine)?;
-    let dest = plugin_dir.join(plugin_binary_filename(&valid_name));
-    if dest.exists() && fs::symlink_metadata(&dest).is_ok_and(|m| m.file_type().is_symlink()) {
-        return Err(CliError::Usage(format!(
-            "refusing to overwrite symlink `{}`",
-            dest.display()
-        )));
-    }
-    if fs::canonicalize(&src).ok().as_deref() != Some(dest.as_path()) {
-        fs::copy(&src, &dest).map_err(|e| {
-            CliError::Engine(format!("failed installing plugin {}: {e}", dest.display()))
-        })?;
-    }
-    #[cfg(unix)]
-    {
-        let mut perms = fs::metadata(&dest)
-            .map_err(|e| CliError::Engine(format!("failed reading permissions: {e}")))?
-            .permissions();
-        perms.set_mode(0o755);
-        fs::set_permissions(&dest, perms)
-            .map_err(|e| CliError::Engine(format!("failed chmod +x {}: {e}", dest.display())))?;
-    }
+    let dest = canonical_dir.join(plugin_binary_filename(&valid_name));
+    let same_file = is_same_trust_file(&src, &src_meta, &dest)?;
 
-    let mut reg = load_registry(&plugin_dir).map_err(CliError::Usage)?;
+    let sha256 = if same_file {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let dest_file = open_regular_file_for_read(&dest, true).map_err(CliError::Engine)?;
+            let mut perms = dest_file
+                .metadata()
+                .map_err(|e| CliError::Engine(format!("failed reading permissions: {e}")))?
+                .permissions();
+            perms.set_mode(0o700);
+            dest_file.set_permissions(perms).map_err(|e| {
+                CliError::Engine(format!("failed chmod 0700 {}: {e}", dest.display()))
+            })?;
+        }
+        sha256_file_hex(&dest).map_err(CliError::Engine)?
+    } else {
+        copy_plugin_binary_atomic_0700(&src, &canonical_dir, &dest)?
+    };
+
     reg.plugins.retain(|p| p.name != valid_name);
     reg.plugins.push(TrustedPluginEntry {
         name: valid_name.clone(),
@@ -727,7 +1091,7 @@ fn cmd_plugin_trust(args: &[String]) -> Result<ExitCode, CliError> {
         version: parsed.version,
         description: parsed.description,
     });
-    save_registry(&plugin_dir, &reg).map_err(CliError::Engine)?;
+    save_registry(&canonical_dir, &reg).map_err(CliError::Engine)?;
 
     let _ = writeln!(
         io::stderr(),
@@ -859,8 +1223,35 @@ fn cmd_plugin_remove(args: &[String]) -> Result<ExitCode, CliError> {
     save_registry(&plugin_dir, &reg).map_err(CliError::Engine)?;
 
     let bin_path = plugin_dir.join(plugin_binary_filename(&name));
-    if bin_path.exists() {
-        let _ = fs::remove_file(&bin_path);
+    match fs::symlink_metadata(&bin_path) {
+        Ok(meta) => {
+            if meta.file_type().is_dir() {
+                return Err(CliError::Usage(format!(
+                    "refusing to remove directory `{}` as plugin binary",
+                    bin_path.display()
+                )));
+            }
+            if meta.file_type().is_file() || meta.file_type().is_symlink() {
+                fs::remove_file(&bin_path).map_err(|err| {
+                    CliError::Engine(format!(
+                        "failed removing plugin binary `{}`: {err}",
+                        bin_path.display()
+                    ))
+                })?;
+            } else {
+                return Err(CliError::Usage(format!(
+                    "refusing to remove non-regular plugin entry `{}`",
+                    bin_path.display()
+                )));
+            }
+        }
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+        Err(err) => {
+            return Err(CliError::Engine(format!(
+                "failed inspecting plugin binary `{}`: {err}",
+                bin_path.display()
+            )));
+        }
     }
     let _ = writeln!(io::stderr(), "uirapia plugin: removed `{name}`");
     Ok(ExitCode::SUCCESS)
@@ -911,9 +1302,13 @@ fn parse_plugin_run_args(args: &[String]) -> Result<PluginRunArgs, CliError> {
             }
             "--timeout-secs" => {
                 let val = take_opt_val(args, &mut idx, "--timeout-secs")?;
-                timeout_secs = val
+                let parsed_timeout = val
                     .parse::<u64>()
                     .map_err(|_| CliError::Usage(format!("invalid --timeout-secs `{val}`")))?;
+                if parsed_timeout == 0 {
+                    return Err(CliError::Usage("`--timeout-secs` must be >= 1".to_string()));
+                }
+                timeout_secs = parsed_timeout;
             }
             flag if flag.starts_with('-') => {
                 return Err(CliError::Usage(format!(
@@ -1109,5 +1504,807 @@ mod tests {
         let cleaned = sanitize_plugin_stderr(raw_stderr.as_bytes());
         assert!(!cleaned.contains(tok));
         assert!(!cleaned.contains("PluginStderrSecretToken"));
+    }
+
+    #[test]
+    fn plugin_dir_env_and_flag_validation_rejects_relative_parent_and_empty() {
+        assert!(resolve_trusted_plugin_dir(Some(Path::new(""))).is_err());
+        assert_eq!(
+            resolve_trusted_plugin_dir(Some(Path::new("/tmp/custom-plugins"))).ok(),
+            Some(PathBuf::from("/tmp/custom-plugins"))
+        );
+        if env::var_os("UIRAPIA_PLUGIN_DIR").is_none() {
+            assert!(resolve_trusted_plugin_dir(None).is_ok());
+        }
+
+        for bad in [
+            "",
+            "   ",
+            ".",
+            "./plugins",
+            ".\\plugins",
+            "plugins",
+            ".uirapia/plugins",
+            "../evil",
+            "/tmp/../evil",
+        ] {
+            assert!(
+                validate_plugin_dir_env(bad).is_err(),
+                "expected validate_plugin_dir_env to reject {bad:?}"
+            );
+        }
+        #[cfg(unix)]
+        {
+            assert_eq!(
+                validate_plugin_dir_env(" /var/lib/uirapia/plugins ").ok(),
+                Some(PathBuf::from("/var/lib/uirapia/plugins"))
+            );
+        }
+    }
+
+    #[test]
+    fn parse_plugin_run_and_all_cli_parsers_cover_flags_and_errors() {
+        let run_ok = parse_plugin_run_args(&owned(&[
+            "demo",
+            "--plugin-dir",
+            "pdir",
+            "-f",
+            "sarif",
+            "--fail-on",
+            "medium",
+            "--baseline",
+            "bl.json",
+            "--timeout-secs",
+            "15",
+            "--",
+            "--region",
+            "us-east-1",
+        ]));
+        assert!(run_ok.is_ok_and(|p| {
+            p.name == "demo"
+                && p.plugin_dir == Some(PathBuf::from("pdir"))
+                && p.fmt == OutputFormat::Sarif
+                && p.fail_on == Severity::Medium
+                && p.baseline == Some(PathBuf::from("bl.json"))
+                && p.timeout_secs == 15
+                && p.passthrough == owned(&["--region", "us-east-1"])
+        }));
+
+        for bad in [
+            vec![],
+            vec!["demo", "--timeout-secs", "0"],
+            vec!["demo", "--timeout-secs", "abc"],
+            vec!["demo", "--timeout-secs"],
+            vec!["demo", "--fail-on", "bogus"],
+            vec!["demo", "--format", "xml"],
+            vec!["demo", "--unknown"],
+            vec!["demo", "extra"],
+        ] {
+            assert!(parse_plugin_run_args(&owned(&bad)).is_err());
+        }
+
+        assert!(parse_plugin_list_args(&owned(&["--format", "text"])).is_ok());
+        assert!(parse_plugin_list_args(&owned(&["--format", "yaml"])).is_err());
+        assert!(parse_plugin_list_args(&owned(&["--bogus"])).is_err());
+
+        assert!(
+            parse_plugin_trust_args(&owned(&[
+                "--version",
+                "1.0.0",
+                "--description",
+                "desc",
+                "--plugin-dir",
+                "pdir",
+                "uirapia-demo",
+            ]))
+            .is_ok()
+        );
+        assert!(parse_plugin_trust_args(&owned(&[])).is_err());
+        assert!(parse_plugin_trust_args(&owned(&["--bogus", "a"])).is_err());
+        assert!(parse_plugin_trust_args(&owned(&["a", "b"])).is_err());
+
+        assert!(parse_plugin_target_args(&owned(&["--bogus"]), "verify").is_err());
+        assert_eq!(
+            infer_plugin_name_from_path(Path::new("uirapia-aws"))
+                .ok()
+                .as_deref(),
+            Some("aws")
+        );
+        assert_eq!(
+            infer_plugin_name_from_path(Path::new("custom"))
+                .ok()
+                .as_deref(),
+            Some("custom")
+        );
+    }
+
+    #[test]
+    fn scrub_plugin_finding_and_parse_plugin_output_sanitize_all_fields() {
+        let tok = concat!("ghp_", "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789");
+        let raw_finding = Finding {
+            rule_id: format!("ORG\x1b[31m-\u{202E}-{tok}"),
+            engine: uirapia_core::EngineKind::Iac,
+            severity: Severity::High,
+            confidence: uirapia_core::Confidence::High,
+            cwe: uirapia_core::CweId::new(78),
+            owasp: Some(format!("A03\x1b[31m\u{202E}-{tok}")),
+            message: format!("Msg\x1b[31m\u{202E}-{tok}"),
+            remediation: Some(format!("Rem\x1b[31m\u{202E}-{tok}")),
+            path: PathBuf::from(format!("src/\x1b[31m\u{202E}a-{tok}.py")),
+            start: uirapia_core::SourcePosition::one(),
+            end_line: None,
+            snippet: Some(format!("Snip\x1b[31m\u{202E}-{tok}")),
+            fingerprint: format!("fp\x1b[31m\u{202E}-{tok}"),
+            legacy_fingerprint: Some(format!("lfp\x1b[31m\u{202E}-{tok}")),
+            reachable: None,
+            epss: None,
+            epss_percentile: None,
+            kev: None,
+            purl: Some(format!("pkg:npm/a@1.0.0\x1b[31m\u{202E}-{tok}")),
+            vex_status: Some(format!("affected\x1b[31m\u{202E}-{tok}")),
+        };
+        let clean = scrub_plugin_finding(raw_finding);
+        for val in [
+            clean.rule_id.as_str(),
+            clean.owasp.as_deref().unwrap_or(""),
+            clean.message.as_str(),
+            clean.remediation.as_deref().unwrap_or(""),
+            &clean.path.to_string_lossy(),
+            clean.snippet.as_deref().unwrap_or(""),
+            clean.fingerprint.as_str(),
+            clean.legacy_fingerprint.as_deref().unwrap_or(""),
+            clean.purl.as_deref().unwrap_or(""),
+            clean.vex_status.as_deref().unwrap_or(""),
+        ] {
+            assert_ne!(val, "");
+            assert!(!val.contains(tok), "leaked token in sanitized value");
+            assert!(!val.contains('\x1b'));
+            assert!(!val.contains('\u{202E}'));
+        }
+
+        // Empty optional fields collapse to None when stripped completely.
+        let mut empty_opt = Finding {
+            rule_id: "R1".to_string(),
+            engine: uirapia_core::EngineKind::Sast,
+            severity: Severity::Low,
+            confidence: uirapia_core::Confidence::Low,
+            cwe: None,
+            owasp: Some("\x1b[31m\u{202E}".to_string()),
+            message: "ok".to_string(),
+            remediation: None,
+            path: PathBuf::from("a.py"),
+            start: uirapia_core::SourcePosition::one(),
+            end_line: None,
+            snippet: None,
+            fingerprint: "f".repeat(64),
+            legacy_fingerprint: Some("\x1b[31m".to_string()),
+            reachable: None,
+            epss: None,
+            epss_percentile: None,
+            kev: None,
+            purl: Some("\u{202E}".to_string()),
+            vex_status: Some("\x1b[0m".to_string()),
+        };
+        empty_opt = scrub_plugin_finding(empty_opt);
+        assert!(empty_opt.owasp.is_none());
+        assert!(empty_opt.legacy_fingerprint.is_none());
+        assert!(empty_opt.purl.is_none());
+        assert!(empty_opt.vex_status.is_none());
+
+        // `parse_plugin_output` formats: empty, array, findings envelope, SARIF, and errors.
+        assert!(parse_plugin_output(b"   \n").is_ok_and(|v| v.is_empty()));
+        assert!(parse_plugin_output(b"not-json").is_err());
+        assert!(parse_plugin_output(b"{}").is_err());
+        assert!(parse_plugin_output(b"{\"findings\": [123]}").is_err());
+        assert!(parse_plugin_output(b"[123]").is_err());
+
+        let finding_json = serde_json::json!({
+            "findings": [{
+                "rule_id": format!("R1-{tok}"),
+                "engine": "sast",
+                "severity": "medium",
+                "confidence": "high",
+                "cwe": null,
+                "owasp": null,
+                "message": format!("bad {tok}"),
+                "remediation": null,
+                "path": "x.py",
+                "start": { "line": 1, "column": 1 },
+                "snippet": null,
+                "fingerprint": "a".repeat(64)
+            }]
+        });
+        let env_res = parse_plugin_output(finding_json.to_string().as_bytes());
+        assert!(env_res.is_ok_and(|v| {
+            v.len() == 1 && v.first().is_some_and(|f| !f.rule_id.contains(tok))
+        }));
+    }
+
+    #[cfg(unix)]
+    fn make_owner_only_dir(path: &Path) -> bool {
+        use std::os::unix::fs::PermissionsExt as _;
+        if fs::create_dir_all(path).is_err() {
+            return false;
+        }
+        let Ok(meta) = fs::metadata(path) else {
+            return false;
+        };
+        let mut perms = meta.permissions();
+        perms.set_mode(0o700);
+        fs::set_permissions(path, perms).is_ok()
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn registry_and_plugin_dir_reject_symlinks_and_writable_modes() {
+        use std::os::unix::fs::{PermissionsExt as _, symlink};
+
+        let Ok(dir) = tempfile::tempdir() else {
+            return;
+        };
+        let pdir = dir.path().join("plugins");
+
+        assert!(list_registered_plugins(&pdir).is_ok_and(|v| v.is_empty()));
+        assert!(load_registry(&pdir).is_ok_and(|r| r.plugins.is_empty()));
+        assert!(!pdir.exists());
+
+        let reg = PluginRegistry {
+            plugins: vec![TrustedPluginEntry {
+                name: "demo".to_string(),
+                sha256: "a".repeat(64),
+                version: Some("0.1.0".to_string()),
+                description: Some("demo plugin".to_string()),
+            }],
+        };
+        assert!(save_registry(&pdir, &reg).is_ok());
+        assert_eq!(
+            fs::symlink_metadata(&pdir).map_or(0, |m| m.permissions().mode() & 0o777),
+            0o700
+        );
+        assert_eq!(
+            fs::symlink_metadata(pdir.join(REGISTRY_FILENAME))
+                .map_or(0, |m| m.permissions().mode() & 0o777),
+            0o600
+        );
+        assert!(list_registered_plugins(&pdir).is_ok_and(|items| {
+            items.len() == 1
+                && items
+                    .first()
+                    .is_some_and(|item| item.status.starts_with("untrusted:"))
+        }));
+
+        let file_pdir = dir.path().join("file-pdir");
+        assert!(fs::write(&file_pdir, b"not a dir").is_ok());
+        assert!(validate_existing_plugin_dir(&file_pdir).is_err());
+
+        let link_pdir = dir.path().join("link-pdir");
+        assert!(symlink(&pdir, &link_pdir).is_ok());
+        assert!(validate_existing_plugin_dir(&link_pdir).is_err());
+        assert!(list_registered_plugins(&link_pdir).is_err());
+        assert!(save_registry(&link_pdir, &reg).is_err());
+
+        let dangling_pdir = dir.path().join("dangling-pdir");
+        assert!(symlink(dir.path().join("missing"), &dangling_pdir).is_ok());
+        assert!(validate_existing_plugin_dir(&dangling_pdir).is_err());
+        assert!(save_registry(&dangling_pdir, &reg).is_err());
+
+        let open_pdir = dir.path().join("open-pdir");
+        assert!(fs::create_dir_all(&open_pdir).is_ok());
+        if let Ok(meta) = fs::metadata(&open_pdir) {
+            let mut perms = meta.permissions();
+            perms.set_mode(0o777);
+            assert!(fs::set_permissions(&open_pdir, perms).is_ok());
+        }
+        assert!(validate_existing_plugin_dir(&open_pdir).is_err());
+        assert!(save_registry(&open_pdir, &reg).is_err());
+        assert_eq!(
+            fs::symlink_metadata(&open_pdir).map_or(0, |m| m.permissions().mode() & 0o777),
+            0o777
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn registry_loader_and_binary_verifier_reject_malformed_oversized_and_writable_inputs() {
+        use std::os::unix::fs::{PermissionsExt as _, symlink};
+
+        let Ok(dir) = tempfile::tempdir() else {
+            return;
+        };
+        let pdir = dir.path().join("plugins");
+        assert!(make_owner_only_dir(&pdir));
+        let reg_entry = TrustedPluginEntry {
+            name: "demo".to_string(),
+            sha256: "a".repeat(64),
+            version: None,
+            description: None,
+        };
+        let reg = PluginRegistry {
+            plugins: vec![reg_entry.clone()],
+        };
+
+        let bad_hex_entry = TrustedPluginEntry {
+            name: "demo".to_string(),
+            sha256: "not-hex".to_string(),
+            version: None,
+            description: None,
+        };
+        assert!(verify_plugin_binary(&pdir, &bad_hex_entry).is_err());
+
+        let bad_reg_path = pdir.join(REGISTRY_FILENAME);
+        assert!(fs::write(&bad_reg_path, b"plugins = []").is_ok());
+        if let Ok(meta) = fs::metadata(&bad_reg_path) {
+            let mut perms = meta.permissions();
+            perms.set_mode(0o666);
+            assert!(fs::set_permissions(&bad_reg_path, perms).is_ok());
+        }
+        assert!(load_registry(&pdir).is_err());
+        assert!(fs::remove_file(&bad_reg_path).is_ok());
+
+        assert!(fs::create_dir(&bad_reg_path).is_ok());
+        assert!(load_registry(&pdir).is_err());
+        assert!(fs::remove_dir(&bad_reg_path).is_ok());
+
+        assert!(fs::write(&bad_reg_path, [0xffu8, 0xfe]).is_ok());
+        if let Ok(meta) = fs::metadata(&bad_reg_path) {
+            let mut perms = meta.permissions();
+            perms.set_mode(0o600);
+            assert!(fs::set_permissions(&bad_reg_path, perms).is_ok());
+        }
+        assert!(load_registry(&pdir).is_err());
+
+        assert!(fs::write(&bad_reg_path, "not = [valid").is_ok());
+        assert!(load_registry(&pdir).is_err());
+
+        let oversized_len = usize::try_from(MAX_PLUGIN_REGISTRY_BYTES).unwrap_or(1024 * 1024) + 10;
+        assert!(fs::write(&bad_reg_path, vec![b' '; oversized_len]).is_ok());
+        assert!(load_registry(&pdir).is_err());
+        assert!(fs::remove_file(&bad_reg_path).is_ok());
+
+        assert!(symlink(dir.path().join("nowhere"), &bad_reg_path).is_ok());
+        assert!(load_registry(&pdir).is_err());
+        assert!(save_registry(&pdir, &reg).is_err());
+
+        let bin_dir_path = pdir.join("uirapia-demo");
+        assert!(fs::create_dir(&bin_dir_path).is_ok());
+        assert!(verify_plugin_binary(&pdir, &reg_entry).is_err());
+        assert!(fs::remove_dir(&bin_dir_path).is_ok());
+
+        assert!(fs::write(&bin_dir_path, b"#!/bin/sh\n").is_ok());
+        if let Ok(meta) = fs::metadata(&bin_dir_path) {
+            let mut perms = meta.permissions();
+            perms.set_mode(0o777);
+            assert!(fs::set_permissions(&bin_dir_path, perms).is_ok());
+        }
+        assert!(verify_plugin_binary(&pdir, &reg_entry).is_err());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cmd_plugin_help_and_trust_input_validation_work() {
+        let Ok(dir) = tempfile::tempdir() else {
+            return;
+        };
+        let pdir = dir.path().join("pdir");
+        let staging = dir.path().join("staging");
+        assert!(make_owner_only_dir(&staging));
+
+        for help_args in [
+            vec!["-h"],
+            vec!["help"],
+            vec!["help", "list"],
+            vec!["help", "trust"],
+            vec!["help", "verify"],
+            vec!["help", "remove"],
+            vec!["help", "run"],
+            vec!["list", "--help"],
+            vec!["trust", "--help"],
+            vec!["verify", "--help"],
+            vec!["remove", "--help"],
+            vec!["run", "--help"],
+        ] {
+            assert!(cmd_plugin(&owned(&help_args)).is_ok());
+        }
+        assert!(cmd_plugin(&owned(&[])).is_err());
+        assert!(cmd_plugin(&owned(&["bogus"])).is_err());
+
+        let pdir_str = pdir.to_string_lossy().into_owned();
+        assert!(
+            cmd_plugin(&owned(&[
+                "trust",
+                staging.to_string_lossy().as_ref(),
+                "--name",
+                "demo",
+                "--plugin-dir",
+                &pdir_str,
+            ]))
+            .is_err()
+        );
+        assert!(
+            cmd_plugin(&owned(&[
+                "trust",
+                &staging.join("missing").to_string_lossy(),
+                "--name",
+                "demo",
+                "--plugin-dir",
+                &pdir_str,
+            ]))
+            .is_err()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cmd_plugin_lifecycle_self_retrust_and_remove_symlinks_work() {
+        use std::os::unix::fs::{PermissionsExt as _, symlink};
+
+        let Ok(dir) = tempfile::tempdir() else {
+            return;
+        };
+        let pdir = dir.path().join("pdir");
+        let staging = dir.path().join("staging");
+        assert!(make_owner_only_dir(&staging));
+        let pdir_str = pdir.to_string_lossy().into_owned();
+
+        let src_bin = staging.join("uirapia-demo");
+        let script = "#!/bin/sh\ncat >/dev/null\nprintf '[{\"rule_id\":\"PLUG-1\",\"engine\":\"iac\",\"severity\":\"low\",\"confidence\":\"high\",\"cwe\":null,\"owasp\":null,\"message\":\"hi\",\"remediation\":null,\"path\":\"a.tf\",\"start\":{\"line\":1,\"column\":1},\"snippet\":null,\"fingerprint\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\"}]\\n'\n";
+        assert!(fs::write(&src_bin, script).is_ok());
+
+        assert!(
+            cmd_plugin(&owned(&[
+                "trust",
+                &src_bin.to_string_lossy(),
+                "--version",
+                "0.2.0",
+                "--description",
+                "demo",
+                "--plugin-dir",
+                &pdir_str,
+            ]))
+            .is_ok()
+        );
+
+        let installed = pdir.join("uirapia-demo");
+        let orig_len = fs::metadata(&installed).map_or(0, |m| m.len());
+        assert!(orig_len > 0);
+        assert_eq!(
+            fs::metadata(&installed).map_or(0, |m| m.permissions().mode() & 0o777),
+            0o700
+        );
+
+        assert!(
+            cmd_plugin(&owned(&[
+                "trust",
+                &installed.to_string_lossy(),
+                "--plugin-dir",
+                &pdir_str,
+            ]))
+            .is_ok()
+        );
+        assert_eq!(fs::metadata(&installed).map_or(0, |m| m.len()), orig_len);
+
+        assert!(cmd_plugin(&owned(&["list", "--plugin-dir", &pdir_str])).is_ok());
+        assert!(cmd_plugin(&owned(&["list", "-f", "json", "--plugin-dir", &pdir_str])).is_ok());
+        assert!(cmd_plugin(&owned(&["verify", "demo", "--plugin-dir", &pdir_str])).is_ok());
+        assert!(cmd_plugin(&owned(&["verify", "--plugin-dir", &pdir_str])).is_ok());
+        assert!(cmd_plugin(&owned(&["verify", "unknown", "--plugin-dir", &pdir_str])).is_err());
+
+        assert!(
+            cmd_plugin(&owned(&[
+                "run",
+                "demo",
+                "--format",
+                "json",
+                "--plugin-dir",
+                &pdir_str,
+            ]))
+            .is_ok_and(|c| c == ExitCode::SUCCESS)
+        );
+        assert!(
+            cmd_plugin(&owned(&[
+                "run",
+                "demo",
+                "--fail-on",
+                "low",
+                "--plugin-dir",
+                &pdir_str,
+            ]))
+            .is_ok_and(|c| c == ExitCode::from(1))
+        );
+
+        assert!(cmd_plugin(&owned(&["remove", "--plugin-dir", &pdir_str])).is_err());
+        assert!(cmd_plugin(&owned(&["remove", "nope", "--plugin-dir", &pdir_str])).is_err());
+
+        let outside = dir.path().join("outside-target");
+        assert!(fs::remove_file(&installed).is_ok());
+        assert!(symlink(&outside, &installed).is_ok());
+        assert!(cmd_plugin(&owned(&["remove", "demo", "--plugin-dir", &pdir_str])).is_ok());
+        assert!(
+            fs::symlink_metadata(&installed).is_err_and(|e| e.kind() == io::ErrorKind::NotFound)
+        );
+        assert!(cmd_plugin(&owned(&["list", "--plugin-dir", &pdir_str])).is_ok());
+
+        assert!(
+            cmd_plugin(&owned(&[
+                "trust",
+                &src_bin.to_string_lossy(),
+                "--plugin-dir",
+                &pdir_str,
+            ]))
+            .is_ok()
+        );
+        assert!(fs::remove_file(&installed).is_ok());
+        assert!(fs::create_dir(&installed).is_ok());
+        assert!(cmd_plugin(&owned(&["remove", "demo", "--plugin-dir", &pdir_str])).is_err());
+        assert!(installed.is_dir());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn execute_verified_plugin_enforces_timeouts_grandchild_pipes_and_stream_caps() {
+        let Ok(dir) = tempfile::tempdir() else {
+            return;
+        };
+        let pdir = dir.path().join("pdir");
+        let ws = dir.path().join("ws");
+        let staging = dir.path().join("staging");
+        assert!(make_owner_only_dir(&ws));
+        assert!(make_owner_only_dir(&staging));
+        let pdir_str = pdir.to_string_lossy().into_owned();
+
+        let trust_script = |name: &str, body: &str| -> bool {
+            let p = staging.join(format!("uirapia-{name}"));
+            fs::write(&p, body).is_ok()
+                && cmd_plugin(&owned(&[
+                    "trust",
+                    &p.to_string_lossy(),
+                    "--name",
+                    name,
+                    "--plugin-dir",
+                    &pdir_str,
+                ]))
+                .is_ok()
+        };
+
+        // 1. `timeout_secs == 0` fails fast with ConfigOrInput.
+        assert!(matches!(
+            execute_verified_plugin(&pdir, "any", &ws, &[], 0),
+            Err(ScanError::ConfigOrInput(_))
+        ));
+
+        // 2. Child closes stdout immediately and sleeps holding stderr -> killed at 1s timeout.
+        assert!(trust_script(
+            "hang-stderr",
+            "#!/bin/sh\ncat >/dev/null\nprintf '[]\\n'\nexec 1>&-\nsleep 10\n"
+        ));
+        let start_hang = Instant::now();
+        let hang_res = execute_verified_plugin(&pdir, "hang-stderr", &ws, &[], 1);
+        assert!(matches!(hang_res, Err(ScanError::Engine(ref m)) if m.contains("timed out")));
+        assert!(start_hang.elapsed() < Duration::from_secs(5));
+
+        // 3. Parent exits 0 after writing stdout, but detached grandchild holds stderr -> times out cleanly without hanging in .join().
+        assert!(trust_script(
+            "grandchild-err",
+            "#!/bin/sh\ncat >/dev/null\n(sleep 5) </dev/null >/dev/null &\nprintf '[]\\n'\nexit 0\n"
+        ));
+        let start_gc = Instant::now();
+        let gc_res = execute_verified_plugin(&pdir, "grandchild-err", &ws, &[], 1);
+        assert!(matches!(gc_res, Err(ScanError::Engine(ref m)) if m.contains("timed out")));
+        assert!(start_gc.elapsed() < Duration::from_secs(4));
+
+        // 4. Heavy stderr (> 64 KiB) drains completely without deadlock while stdout succeeds.
+        assert!(trust_script(
+            "noisy-stderr",
+            "#!/bin/sh\ncat >/dev/null\nhead -c 131072 /dev/zero | tr '\\0' 'e' >&2\nprintf '[]\\n'\n"
+        ));
+        assert!(
+            execute_verified_plugin(&pdir, "noisy-stderr", &ws, &[], 5).is_ok_and(|v| v.is_empty())
+        );
+
+        // 5. Stdout > 32 MiB triggers byte-limit failure and kills child cleanly.
+        assert!(trust_script(
+            "huge-stdout",
+            "#!/bin/sh\ncat >/dev/null\nhead -c 34000000 /dev/zero | tr '\\0' ' '\n"
+        ));
+        let huge_res = execute_verified_plugin(&pdir, "huge-stdout", &ws, &[], 5);
+        assert!(matches!(huge_res, Err(ScanError::Engine(ref m)) if m.contains("safety limit")));
+
+        // 6. Non-zero exit (status 2) includes scrubbed stderr.
+        let leak = concat!("ghp_", "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789");
+        let fail_script =
+            format!("#!/bin/sh\ncat >/dev/null\nprintf 'failed tok=%s\\n' '{leak}' >&2\nexit 2\n");
+        assert!(trust_script("fail-stderr", &fail_script));
+        let fail_res = execute_verified_plugin(&pdir, "fail-stderr", &ws, &[], 5);
+        assert!(matches!(
+            fail_res,
+            Err(ScanError::Engine(ref m)) if m.contains("failed with status") && !m.contains(leak)
+        ));
+
+        // 7. Exit status 1 with non-empty findings succeeds.
+        assert!(trust_script(
+            "exit-one",
+            "#!/bin/sh\ncat >/dev/null\nprintf '{\"findings\":[]}\\n'\nexit 1\n"
+        ));
+        assert!(
+            execute_verified_plugin(&pdir, "exit-one", &ws, &[], 5).is_ok_and(|v| v.is_empty())
+        );
+
+        // 8. ChildGuard::try_wait & Drop behavior.
+        if let Ok(child) = Command::new("true").spawn() {
+            let mut g = ChildGuard::new(child);
+            thread::sleep(Duration::from_millis(50));
+            assert!(g.try_wait().is_ok_and(|s| s.is_some()));
+            assert!(g.try_wait().is_err());
+        }
+
+        // 9. Exit status 2 with non-empty stdout must STILL fail (never fall into exit-1 branch).
+        assert!(trust_script(
+            "exit-two-stdout",
+            "#!/bin/sh\ncat >/dev/null\nprintf '[]\\n'\nexit 2\n"
+        ));
+        let exit2_res = execute_verified_plugin(&pdir, "exit-two-stdout", &ws, &[], 5);
+        assert!(matches!(
+            exit2_res,
+            Err(ScanError::Engine(ref m)) if m.contains("failed with status")
+        ));
+    }
+
+    #[test]
+    fn spawn_bounded_stderr_reader_caps_retained_bytes_across_chunks() {
+        struct ChunkedReader {
+            chunks: Vec<&'static [u8]>,
+            idx: usize,
+        }
+        impl Read for ChunkedReader {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                let Some(chunk) = self.chunks.get(self.idx) else {
+                    return Ok(0);
+                };
+                self.idx += 1;
+                let n = chunk.len().min(buf.len());
+                if let (Some(dst), Some(src)) = (buf.get_mut(..n), chunk.get(..n)) {
+                    dst.copy_from_slice(src);
+                }
+                Ok(n)
+            }
+        }
+
+        let reader = ChunkedReader {
+            chunks: vec![b"0123456789", b"abcdefghij", b"ZZZZZZZZZZ"],
+            idx: 0,
+        };
+        let (handle, rx) = spawn_bounded_stderr_reader(reader, 16);
+        let res = rx.recv_timeout(Duration::from_secs(2));
+        let _ = handle.join();
+        assert!(res.is_ok_and(|inner| inner.is_ok_and(|bytes| bytes == b"0123456789abcdef")));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn read_plugin_stdout_bounded_accepts_exact_limit_and_rejects_oversize() {
+        if let Ok(child) = Command::new("true").spawn() {
+            let mut guard = ChildGuard::new(child);
+            let (tx_ok, rx_ok) = mpsc::channel();
+            let _ = tx_ok.send(Ok(vec![b' '; MAX_PLUGIN_STDOUT_BYTES]));
+            let ok_res = read_plugin_stdout_bounded(
+                &rx_ok,
+                &mut guard,
+                "exact",
+                5,
+                Instant::now() + Duration::from_secs(5),
+            );
+            assert!(ok_res.is_ok_and(|b| b.len() == MAX_PLUGIN_STDOUT_BYTES));
+        }
+        if let Ok(child) = Command::new("true").spawn() {
+            let mut guard = ChildGuard::new(child);
+            let (tx_bad, rx_bad) = mpsc::channel();
+            let _ = tx_bad.send(Ok(vec![b' '; MAX_PLUGIN_STDOUT_BYTES + 1]));
+            let bad_res = read_plugin_stdout_bounded(
+                &rx_bad,
+                &mut guard,
+                "too-big",
+                5,
+                Instant::now() + Duration::from_secs(5),
+            );
+            assert!(matches!(bad_res, Err(ScanError::Engine(ref m)) if m.contains("safety limit")));
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn registry_and_trust_edge_cases_kill_fail_open_and_overwrite_mutants() {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+
+        let Ok(dir) = tempfile::tempdir() else {
+            return;
+        };
+        let file_parent = dir.path().join("not-a-dir");
+        assert!(fs::write(&file_parent, b"x").is_ok());
+        let nested_under_file = file_parent.join("plugins");
+        assert!(
+            ensure_or_validate_plugin_dir(&nested_under_file)
+                .is_err_and(|e| e.contains("failed inspecting"))
+        );
+        assert!(load_registry(&nested_under_file).is_err());
+
+        // `NotFound` vs `PermissionDenied` when inspecting `plugins.toml` inside an unsearchable dir.
+        let perm_dir = dir.path().join("perm-pdir");
+        assert!(make_owner_only_dir(&perm_dir));
+        let is_root = fs::metadata(&perm_dir).is_ok_and(|m| m.uid() == 0);
+        if !is_root {
+            assert!(fs::set_permissions(&perm_dir, fs::Permissions::from_mode(0o000)).is_ok());
+            assert!(load_registry(&perm_dir).is_err());
+            assert!(fs::set_permissions(&perm_dir, fs::Permissions::from_mode(0o700)).is_ok());
+        }
+
+        // `copy_plugin_binary_atomic_0700` fails with create error when target dir does not exist.
+        let staging = dir.path().join("staging");
+        assert!(make_owner_only_dir(&staging));
+        let src_a = staging.join("uirapia-alpha");
+        let src_b = staging.join("uirapia-beta");
+        assert!(fs::write(&src_a, b"#!/bin/sh\nprintf '[]\\n'\n").is_ok());
+        assert!(fs::write(&src_b, b"#!/bin/sh\nprintf '[]\\n'\n").is_ok());
+        let missing_dir = dir.path().join("does-not-exist");
+        assert!(matches!(
+            copy_plugin_binary_atomic_0700(&src_a, &missing_dir, &missing_dir.join("uirapia-alpha")),
+            Err(CliError::Engine(ref m)) if m.contains("failed creating temporary plugin binary")
+        ));
+
+        // `is_same_trust_file`: same path, hardlink, distinct file, and permission-denied dest.
+        let pdir = dir.path().join("pdir");
+        let pdir_str = pdir.to_string_lossy().into_owned();
+        assert!(
+            cmd_plugin(&owned(&[
+                "trust",
+                &src_a.to_string_lossy(),
+                "--plugin-dir",
+                &pdir_str,
+            ]))
+            .is_ok()
+        );
+        let installed_a = pdir.join("uirapia-alpha");
+        let Ok(inst_meta) = fs::metadata(&installed_a) else {
+            return;
+        };
+        assert!(is_same_trust_file(&installed_a, &inst_meta, &installed_a).is_ok_and(|b| b));
+
+        let hardlink_a = staging.join("uirapia-alpha-hl");
+        assert!(fs::hard_link(&installed_a, &hardlink_a).is_ok());
+        let Ok(hl_meta) = fs::metadata(&hardlink_a) else {
+            return;
+        };
+        assert!(is_same_trust_file(&hardlink_a, &hl_meta, &installed_a).is_ok_and(|b| b));
+
+        let Ok(src_b_meta) = fs::metadata(&src_b) else {
+            return;
+        };
+        assert!(is_same_trust_file(&src_b, &src_b_meta, &installed_a).is_ok_and(|b| !b));
+        if !is_root {
+            assert!(fs::set_permissions(&perm_dir, fs::Permissions::from_mode(0o000)).is_ok());
+            assert!(
+                is_same_trust_file(&src_b, &src_b_meta, &perm_dir.join("uirapia-beta")).is_err()
+            );
+            assert!(fs::set_permissions(&perm_dir, fs::Permissions::from_mode(0o700)).is_ok());
+        }
+
+        // Multi-plugin trust preserves existing registry entries, and `remove` succeeds when binary is already absent.
+        assert!(
+            cmd_plugin(&owned(&[
+                "trust",
+                &src_b.to_string_lossy(),
+                "--plugin-dir",
+                &pdir_str,
+            ]))
+            .is_ok()
+        );
+        assert!(list_registered_plugins(&pdir).is_ok_and(|items| {
+            items.iter().any(|i| i.name == "alpha") && items.iter().any(|i| i.name == "beta")
+        }));
+
+        assert!(fs::remove_file(&installed_a).is_ok());
+        assert!(cmd_plugin(&owned(&["remove", "alpha", "--plugin-dir", &pdir_str])).is_ok());
+        assert!(list_registered_plugins(&pdir).is_ok_and(|items| {
+            !items.iter().any(|i| i.name == "alpha") && items.iter().any(|i| i.name == "beta")
+        }));
     }
 }

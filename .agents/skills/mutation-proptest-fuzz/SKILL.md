@@ -1,6 +1,6 @@
 ---
 name: mutation-proptest-fuzz
-description: "Applies property-based testing (proptest), snapshot testing (insta), fuzzing, and mutation testing (cargo-mutants) to eliminate superficial coverage. Use when hardening core crates."
+description: "Applies property-based testing (proptest), fuzzing (cargo-fuzz), and mutation testing (cargo-mutants) to eliminate superficial coverage. Use when hardening core crates."
 license: Apache-2.0
 ---
 
@@ -32,6 +32,7 @@ license: Apache-2.0
 | Lockfiles (`bun.lock`, `pnpm`, `yarn`), OSV/CVSS vectors, `AdvisoryEntry` ranges, JS/TS import reachability, tar layers | `fuzz_lockfiles_and_tar.rs` |
 | JSONC / MCP manifests, K8s/Helm/Terraform IaC, Sumex `.sumex/pipeline.ts`, OCI config | `fuzz_iac_and_oci.rs` |
 | `SARIF 2.1.0` (`merge_sarif_logs`, `level`), `CycloneDX 1.6`, `OpenVEX v0.2.0`, PURL matching | `fuzz_sarif_vex_sbom.rs` |
+| LSP framing, UTF-16 `didChange`, and MCP JSON-RPC tool dispatch (`uirapia-lsp`, `uirapia-mcp`) | `fuzz_lsp_and_mcp.rs` |
 
 ## Steps
 

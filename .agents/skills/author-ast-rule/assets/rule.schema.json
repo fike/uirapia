@@ -25,8 +25,14 @@
     "message": { "type": "string", "minLength": 10 },
     "remediation": { "type": "string", "minLength": 10 },
     "prefilters": { "type": "array", "items": { "type": "string", "minLength": 1 } },
-    "query": { "type": "string" },
-    "ast_matcher": { "type": "object" },
+    "query": {
+      "type": "string",
+      "description": "Tree-sitter S-expression query for declarative custom YAML SAST rules loaded via --rules or [rules].dirs."
+    },
+    "ast_matcher": {
+      "type": "object",
+      "description": "Metadata descriptor for built-in rules under rules/sast/ only; rejected as an unknown key by the declarative custom YAML parser."
+    },
     "references": { "type": "array", "items": { "type": "string", "format": "uri" } }
   },
   "additionalProperties": false

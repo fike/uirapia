@@ -1,6 +1,6 @@
 ---
 name: verification-mutant-hunter
-description: "Eliminates cosmetic test coverage using property-based testing (proptest), snapshots (insta), fuzzing, and cargo-mutants."
+description: "Eliminates cosmetic test coverage using property-based testing (proptest), fuzzing (cargo-fuzz), and cargo-mutants."
 tools: [Read, Grep, Glob, Edit, Write, Bash]
 ---
 
@@ -14,5 +14,5 @@ You may create and edit files **only** in `tests/**` and `fuzz/**` (plus test mo
 ## Verification Arsenal
 1. **Property-Based Tests (`proptest`):** Assert invariants across arbitrary byte slices, UTF-8/UTF-16 inputs, path normalization, line/column indexing, and SARIF round-trips.
 2. **Mutation Testing (`cargo-mutants`):** Hunt surviving mutants in core matching, binary detection, reachability, and deduplication logic so line coverage corresponds to real fault detection.
-3. **Snapshot & Fuzz Targets (`insta`, `cargo-fuzz`):** Lock diagnostic formatting and fuzz parsers continuously without crashes or OOMs.
+3. **Fuzz Targets (`cargo-fuzz`):** Fuzz untrusted input boundaries continuously across all targets (including `fuzz_lsp_and_mcp.rs`) without crashes or OOMs.
 4. **Regression Invariant Audit:** Evaluate every bugfix and parser/protocol PR against the 4-layer matrix in `.agents/skills/mutation-proptest-fuzz/SKILL.md`, verifying invariants such as line-shift fingerprint stability, cross-ecosystem PURL isolation, JSONC `\n` preservation, UTF-16 `didChange` range safety, secret fingerprint injectivity/non-leakage, and host-config isolation in Git/tempdir tests.

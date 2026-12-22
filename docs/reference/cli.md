@@ -70,13 +70,13 @@
 
 ## Zero-Trust Plugin Commands (`uirapia plugin`)
 
-Plugins live in `~/.uirapia/plugins/` by default, overridable via `--plugin-dir <DIR>` or the `UIRAPIA_PLUGIN_DIR` environment variable (relative `.` / `./` paths are rejected with exit `2`).
+Plugins live in `~/.uirapia/plugins/` by default (`0o700` directory and binaries, `0o600` `plugins.toml` on Unix; symlinked or group/world-writable `0o022` targets are refused), overridable via `--plugin-dir <DIR>` or the `UIRAPIA_PLUGIN_DIR` environment variable (must be an absolute path without `..`; empty or relative paths are rejected with exit `2`).
 
 - `uirapia plugin list [--plugin-dir <DIR>] [--format|-f text|json]`: Lists registered plugins and verifies pinned `SHA-256` digests against `plugins.toml` (100% offline).
-- `uirapia plugin trust <BINARY> [--name <NAME>] [--version <VER>] [--description <DESC>] [--plugin-dir <DIR>]`: Copies a plugin binary into the trusted user plugin directory and pins its `SHA-256` digest.
+- `uirapia plugin trust <BINARY> [--name <NAME>] [--version <VER>] [--description <DESC>] [--plugin-dir <DIR>]`: Atomically installs a plugin binary (`0o700` on Unix) into the trusted user plugin directory (handling self-retrust without truncation) and pins its `SHA-256` digest in `plugins.toml` (`0o600`).
 - `uirapia plugin verify [<NAME>] [--plugin-dir <DIR>]`: Exits `0` if every pinned binary matches its `SHA-256` digest without symlink escapes, or `1` otherwise (100% offline).
-- `uirapia plugin remove <NAME> [--plugin-dir <DIR>]`: Removes a trusted plugin entry and executable.
-- `uirapia plugin run <NAME> [--plugin-dir <DIR>] [--format|-f text|json|sarif|cyclonedx|cdx|openvex|vex] [--fail-on <SEV>] [--baseline <FILE>] [--timeout-secs <N>] [-- <ARGS...>]`: Verifies `SHA-256` (exiting `2` on mismatch), executes `uirapia-<NAME>` cleanly via `stdio` (default `--timeout-secs 120`), ingests `SARIF 2.1.0` / `Finding` JSON, and scrubs ANSI/BiDi/secret strings.
+- `uirapia plugin remove <NAME> [--plugin-dir <DIR>]`: Removes a trusted plugin entry and unlinks its regular file or symlink executable without following symlinks.
+- `uirapia plugin run <NAME> [--plugin-dir <DIR>] [--format|-f text|json|sarif|cyclonedx|cdx|openvex|vex] [--fail-on <SEV>] [--baseline <FILE>] [--timeout-secs <N>] [-- <ARGS...>]`: Verifies `SHA-256` (exiting `2` on mismatch), executes `uirapia-<NAME>` cleanly via `stdio` (`--timeout-secs >= 1`, default `120`; `0` exits `2`), drains `stderr` safely under the shared deadline, ingests `SARIF 2.1.0` / `Finding` JSON, and scrubs ANSI/BiDi/secret strings across all finding fields (`rule_id`, `path`, `owasp`, `message`, `remediation`, `snippet`, `fingerprint`, `legacy_fingerprint`, `purl`, `vex_status`) and `stderr`.
 
 ## Configuration (`uirapia.toml`)
 
@@ -161,4 +161,4 @@ query: |
 - Structured outputs (`--format sarif`, `--format json`, `--format cyclonedx`, `--format openvex`, and `text` findings) write strictly to `stdout`.
 - Scan summaries, progress notes, and error diagnostics write strictly to `stderr`.
 - `NO_COLOR=1` or `TERM=dumb` disables all ANSI color sequences.
-- `UIRAPIA_PLUGIN_DIR` overrides the default `~/.uirapia/plugins` directory (rejects relative `.` / `./` paths with exit `2`).
+- `UIRAPIA_PLUGIN_DIR` overrides the default `~/.uirapia/plugins` directory (must be an absolute path without `..`; empty or relative paths are rejected with exit `2`).

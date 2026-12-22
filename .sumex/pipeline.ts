@@ -41,6 +41,7 @@ export default definePipeline({
         ".github/copilot-instructions.md",
         "integrations/**/*",
         "crates/uirapia-cli/assets/agent-pack/**/*",
+        "crates/uirapia-cli/src/init_cmd.rs",
       ],
       env_allowlist: ["CARGO_TARGET_DIR"],
       distiller: "cargo",

@@ -42,7 +42,8 @@ query: |
 - **`languages`:** `python` (`py`), `javascript` (`js`, `jsx`), `typescript` (compiles for **both** `.ts` and `.tsx`), `ts` (`.ts` only), `tsx` (`.tsx` only), `go` (`golang`), `rust` (`rs`), `java`, `php`, `c`, `cpp` (`c++`, `cxx`), `ruby` (`rb`).
 - **`prefilters` (recommended):** Literal substrings checked before executing the `Tree-sitter` query so unrelated files skip query evaluation.
 - **Captures:** Anchor findings with `@finding` (fallback precedence: `@sink` / `@vuln` -> first non-`_` capture).
-- **Guardrails:** Keep files `<= 256 KiB`, queries `<= 32 KiB`, no YAML anchors/aliases (`&`/`*`), no unknown keys, and no symlinks.
+- **Guardrails & Bounds:** Keep files `<= 256 KiB`, queries `<= 32 KiB`, no YAML anchors/aliases (`&`/`*`), no unknown keys (including `ast_matcher`), and no symlinks. Per-session discovery and execution bounds enforce `<= 512` custom rules, `<= 512` rule files, directory depth `<= 8` (`<= 4,096` entries), `<= 1,024` matches per rule per file (`QueryCursor::set_match_limit(1024)`), and `<= 4,096` query progress ticks per rule per file.
+- **Supported Tree-sitter Predicates:** Only `#eq?`, `#not-eq?`, `#any-eq?`, `#any-not-eq?`, `#match?`, `#not-match?`, `#any-match?`, `#any-not-match?`, `#any-of?`, and `#not-any-of?` are accepted; unsupported predicates or directives (`#is?`, `#set!`, `#equals?`, `#contains?`) fail fast with exit code `2`.
 
 ## 2. Wire Into `uirapia.toml` & Verify With Paired Fixtures
 

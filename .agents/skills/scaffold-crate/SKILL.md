@@ -8,7 +8,7 @@ license: Apache-2.0
 
 ## Steps
 
-1. Confirm an accepted ADR in `docs/adr/` justifies creating a new crate rather than a module inside an existing crate.
+1. Confirm an accepted ADR in `docs/adr/` justifies creating a new crate rather than a module inside an existing crate (when splitting an existing monolith into submodules, use [rust-refactor-and-api-evolution](../rust-refactor-and-api-evolution/SKILL.md) instead).
 2. Create `crates/uirapia-<name>/Cargo.toml` starting with `# SPDX-License-Identifier: Apache-2.0`, inheriting `.workspace = true` metadata (`version`, `edition`, `rust-version`, `license`, `repository`, `publish`) and `[lints] workspace = true`.
 3. Create `crates/uirapia-<name>/src/lib.rs` starting with `// SPDX-License-Identifier: Apache-2.0` and a `//!` crate-level doc comment stating invariants and boundaries.
 4. Default internal helpers to module-private or `pub(crate)`; expose minimal `pub` types.

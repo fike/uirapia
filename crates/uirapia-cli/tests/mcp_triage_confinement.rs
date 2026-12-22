@@ -1,0 +1,365 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Black-box MCP CLI integration tests for Issue `#242`: strict `Baseline`/`OpenVEX` schema
+//! validation in `uirapia_triage_vex`, case-insensitive & IDE/agent reserved directory blocking,
+//! cross-platform root-alias vs. interior-symlink confinement, and atomic preservation.
+
+use std::fs;
+use std::io::Write;
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+use tempfile::TempDir;
+
+fn uirapia_bin() -> &'static str {
+    env!("CARGO_BIN_EXE_uirapia")
+}
+
+fn call_mcp_triage(
+    home: &Path,
+    cwd: &Path,
+    calls: &[serde_json::Value],
+) -> Option<Vec<serde_json::Value>> {
+    let mut child = Command::new(uirapia_bin())
+        .arg("mcp")
+        .env("HOME", home)
+        .env("NO_COLOR", "1")
+        .current_dir(cwd)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .ok()?;
+
+    let mut payload = serde_json::json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "initialize",
+        "params": {}
+    })
+    .to_string();
+    payload.push('\n');
+
+    for (idx, args) in calls.iter().enumerate() {
+        let req = serde_json::json!({
+            "jsonrpc": "2.0",
+            "id": idx + 2,
+            "method": "tools/call",
+            "params": {
+                "name": "uirapia_triage_vex",
+                "arguments": args
+            }
+        });
+        payload.push_str(&req.to_string());
+        payload.push('\n');
+    }
+
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = stdin.write_all(payload.as_bytes());
+    }
+    let out = child.wait_with_output().ok()?;
+    assert!(
+        out.status.success(),
+        "uirapia mcp exited with {:?}, stderr={}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let stdout_str = String::from_utf8_lossy(&out.stdout);
+    let parsed: Vec<serde_json::Value> = stdout_str
+        .lines()
+        .filter_map(|line| serde_json::from_str::<serde_json::Value>(line).ok())
+        .collect();
+    assert_eq!(parsed.len(), calls.len() + 1);
+    Some(parsed.into_iter().skip(1).collect())
+}
+
+fn is_mcp_tool_error(resp: &serde_json::Value) -> bool {
+    resp.get("error").is_some()
+        || resp
+            .pointer("/result/isError")
+            .and_then(serde_json::Value::as_bool)
+            == Some(true)
+}
+
+fn tool_text(resp: &serde_json::Value) -> &str {
+    resp.pointer("/result/content/0/text")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("")
+}
+
+fn has_temp_artifacts(dir: &Path) -> bool {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return false;
+    };
+    entries.filter_map(Result::ok).any(|entry| {
+        entry
+            .file_name()
+            .to_str()
+            .is_some_and(|name| name.starts_with(".uirapia-tmp-"))
+    })
+}
+
+fn sample_triage_args(baseline_path: &str) -> serde_json::Value {
+    serde_json::json!({
+        "fingerprint": "c".repeat(64),
+        "rule_id": "UIRAPIA-PY-001",
+        "status": "not_affected",
+        "vex_justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+        "justification": "Verified sanitizer blocks untrusted shell input",
+        "baseline_path": baseline_path
+    })
+}
+
+#[test]
+fn triage_vex_refuses_to_overwrite_non_triage_or_unknown_field_json_files() {
+    let Ok(dir) = TempDir::new() else {
+        return;
+    };
+    let home = dir.path().join("home");
+    let ws = dir.path().join("ws");
+    assert!(fs::create_dir_all(&home).is_ok());
+    assert!(fs::create_dir_all(&ws).is_ok());
+
+    let cases: &[(&str, &str)] = &[
+        (
+            "package.json",
+            "{\"name\":\"demo\",\"version\":\"1.0.0\"}\n",
+        ),
+        ("tsconfig.json", "{\"compilerOptions\":{\"strict\":true}}\n"),
+        (".mcp.json", "{\"mcpServers\":{}}\n"),
+        (".vscode/mcp.json", "{\"servers\":{}}\n"),
+        (".claude/settings.json", "{\"permissions\":{}}\n"),
+        ("empty.json", "{}\n"),
+        ("unknown-field.json", "{\"entries\":[],\"extra\":1}\n"),
+    ];
+
+    let mut calls = Vec::with_capacity(cases.len());
+    for (rel, body) in cases {
+        let full = ws.join(rel);
+        if let Some(parent) = full.parent() {
+            assert!(fs::create_dir_all(parent).is_ok());
+        }
+        assert!(fs::write(&full, body).is_ok());
+        calls.push(sample_triage_args(rel));
+    }
+
+    let Some(responses) = call_mcp_triage(&home, &ws, &calls) else {
+        return;
+    };
+
+    for ((rel, orig_body), resp) in cases.iter().zip(responses.iter()) {
+        assert!(
+            is_mcp_tool_error(resp),
+            "expected uirapia_triage_vex to reject `{rel}`, got: {}",
+            tool_text(resp)
+        );
+        let full = ws.join(rel);
+        assert_eq!(
+            fs::read_to_string(&full).ok().as_deref(),
+            Some(*orig_body),
+            "original bytes mutated for `{rel}`"
+        );
+        if let Some(parent) = full.parent() {
+            assert!(!has_temp_artifacts(parent));
+        }
+    }
+    assert!(!has_temp_artifacts(&ws));
+}
+
+#[test]
+fn triage_vex_rejects_case_insensitive_and_ide_agent_reserved_directories() {
+    let Ok(dir) = TempDir::new() else {
+        return;
+    };
+    let home = dir.path().join("home");
+    let ws = dir.path().join("ws");
+    assert!(fs::create_dir_all(&home).is_ok());
+    assert!(fs::create_dir_all(&ws).is_ok());
+
+    let reserved_targets = [
+        ".GIT/triage.json",
+        "TARGET/triage.json",
+        "Node_Modules/triage.json",
+        ".vscode/triage.json",
+        ".VSCODE/triage.json",
+        ".claude/triage.json",
+        ".cursor/triage.json",
+        ".github/triage.json",
+        ".agents/triage.json",
+    ];
+
+    let mut calls = Vec::with_capacity(reserved_targets.len());
+    for rel in reserved_targets {
+        let full = ws.join(rel);
+        if let Some(parent) = full.parent() {
+            assert!(fs::create_dir_all(parent).is_ok());
+        }
+        calls.push(sample_triage_args(rel));
+    }
+
+    let Some(responses) = call_mcp_triage(&home, &ws, &calls) else {
+        return;
+    };
+
+    for (rel, resp) in reserved_targets.iter().zip(responses.iter()) {
+        assert!(
+            is_mcp_tool_error(resp),
+            "expected reserved dir rejection for `{rel}`, got: {}",
+            tool_text(resp)
+        );
+        let full = ws.join(rel);
+        assert!(
+            fs::symlink_metadata(&full).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound),
+            "unexpected file created at reserved target `{rel}`"
+        );
+        if let Some(parent) = full.parent() {
+            assert!(!has_temp_artifacts(parent));
+        }
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn triage_vex_allows_symlinked_root_alias_but_rejects_interior_workspace_symlink() {
+    use std::os::unix::fs::symlink;
+
+    let Ok(dir) = TempDir::new() else {
+        return;
+    };
+    let home = dir.path().join("home");
+    let raw_real = dir.path().join("real");
+    let outside = dir.path().join("outside");
+    assert!(fs::create_dir_all(&home).is_ok());
+    assert!(fs::create_dir_all(&raw_real).is_ok());
+    assert!(fs::create_dir_all(&outside).is_ok());
+
+    let Ok(real_root) = fs::canonicalize(&raw_real) else {
+        return;
+    };
+    let alias_root = dir.path().join("alias");
+    assert!(symlink(&real_root, &alias_root).is_ok());
+
+    let interior_link = real_root.join("ws_link");
+    assert!(symlink(&outside, &interior_link).is_ok());
+
+    let valid_alias_target = alias_root.join("triage.json");
+    let bad_interior_target = alias_root.join("ws_link/triage.json");
+
+    let calls = [
+        sample_triage_args(&valid_alias_target.to_string_lossy()),
+        sample_triage_args(&bad_interior_target.to_string_lossy()),
+    ];
+    let Some(responses) = call_mcp_triage(&home, &real_root, &calls) else {
+        return;
+    };
+
+    if let Some(ok_resp) = responses.first() {
+        let body = tool_text(ok_resp);
+        assert!(
+            !is_mcp_tool_error(ok_resp),
+            "expected symlinked root alias target to succeed, got: {body}"
+        );
+        let summary: serde_json::Value =
+            serde_json::from_str(body).unwrap_or(serde_json::Value::Null);
+        assert_eq!(
+            summary
+                .get("baseline_path")
+                .and_then(serde_json::Value::as_str),
+            Some("triage.json")
+        );
+        assert!(real_root.join("triage.json").is_file());
+    }
+
+    if let Some(err_resp) = responses.get(1) {
+        assert!(
+            is_mcp_tool_error(err_resp),
+            "expected interior symlink target to be rejected, got: {}",
+            tool_text(err_resp)
+        );
+        assert!(
+            fs::symlink_metadata(outside.join("triage.json"))
+                .is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound)
+        );
+    }
+
+    assert!(!has_temp_artifacts(&real_root));
+    assert!(!has_temp_artifacts(&outside));
+}
+
+#[test]
+fn triage_vex_updates_valid_baseline_and_openvex_atomically_and_preserves_on_error() {
+    let Ok(dir) = TempDir::new() else {
+        return;
+    };
+    let home = dir.path().join("home");
+    let ws = dir.path().join("ws");
+    assert!(fs::create_dir_all(&home).is_ok());
+    assert!(fs::create_dir_all(&ws).is_ok());
+
+    let baseline_file = ws.join(".uirapia-baseline.json");
+    let openvex_file = ws.join("triage.openvex.json");
+    let initial_baseline = "{\"entries\":[]}\n";
+    let initial_openvex = serde_json::json!({
+        "@context": "https://openvex.dev/ns/v0.2.0",
+        "@id": "urn:uuid:00000000-0000-0000-0000-000000000001",
+        "author": "Security Team",
+        "role": "reviewer",
+        "timestamp": "2026-12-22T00:00:00Z",
+        "version": 1,
+        "tooling": "uirapia/0.3.0",
+        "statements": []
+    })
+    .to_string();
+    assert!(fs::write(&baseline_file, initial_baseline).is_ok());
+    assert!(fs::write(&openvex_file, format!("{initial_openvex}\n")).is_ok());
+
+    // 1. Failing format mismatch must leave valid `.uirapia-baseline.json` untouched.
+    let mismatch_call = serde_json::json!({
+        "fingerprint": "d".repeat(64),
+        "rule_id": "UIRAPIA-PY-001",
+        "status": "not_affected",
+        "vex_justification": "vulnerable_code_cannot_be_controlled_by_adversary",
+        "justification": "Attempted OpenVEX write over native baseline",
+        "format": "openvex",
+        "baseline_path": ".uirapia-baseline.json"
+    });
+    let Some(err_resps) = call_mcp_triage(&home, &ws, &[mismatch_call]) else {
+        return;
+    };
+    assert!(err_resps.first().is_some_and(is_mcp_tool_error));
+    assert_eq!(
+        fs::read_to_string(&baseline_file).ok().as_deref(),
+        Some(initial_baseline)
+    );
+    assert!(!has_temp_artifacts(&ws));
+
+    // 2. Valid native Baseline and valid OpenVEX update cleanly with zero temp leftovers.
+    let ok_calls = [
+        sample_triage_args(".uirapia-baseline.json"),
+        sample_triage_args("triage.openvex.json"),
+    ];
+    let Some(ok_resps) = call_mcp_triage(&home, &ws, &ok_calls) else {
+        return;
+    };
+
+    if let Some(bl_resp) = ok_resps.first() {
+        assert!(!is_mcp_tool_error(bl_resp), "{}", tool_text(bl_resp));
+        let summary: serde_json::Value =
+            serde_json::from_str(tool_text(bl_resp)).unwrap_or(serde_json::Value::Null);
+        assert_eq!(
+            summary.get("format").and_then(serde_json::Value::as_str),
+            Some("baseline")
+        );
+        assert_eq!(summary.get("total_entries"), Some(&serde_json::json!(1)));
+    }
+    if let Some(vex_resp) = ok_resps.get(1) {
+        assert!(!is_mcp_tool_error(vex_resp), "{}", tool_text(vex_resp));
+        let summary: serde_json::Value =
+            serde_json::from_str(tool_text(vex_resp)).unwrap_or(serde_json::Value::Null);
+        assert_eq!(
+            summary.get("format").and_then(serde_json::Value::as_str),
+            Some("openvex")
+        );
+        assert_eq!(summary.get("total_entries"), Some(&serde_json::json!(1)));
+    }
+    assert!(!has_temp_artifacts(&ws));
+}

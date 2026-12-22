@@ -29,6 +29,7 @@ mod release_check;
 mod release_macos;
 mod scorecard;
 
+use std::collections::BTreeSet;
 use std::env;
 use std::fs;
 use std::io::{self, Write};
@@ -95,7 +96,44 @@ fn get_field<'a>(pairs: &'a [(String, String)], key: &str) -> Option<&'a str> {
         .map(|(_, v)| v.as_str())
 }
 
-fn validate_pack_subagents(dir: &Path) -> Result<usize, String> {
+fn parse_tools_list(raw: &str, field: &str, origin: &Path) -> Result<Vec<String>, String> {
+    let inner = raw
+        .trim()
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .ok_or_else(|| {
+            format!(
+                "{}: `{field}` must be a bracketed list (e.g. `{field}: [Read, Grep, Glob, Bash]`)",
+                origin.display()
+            )
+        })?;
+    let items: Vec<String> = inner
+        .split(',')
+        .map(|item| item.trim().trim_matches(['"', '\'']).to_string())
+        .filter(|item| !item.is_empty())
+        .collect();
+    if items.is_empty() {
+        return Err(format!(
+            "{}: `{field}` list cannot be empty",
+            origin.display()
+        ));
+    }
+    Ok(items)
+}
+
+fn is_readonly_subagent(
+    name: &str,
+    description: &str,
+    body: &str,
+    pairs: &[(String, String)],
+) -> bool {
+    name == "adversarial-reviewer"
+        || description.to_ascii_lowercase().contains("read-only")
+        || body.to_ascii_lowercase().contains("strictly **read-only**")
+        || get_field(pairs, "readonly").is_some_and(|v| v.eq_ignore_ascii_case("true"))
+}
+
+fn validate_pack_subagents(dir: &Path) -> Result<Vec<String>, String> {
     let entries =
         fs::read_dir(dir).map_err(|err| format!("failed to read {}: {err}", dir.display()))?;
 
@@ -113,6 +151,7 @@ fn validate_pack_subagents(dir: &Path) -> Result<usize, String> {
         return Err(format!("no pack subagent specs found in {}", dir.display()));
     }
 
+    let mut names = Vec::with_capacity(files.len());
     for path in &files {
         let raw = fs::read_to_string(path)
             .map_err(|err| format!("failed reading {}: {err}", path.display()))?;
@@ -145,27 +184,9 @@ fn validate_pack_subagents(dir: &Path) -> Result<usize, String> {
                 path.display()
             )
         })?;
-        let inner = tools_raw
-            .trim()
-            .strip_prefix('[')
-            .and_then(|s| s.strip_suffix(']'))
-            .ok_or_else(|| {
-                format!(
-                    "{}: `tools` must be a bracketed list (e.g. `tools: [Read, Grep, Glob, Bash]`)",
-                    path.display()
-                )
-            })?;
-        let items: Vec<&str> = inner
-            .split(',')
-            .map(|item| item.trim().trim_matches(['"', '\'']))
-            .filter(|item| !item.is_empty())
-            .collect();
-        if items.is_empty() {
-            return Err(format!("{}: `tools` list cannot be empty", path.display()));
-        }
-        for tool in items {
+        for tool in parse_tools_list(tools_raw, "tools", path)? {
             if !matches!(
-                tool,
+                tool.as_str(),
                 "Read" | "Grep" | "Glob" | "Bash" | "read" | "search" | "shell"
             ) {
                 return Err(format!(
@@ -174,8 +195,13 @@ fn validate_pack_subagents(dir: &Path) -> Result<usize, String> {
                 ));
             }
         }
+        let file_name = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .ok_or_else(|| format!("invalid UTF-8 pack subagent filename: {}", path.display()))?;
+        names.push(file_name.to_string());
     }
-    Ok(files.len())
+    Ok(names)
 }
 
 fn load_subagents(root: &Path) -> Result<Vec<SubagentSpec>, String> {
@@ -225,6 +251,26 @@ fn load_subagents_from(dir: &Path) -> Result<Vec<SubagentSpec>, String> {
                 path.display()
             ));
         }
+        let claude_list = parse_tools_list(&claude_tools, "claude_tools", &path)?;
+        let copilot_list = parse_tools_list(&copilot_tools, "copilot_tools", &path)?;
+        if is_readonly_subagent(&name, &description, &body, &pairs) {
+            for tool in claude_list {
+                if !matches!(tool.as_str(), "Read" | "Grep" | "Glob" | "Bash") {
+                    return Err(format!(
+                        "{}: non-read-only tool `{tool}` in `claude_tools` is forbidden for read-only subagent `{name}`",
+                        path.display()
+                    ));
+                }
+            }
+            for tool in copilot_list {
+                if !matches!(tool.as_str(), "read" | "search" | "shell") {
+                    return Err(format!(
+                        "{}: non-read-only tool `{tool}` in `copilot_tools` is forbidden for read-only subagent `{name}`",
+                        path.display()
+                    ));
+                }
+            }
+        }
 
         specs.push(SubagentSpec {
             name,
@@ -237,16 +283,110 @@ fn load_subagents_from(dir: &Path) -> Result<Vec<SubagentSpec>, String> {
     Ok(specs)
 }
 
-fn validate_skills_dir(dir: &Path) -> Result<usize, String> {
+fn extract_relative_skill_links(markdown: &str) -> Vec<String> {
+    let mut targets = Vec::new();
+    let mut in_fence = false;
+    for line in markdown.lines() {
+        let trimmed_line = line.trim_start();
+        if trimmed_line.starts_with("```") || trimmed_line.starts_with("~~~") {
+            in_fence = !in_fence;
+            continue;
+        }
+        if in_fence {
+            continue;
+        }
+        let mut rest = line;
+        while let Some((_, after_open)) = rest.split_once("](") {
+            let Some((target, after_close)) = after_open.split_once(')') else {
+                break;
+            };
+            let path_only = target.trim().split('#').next().unwrap_or("");
+            if !path_only.is_empty()
+                && !path_only.starts_with("http://")
+                && !path_only.starts_with("https://")
+                && !path_only.starts_with("mailto:")
+                && !path_only.chars().any(char::is_whitespace)
+            {
+                targets.push(path_only.to_string());
+            }
+            rest = after_close;
+        }
+    }
+    targets
+}
+
+fn validate_skill_relative_links(
+    skills_root: &Path,
+    skill_dir: &Path,
+    skill_md: &Path,
+    body: &str,
+) -> Result<(), String> {
+    let rel_dir = skill_dir.strip_prefix(skills_root).map_err(|err| {
+        format!(
+            "{}: failed resolving relative dir: {err}",
+            skill_md.display()
+        )
+    })?;
+    let base_parts: Vec<String> = rel_dir
+        .iter()
+        .filter_map(|os| os.to_str())
+        .filter(|seg| !seg.is_empty() && *seg != ".")
+        .map(ToString::to_string)
+        .collect();
+
+    for target in extract_relative_skill_links(body) {
+        if target.starts_with('/') {
+            return Err(format!(
+                "{}: absolute link target `{target}` is not allowed; use a relative link",
+                skill_md.display()
+            ));
+        }
+        let mut parts = base_parts.clone();
+        for segment in target.split('/') {
+            match segment {
+                "" | "." => {}
+                ".." => {
+                    if parts.pop().is_none() {
+                        return Err(format!(
+                            "{}: relative link `{target}` escapes skills root {}",
+                            skill_md.display(),
+                            skills_root.display()
+                        ));
+                    }
+                }
+                other => parts.push(other.to_string()),
+            }
+        }
+        let mut resolved = skills_root.to_path_buf();
+        for part in parts {
+            resolved.push(part);
+        }
+        if !resolved.is_file() {
+            return Err(format!(
+                "{}: broken relative link `{target}` (expected file at {})",
+                skill_md.display(),
+                resolved.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn validate_skills_dir(dir: &Path) -> Result<Vec<String>, String> {
     let entries = fs::read_dir(dir)
         .map_err(|err| format!("failed to read skills directory {}: {err}", dir.display()))?;
-    let mut count = 0usize;
+    let mut dirs = Vec::new();
     for entry in entries {
         let entry = entry.map_err(|err| err.to_string())?;
         let path = entry.path();
-        if !path.is_dir() {
-            continue;
+        if path.is_dir() {
+            dirs.push(path);
         }
+    }
+    dirs.sort();
+
+    let mut skill_names = Vec::with_capacity(dirs.len());
+    for path in dirs {
         let dir_name = path
             .file_name()
             .and_then(|s| s.to_str())
@@ -254,7 +394,7 @@ fn validate_skills_dir(dir: &Path) -> Result<usize, String> {
         let skill_md = path.join("SKILL.md");
         let raw = fs::read_to_string(&skill_md)
             .map_err(|err| format!("missing or unreadable {}: {err}", skill_md.display()))?;
-        let (pairs, _body) = parse_frontmatter(&raw, &skill_md)?;
+        let (pairs, body) = parse_frontmatter(&raw, &skill_md)?;
         let name = get_field(&pairs, "name")
             .ok_or_else(|| format!("{}: missing `name`", skill_md.display()))?;
         if name != dir_name {
@@ -279,9 +419,10 @@ fn validate_skills_dir(dir: &Path) -> Result<usize, String> {
                 skill_md.display()
             ));
         }
-        count += 1;
+        validate_skill_relative_links(dir, &path, &skill_md, &body)?;
+        skill_names.push(dir_name.to_string());
     }
-    Ok(count)
+    Ok(skill_names)
 }
 
 fn validate_agents_md_budgets(root: &Path) -> Result<(), String> {
@@ -365,13 +506,60 @@ fn ensure_symlink(
     }
 }
 
+fn prune_orphaned_entries(
+    dir: &Path,
+    expected_names: &BTreeSet<String>,
+    check_only: bool,
+    drift: &mut Vec<String>,
+) -> Result<(), String> {
+    if !dir.exists() {
+        return Ok(());
+    }
+    let mut entries = Vec::new();
+    for entry in
+        fs::read_dir(dir).map_err(|err| format!("failed reading {}: {err}", dir.display()))?
+    {
+        let entry = entry.map_err(|err| err.to_string())?;
+        entries.push((entry.file_name(), entry.path()));
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+
+    for (file_name, path) in entries {
+        let is_expected = file_name
+            .to_str()
+            .is_some_and(|name| expected_names.contains(name));
+        if is_expected {
+            continue;
+        }
+        if check_only {
+            drift.push(format!("orphaned generated entry: {}", path.display()));
+            continue;
+        }
+        let meta = fs::symlink_metadata(&path)
+            .map_err(|err| format!("failed inspecting stale {}: {err}", path.display()))?;
+        if meta.file_type().is_dir() {
+            fs::remove_dir_all(&path)
+                .map_err(|err| format!("failed removing stale dir {}: {err}", path.display()))?;
+        } else {
+            fs::remove_file(&path)
+                .map_err(|err| format!("failed removing stale file {}: {err}", path.display()))?;
+        }
+    }
+    Ok(())
+}
+
 fn sync_subagent_projections(
     root: &Path,
     subagents: &[SubagentSpec],
     check_only: bool,
     drift: &mut Vec<String>,
 ) -> Result<(), String> {
+    let mut expected_md = BTreeSet::new();
+    let mut expected_copilot = BTreeSet::new();
     for spec in subagents {
+        expected_md.insert(format!("{}.md", spec.name));
+        expected_copilot.insert(format!("{}.agent.md", spec.name));
+
         let claude_agent = format!(
             "---\nname: {}\ndescription: \"{}\"\ntools: {}\n---\n\n<!-- Generated by `cargo xtask sync-agents` from `.agents/subagents/{}.md` -->\n\n{}",
             spec.name, spec.description, spec.claude_tools, spec.name, spec.body
@@ -405,6 +593,25 @@ fn sync_subagent_projections(
             drift,
         )?;
     }
+
+    prune_orphaned_entries(
+        &root.join(".claude/agents"),
+        &expected_md,
+        check_only,
+        drift,
+    )?;
+    prune_orphaned_entries(
+        &root.join(".cursor/agents"),
+        &expected_md,
+        check_only,
+        drift,
+    )?;
+    prune_orphaned_entries(
+        &root.join(".github/agents"),
+        &expected_copilot,
+        check_only,
+        drift,
+    )?;
     Ok(())
 }
 
@@ -485,7 +692,12 @@ fn sync_agents(root: &Path, check_only: bool) -> Result<(), String> {
     )?;
 
     sync_subagent_projections(root, &subagents, check_only, &mut drift)?;
-    sync_cli_embedded_skills(root, check_only, &mut drift)?;
+    sync_cli_embedded_skills(root, &pack_skills, &pack_subagents, check_only, &mut drift)?;
+    validate_init_cmd_parity(
+        &root.join("crates/uirapia-cli/src/init_cmd.rs"),
+        &pack_skills,
+        &pack_subagents,
+    )?;
 
     if !drift.is_empty() {
         return Err(format!(
@@ -502,49 +714,118 @@ fn sync_agents(root: &Path, check_only: bool) -> Result<(), String> {
     };
     let _ = writeln!(
         io::stdout(),
-        "xtask: {mode} {} subagents, {internal_skills} internal skills, {pack_skills} distributable AppSec skills, and {} distributable subagent(s).",
+        "xtask: {mode} {} subagents, {} internal skills, {} distributable AppSec skills, and {} distributable subagent(s).",
         subagents.len(),
-        pack_subagents
+        internal_skills.len(),
+        pack_skills.len(),
+        pack_subagents.len()
     );
+    Ok(())
+}
+
+fn format_set_diff(expected: &BTreeSet<String>, actual: &BTreeSet<String>) -> String {
+    let missing: Vec<&str> = expected.difference(actual).map(String::as_str).collect();
+    let extra: Vec<&str> = actual.difference(expected).map(String::as_str).collect();
+    let mut parts = Vec::new();
+    if !missing.is_empty() {
+        parts.push(format!("missing: [{}]", missing.join(", ")));
+    }
+    if !extra.is_empty() {
+        parts.push(format!("extra: [{}]", extra.join(", ")));
+    }
+    parts.join("; ")
+}
+
+fn validate_init_cmd_parity(
+    init_cmd_path: &Path,
+    pack_skills: &[String],
+    pack_subagents: &[String],
+) -> Result<(), String> {
+    let content = fs::read_to_string(init_cmd_path)
+        .map_err(|err| format!("failed reading {}: {err}", init_cmd_path.display()))?;
+    let mut embedded_skills = BTreeSet::new();
+    let mut embedded_subagents = BTreeSet::new();
+    let needle = "include_str!(\"../assets/agent-pack/";
+    let mut rest = content.as_str();
+    while let Some((_, after)) = rest.split_once(needle) {
+        let Some((rel, tail)) = after.split_once("\")") else {
+            return Err(format!(
+                "{}: unterminated `include_str!` literal referencing agent-pack assets",
+                init_cmd_path.display()
+            ));
+        };
+        if let Some(subagent) = rel.strip_prefix("subagents/") {
+            embedded_subagents.insert(subagent.to_string());
+        } else if let Some(skill) = rel.strip_suffix("/SKILL.md") {
+            embedded_skills.insert(skill.to_string());
+        } else {
+            return Err(format!(
+                "{}: unexpected embedded agent-pack asset path `{rel}`",
+                init_cmd_path.display()
+            ));
+        }
+        rest = tail;
+    }
+
+    let expected_skills: BTreeSet<String> = pack_skills.iter().cloned().collect();
+    if embedded_skills != expected_skills {
+        return Err(format!(
+            "{}: embedded skills out of sync with integrations/agent-pack/skills ({})",
+            init_cmd_path.display(),
+            format_set_diff(&expected_skills, &embedded_skills)
+        ));
+    }
+
+    let expected_subagents: BTreeSet<String> = pack_subagents.iter().cloned().collect();
+    if embedded_subagents != expected_subagents {
+        return Err(format!(
+            "{}: embedded subagents out of sync with integrations/agent-pack/subagents ({})",
+            init_cmd_path.display(),
+            format_set_diff(&expected_subagents, &embedded_subagents)
+        ));
+    }
     Ok(())
 }
 
 fn sync_cli_embedded_skills(
     root: &Path,
+    pack_skills: &[String],
+    pack_subagents: &[String],
     check_only: bool,
     drift: &mut Vec<String>,
 ) -> Result<(), String> {
-    for skill in [
-        "uirapia-scan-guard",
-        "uirapia-smart-triage",
-        "uirapia-safe-remediate",
-        "uirapia-audit-agentic-config",
-        "uirapia-supply-chain-sbom",
-        "uirapia-custom-rule-author",
-    ] {
+    let assets_root = root.join("crates/uirapia-cli/assets/agent-pack");
+    let mut expected_root_entries = BTreeSet::new();
+    expected_root_entries.insert("subagents".to_string());
+    let expected_skill_files = BTreeSet::from(["SKILL.md".to_string()]);
+
+    for skill in pack_skills {
+        expected_root_entries.insert(skill.clone());
         let src = root
             .join("integrations/agent-pack/skills")
             .join(skill)
             .join("SKILL.md");
         let body = fs::read_to_string(&src)
             .map_err(|err| format!("failed reading {}: {err}", src.display()))?;
-        let dest = root
-            .join("crates/uirapia-cli/assets/agent-pack")
-            .join(skill)
-            .join("SKILL.md");
-        ensure_file(&dest, &body, check_only, drift)?;
+        let dest_dir = assets_root.join(skill);
+        ensure_file(&dest_dir.join("SKILL.md"), &body, check_only, drift)?;
+        prune_orphaned_entries(&dest_dir, &expected_skill_files, check_only, drift)?;
     }
 
-    let subagent = "uirapia-appsec-reviewer.md";
-    let src = root
-        .join("integrations/agent-pack/subagents")
-        .join(subagent);
-    let body = fs::read_to_string(&src)
-        .map_err(|err| format!("failed reading {}: {err}", src.display()))?;
-    let dest = root
-        .join("crates/uirapia-cli/assets/agent-pack/subagents")
-        .join(subagent);
-    ensure_file(&dest, &body, check_only, drift)?;
+    let mut expected_subagents = BTreeSet::new();
+    let subagents_dest_dir = assets_root.join("subagents");
+    for subagent in pack_subagents {
+        expected_subagents.insert(subagent.clone());
+        let src = root
+            .join("integrations/agent-pack/subagents")
+            .join(subagent);
+        let body = fs::read_to_string(&src)
+            .map_err(|err| format!("failed reading {}: {err}", src.display()))?;
+        ensure_file(&subagents_dest_dir.join(subagent), &body, check_only, drift)?;
+    }
+
+    prune_orphaned_entries(&assets_root, &expected_root_entries, check_only, drift)?;
+    prune_orphaned_entries(&subagents_dest_dir, &expected_subagents, check_only, drift)?;
     Ok(())
 }
 
@@ -898,7 +1179,11 @@ fn main() -> ExitCode {
 
 #[cfg(test)]
 mod tests {
-    use super::{check_spdx_headers, validate_pack_subagents};
+    use super::{
+        check_spdx_headers, load_subagents_from, prune_orphaned_entries, validate_init_cmd_parity,
+        validate_pack_subagents, validate_skills_dir,
+    };
+    use std::collections::BTreeSet;
     use std::fs;
     use std::path::PathBuf;
     use std::time::{SystemTime, UNIX_EPOCH};
@@ -910,15 +1195,19 @@ mod tests {
         }
     }
 
-    #[test]
-    fn validate_pack_subagents_enforces_readonly_tools_and_forbids_internal_keys()
-    -> Result<(), String> {
+    fn temp_dir(prefix: &str) -> Result<PathBuf, String> {
         let nanos = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos());
-        let dir =
-            std::env::temp_dir().join(format!("uirapia-xtask-pack-{}-{nanos}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("{prefix}-{}-{nanos}", std::process::id()));
         fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        Ok(dir)
+    }
+
+    #[test]
+    fn validate_pack_subagents_enforces_readonly_tools_and_forbids_internal_keys()
+    -> Result<(), String> {
+        let dir = temp_dir("uirapia-xtask-pack")?;
         let _cleanup = Cleanup(dir.clone());
         let file = dir.join("reviewer.md");
 
@@ -927,7 +1216,10 @@ mod tests {
             "---\nname: r\ndescription: \"d\"\nlicense: Apache-2.0\ntools: [Read, Grep, Glob, Bash]\n---\n\nBody\n",
         )
         .map_err(|e| e.to_string())?;
-        assert_eq!(validate_pack_subagents(&dir)?, 1);
+        assert_eq!(
+            validate_pack_subagents(&dir)?,
+            vec!["reviewer.md".to_string()]
+        );
 
         fs::write(
             &file,
@@ -953,12 +1245,148 @@ mod tests {
     }
 
     #[test]
+    fn prune_orphaned_entries_reports_and_removes_stale_files_and_dirs() -> Result<(), String> {
+        let dir = temp_dir("uirapia-xtask-orphans")?;
+        let _cleanup = Cleanup(dir.clone());
+        fs::write(dir.join("keep.md"), "ok").map_err(|e| e.to_string())?;
+        fs::write(dir.join("stale.md"), "old").map_err(|e| e.to_string())?;
+        fs::create_dir_all(dir.join("stale-dir")).map_err(|e| e.to_string())?;
+        fs::write(dir.join("stale-dir/SKILL.md"), "old").map_err(|e| e.to_string())?;
+
+        let expected = BTreeSet::from(["keep.md".to_string()]);
+        let mut drift = Vec::new();
+        prune_orphaned_entries(&dir, &expected, true, &mut drift)?;
+        assert_eq!(drift.len(), 2);
+        assert!(dir.join("stale.md").exists());
+        assert!(dir.join("stale-dir").exists());
+
+        drift.clear();
+        prune_orphaned_entries(&dir, &expected, false, &mut drift)?;
+        assert_eq!(drift, Vec::<String>::new());
+        assert!(dir.join("keep.md").exists());
+        assert!(!dir.join("stale.md").exists());
+        assert!(!dir.join("stale-dir").exists());
+        Ok(())
+    }
+
+    #[test]
+    fn validate_init_cmd_parity_detects_missing_and_extra_entries() -> Result<(), String> {
+        let dir = temp_dir("uirapia-xtask-init-parity")?;
+        let _cleanup = Cleanup(dir.clone());
+        let init_rs = dir.join("init_cmd.rs");
+        fs::write(
+            &init_rs,
+            "const S: &[&str] = &[\n    include_str!(\"../assets/agent-pack/alpha/SKILL.md\"),\n    include_str!(\"../assets/agent-pack/subagents/rev.md\"),\n];\n",
+        )
+        .map_err(|e| e.to_string())?;
+
+        validate_init_cmd_parity(&init_rs, &["alpha".to_string()], &["rev.md".to_string()])?;
+
+        let missing_skill = validate_init_cmd_parity(
+            &init_rs,
+            &["alpha".to_string(), "beta".to_string()],
+            &["rev.md".to_string()],
+        )
+        .err()
+        .ok_or_else(|| "expected missing skill error".to_string())?;
+        assert!(missing_skill.contains("missing: [beta]"));
+
+        let extra_skill = validate_init_cmd_parity(&init_rs, &[], &["rev.md".to_string()])
+            .err()
+            .ok_or_else(|| "expected extra skill error".to_string())?;
+        assert!(extra_skill.contains("extra: [alpha]"));
+
+        let missing_subagent = validate_init_cmd_parity(
+            &init_rs,
+            &["alpha".to_string()],
+            &["rev.md".to_string(), "extra.md".to_string()],
+        )
+        .err()
+        .ok_or_else(|| "expected missing subagent error".to_string())?;
+        assert!(missing_subagent.contains("missing: [extra.md]"));
+        Ok(())
+    }
+
+    #[test]
+    fn load_subagents_enforces_readonly_guard_on_adversarial_reviewer() -> Result<(), String> {
+        let dir = temp_dir("uirapia-xtask-readonly")?;
+        let _cleanup = Cleanup(dir.clone());
+        let file = dir.join("adversarial-reviewer.md");
+
+        fs::write(
+            &file,
+            "---\nname: adversarial-reviewer\ndescription: \"Read-only reviewer.\"\nlicense: Apache-2.0\nclaude_tools: \"[Read, Grep, Glob, Bash]\"\ncopilot_tools: '[\"read\", \"search\", \"shell\"]'\n---\n\nBody\n",
+        )
+        .map_err(|e| e.to_string())?;
+        assert_eq!(load_subagents_from(&dir)?.len(), 1);
+
+        fs::write(
+            &file,
+            "---\nname: adversarial-reviewer\ndescription: \"Read-only reviewer.\"\nlicense: Apache-2.0\nclaude_tools: \"[Read, Edit]\"\ncopilot_tools: '[\"read\", \"search\", \"shell\"]'\n---\n\nBody\n",
+        )
+        .map_err(|e| e.to_string())?;
+        assert!(load_subagents_from(&dir).is_err());
+
+        fs::write(
+            &file,
+            "---\nname: adversarial-reviewer\ndescription: \"Read-only reviewer.\"\nlicense: Apache-2.0\nclaude_tools: \"[Read]\"\ncopilot_tools: '[\"read\", \"edit\"]'\n---\n\nBody\n",
+        )
+        .map_err(|e| e.to_string())?;
+        assert!(load_subagents_from(&dir).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn validate_skills_dir_checks_relative_links_and_ignores_fences_and_urls() -> Result<(), String>
+    {
+        let root = temp_dir("uirapia-xtask-skill-links")?;
+        let _cleanup = Cleanup(root.clone());
+        fs::create_dir_all(root.join("alpha/assets")).map_err(|e| e.to_string())?;
+        fs::create_dir_all(root.join("beta")).map_err(|e| e.to_string())?;
+        fs::write(root.join("alpha/assets/schema.json"), "{}").map_err(|e| e.to_string())?;
+        fs::write(
+            root.join("beta/SKILL.md"),
+            "---\nname: beta\ndescription: \"Beta skill\"\nlicense: Apache-2.0\n---\n\nBody\n",
+        )
+        .map_err(|e| e.to_string())?;
+
+        let alpha_md = root.join("alpha/SKILL.md");
+        fs::write(
+            &alpha_md,
+            "---\nname: alpha\ndescription: \"Alpha skill\"\nlicense: Apache-2.0\n---\n\nSee [schema](./assets/schema.json#top), [beta](../beta/SKILL.md), [web](https://example.com), and:\n\n```markdown\n[ignored](./does-not-exist.md)\n```\n",
+        )
+        .map_err(|e| e.to_string())?;
+        assert_eq!(
+            validate_skills_dir(&root)?,
+            vec!["alpha".to_string(), "beta".to_string()]
+        );
+
+        fs::write(
+            &alpha_md,
+            "---\nname: alpha\ndescription: \"Alpha skill\"\nlicense: Apache-2.0\n---\n\n[broken](./missing.md)\n",
+        )
+        .map_err(|e| e.to_string())?;
+        assert!(validate_skills_dir(&root).is_err());
+
+        fs::write(
+            &alpha_md,
+            "---\nname: alpha\ndescription: \"Alpha skill\"\nlicense: Apache-2.0\n---\n\n[abs](/etc/passwd)\n",
+        )
+        .map_err(|e| e.to_string())?;
+        assert!(validate_skills_dir(&root).is_err());
+
+        fs::write(
+            &alpha_md,
+            "---\nname: alpha\ndescription: \"Alpha skill\"\nlicense: Apache-2.0\n---\n\n[escape](../../outside.md)\n",
+        )
+        .map_err(|e| e.to_string())?;
+        assert!(validate_skills_dir(&root).is_err());
+        Ok(())
+    }
+
+    #[test]
     fn check_spdx_headers_covers_sumex_pipeline_ts() -> Result<(), String> {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let root =
-            std::env::temp_dir().join(format!("uirapia-xtask-spdx-{}-{nanos}", std::process::id()));
+        let root = temp_dir("uirapia-xtask-spdx")?;
         fs::create_dir_all(root.join("crates")).map_err(|e| e.to_string())?;
         fs::create_dir_all(root.join("xtask")).map_err(|e| e.to_string())?;
         let _cleanup = Cleanup(root.clone());

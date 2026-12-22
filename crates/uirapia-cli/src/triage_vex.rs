@@ -7,8 +7,9 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Value, json};
 use uirapia_core::{
-    Baseline, BaselineEntry, MAX_BASELINE_BYTES, is_bidi_override, normalize_rel_path,
-    read_bounded_regular_file, sanitize_snippet, validate_finding_fingerprint,
+    Baseline, BaselineEntry, MAX_BASELINE_BYTES, ensure_no_symlink_between, is_bidi_override,
+    normalize_rel_path, read_bounded_regular_file, safe_write_file_atomic_no_symlink,
+    sanitize_snippet, validate_finding_fingerprint,
 };
 use uirapia_mcp::TriageVexRequest;
 use uirapia_sarif::{
@@ -109,28 +110,25 @@ fn validate_triage_rationale(
     Ok((formatted, validated_vj))
 }
 
-fn ensure_no_symlink_components(root: &Path, target: &Path) -> Result<(), String> {
-    let rel = target.strip_prefix(root).map_err(|_| {
-        format!(
-            "baseline path `{}` escapes workspace root `{}`",
-            target.display(),
-            root.display()
-        )
-    })?;
-    let mut cur = root.to_path_buf();
+fn is_reserved_triage_dir(seg: &str) -> bool {
+    seg.eq_ignore_ascii_case(".git")
+        || seg.eq_ignore_ascii_case("target")
+        || seg.eq_ignore_ascii_case("node_modules")
+        || seg.eq_ignore_ascii_case(".vscode")
+        || seg.eq_ignore_ascii_case(".claude")
+        || seg.eq_ignore_ascii_case(".cursor")
+        || seg.eq_ignore_ascii_case(".github")
+        || seg.eq_ignore_ascii_case(".agents")
+}
+
+fn check_reserved_dirs_in_rel(rel: &Path, requested: &str) -> Result<(), String> {
     for comp in rel.components() {
-        cur.push(comp);
-        match fs::symlink_metadata(&cur) {
-            Ok(meta) if meta.file_type().is_symlink() => {
+        if let Component::Normal(seg) = comp {
+            let s = seg.to_string_lossy();
+            if is_reserved_triage_dir(&s) {
                 return Err(format!(
-                    "refusing symlinked path component `{}` inside baseline path",
-                    cur.display()
+                    "invalid baseline_path `{requested}`: refuses reserved directory `{s}`"
                 ));
-            }
-            Ok(_) => {}
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
-            Err(err) => {
-                return Err(format!("failed inspecting `{}`: {err}", cur.display()));
             }
         }
     }
@@ -140,17 +138,18 @@ fn ensure_no_symlink_components(root: &Path, target: &Path) -> Result<(), String
 fn resolve_confined_baseline_target(
     allowed_root: &Path,
     raw_path: Option<&str>,
-) -> Result<PathBuf, String> {
+) -> Result<(PathBuf, PathBuf), String> {
+    let canon_root = fs::canonicalize(allowed_root).unwrap_or_else(|_| allowed_root.to_path_buf());
     let requested = raw_path
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or(".uirapia-baseline.json");
+    if requested.ends_with('/') || requested.ends_with('\\') {
+        return Err(format!(
+            "invalid baseline_path `{requested}`: target must be a `.json` file, not a directory"
+        ));
+    }
     let req_path = Path::new(requested);
-    let candidate = if req_path.is_absolute() {
-        req_path.to_path_buf()
-    } else {
-        allowed_root.join(req_path)
-    };
 
     for comp in req_path.components() {
         if matches!(comp, Component::ParentDir) {
@@ -158,14 +157,9 @@ fn resolve_confined_baseline_target(
                 "invalid baseline_path `{requested}`: parent directory `..` is forbidden"
             ));
         }
-        if let Component::Normal(seg) = comp {
-            let s = seg.to_string_lossy();
-            if matches!(s.as_ref(), ".git" | "target" | "node_modules") {
-                return Err(format!(
-                    "invalid baseline_path `{requested}`: refuses reserved directory `{s}`"
-                ));
-            }
-        }
+    }
+    if !req_path.is_absolute() {
+        check_reserved_dirs_in_rel(req_path, requested)?;
     }
 
     let is_json = req_path
@@ -178,6 +172,19 @@ fn resolve_confined_baseline_target(
         ));
     }
 
+    let candidate = if req_path.is_absolute() {
+        req_path.to_path_buf()
+    } else {
+        canon_root.join(req_path)
+    };
+
+    if let Ok(rel_candidate) = candidate
+        .strip_prefix(&canon_root)
+        .or_else(|_| candidate.strip_prefix(allowed_root))
+    {
+        check_reserved_dirs_in_rel(rel_candidate, requested)?;
+    }
+
     let Some(file_name) = candidate.file_name() else {
         return Err(format!(
             "invalid baseline_path `{requested}`: missing file name"
@@ -188,33 +195,34 @@ fn resolve_confined_baseline_target(
             "invalid baseline_path `{requested}`: missing parent directory"
         ));
     };
-    ensure_no_symlink_components(allowed_root, &candidate)?;
+
+    ensure_no_symlink_between(&canon_root, &candidate, true).map_err(|err| {
+        if err.contains("outside workspace root") || err.contains("escapes workspace root") {
+            format!(
+                "baseline_path `{requested}` escapes allowed MCP workspace root `{}`",
+                canon_root.display()
+            )
+        } else {
+            err
+        }
+    })?;
 
     let canonical_parent = fs::canonicalize(parent).map_err(|err| {
         format!(
             "baseline parent directory for `{requested}` does not exist or cannot be resolved: {err}"
         )
     })?;
-    let rel_canonical_parent = canonical_parent.strip_prefix(allowed_root).map_err(|_| {
+    let rel_canonical_parent = canonical_parent.strip_prefix(&canon_root).map_err(|_| {
         format!(
             "baseline_path `{requested}` escapes allowed MCP workspace root `{}`",
-            allowed_root.display()
+            canon_root.display()
         )
     })?;
-    for comp in rel_canonical_parent.components() {
-        if let Component::Normal(seg) = comp {
-            let s = seg.to_string_lossy();
-            if matches!(s.as_ref(), ".git" | "target" | "node_modules") {
-                return Err(format!(
-                    "invalid baseline_path `{requested}`: refuses reserved directory `{s}`"
-                ));
-            }
-        }
-    }
+    check_reserved_dirs_in_rel(rel_canonical_parent, requested)?;
 
     let resolved = canonical_parent.join(file_name);
-    ensure_no_symlink_components(allowed_root, &resolved)?;
-    Ok(resolved)
+    ensure_no_symlink_between(&canon_root, &resolved, true)?;
+    Ok((canon_root, resolved))
 }
 
 fn read_existing_triage_file(target: &Path) -> Result<Option<String>, String> {
@@ -244,10 +252,23 @@ fn detect_format_and_validate(
     };
     let root: Value = serde_json::from_str(raw)
         .map_err(|err| format!("existing baseline JSON invalid: {err}"))?;
-    let detected = if root.get("statements").and_then(Value::as_array).is_some() {
+    let Some(obj) = root.as_object() else {
+        return Err(
+            "refusing to overwrite existing JSON file lacking Uirapia `entries` or OpenVEX `statements` schema"
+                .to_string(),
+        );
+    };
+    let detected = if obj.get("statements").and_then(Value::as_array).is_some() {
+        parse_openvex_json(raw)?;
         TargetFormat::OpenVex
-    } else {
+    } else if obj.get("entries").and_then(Value::as_array).is_some() {
+        Baseline::from_json_str(raw)?;
         TargetFormat::Baseline
+    } else {
+        return Err(
+            "refusing to overwrite existing JSON file lacking Uirapia `entries` or OpenVEX `statements` schema"
+                .to_string(),
+        );
     };
     if let Some(req_fmt) = requested_fmt
         && req_fmt != detected
@@ -275,11 +296,12 @@ pub(crate) fn record_confined_triage(
         validate_triage_rationale(&req.justification, status, req.vex_justification.as_deref())?;
     let requested_fmt = req.format.as_deref().map(TargetFormat::parse).transpose()?;
 
-    let target = resolve_confined_baseline_target(allowed_root, req.baseline_path.as_deref())?;
+    let (canon_root, target) =
+        resolve_confined_baseline_target(allowed_root, req.baseline_path.as_deref())?;
     let existing_raw = read_existing_triage_file(&target)?;
     let effective_fmt = detect_format_and_validate(existing_raw.as_deref(), requested_fmt)?;
 
-    let workspace_name = allowed_root.file_name().map_or_else(
+    let workspace_name = canon_root.file_name().map_or_else(
         || "workspace".to_string(),
         |n| n.to_string_lossy().into_owned(),
     );
@@ -323,10 +345,9 @@ pub(crate) fn record_confined_triage(
         }
     };
 
-    fs::write(&target, format!("{serialized}\n"))
-        .map_err(|err| format!("failed writing `{}`: {err}", target.display()))?;
+    safe_write_file_atomic_no_symlink(&target, format!("{serialized}\n").as_bytes())?;
 
-    let rel_display = normalize_rel_path(allowed_root, &target)
+    let rel_display = normalize_rel_path(&canon_root, &target)
         .map_or_else(|| target.display().to_string(), |p| p.display().to_string());
     let summary = json!({
         "action": action,
@@ -376,6 +397,16 @@ mod tests {
         let mut traversal = valid_req();
         traversal.baseline_path = Some("../evil.json".to_string());
         assert!(record_confined_triage(&root, &traversal).is_err());
+
+        let mut outside_abs = valid_req();
+        outside_abs.baseline_path = Some(outside.path().join("escaped.json").display().to_string());
+        let outside_res = record_confined_triage(&root, &outside_abs);
+        assert!(
+            outside_res
+                .as_ref()
+                .is_err_and(|msg| msg.contains("escapes allowed MCP workspace root")),
+            "expected confinement escape error, got: {outside_res:?}"
+        );
 
         let mut git_target = valid_req();
         git_target.baseline_path = Some(".git/hooks.json".to_string());
@@ -455,6 +486,205 @@ mod tests {
                 bl.entries.first().map(|e| e.fingerprint.as_str()),
                 Some(valid_req().fingerprint.as_str())
             );
+        }
+    }
+
+    #[test]
+    fn record_confined_triage_refuses_overwriting_arbitrary_workspace_json_files() {
+        let Ok(tmp) = tempfile::tempdir() else {
+            return;
+        };
+        let root = fs::canonicalize(tmp.path()).unwrap_or_else(|_| tmp.path().to_path_buf());
+
+        let arbitrary_files = [
+            ("package.json", r#"{"name":"demo","version":"1.0.0"}"#),
+            ("tsconfig.json", r#"{"compilerOptions":{"strict":true}}"#),
+            (".mcp.json", r#"{"mcpServers":{}}"#),
+            ("empty.json", "{}"),
+            ("array.json", "[]"),
+            ("bad-entries.json", r#"{"entries":"not-an-array"}"#),
+            ("extra-root.json", r#"{"entries":[],"extra":1}"#),
+            (
+                "extra-entry.json",
+                r#"{"entries":[{"fingerprint":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","rule_id":"UIRAPIA-PY-001","status":"not_affected","justification":"verified safe","extra":1}]}"#,
+            ),
+            ("fake-statements.json", r#"{"statements":[],"extra":1}"#),
+        ];
+
+        for (rel, original) in arbitrary_files {
+            let file_path = root.join(rel);
+            assert!(fs::write(&file_path, original).is_ok());
+            let mut req = valid_req();
+            req.baseline_path = Some(rel.to_string());
+            let res = record_confined_triage(&root, &req);
+            assert!(res.is_err(), "expected rejection for `{rel}`: {res:?}");
+            assert_eq!(
+                fs::read_to_string(&file_path).ok().as_deref(),
+                Some(original),
+                "existing `{rel}` content must remain untouched"
+            );
+        }
+    }
+
+    #[test]
+    fn record_confined_triage_blocks_case_insensitive_and_ide_agent_reserved_dirs() {
+        let Ok(tmp) = tempfile::tempdir() else {
+            return;
+        };
+        let root = fs::canonicalize(tmp.path()).unwrap_or_else(|_| tmp.path().to_path_buf());
+
+        for reserved in [
+            ".GIT/triage.json",
+            "TARGET/triage.json",
+            "Node_Modules/triage.json",
+            ".vscode/mcp.json",
+            ".VSCODE/triage.json",
+            ".claude/settings.json",
+            ".cursor/triage.json",
+            ".github/triage.json",
+            ".agents/triage.json",
+        ] {
+            let full = root.join(reserved);
+            if let Some(parent) = full.parent() {
+                assert!(fs::create_dir_all(parent).is_ok());
+            }
+            assert!(fs::write(&full, r#"{"entries":[]}"#).is_ok());
+
+            let mut req = valid_req();
+            req.baseline_path = Some(reserved.to_string());
+            let res = record_confined_triage(&root, &req);
+            assert!(
+                res.is_err(),
+                "expected reserved directory rejection for `{reserved}`"
+            );
+            assert_eq!(
+                fs::read_to_string(&full).ok().as_deref(),
+                Some(r#"{"entries":[]}"#)
+            );
+
+            // Absolute path targeting a reserved directory must also be blocked.
+            req.baseline_path = Some(full.display().to_string());
+            assert!(record_confined_triage(&root, &req).is_err());
+        }
+
+        // Non-existent reserved directory paths must fail closed as well.
+        for missing_reserved in [".CLAUDE/new.json", ".CURSOR/new.json", ".GITHUB/new.json"] {
+            let mut req = valid_req();
+            req.baseline_path = Some(missing_reserved.to_string());
+            assert!(record_confined_triage(&root, &req).is_err());
+        }
+    }
+
+    #[test]
+    fn record_confined_triage_handles_parent_alias_and_blocks_dangling_symlinks_and_temp_leftovers()
+    {
+        let Ok(tmp) = tempfile::tempdir() else {
+            return;
+        };
+        let real_base = fs::canonicalize(tmp.path()).unwrap_or_else(|_| tmp.path().to_path_buf());
+        // Ancestor above `allowed_root` named `target` must not falsely trigger reserved-dir check.
+        let real_root = real_base.join("target/my-workspace");
+        assert!(fs::create_dir_all(&real_root).is_ok());
+
+        // Absolute path under `real_root` when workspace itself sits inside an ancestor named `target`.
+        let abs_ok = real_root.join("triage.json");
+        let mut abs_req = valid_req();
+        abs_req.baseline_path = Some(abs_ok.display().to_string());
+        let abs_outcome = record_confined_triage(&real_root, &abs_req);
+        assert!(abs_outcome.is_ok(), "unexpected error: {abs_outcome:?}");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let alias_root = real_base.join("alias_ws");
+            assert!(symlink(&real_root, &alias_root).is_ok());
+
+            // Absolute workspace-interior path via symlinked parent alias (models /var -> /private/var).
+            let mut via_alias = valid_req();
+            via_alias.baseline_path = Some(alias_root.join("aliased.json").display().to_string());
+            let alias_res = record_confined_triage(&real_root, &via_alias);
+            assert!(
+                alias_res.is_ok(),
+                "parent alias confinement failed: {alias_res:?}"
+            );
+            if let Ok(summary_raw) = alias_res {
+                let summary: Value = serde_json::from_str(&summary_raw).unwrap_or(Value::Null);
+                assert_eq!(
+                    summary.get("baseline_path").and_then(Value::as_str),
+                    Some("aliased.json")
+                );
+            }
+
+            // Passing uncanonicalized `alias_root` as `allowed_root` must still produce relative `baseline_path`.
+            let mut openvex_alias = valid_req();
+            openvex_alias.format = Some("openvex".to_string());
+            openvex_alias.baseline_path = Some("via-alias.openvex.json".to_string());
+            let ov_res = record_confined_triage(&alias_root, &openvex_alias);
+            assert!(ov_res.is_ok(), "alias allowed_root failed: {ov_res:?}");
+            if let Ok(summary_raw) = ov_res {
+                let summary: Value = serde_json::from_str(&summary_raw).unwrap_or(Value::Null);
+                assert_eq!(
+                    summary.get("baseline_path").and_then(Value::as_str),
+                    Some("via-alias.openvex.json")
+                );
+            }
+
+            // Interior symlink inside `real_root` accessed through `alias_root` must be rejected.
+            let sub_dir = real_root.join("real_sub");
+            assert!(fs::create_dir_all(&sub_dir).is_ok());
+            let ws_link = real_root.join("ws_link");
+            assert!(symlink(&sub_dir, &ws_link).is_ok());
+            let mut interior_link_req = valid_req();
+            interior_link_req.baseline_path =
+                Some(alias_root.join("ws_link/triage.json").display().to_string());
+            assert!(record_confined_triage(&real_root, &interior_link_req).is_err());
+
+            // Loopback symlink pointing to `real_root` accessed through `alias_root` must be rejected.
+            let loop_link = real_root.join("loop_root");
+            assert!(symlink(&real_root, &loop_link).is_ok());
+            let mut loop_req = valid_req();
+            loop_req.baseline_path = Some(
+                alias_root
+                    .join("loop_root/triage.json")
+                    .display()
+                    .to_string(),
+            );
+            assert!(record_confined_triage(&real_root, &loop_req).is_err());
+
+            // Dangling symlink at target must be refused without creating target.
+            let dangling_target = real_base.join("outside_dangling.json");
+            let dangling_link = real_root.join("dangling.json");
+            assert!(symlink(&dangling_target, &dangling_link).is_ok());
+            let mut dangling_req = valid_req();
+            dangling_req.baseline_path = Some("dangling.json".to_string());
+            assert!(record_confined_triage(&real_root, &dangling_req).is_err());
+            assert!(!dangling_target.exists());
+        }
+
+        // Trailing slash directory-like path must be rejected.
+        let mut trailing_slash = valid_req();
+        trailing_slash.baseline_path = Some("triage.json/".to_string());
+        assert!(record_confined_triage(&real_root, &trailing_slash).is_err());
+
+        // Valid baseline must be preserved when an invalid format-mismatch update fails, with no temp leftovers.
+        let before = fs::read_to_string(real_root.join("triage.json")).ok();
+        let mut bad_update = valid_req();
+        bad_update.baseline_path = Some("triage.json".to_string());
+        bad_update.format = Some("openvex".to_string());
+        assert!(record_confined_triage(&real_root, &bad_update).is_err());
+        assert_eq!(
+            fs::read_to_string(real_root.join("triage.json")).ok(),
+            before
+        );
+
+        if let Ok(entries) = fs::read_dir(&real_root) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                assert!(
+                    !name.starts_with(".uirapia-tmp-"),
+                    "leftover temp file `{name}`"
+                );
+            }
         }
     }
 }

@@ -108,6 +108,14 @@ When loading either `.uirapia-baseline.json` or an `OpenVEX v0.2.0` document via
 - Every entry binds to the finding's canonical **64-character `SHA-256` hex `fingerprint`**. For `SAST`, `Secrets`, and `IaC`, Uirapia emits line-shift-resilient **`uirapia/v2`** fingerprints (`partialFingerprints["uirapia/v2"]`) with automatic **`uirapia/v1`** fallback so existing `v0.2.x` `.uirapia-baseline.json` and `OpenVEX` files continue matching cleanly (see [Structural Fingerprints (`uirapia/v2`)](../explanation/appsec-concepts-and-glossary.md#24-structural-fingerprints-uirapiav2--why-baselines-survive-line-edits)).
 - For SCA findings, `OpenVEX` product rules enforce full `(type, namespace, name, version)` `purl` coordinates with deterministic last-wins precedence across statements.
 
+### MCP Triage Safety Guardrails (`uirapia_triage_vex`)
+
+When AI agents persist triage decisions via `uirapia_triage_vex`, Uirapia enforces fail-closed write confinement:
+- **Cross-Platform Path Confinement:** `baseline_path` must end in `.json`, contain no `..` traversal, and stay inside the canonical workspace root (`ensure_no_symlink_between` resolves OS parent aliases such as `/tmp -> /private/tmp` or Windows `\\?\` prefixes while rejecting any workspace-interior or dangling symlink).
+- **Reserved Directories Refused (Case-Insensitive):** Targets inside `.git`, `target`, `node_modules`, `.vscode`, `.claude`, `.cursor`, `.github`, or `.agents` (in any ASCII casing) are blocked.
+- **Strict Schema Validation on Existing Files:** Existing `.json` targets are read with a `32 MiB` regular-file cap (`O_NOFOLLOW | O_NONBLOCK` on Unix) and must validate as either Uirapia's strict baseline schema (`entries[]`, rejecting unknown fields on both root and entries) or valid `OpenVEX v0.2.0` (`statements[]`). Arbitrary workspace JSON files (`package.json`, `tsconfig.json`, `.mcp.json`, `{}`) are never overwritten.
+- **Atomic No-Symlink Persistence:** Updates are written via `safe_write_file_atomic_no_symlink` (unique sibling temp file + `fs::rename`), preserving existing files if validation fails.
+
 ---
 
 ## 5. Deduplicate Multiple SARIF Reports (`uirapia merge`)

@@ -2031,6 +2031,7 @@ pub fn collect_workspace_files(
 
 /// Audit/triage baseline (`.uirapia-baseline.json` or standard `OpenVEX` v0.2.0 `JSON-LD`).
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Baseline {
     #[serde(default)]
     pub entries: Vec<BaselineEntry>,
@@ -2039,6 +2040,7 @@ pub struct Baseline {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct BaselineEntry {
     pub fingerprint: String,
     pub rule_id: String,
@@ -3215,5 +3217,59 @@ max_age_hours = 24
                 .is_err_and(|msg| msg.contains("failed inspecting target")),
             "unexpected non-dir-parent result: {non_dir_parent_err:?}"
         );
+    }
+
+    #[test]
+    fn baseline_deserialization_rejects_unknown_fields_on_root_and_entries() {
+        let valid = r#"{
+          "entries": [
+            {
+              "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "rule_id": "UIRAPIA-PY-001",
+              "status": "not_affected",
+              "justification": "Validated sanitizer blocks shell input"
+            }
+          ]
+        }"#;
+        let ok = Baseline::from_json_str(valid);
+        assert!(ok.is_ok());
+        if let Ok(bl) = ok {
+            assert_eq!(bl.entries.len(), 1);
+        }
+
+        let extra_root = r#"{"entries":[],"extra":1}"#;
+        assert!(Baseline::from_json_str(extra_root).is_err());
+
+        let package_json = r#"{"name":"app","version":"1.0.0"}"#;
+        assert!(Baseline::from_json_str(package_json).is_err());
+
+        let skipped_root = r#"{"entries":[],"vex_rules":[]}"#;
+        assert!(Baseline::from_json_str(skipped_root).is_err());
+
+        let extra_entry = r#"{
+          "entries": [
+            {
+              "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "rule_id": "UIRAPIA-PY-001",
+              "status": "not_affected",
+              "justification": "Validated sanitizer blocks shell input",
+              "unexpected": true
+            }
+          ]
+        }"#;
+        assert!(Baseline::from_json_str(extra_entry).is_err());
+
+        let skipped_entry = r#"{
+          "entries": [
+            {
+              "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "rule_id": "UIRAPIA-PY-001",
+              "status": "not_affected",
+              "justification": "Validated sanitizer blocks shell input",
+              "statement_ordinal": 0
+            }
+          ]
+        }"#;
+        assert!(Baseline::from_json_str(skipped_entry).is_err());
     }
 }

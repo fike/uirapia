@@ -221,28 +221,23 @@ impl<'a> StreamState<'a> {
                     )
                 };
 
-                self.findings.push(Finding {
-                    rule_id: hit.spec.id.to_string(),
-                    engine: EngineKind::Secrets,
-                    severity: hit.spec.severity,
-                    confidence: hit.spec.confidence,
-                    cwe: CweId::new(798),
-                    owasp: Some(hit.spec.owasp.to_string()),
+                let mut finding = Finding::new(
+                    hit.spec.id.to_string(),
+                    EngineKind::Secrets,
+                    hit.spec.severity,
+                    hit.spec.confidence,
                     message,
-                    remediation: Some(hit.spec.remediation.to_string()),
-                    path: rel_path.clone(),
+                    rel_path.clone(),
                     start,
-                    end_line: Some(start.line),
-                    snippet,
                     fingerprint,
-                    legacy_fingerprint,
-                    reachable: None,
-                    epss: None,
-                    epss_percentile: None,
-                    kev: None,
-                    purl: None,
-                    vex_status: None,
-                });
+                );
+                finding.cwe = CweId::new(798);
+                finding.owasp = Some(hit.spec.owasp.to_string());
+                finding.remediation = Some(hit.spec.remediation.to_string());
+                finding.end_line = Some(start.line);
+                finding.snippet = snippet;
+                finding.legacy_fingerprint = legacy_fingerprint;
+                self.findings.push(finding);
             }
         }
 

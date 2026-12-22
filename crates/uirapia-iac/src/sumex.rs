@@ -1416,28 +1416,25 @@ fn build_sumex_finding(file: &ScannedFile, spec: SumexFindingSpec<'_>) -> Findin
     let legacy_v1 = compute_fingerprint(spec.rule_id, &rel, &legacy_token);
     let fp_v2 = compute_fingerprint_v2(spec.rule_id, &rel, spec.scope, spec.v2_tok, 0);
 
-    Finding {
-        rule_id: spec.rule_id.to_string(),
-        engine: EngineKind::Iac,
-        severity: spec.severity,
-        confidence: spec.confidence,
-        cwe: CweId::new(spec.cwe_num),
-        owasp: Some(spec.owasp.to_string()),
-        message: spec.message,
-        remediation: Some(spec.remediation.to_string()),
-        path: file.rel_path.clone(),
-        start: pos,
-        end_line: Some(end_pos.line.max(pos.line)),
-        snippet,
-        fingerprint: fp_v2,
-        legacy_fingerprint: Some(legacy_v1),
-        reachable: None,
-        epss: None,
-        epss_percentile: None,
-        kev: None,
-        purl: None,
-        vex_status: None,
-    }
+    let mut finding = Finding::new(
+        spec.rule_id.to_string(),
+        EngineKind::Iac,
+        spec.severity,
+        spec.confidence,
+        spec.message,
+        file.rel_path.clone(),
+        pos,
+        fp_v2,
+    );
+    finding.cwe = CweId::new(spec.cwe_num);
+    finding.owasp = Some(spec.owasp.to_string());
+    finding.remediation = Some(spec.remediation.to_string());
+    finding.end_line = Some(end_pos.line.max(pos.line));
+    finding.snippet = snippet;
+    finding.legacy_fingerprint = Some(legacy_v1);
+    let clean_scope = uirapia_core::sanitize_snippet(spec.scope);
+    finding.scope = (!clean_scope.is_empty()).then_some(clean_scope);
+    finding
 }
 
 #[allow(clippy::too_many_arguments)]

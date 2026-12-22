@@ -927,16 +927,17 @@ fn evaluate_image_packages(
                 manifest_path,
             );
 
-            let entry = component_map
-                .entry(purl.clone())
-                .or_insert_with(|| SbomComponent {
-                    name: comp_name,
-                    group,
-                    version: dep.version.clone(),
-                    ecosystem: dep.ecosystem.to_string(),
-                    purl: purl.clone(),
-                    manifest_paths: Vec::new(),
-                });
+            let entry = component_map.entry(purl.clone()).or_insert_with(|| {
+                let mut comp = SbomComponent::new(
+                    comp_name,
+                    dep.version.clone(),
+                    dep.ecosystem.to_string(),
+                    purl.clone(),
+                    Vec::new(),
+                );
+                comp.group = group;
+                comp
+            });
             if !entry.manifest_paths.contains(manifest_path) {
                 entry.manifest_paths.push(manifest_path.clone());
             }
@@ -979,35 +980,32 @@ fn evaluate_image_packages(
                     &format!("{}:{}:{}", dep.name, dep.version, adv.cve),
                 );
                 finding.purl = Some(purl.clone());
-                vulnerabilities.push(uirapia_core::SbomVulnerability {
-                    id: adv.cve.clone(),
-                    purl: purl.clone(),
-                    package_name: dep.name.clone(),
-                    installed_version: dep.version.clone(),
-                    fixed_version: adv
-                        .effective_fixed_version(effective_eco, &dep.version)
+                let mut vuln = uirapia_core::SbomVulnerability::new(
+                    adv.cve.clone(),
+                    purl.clone(),
+                    dep.name.clone(),
+                    dep.version.clone(),
+                    adv.effective_fixed_version(effective_eco, &dep.version)
                         .to_string(),
-                    ecosystem: dep.ecosystem.to_string(),
-                    manifest_path: manifest_path.clone(),
-                    severity: adv.severity,
-                    cwe: adv.cwe,
-                    summary: adv.summary.clone(),
-                    reachable: true,
-                    epss: adv.epss,
-                    epss_percentile: adv.epss_percentile,
-                    kev: adv.kev,
-                    fingerprint: finding.fingerprint.clone(),
-                });
+                    dep.ecosystem.to_string(),
+                    manifest_path.clone(),
+                    adv.severity,
+                    adv.summary.clone(),
+                    true,
+                    adv.epss,
+                    adv.kev,
+                    finding.fingerprint.clone(),
+                );
+                vuln.cwe = adv.cwe;
+                vuln.epss_percentile = adv.epss_percentile;
+                vulnerabilities.push(vuln);
                 findings.push(finding);
             }
         }
     }
 
     (
-        SbomReport {
-            components: component_map.into_values().collect(),
-            vulnerabilities,
-        },
+        SbomReport::new(component_map.into_values().collect(), vulnerabilities),
         findings,
     )
 }
@@ -1868,28 +1866,19 @@ mod tests {
         };
         let res = scan_oci_image_archive_with_visitor(tmp.path(), None, |_, rel, _| {
             if rel == Path::new("app/.env") {
-                vec![Finding {
-                    rule_id: "UIRAPIA-SEC-001".to_string(),
-                    engine: EngineKind::Secrets,
-                    severity: Severity::High,
-                    confidence: Confidence::High,
-                    cwe: CweId::new(798),
-                    owasp: None,
-                    message: "secret found".to_string(),
-                    remediation: None,
-                    path: rel.to_path_buf(),
-                    start: SourcePosition::from_1_based(1, 1),
-                    end_line: std::num::NonZero::new(1),
-                    snippet: None,
-                    fingerprint: "fp1".to_string(),
-                    legacy_fingerprint: None,
-                    reachable: None,
-                    epss: None,
-                    epss_percentile: None,
-                    kev: None,
-                    purl: None,
-                    vex_status: None,
-                }]
+                let mut f = Finding::new(
+                    "UIRAPIA-SEC-001".to_string(),
+                    EngineKind::Secrets,
+                    Severity::High,
+                    Confidence::High,
+                    "secret found".to_string(),
+                    rel.to_path_buf(),
+                    SourcePosition::from_1_based(1, 1),
+                    "fp1".to_string(),
+                );
+                f.cwe = CweId::new(798);
+                f.end_line = std::num::NonZero::new(1);
+                vec![f]
             } else {
                 Vec::new()
             }
@@ -2058,28 +2047,19 @@ mod tests {
         };
         let res = scan_oci_image_archive_with_visitor(tmp.path(), None, |_, rel, _| {
             if rel == Path::new("app/.env") {
-                vec![Finding {
-                    rule_id: "UIRAPIA-SEC-001".to_string(),
-                    engine: EngineKind::Secrets,
-                    severity: Severity::High,
-                    confidence: Confidence::High,
-                    cwe: CweId::new(798),
-                    owasp: None,
-                    message: "secret found".to_string(),
-                    remediation: None,
-                    path: rel.to_path_buf(),
-                    start: SourcePosition::from_1_based(1, 1),
-                    end_line: std::num::NonZero::new(1),
-                    snippet: None,
-                    fingerprint: "fp1".to_string(),
-                    legacy_fingerprint: None,
-                    reachable: None,
-                    epss: None,
-                    epss_percentile: None,
-                    kev: None,
-                    purl: None,
-                    vex_status: None,
-                }]
+                let mut f = Finding::new(
+                    "UIRAPIA-SEC-001".to_string(),
+                    EngineKind::Secrets,
+                    Severity::High,
+                    Confidence::High,
+                    "secret found".to_string(),
+                    rel.to_path_buf(),
+                    SourcePosition::from_1_based(1, 1),
+                    "fp1".to_string(),
+                );
+                f.cwe = CweId::new(798);
+                f.end_line = std::num::NonZero::new(1);
+                vec![f]
             } else {
                 Vec::new()
             }
@@ -2229,28 +2209,18 @@ mod tests {
         assert!(opaque_cap.add_opaque_dir("app").is_ok());
         assert!(opaque_cap.add_opaque_dir("app2").is_err());
 
-        let dummy_finding = Finding {
-            rule_id: "UIRAPIA-SEC-001".to_string(),
-            engine: EngineKind::Secrets,
-            severity: Severity::High,
-            confidence: Confidence::High,
-            cwe: CweId::new(798),
-            owasp: None,
-            message: "secret".to_string(),
-            remediation: None,
-            path: PathBuf::from("a.env"),
-            start: SourcePosition::from_1_based(1, 1),
-            end_line: std::num::NonZero::new(1),
-            snippet: None,
-            fingerprint: "fp".to_string(),
-            legacy_fingerprint: None,
-            reachable: None,
-            epss: None,
-            epss_percentile: None,
-            kev: None,
-            purl: None,
-            vex_status: None,
-        };
+        let mut dummy_finding = Finding::new(
+            "UIRAPIA-SEC-001".to_string(),
+            EngineKind::Secrets,
+            Severity::High,
+            Confidence::High,
+            "secret".to_string(),
+            PathBuf::from("a.env"),
+            SourcePosition::from_1_based(1, 1),
+            "fp".to_string(),
+        );
+        dummy_finding.cwe = CweId::new(798);
+        dummy_finding.end_line = std::num::NonZero::new(1);
         let mut secret_cap = LayerMemoryBudget {
             max_secret_findings: 1,
             ..LayerMemoryBudget::default()

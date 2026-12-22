@@ -1,0 +1,1663 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Unified `VEX` intermediate representation (`Baseline`, `OpenVEX` v0.2.0, and authority-tiered
+//! [`VexPolicy`] / [`VexResolver`]).
+
+use std::collections::HashMap;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::MAX_BASELINE_BYTES;
+use crate::error::CoreError;
+use crate::fs_safe::read_bounded_regular_file;
+use crate::model::{EngineKind, Finding};
+use crate::purl::{ParsedPurl, parse_purl};
+use crate::sbom::SbomVulnerability;
+
+/// Canonical triage status shared across `Baseline`, `OpenVEX` v0.2.0, and `CycloneDX` 1.6.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum VexStatus {
+    NotAffected,
+    FalsePositive,
+    Fixed,
+    ResolvedWithPedigree,
+    UnderInvestigation,
+    Affected,
+}
+
+impl VexStatus {
+    /// Parses native, `OpenVEX`, and `CycloneDX` status labels into a canonical [`VexStatus`].
+    ///
+    /// Returns `None` for unrecognized statuses so suppression gates fail safe.
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "not_affected" | "suppressed" | "risk_accepted" => Some(Self::NotAffected),
+            "false_positive" => Some(Self::FalsePositive),
+            "fixed" | "resolved" => Some(Self::Fixed),
+            "resolved_with_pedigree" => Some(Self::ResolvedWithPedigree),
+            "under_investigation" | "in_triage" => Some(Self::UnderInvestigation),
+            "affected" | "exploitable" => Some(Self::Affected),
+            _ => None,
+        }
+    }
+
+    /// Parses `raw` into [`VexStatus`], defaulting unrecognized values to [`Self::Affected`].
+    pub fn parse_or_affected(raw: &str) -> Self {
+        Self::parse(raw).unwrap_or(Self::Affected)
+    }
+
+    /// Returns `true` when this status suppresses a matching finding under `--baseline`.
+    pub const fn is_suppressing(self) -> bool {
+        matches!(
+            self,
+            Self::NotAffected | Self::FalsePositive | Self::Fixed | Self::ResolvedWithPedigree
+        )
+    }
+
+    /// Maps active (non-suppressing) statuses to the canonical `Finding::vex_status` annotation.
+    pub const fn as_active_finding_status(self) -> Option<&'static str> {
+        match self {
+            Self::UnderInvestigation => Some("under_investigation"),
+            Self::Affected => Some("affected"),
+            _ => None,
+        }
+    }
+
+    /// Maps this status to an `OpenVEX` v0.2.0 statement status string.
+    pub const fn as_openvex_str(self) -> &'static str {
+        match self {
+            Self::NotAffected | Self::FalsePositive => "not_affected",
+            Self::Fixed | Self::ResolvedWithPedigree => "fixed",
+            Self::UnderInvestigation => "under_investigation",
+            Self::Affected => "affected",
+        }
+    }
+
+    /// Maps this status to a `CycloneDX` 1.6 `analysis.state` string.
+    pub const fn as_cyclonedx_state(self) -> &'static str {
+        match self {
+            Self::NotAffected => "not_affected",
+            Self::FalsePositive => "false_positive",
+            Self::Fixed => "resolved",
+            Self::ResolvedWithPedigree => "resolved_with_pedigree",
+            Self::UnderInvestigation => "in_triage",
+            Self::Affected => "exploitable",
+        }
+    }
+}
+
+/// Canonical `VEX` justification code unifying `OpenVEX` v0.2.0 and `CycloneDX` 1.6 vocabularies.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum VexJustification {
+    ComponentNotPresent,
+    VulnerableCodeNotPresent,
+    VulnerableCodeNotInExecutePath,
+    VulnerableCodeCannotBeControlledByAdversary,
+    InlineMitigationsAlreadyExist,
+    RequiresDependency,
+    RequiresEnvironment,
+    ProtectedByCompiler,
+    ProtectedAtRuntime,
+    ProtectedAtPerimeter,
+}
+
+const JUSTIFICATION_NEEDLES: &[(&str, VexJustification)] = &[
+    (
+        "component_not_present",
+        VexJustification::ComponentNotPresent,
+    ),
+    (
+        "vulnerable_code_not_present",
+        VexJustification::VulnerableCodeNotPresent,
+    ),
+    (
+        "code_not_present",
+        VexJustification::VulnerableCodeNotPresent,
+    ),
+    (
+        "vulnerable_code_not_in_execute_path",
+        VexJustification::VulnerableCodeNotInExecutePath,
+    ),
+    (
+        "code_not_reachable",
+        VexJustification::VulnerableCodeNotInExecutePath,
+    ),
+    (
+        "vulnerable_code_cannot_be_controlled_by_adversary",
+        VexJustification::VulnerableCodeCannotBeControlledByAdversary,
+    ),
+    (
+        "requires_configuration",
+        VexJustification::VulnerableCodeCannotBeControlledByAdversary,
+    ),
+    ("requires_dependency", VexJustification::RequiresDependency),
+    (
+        "requires_environment",
+        VexJustification::RequiresEnvironment,
+    ),
+    (
+        "protected_by_compiler",
+        VexJustification::ProtectedByCompiler,
+    ),
+    ("protected_at_runtime", VexJustification::ProtectedAtRuntime),
+    (
+        "protected_at_perimeter",
+        VexJustification::ProtectedAtPerimeter,
+    ),
+    (
+        "inline_mitigations_already_exist",
+        VexJustification::InlineMitigationsAlreadyExist,
+    ),
+    (
+        "protected_by_mitigating_control",
+        VexJustification::InlineMitigationsAlreadyExist,
+    ),
+];
+
+impl VexJustification {
+    /// Parses a justification token or compound `"code | notes"` string, checking the leading
+    /// segment first before falling back to substring matching.
+    pub fn parse(raw: &str) -> Option<Self> {
+        let lower = raw.trim().to_ascii_lowercase();
+        if lower.is_empty() {
+            return None;
+        }
+        let leading = lower
+            .split(" | ")
+            .next()
+            .unwrap_or(&lower)
+            .split(": ")
+            .next()
+            .unwrap_or(&lower)
+            .trim();
+        if let Some(exact) = JUSTIFICATION_NEEDLES
+            .iter()
+            .find_map(|&(needle, mapped)| (leading == needle).then_some(mapped))
+        {
+            return Some(exact);
+        }
+        JUSTIFICATION_NEEDLES
+            .iter()
+            .find_map(|&(needle, mapped)| lower.contains(needle).then_some(mapped))
+    }
+
+    /// Returns the `OpenVEX` v0.2.0 justification label when representable in `OpenVEX`.
+    pub const fn as_openvex_str(self) -> Option<&'static str> {
+        match self {
+            Self::ComponentNotPresent => Some("component_not_present"),
+            Self::VulnerableCodeNotPresent => Some("vulnerable_code_not_present"),
+            Self::VulnerableCodeNotInExecutePath => Some("vulnerable_code_not_in_execute_path"),
+            Self::VulnerableCodeCannotBeControlledByAdversary => {
+                Some("vulnerable_code_cannot_be_controlled_by_adversary")
+            }
+            Self::InlineMitigationsAlreadyExist => Some("inline_mitigations_already_exist"),
+            Self::RequiresDependency
+            | Self::RequiresEnvironment
+            | Self::ProtectedByCompiler
+            | Self::ProtectedAtRuntime
+            | Self::ProtectedAtPerimeter => None,
+        }
+    }
+
+    /// Returns the canonical `CycloneDX` 1.6 `analysis.justification` label.
+    pub const fn as_cyclonedx_str(self) -> &'static str {
+        match self {
+            Self::ComponentNotPresent | Self::VulnerableCodeNotPresent => "code_not_present",
+            Self::VulnerableCodeNotInExecutePath => "code_not_reachable",
+            Self::VulnerableCodeCannotBeControlledByAdversary => "requires_configuration",
+            Self::RequiresDependency => "requires_dependency",
+            Self::RequiresEnvironment => "requires_environment",
+            Self::ProtectedByCompiler => "protected_by_compiler",
+            Self::ProtectedAtRuntime => "protected_at_runtime",
+            Self::ProtectedAtPerimeter => "protected_at_perimeter",
+            Self::InlineMitigationsAlreadyExist => "protected_by_mitigating_control",
+        }
+    }
+}
+
+/// Authority precedence tier ordered from lowest (`AstUnreachable`) to highest (`Local`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum VexAuthority {
+    AstUnreachable,
+    ExternalOpenVex,
+    VendorCsaf,
+    Local,
+}
+
+impl VexAuthority {
+    /// Returns the canonical lowercase label for this authority tier.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::AstUnreachable => "ast_unreachable",
+            Self::ExternalOpenVex => "external_openvex",
+            Self::VendorCsaf => "vendor_csaf",
+            Self::Local => "local",
+        }
+    }
+}
+
+/// Resolved `VEX` decision combining normalized status, justification, note, authority, and order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct VexDecision {
+    pub status: VexStatus,
+    pub raw_status: String,
+    pub justification: Option<VexJustification>,
+    pub note: String,
+    pub authority: VexAuthority,
+    pub statement_ordinal: Option<usize>,
+}
+
+impl VexDecision {
+    /// Returns the strictly parsed [`VexStatus`] of `raw_status` (`None` if unrecognized).
+    pub fn parsed_status(&self) -> Option<VexStatus> {
+        VexStatus::parse(&self.raw_status)
+    }
+}
+
+/// Parsed `OpenVEX` statement rule used to suppress or annotate matching `SCA` findings.
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct OpenVexRule {
+    pub vuln_id: String,
+    pub purl_type: Option<String>,
+    pub pkg_namespace: Option<String>,
+    pub pkg_name: Option<String>,
+    pub pkg_version: Option<String>,
+    pub qualifiers: Vec<(String, String)>,
+    pub status: String,
+    pub justification: String,
+    pub statement_ordinal: Option<usize>,
+}
+
+impl OpenVexRule {
+    /// Constructs an [`OpenVexRule`] with empty qualifiers and no statement ordinal.
+    pub const fn new(
+        vuln_id: String,
+        purl_type: Option<String>,
+        pkg_namespace: Option<String>,
+        pkg_name: Option<String>,
+        pkg_version: Option<String>,
+        status: String,
+        justification: String,
+    ) -> Self {
+        Self {
+            vuln_id,
+            purl_type,
+            pkg_namespace,
+            pkg_name,
+            pkg_version,
+            qualifiers: Vec::new(),
+            status,
+            justification,
+            statement_ordinal: None,
+        }
+    }
+
+    /// Returns `true` when this rule applies to a pre-parsed `PURL` candidate.
+    pub fn matches_parsed_purl(&self, candidate: Option<&ParsedPurl>) -> bool {
+        if self.purl_type.is_none() && self.pkg_namespace.is_none() && self.pkg_name.is_none() {
+            return true;
+        }
+        let (Some(purl_type), Some(name), Some(cand)) =
+            (&self.purl_type, &self.pkg_name, candidate)
+        else {
+            return false;
+        };
+        let mut rule_purl = ParsedPurl::new(
+            purl_type.clone(),
+            self.pkg_namespace.clone(),
+            name.clone(),
+            self.pkg_version.clone(),
+        );
+        rule_purl.qualifiers.clone_from(&self.qualifiers);
+        rule_purl.matches(cand)
+    }
+
+    /// Returns `true` when this rule applies to `target_purl` (matching `(type, namespace, name, version, qualifiers)`).
+    pub fn matches_purl(&self, target_purl: &str) -> bool {
+        if self.purl_type.is_none() && self.pkg_namespace.is_none() && self.pkg_name.is_none() {
+            return true;
+        }
+        self.matches_parsed_purl(parse_purl(target_purl).as_ref())
+    }
+}
+
+/// Audit/triage baseline (`.uirapia-baseline.json` or standard `OpenVEX` v0.2.0 `JSON-LD`).
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct Baseline {
+    #[serde(default)]
+    pub entries: Vec<BaselineEntry>,
+    #[serde(skip)]
+    pub vex_rules: Vec<OpenVexRule>,
+}
+
+/// Single fingerprint-bound triage entry stored in `.uirapia-baseline.json` or extracted from `OpenVEX`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+#[non_exhaustive]
+pub struct BaselineEntry {
+    pub fingerprint: String,
+    pub rule_id: String,
+    pub status: String,
+    pub justification: String,
+    #[serde(skip)]
+    pub statement_ordinal: Option<usize>,
+}
+
+impl BaselineEntry {
+    /// Constructs a [`BaselineEntry`] without an `OpenVEX` statement ordinal.
+    pub const fn new(
+        fingerprint: String,
+        rule_id: String,
+        status: String,
+        justification: String,
+    ) -> Self {
+        Self {
+            fingerprint,
+            rule_id,
+            status,
+            justification,
+            statement_ordinal: None,
+        }
+    }
+}
+
+fn prefer_entry_over_rule(entry_ord: Option<usize>, rule_ord: Option<usize>) -> bool {
+    match (entry_ord, rule_ord) {
+        (Some(e), Some(r)) => e >= r,
+        _ => true,
+    }
+}
+
+fn decision_from_pair(
+    raw_status: &str,
+    note: &str,
+    authority: VexAuthority,
+    statement_ordinal: Option<usize>,
+) -> VexDecision {
+    VexDecision {
+        status: VexStatus::parse_or_affected(raw_status),
+        raw_status: raw_status.to_string(),
+        justification: VexJustification::parse(note),
+        note: note.to_string(),
+        authority,
+        statement_ordinal,
+    }
+}
+
+fn resolve_pair<'a>(
+    matched_entry: Option<&'a BaselineEntry>,
+    matched_rule: Option<&'a OpenVexRule>,
+    authority: VexAuthority,
+) -> Option<VexDecision> {
+    match (matched_entry, matched_rule) {
+        (Some(entry), Some(rule)) => {
+            if prefer_entry_over_rule(entry.statement_ordinal, rule.statement_ordinal) {
+                Some(decision_from_pair(
+                    &entry.status,
+                    &entry.justification,
+                    authority,
+                    entry.statement_ordinal,
+                ))
+            } else {
+                Some(decision_from_pair(
+                    &rule.status,
+                    &rule.justification,
+                    authority,
+                    rule.statement_ordinal,
+                ))
+            }
+        }
+        (Some(entry), None) => Some(decision_from_pair(
+            &entry.status,
+            &entry.justification,
+            authority,
+            entry.statement_ordinal,
+        )),
+        (None, Some(rule)) => Some(decision_from_pair(
+            &rule.status,
+            &rule.justification,
+            authority,
+            rule.statement_ordinal,
+        )),
+        (None, None) => None,
+    }
+}
+
+fn prefer_candidate_decision(current: Option<&VexDecision>, candidate: &VexDecision) -> bool {
+    let Some(cur) = current else {
+        return true;
+    };
+    if candidate.authority != cur.authority {
+        return candidate.authority > cur.authority;
+    }
+    match (candidate.statement_ordinal, cur.statement_ordinal) {
+        (Some(c), Some(prev)) => c >= prev,
+        _ => true,
+    }
+}
+
+/// Multi-layer `VEX` policy ordered by [`VexAuthority`] (`Local > VendorCsaf > ExternalOpenVex > AstUnreachable`).
+///
+/// # Examples
+///
+/// ```
+/// use std::path::PathBuf;
+/// use uirapia_core::{
+///     Baseline, BaselineEntry, Confidence, EngineKind, Finding, Severity, SourcePosition,
+///     VexAuthority, VexPolicy, VexStatus,
+/// };
+///
+/// let fp = "a".repeat(64);
+/// let mut vendor = Baseline::default();
+/// vendor.upsert_entry(BaselineEntry::new(
+///     fp.clone(),
+///     "CVE-2025-0001".to_string(),
+///     "not_affected".to_string(),
+///     "Vendor advisory marks unreachable".to_string(),
+/// ));
+/// let mut local = Baseline::default();
+/// local.upsert_entry(BaselineEntry::new(
+///     fp.clone(),
+///     "CVE-2025-0001".to_string(),
+///     "affected".to_string(),
+///     "Local audit confirmed reachable".to_string(),
+/// ));
+///
+/// let mut policy = VexPolicy::empty();
+/// policy.add_layer(VexAuthority::VendorCsaf, vendor);
+/// policy.add_layer(VexAuthority::Local, local);
+///
+/// let finding = Finding::new(
+///     "UIRAPIA-SCA-001".to_string(),
+///     EngineKind::Sca,
+///     Severity::High,
+///     Confidence::High,
+///     "Vulnerable dependency `pkg@1.0.0` (CVE-2025-0001: issue)".to_string(),
+///     PathBuf::from("Cargo.lock"),
+///     SourcePosition::one(),
+///     fp,
+/// );
+/// let decision = policy.resolver().resolve_finding(&finding);
+/// assert_eq!(decision.as_ref().map(|d| d.status), Some(VexStatus::Affected));
+/// assert_eq!(decision.as_ref().map(|d| d.authority), Some(VexAuthority::Local));
+/// ```
+#[derive(Debug, Clone, Default)]
+#[non_exhaustive]
+pub struct VexPolicy {
+    layers: Vec<(VexAuthority, Baseline)>,
+}
+
+impl VexPolicy {
+    /// Creates an empty [`VexPolicy`].
+    pub const fn empty() -> Self {
+        Self { layers: Vec::new() }
+    }
+
+    /// Creates a single-layer [`VexPolicy`] from `baseline` at `authority`.
+    pub fn from_baseline(baseline: Baseline, authority: VexAuthority) -> Self {
+        Self {
+            layers: vec![(authority, baseline)],
+        }
+    }
+
+    /// Appends a `baseline` layer associated with `authority`.
+    pub fn add_layer(&mut self, authority: VexAuthority, baseline: Baseline) {
+        self.layers.push((authority, baseline));
+    }
+
+    /// Builds a read-only [`VexResolver`] with pre-indexed fingerprint tables for fast resolution.
+    pub fn resolver(&self) -> VexResolver<'_> {
+        let indexed = self
+            .layers
+            .iter()
+            .map(|(authority, baseline)| {
+                let mut entry_by_fp: HashMap<&str, &BaselineEntry> =
+                    HashMap::with_capacity(baseline.entries.len());
+                for entry in &baseline.entries {
+                    entry_by_fp.insert(entry.fingerprint.as_str(), entry);
+                }
+                IndexedVexLayer {
+                    authority: *authority,
+                    baseline,
+                    entry_by_fp,
+                }
+            })
+            .collect();
+        VexResolver { layers: indexed }
+    }
+}
+
+struct IndexedVexLayer<'a> {
+    authority: VexAuthority,
+    baseline: &'a Baseline,
+    entry_by_fp: HashMap<&'a str, &'a BaselineEntry>,
+}
+
+/// Pre-indexed resolver evaluating [`VexPolicy`] layers by authority tier and last-wins order.
+#[derive(Debug)]
+pub struct VexResolver<'a> {
+    layers: Vec<IndexedVexLayer<'a>>,
+}
+
+impl std::fmt::Debug for IndexedVexLayer<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("IndexedVexLayer")
+            .field("authority", &self.authority)
+            .field("entries", &self.baseline.entries.len())
+            .field("vex_rules", &self.baseline.vex_rules.len())
+            .finish()
+    }
+}
+
+impl VexResolver<'_> {
+    /// Resolves the highest-precedence [`VexDecision`] applicable to `finding`.
+    pub fn resolve_finding(&self, finding: &Finding) -> Option<VexDecision> {
+        let mut best: Option<VexDecision> = None;
+        for layer in &self.layers {
+            let matched_entry = layer
+                .entry_by_fp
+                .get(finding.fingerprint.as_str())
+                .copied()
+                .or_else(|| {
+                    finding
+                        .legacy_fingerprint
+                        .as_deref()
+                        .and_then(|legacy| layer.entry_by_fp.get(legacy).copied())
+                });
+            let matched_rule = layer
+                .baseline
+                .vex_rules
+                .iter()
+                .rev()
+                .find(|rule| sca_finding_matches_vex_rule(finding, rule));
+            if let Some(candidate) = resolve_pair(matched_entry, matched_rule, layer.authority)
+                && prefer_candidate_decision(best.as_ref(), &candidate)
+            {
+                best = Some(candidate);
+            }
+        }
+        best
+    }
+
+    /// Resolves the highest-precedence [`VexDecision`] applicable to `vuln` (checking primary and
+    /// legacy fingerprints as well as `PURL`-scoped `OpenVEX` rules).
+    pub fn resolve_sbom_vulnerability(&self, vuln: &SbomVulnerability) -> Option<VexDecision> {
+        let parsed_purl = parse_purl(&vuln.purl);
+        let mut best: Option<VexDecision> = None;
+        for layer in &self.layers {
+            let matched_entry = layer
+                .entry_by_fp
+                .get(vuln.fingerprint.as_str())
+                .copied()
+                .or_else(|| {
+                    vuln.legacy_fingerprint
+                        .as_deref()
+                        .and_then(|legacy| layer.entry_by_fp.get(legacy).copied())
+                });
+            let matched_rule = layer.baseline.vex_rules.iter().rev().find(|rule| {
+                rule.vuln_id.eq_ignore_ascii_case(&vuln.id)
+                    && rule.matches_parsed_purl(parsed_purl.as_ref())
+            });
+            if let Some(candidate) = resolve_pair(matched_entry, matched_rule, layer.authority)
+                && prefer_candidate_decision(best.as_ref(), &candidate)
+            {
+                best = Some(candidate);
+            }
+        }
+        best
+    }
+}
+
+impl Baseline {
+    /// Constructs a [`Baseline`] from native entries and parsed `OpenVEX` product rules.
+    pub const fn new(entries: Vec<BaselineEntry>, vex_rules: Vec<OpenVexRule>) -> Self {
+        Self { entries, vex_rules }
+    }
+
+    /// Parses either Uirapia's native `.uirapia-baseline.json` or a standard `OpenVEX` v0.2.0
+    /// document from JSON text.
+    pub fn from_json_str(raw: &str) -> Result<Self, CoreError> {
+        let root: Value = serde_json::from_str(raw)
+            .map_err(|err| CoreError::InvalidInput(format!("invalid baseline JSON: {err}")))?;
+        if let Some(statements) = root.get("statements").and_then(Value::as_array) {
+            let (entries, vex_rules) = parse_openvex_statements(statements)?;
+            return Ok(Self { entries, vex_rules });
+        }
+        serde_json::from_value(root)
+            .map_err(|err| CoreError::InvalidInput(format!("invalid baseline JSON: {err}")))
+    }
+
+    /// Loads a bounded, non-symlinked baseline or `OpenVEX` document from `path`.
+    pub fn load(path: &Path) -> Result<Self, CoreError> {
+        let buf =
+            read_bounded_regular_file(path, MAX_BASELINE_BYTES, true).map_err(|err| match err {
+                CoreError::SymlinkRejected(_) => CoreError::SymlinkRejected(format!(
+                    "refusing symlinked baseline file `{}`",
+                    path.display()
+                )),
+                other => other,
+            })?;
+        let raw = String::from_utf8(buf).map_err(|err| {
+            CoreError::InvalidInput(format!("failed reading baseline {}: {err}", path.display()))
+        })?;
+        Self::from_json_str(&raw).map_err(|err| {
+            CoreError::InvalidInput(format!("invalid baseline JSON {}: {err}", path.display()))
+        })
+    }
+
+    /// Resolves the winning [`VexDecision`] from this baseline for `finding` at [`VexAuthority::Local`].
+    pub fn resolve_finding(&self, finding: &Finding) -> Option<VexDecision> {
+        let policy = VexPolicy::from_baseline(self.clone(), VexAuthority::Local);
+        policy.resolver().resolve_finding(finding)
+    }
+
+    /// Resolves the winning [`VexDecision`] from this baseline for `vuln` at [`VexAuthority::Local`].
+    pub fn resolve_sbom_vulnerability(&self, vuln: &SbomVulnerability) -> Option<VexDecision> {
+        let mut entry_by_fp: HashMap<&str, &BaselineEntry> =
+            HashMap::with_capacity(self.entries.len());
+        for entry in &self.entries {
+            entry_by_fp.insert(entry.fingerprint.as_str(), entry);
+        }
+        let matched_entry = entry_by_fp
+            .get(vuln.fingerprint.as_str())
+            .copied()
+            .or_else(|| {
+                vuln.legacy_fingerprint
+                    .as_deref()
+                    .and_then(|legacy| entry_by_fp.get(legacy).copied())
+            });
+        let parsed_purl = parse_purl(&vuln.purl);
+        let matched_rule = self.vex_rules.iter().rev().find(|rule| {
+            rule.vuln_id.eq_ignore_ascii_case(&vuln.id)
+                && rule.matches_parsed_purl(parsed_purl.as_ref())
+        });
+        resolve_pair(matched_entry, matched_rule, VexAuthority::Local)
+    }
+
+    /// Filters findings using this baseline's entries and `OpenVEX` rules, returning active
+    /// findings and the suppressed count.
+    pub fn filter_findings(&self, findings: Vec<Finding>) -> (Vec<Finding>, usize) {
+        let policy = VexPolicy::from_baseline(self.clone(), VexAuthority::Local);
+        let resolver = policy.resolver();
+        let before = findings.len();
+        let active: Vec<Finding> = findings
+            .into_iter()
+            .filter_map(|mut f| {
+                if let Some(decision) = resolver.resolve_finding(&f)
+                    && let Some(parsed) = decision.parsed_status()
+                {
+                    if parsed.is_suppressing() {
+                        return None;
+                    }
+                    if let Some(status) = parsed.as_active_finding_status() {
+                        f.vex_status = Some(status.to_string());
+                    }
+                }
+                Some(f)
+            })
+            .collect();
+        let suppressed_count = before.saturating_sub(active.len());
+        (active, suppressed_count)
+    }
+
+    /// Inserts or updates a [`BaselineEntry`] matched by `fingerprint`, returning `"inserted"` or
+    /// `"updated"`.
+    pub fn upsert_entry(&mut self, entry: BaselineEntry) -> &'static str {
+        let before = self.entries.len();
+        self.entries.retain(|e| e.fingerprint != entry.fingerprint);
+        let existed = self.entries.len() < before;
+        self.entries.push(entry);
+        if existed { "updated" } else { "inserted" }
+    }
+}
+
+fn extract_uirapia_fingerprint(text: &str) -> Option<String> {
+    let idx = text.find("uirapia fingerprint:")?;
+    let after = text.get(idx + "uirapia fingerprint:".len()..)?.trim_start();
+    let hex_len = after.bytes().take_while(u8::is_ascii_hexdigit).count();
+    (hex_len == 64)
+        .then(|| after.get(..64))
+        .flatten()
+        .map(str::to_ascii_lowercase)
+}
+
+fn normalize_pkg_purl_candidate(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    if trimmed
+        .get(..4)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case("pkg:"))
+    {
+        Some(trimmed.to_string())
+    } else {
+        None
+    }
+}
+
+fn collect_statement_purls(stmt: &Value) -> Vec<String> {
+    let mut purls = Vec::new();
+    let Some(products) = stmt.get("products").and_then(Value::as_array) else {
+        return purls;
+    };
+    for prod in products {
+        if let Some(id_str) = prod.get("@id").and_then(Value::as_str)
+            && let Some(purl) = normalize_pkg_purl_candidate(id_str)
+        {
+            purls.push(purl);
+        }
+        if let Some(purl_str) = prod.pointer("/identifiers/purl").and_then(Value::as_str)
+            && let Some(purl) = normalize_pkg_purl_candidate(purl_str)
+        {
+            purls.push(purl);
+        }
+        if let Some(subcomps) = prod.get("subcomponents").and_then(Value::as_array) {
+            for sub in subcomps {
+                if let Some(id_str) = sub.get("@id").and_then(Value::as_str)
+                    && let Some(purl) = normalize_pkg_purl_candidate(id_str)
+                {
+                    purls.push(purl);
+                }
+            }
+        }
+    }
+    purls
+}
+
+pub(crate) fn parse_openvex_statements(
+    statements: &[Value],
+) -> Result<(Vec<BaselineEntry>, Vec<OpenVexRule>), CoreError> {
+    let mut entries = Vec::new();
+    let mut vex_rules = Vec::new();
+
+    for (stmt_idx, stmt) in statements.iter().enumerate() {
+        let status = stmt
+            .get("status")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                CoreError::InvalidInput("OpenVEX statement missing `status`".to_string())
+            })?
+            .to_string();
+        let vuln_id = stmt
+            .pointer("/vulnerability/name")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let justification = [
+            "justification",
+            "impact_statement",
+            "status_notes",
+            "action_statement",
+        ]
+        .into_iter()
+        .filter_map(|k| stmt.get(k).and_then(Value::as_str))
+        .collect::<Vec<_>>()
+        .join(" | ");
+
+        let fp_opt = extract_uirapia_fingerprint(&justification);
+        let has_fp = fp_opt.is_some();
+        if let Some(fp) = fp_opt {
+            entries.push(BaselineEntry {
+                fingerprint: fp,
+                rule_id: if vuln_id.is_empty() {
+                    "UIRAPIA-OPENVEX".to_string()
+                } else {
+                    vuln_id.clone()
+                },
+                status: status.clone(),
+                justification: justification.clone(),
+                statement_ordinal: Some(stmt_idx),
+            });
+        }
+
+        if !has_fp && !vuln_id.is_empty() {
+            let has_products = stmt
+                .get("products")
+                .and_then(Value::as_array)
+                .is_some_and(|arr| !arr.is_empty());
+            let purls = collect_statement_purls(stmt);
+            if purls.is_empty() {
+                // Only emit a vulnerability-wide wildcard rule when no product coordinates were
+                // supplied; non-PURL product entries (e.g. CPE/HTTPS URIs) must fail closed.
+                if !has_products {
+                    vex_rules.push(OpenVexRule {
+                        vuln_id,
+                        purl_type: None,
+                        pkg_namespace: None,
+                        pkg_name: None,
+                        pkg_version: None,
+                        qualifiers: Vec::new(),
+                        status,
+                        justification,
+                        statement_ordinal: Some(stmt_idx),
+                    });
+                }
+            } else {
+                for purl in purls {
+                    let Some(parsed) = parse_purl(&purl) else {
+                        continue;
+                    };
+                    vex_rules.push(OpenVexRule {
+                        vuln_id: vuln_id.clone(),
+                        purl_type: Some(parsed.purl_type),
+                        pkg_namespace: parsed.namespace,
+                        pkg_name: Some(parsed.name),
+                        pkg_version: parsed.version,
+                        qualifiers: parsed.qualifiers,
+                        status: status.clone(),
+                        justification: justification.clone(),
+                        statement_ordinal: Some(stmt_idx),
+                    });
+                }
+            }
+        }
+    }
+    Ok((entries, vex_rules))
+}
+
+fn normalize_cmp_pkg(s: &str) -> String {
+    s.trim()
+        .chars()
+        .map(|c| {
+            if c == '_' || c == '.' {
+                '-'
+            } else {
+                c.to_ascii_lowercase()
+            }
+        })
+        .collect()
+}
+
+fn extract_sca_message_vuln_id(message: &str) -> Option<&str> {
+    let open_idx = message.find('(')?;
+    let inside = message.get(open_idx + 1..)?;
+    let tok = inside
+        .split(|c: char| matches!(c, ':' | ',' | ')') || c.is_whitespace())
+        .next()?
+        .trim();
+    (!tok.is_empty()).then_some(tok)
+}
+
+fn finding_matches_vuln_id(finding: &Finding, rule_id: &str) -> bool {
+    if finding.vuln_id.is_some() || !finding.aliases.is_empty() {
+        return finding
+            .vuln_id
+            .as_deref()
+            .is_some_and(|id| id.eq_ignore_ascii_case(rule_id))
+            || finding
+                .aliases
+                .iter()
+                .any(|alias| alias.eq_ignore_ascii_case(rule_id));
+    }
+    extract_sca_message_vuln_id(&finding.message).is_some_and(|id| id.eq_ignore_ascii_case(rule_id))
+}
+
+pub(crate) fn sca_finding_matches_vex_rule(finding: &Finding, rule: &OpenVexRule) -> bool {
+    let rule_id = rule.vuln_id.trim();
+    if finding.engine != EngineKind::Sca
+        || rule_id.is_empty()
+        || !finding_matches_vuln_id(finding, rule_id)
+    {
+        return false;
+    }
+    if rule.purl_type.is_none() && rule.pkg_namespace.is_none() && rule.pkg_name.is_none() {
+        return true;
+    }
+    if let Some(finding_purl) = finding.purl.as_deref() {
+        return rule.matches_purl(finding_purl);
+    }
+    // Fail closed for untyped/namespaced rules when a legacy external finding has no `purl`.
+    if rule.purl_type.is_some() || rule.pkg_namespace.is_some() {
+        return false;
+    }
+    let Some(expected_pkg) = &rule.pkg_name else {
+        return false;
+    };
+    let Some(rest) = finding.message.strip_prefix("Vulnerable dependency `") else {
+        return false;
+    };
+    let Some((coord, _)) = rest.split_once('`') else {
+        return false;
+    };
+    let Some((actual_pkg, actual_ver)) = coord.rsplit_once('@') else {
+        return false;
+    };
+
+    let actual_norm = normalize_cmp_pkg(actual_pkg);
+    let expected_norm = normalize_cmp_pkg(expected_pkg);
+    let actual_tail = actual_pkg.rsplit_once('/').map_or(actual_pkg, |(_, t)| t);
+    let pkg_matches =
+        actual_norm == expected_norm || normalize_cmp_pkg(actual_tail) == expected_norm;
+    if !pkg_matches {
+        return false;
+    }
+    match &rule.pkg_version {
+        Some(expected_ver) => {
+            let clean_actual = actual_ver.trim_start_matches(['v', 'V']);
+            let clean_exp = expected_ver.trim_start_matches(['v', 'V']);
+            actual_ver == expected_ver || clean_actual == clean_exp
+        }
+        None => true,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+    use std::path::PathBuf;
+
+    use super::*;
+    use crate::fingerprint::{compute_fingerprint, compute_fingerprint_v2};
+    use crate::model::{Confidence, CweId, Severity, SourcePosition};
+
+    fn make_test_finding(
+        rule_id: &str,
+        msg: &str,
+        path: &str,
+        fp: String,
+        purl: Option<&str>,
+    ) -> Finding {
+        let mut f = Finding::new(
+            rule_id.to_string(),
+            if purl.is_some() {
+                EngineKind::Sca
+            } else {
+                EngineKind::Sast
+            },
+            Severity::High,
+            Confidence::High,
+            msg.to_string(),
+            PathBuf::from(path),
+            SourcePosition::one(),
+            fp,
+        );
+        f.cwe = CweId::new(1395);
+        f.reachable = Some(true);
+        f.purl = purl.map(str::to_owned);
+        f
+    }
+
+    #[test]
+    fn openvex_baseline_suppresses_not_affected_and_fixed_but_keeps_affected() {
+        let openvex = r#"{
+          "@context": "https://openvex.dev/ns/v0.2.0",
+          "statements": [
+            {
+              "vulnerability": { "name": "CVE-2021-23337" },
+              "products": [{ "@id": "pkg:npm/lodash@4.17.20" }],
+              "status": "not_affected",
+              "justification": "vulnerable_code_not_in_execute_path"
+            },
+            {
+              "vulnerability": { "name": "CVE-2023-2650" },
+              "products": [{ "@id": "pkg:cargo/openssl@0.10.50" }],
+              "status": "affected",
+              "action_statement": "Upgrade openssl"
+            }
+          ]
+        }"#;
+        let Ok(bl) = Baseline::from_json_str(openvex) else {
+            return;
+        };
+
+        let mut lodash = make_test_finding(
+            "UIRAPIA-SCA-001",
+            "Vulnerable dependency `lodash@4.17.20` (CVE-2021-23337: ...; unreachable)",
+            "package-lock.json",
+            compute_fingerprint("UIRAPIA-SCA-001", "package-lock.json", "lodash"),
+            Some("pkg:npm/lodash@4.17.20"),
+        );
+        lodash.confidence = Confidence::Low;
+        lodash.reachable = Some(false);
+        lodash.epss = Some(0.1);
+        lodash.kev = Some(false);
+
+        let mut openssl = make_test_finding(
+            "UIRAPIA-SCA-001",
+            "Vulnerable dependency `openssl@0.10.50` (CVE-2023-2650: ...; reachable)",
+            "Cargo.lock",
+            compute_fingerprint("UIRAPIA-SCA-001", "Cargo.lock", "openssl"),
+            Some("pkg:cargo/openssl@0.10.50"),
+        );
+        openssl.epss = Some(0.1);
+        openssl.kev = Some(false);
+
+        let (kept, suppressed) = bl.filter_findings(vec![lodash, openssl]);
+        assert_eq!(suppressed, 1);
+        assert_eq!(kept.len(), 1);
+        assert!(kept.first().is_some_and(|f| f.message.contains("openssl")));
+        assert_eq!(
+            kept.first().and_then(|f| f.vex_status.as_deref()),
+            Some("affected")
+        );
+    }
+
+    #[test]
+    fn baseline_entries_do_not_suppress_under_investigation_and_annotate_status() {
+        let fp_inv = compute_fingerprint("UIRAPIA-SCA-001", "Cargo.lock", "openssl");
+        let fp_triage = compute_fingerprint("UIRAPIA-PY-001", "app.py", "1");
+        let fp_fixed = compute_fingerprint("UIRAPIA-PY-001", "app.py", "2");
+        let fp_resolved = compute_fingerprint("UIRAPIA-PY-001", "app.py", "3");
+
+        let baseline = Baseline::new(
+            vec![
+                BaselineEntry::new(
+                    fp_inv.clone(),
+                    "UIRAPIA-SCA-001".to_string(),
+                    "under_investigation".to_string(),
+                    "Investigating ASN.1 parser call graph".to_string(),
+                ),
+                BaselineEntry::new(
+                    fp_triage.clone(),
+                    "UIRAPIA-PY-001".to_string(),
+                    "in_triage".to_string(),
+                    "Queued for triage".to_string(),
+                ),
+                BaselineEntry::new(
+                    fp_fixed.clone(),
+                    "UIRAPIA-PY-001".to_string(),
+                    "fixed".to_string(),
+                    "Patched".to_string(),
+                ),
+                BaselineEntry::new(
+                    fp_resolved.clone(),
+                    "UIRAPIA-PY-001".to_string(),
+                    "resolved".to_string(),
+                    "Resolved upstream".to_string(),
+                ),
+            ],
+            vec![OpenVexRule::new(
+                "CVE-2023-2650".to_string(),
+                Some("cargo".to_string()),
+                None,
+                Some("openssl".to_string()),
+                Some("0.10.50".to_string()),
+                "not_affected".to_string(),
+                "Stale product rule".to_string(),
+            )],
+        );
+
+        let findings = vec![
+            make_test_finding(
+                "UIRAPIA-SCA-001",
+                "Vulnerable dependency `openssl@0.10.50` (CVE-2023-2650: ...)",
+                "Cargo.lock",
+                fp_inv,
+                Some("pkg:cargo/openssl@0.10.50"),
+            ),
+            make_test_finding("UIRAPIA-PY-001", "shell=True", "app.py", fp_triage, None),
+            make_test_finding("UIRAPIA-PY-001", "shell=True", "app.py", fp_fixed, None),
+            make_test_finding("UIRAPIA-PY-001", "shell=True", "app.py", fp_resolved, None),
+        ];
+        let (kept, suppressed) = baseline.filter_findings(findings);
+        assert_eq!(suppressed, 2);
+        assert_eq!(kept.len(), 2);
+        assert!(
+            kept.iter()
+                .all(|f| f.vex_status.as_deref() == Some("under_investigation"))
+        );
+    }
+
+    #[test]
+    fn openvex_product_under_investigation_stays_active_and_annotated() {
+        let openvex_raw = r#"{
+          "@context": "https://openvex.dev/ns/v0.2.0",
+          "statements": [
+            {
+              "vulnerability": { "name": "CVE-2023-2650" },
+              "products": [{ "@id": "pkg:cargo/openssl@0.10.50" }],
+              "status": "under_investigation",
+              "status_notes": "Analyzing exploit path"
+            }
+          ]
+        }"#;
+        let Ok(bl) = Baseline::from_json_str(openvex_raw) else {
+            return;
+        };
+        let fp = compute_fingerprint("UIRAPIA-SCA-001", "Cargo.lock", "openssl");
+        let f = make_test_finding(
+            "UIRAPIA-SCA-001",
+            "Vulnerable dependency `openssl@0.10.50` (CVE-2023-2650: ...)",
+            "Cargo.lock",
+            fp,
+            Some("pkg:cargo/openssl@0.10.50"),
+        );
+        let (kept, suppressed) = bl.filter_findings(vec![f]);
+        assert_eq!(suppressed, 0);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(
+            kept.first().and_then(|item| item.vex_status.as_deref()),
+            Some("under_investigation")
+        );
+    }
+
+    #[test]
+    fn openvex_purl_matching_isolates_ecosystems_namespaces_and_malformed_purls() {
+        let openvex_raw = r#"{
+          "@context": "https://openvex.dev/ns/v0.2.0",
+          "statements": [
+            { "vulnerability": { "name": "CVE-2023-2650" }, "products": [{ "@id": "pkg:cargo/openssl@0.10.50" }], "status": "not_affected", "justification": "vulnerable_code_not_in_execute_path" },
+            { "vulnerability": { "name": "CVE-2024-1111" }, "products": [{ "@id": "pkg:golang/org-a/pkg@v1.0.0" }], "status": "not_affected", "justification": "vulnerable_code_not_in_execute_path" },
+            { "vulnerability": { "name": "CVE-2024-2222" }, "products": [{ "@id": "pkg:npm/%40scope/pkg" }], "status": "not_affected", "justification": "vulnerable_code_not_in_execute_path" },
+            { "vulnerability": { "name": "CVE-2024-3333" }, "products": [{ "@id": "pkg:cargo/" }, { "@id": "pkg:" }], "status": "not_affected", "justification": "vulnerable_code_not_in_execute_path" }
+          ]
+        }"#;
+        let Ok(bl) = Baseline::from_json_str(openvex_raw) else {
+            return;
+        };
+
+        let cases = [
+            (
+                "Vulnerable dependency `openssl@0.10.50` (CVE-2023-2650: ...)",
+                Some("pkg:cargo/openssl@0.10.50"),
+            ),
+            (
+                "Vulnerable dependency `openssl@0.10.50` (CVE-2023-2650: ...)",
+                Some("pkg:deb/debian/openssl@0.10.50"),
+            ),
+            (
+                "Vulnerable dependency `openssl@0.10.50` (CVE-2023-2650: ...)",
+                Some("pkg:apk/alpine/openssl@0.10.50"),
+            ),
+            (
+                "Vulnerable dependency `openssl@0.10.50` (CVE-2023-2650: ...)",
+                None,
+            ),
+            (
+                "Vulnerable dependency `org-a/pkg@v1.0.0` (CVE-2024-1111: ...)",
+                Some("pkg:golang/org-a/pkg@v1.0.0"),
+            ),
+            (
+                "Vulnerable dependency `org-b/pkg@v1.0.0` (CVE-2024-1111: ...)",
+                Some("pkg:golang/org-b/pkg@v1.0.0"),
+            ),
+            (
+                "Vulnerable dependency `@scope/pkg@1.0.0` (CVE-2024-2222: ...)",
+                Some("pkg:npm/@scope/pkg@1.0.0"),
+            ),
+            (
+                "Vulnerable dependency `pkg@1.0.0` (CVE-2024-2222: ...)",
+                Some("pkg:npm/pkg@1.0.0"),
+            ),
+            (
+                "Vulnerable dependency `@other/pkg@1.0.0` (CVE-2024-2222: ...)",
+                Some("pkg:npm/%40other/pkg@1.0.0"),
+            ),
+            (
+                "Vulnerable dependency `serde@1.0.0` (CVE-2024-3333: ...)",
+                Some("pkg:cargo/serde@1.0.0"),
+            ),
+        ];
+        let findings: Vec<Finding> = cases
+            .into_iter()
+            .map(|(msg, purl)| {
+                let fp = compute_fingerprint("UIRAPIA-SCA-001", msg, purl.unwrap_or("none"));
+                make_test_finding("UIRAPIA-SCA-001", msg, "lock", fp, purl)
+            })
+            .collect();
+
+        let (kept, suppressed) = bl.filter_findings(findings);
+        assert_eq!(suppressed, 3);
+        let kept_purls: Vec<Option<&str>> = kept.iter().map(|f| f.purl.as_deref()).collect();
+        assert_eq!(
+            kept_purls,
+            vec![
+                Some("pkg:deb/debian/openssl@0.10.50"),
+                Some("pkg:apk/alpine/openssl@0.10.50"),
+                None,
+                Some("pkg:golang/org-b/pkg@v1.0.0"),
+                Some("pkg:npm/pkg@1.0.0"),
+                Some("pkg:npm/%40other/pkg@1.0.0"),
+                Some("pkg:cargo/serde@1.0.0"),
+            ]
+        );
+    }
+
+    #[test]
+    fn baseline_upsert_deduplicates_entries() {
+        let mut bl = Baseline::default();
+        let first = bl.upsert_entry(BaselineEntry::new(
+            "a".repeat(64),
+            "UIRAPIA-PY-001".to_string(),
+            "under_investigation".to_string(),
+            "Initial triage queued".to_string(),
+        ));
+        assert_eq!(first, "inserted");
+        let second = bl.upsert_entry(BaselineEntry::new(
+            "a".repeat(64),
+            "UIRAPIA-PY-001".to_string(),
+            "not_affected".to_string(),
+            "Confirmed unreachable via unit test".to_string(),
+        ));
+        assert_eq!(second, "updated");
+        assert_eq!(bl.entries.len(), 1);
+        assert_eq!(
+            bl.entries.first().map(|e| e.status.as_str()),
+            Some("not_affected")
+        );
+    }
+
+    #[test]
+    fn baseline_v2_primary_and_v1_legacy_fallback_work_across_json_and_openvex() {
+        let v2_suppressed =
+            compute_fingerprint_v2("UIRAPIA-PY-003", "app.py", "fn_a", "eval(x)", 0);
+        let v1_suppressed = compute_fingerprint("UIRAPIA-PY-003", "app.py", "5:eval(x)");
+        let v2_prec = compute_fingerprint_v2("UIRAPIA-PY-003", "app.py", "fn_b", "eval(y)", 0);
+        let v1_prec = compute_fingerprint("UIRAPIA-PY-003", "app.py", "12:eval(y)");
+
+        let json_bl = Baseline::new(
+            vec![
+                BaselineEntry::new(
+                    v1_suppressed.clone(),
+                    "UIRAPIA-PY-003".to_string(),
+                    "not_affected".to_string(),
+                    "Legacy v1 entry".to_string(),
+                ),
+                BaselineEntry::new(
+                    v1_prec.clone(),
+                    "UIRAPIA-PY-003".to_string(),
+                    "not_affected".to_string(),
+                    "Stale v1 suppression".to_string(),
+                ),
+                BaselineEntry::new(
+                    v2_prec.clone(),
+                    "UIRAPIA-PY-003".to_string(),
+                    "under_investigation".to_string(),
+                    "Re-opened under v2".to_string(),
+                ),
+            ],
+            Vec::new(),
+        );
+
+        let mut f_legacy_hit =
+            make_test_finding("UIRAPIA-PY-003", "a", "app.py", v2_suppressed.clone(), None);
+        f_legacy_hit.legacy_fingerprint = Some(v1_suppressed.clone());
+
+        let mut f_precedence = make_test_finding("UIRAPIA-PY-003", "b", "app.py", v2_prec, None);
+        f_precedence.legacy_fingerprint = Some(v1_prec);
+
+        let (kept, suppressed) = json_bl.filter_findings(vec![f_legacy_hit.clone(), f_precedence]);
+        assert_eq!(suppressed, 1);
+        assert_eq!(kept.len(), 1);
+        assert_eq!(
+            kept.first().and_then(|f| f.vex_status.as_deref()),
+            Some("under_investigation")
+        );
+
+        let vex_doc = serde_json::json!({
+            "@context": "https://openvex.dev/ns/v0.2.0",
+            "statements": [{
+                "vulnerability": { "name": "UIRAPIA-PY-003" },
+                "status": "fixed",
+                "status_notes": format!("Legacy remediation (uirapia fingerprint: {v1_suppressed})")
+            }]
+        });
+        let vex_bl = Baseline::from_json_str(&vex_doc.to_string());
+        assert!(vex_bl.is_ok());
+        if let Ok(bl) = vex_bl {
+            let (vex_kept, vex_suppressed) = bl.filter_findings(vec![f_legacy_hit]);
+            assert_eq!(vex_suppressed, 1);
+            assert_eq!(vex_kept.len(), 0);
+        }
+    }
+
+    #[test]
+    fn baseline_load_rejects_symlinks_non_regular_files_and_oversized_inputs() {
+        let Ok(tmp) = tempfile::tempdir() else {
+            return;
+        };
+        let root = tmp.path();
+        assert!(Baseline::load(root).is_err());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let real_bl = root.join("real.json");
+            assert!(fs::write(&real_bl, r#"{"entries":[]}"#).is_ok());
+            let link = root.join("link.json");
+            assert!(symlink(&real_bl, &link).is_ok());
+            let res = Baseline::load(&link);
+            assert!(matches!(res, Err(CoreError::SymlinkRejected(_))));
+            assert!(
+                res.err()
+                    .is_some_and(|e| e.to_string().contains("refusing symlinked baseline file"))
+            );
+        }
+    }
+
+    #[test]
+    fn baseline_deserialization_rejects_unknown_fields_on_root_and_entries() {
+        let valid = r#"{
+          "entries": [
+            {
+              "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "rule_id": "UIRAPIA-PY-001",
+              "status": "not_affected",
+              "justification": "Validated sanitizer blocks shell input"
+            }
+          ]
+        }"#;
+        let ok = Baseline::from_json_str(valid);
+        assert!(ok.is_ok());
+        if let Ok(bl) = ok {
+            assert_eq!(bl.entries.len(), 1);
+        }
+
+        let extra_root = r#"{"entries":[],"extra":1}"#;
+        assert!(Baseline::from_json_str(extra_root).is_err());
+
+        let package_json = r#"{"name":"app","version":"1.0.0"}"#;
+        assert!(Baseline::from_json_str(package_json).is_err());
+
+        let skipped_root = r#"{"entries":[],"vex_rules":[]}"#;
+        assert!(Baseline::from_json_str(skipped_root).is_err());
+
+        let extra_entry = r#"{
+          "entries": [
+            {
+              "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "rule_id": "UIRAPIA-PY-001",
+              "status": "not_affected",
+              "justification": "Validated sanitizer blocks shell input",
+              "unexpected": true
+            }
+          ]
+        }"#;
+        assert!(Baseline::from_json_str(extra_entry).is_err());
+
+        let skipped_entry = r#"{
+          "entries": [
+            {
+              "fingerprint": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "rule_id": "UIRAPIA-PY-001",
+              "status": "not_affected",
+              "justification": "Validated sanitizer blocks shell input",
+              "statement_ordinal": 0
+            }
+          ]
+        }"#;
+        assert!(Baseline::from_json_str(skipped_entry).is_err());
+    }
+
+    #[test]
+    fn openvex_non_purl_products_fail_closed_uppercase_purls_and_last_wins() {
+        let doc = serde_json::json!({
+            "@context": "https://openvex.dev/ns/v0.2.0",
+            "statements": [
+                {
+                    "vulnerability": { "name": "CVE-2023-2650" },
+                    "products": [{
+                        "@id": "https://example.com/other-app",
+                        "identifiers": { "cpe23": "cpe:2.3:a:other:app:1.0:*:*:*:*:*:*:*" }
+                    }],
+                    "status": "not_affected",
+                    "justification": "vulnerable_code_not_present"
+                },
+                {
+                    "vulnerability": { "name": "CVE-2024-5555" },
+                    "products": [{ "@id": "  PKG:cargo/serde@1.0.0  " }],
+                    "status": "false_positive",
+                    "impact_statement": "False alarm"
+                },
+                {
+                    "vulnerability": { "name": "CVE-2024-6666" },
+                    "products": [{ "@id": "pkg:npm/lodash@4.17.20" }],
+                    "status": "not_affected",
+                    "justification": "vulnerable_code_not_in_execute_path"
+                },
+                {
+                    "vulnerability": { "name": "CVE-2024-6666" },
+                    "products": [{ "@id": "pkg:npm/lodash@4.17.20" }],
+                    "status": "affected",
+                    "action_statement": "Re-opened after template sink discovered"
+                },
+                {
+                    "vulnerability": { "name": "CVE-2024-7777" },
+                    "products": [{ "@id": "pkg:cargo/ring@0.17.0" }],
+                    "status": "resolved_with_pedigree",
+                    "status_notes": "Patched fork"
+                }
+            ]
+        });
+        let Ok(bl) = Baseline::from_json_str(&doc.to_string()) else {
+            return;
+        };
+
+        let findings = vec![
+            make_test_finding(
+                "UIRAPIA-SCA-001",
+                "Vulnerable dependency `openssl@0.10.50` (CVE-2023-2650: ...)",
+                "Cargo.lock",
+                compute_fingerprint("UIRAPIA-SCA-001", "Cargo.lock", "openssl"),
+                Some("pkg:cargo/openssl@0.10.50"),
+            ),
+            make_test_finding(
+                "UIRAPIA-SCA-001",
+                "Vulnerable dependency `serde@1.0.0` (CVE-2024-5555: ...)",
+                "Cargo.lock",
+                compute_fingerprint("UIRAPIA-SCA-001", "Cargo.lock", "serde"),
+                Some("pkg:cargo/serde@1.0.0"),
+            ),
+            make_test_finding(
+                "UIRAPIA-SCA-001",
+                "Vulnerable dependency `lodash@4.17.20` (CVE-2024-6666: ...)",
+                "package-lock.json",
+                compute_fingerprint("UIRAPIA-SCA-001", "package-lock.json", "lodash"),
+                Some("pkg:npm/lodash@4.17.20"),
+            ),
+            make_test_finding(
+                "UIRAPIA-SCA-001",
+                "Vulnerable dependency `ring@0.17.0` (CVE-2024-7777: ...)",
+                "Cargo.lock",
+                compute_fingerprint("UIRAPIA-SCA-001", "Cargo.lock", "ring"),
+                Some("pkg:cargo/ring@0.17.0"),
+            ),
+        ];
+
+        let (kept, suppressed) = bl.filter_findings(findings);
+        assert_eq!(suppressed, 2);
+        assert_eq!(kept.len(), 2);
+        assert_eq!(
+            kept.first().and_then(|f| f.purl.as_deref()),
+            Some("pkg:cargo/openssl@0.10.50")
+        );
+        assert_eq!(
+            kept.get(1).and_then(|f| f.purl.as_deref()),
+            Some("pkg:npm/lodash@4.17.20")
+        );
+        assert_eq!(
+            kept.get(1).and_then(|f| f.vex_status.as_deref()),
+            Some("affected")
+        );
+    }
+
+    #[test]
+    fn exact_vuln_id_prevents_cve_prefix_suppression() {
+        let doc = serde_json::json!({
+            "@context": "https://openvex.dev/ns/v0.2.0",
+            "statements": [
+                {
+                    "vulnerability": { "name": "CVE-2024-1234" },
+                    "products": [{ "@id": "pkg:npm/lodash@4.17.20" }],
+                    "status": "not_affected",
+                    "justification": "vulnerable_code_not_in_execute_path"
+                },
+                {
+                    "vulnerability": { "name": "CVE-2024" },
+                    "status": "not_affected",
+                    "justification": "component_not_present"
+                }
+            ]
+        });
+        let Ok(bl) = Baseline::from_json_str(&doc.to_string()) else {
+            return;
+        };
+        let findings = vec![
+            make_test_finding(
+                "UIRAPIA-SCA-001",
+                "Vulnerable dependency `lodash@4.17.20` (CVE-2024-12345, KEV: prefix bypass)",
+                "package-lock.json",
+                compute_fingerprint("UIRAPIA-SCA-001", "package-lock.json", "lodash-12345"),
+                Some("pkg:npm/lodash@4.17.20"),
+            ),
+            make_test_finding(
+                "UIRAPIA-SCA-001",
+                "Vulnerable dependency `lodash@4.17.20` (cve-2024-1234: exact case-insensitive)",
+                "package-lock.json",
+                compute_fingerprint("UIRAPIA-SCA-001", "package-lock.json", "lodash-1234"),
+                Some("pkg:npm/lodash@4.17.20"),
+            ),
+        ];
+        let (kept, suppressed) = bl.filter_findings(findings);
+        assert_eq!(suppressed, 1);
+        assert_eq!(kept.len(), 1);
+        assert!(
+            kept.first()
+                .is_some_and(|f| f.message.contains("CVE-2024-12345"))
+        );
+    }
+
+    #[test]
+    fn vex_policy_authority_legacy_sbom_fp_and_structured_vuln_id_work() {
+        let mut ast_layer = Baseline::default();
+        ast_layer.upsert_entry(BaselineEntry::new(
+            "1".repeat(64),
+            "CVE-2025-1111".to_string(),
+            "not_affected".to_string(),
+            "code_not_reachable".to_string(),
+        ));
+        let mut external_layer = Baseline::default();
+        external_layer.upsert_entry(BaselineEntry::new(
+            "1".repeat(64),
+            "CVE-2025-1111".to_string(),
+            "under_investigation".to_string(),
+            "external vex".to_string(),
+        ));
+        let mut vendor_layer = Baseline::default();
+        vendor_layer.upsert_entry(BaselineEntry::new(
+            "1".repeat(64),
+            "CVE-2025-1111".to_string(),
+            "fixed".to_string(),
+            "vendor csaf".to_string(),
+        ));
+        let mut local_layer = Baseline::default();
+        local_layer.upsert_entry(BaselineEntry::new(
+            "1".repeat(64),
+            "CVE-2025-1111".to_string(),
+            "affected".to_string(),
+            "local override".to_string(),
+        ));
+
+        let mut policy = VexPolicy::empty();
+        policy.add_layer(VexAuthority::Local, local_layer);
+        policy.add_layer(VexAuthority::AstUnreachable, ast_layer);
+        policy.add_layer(VexAuthority::ExternalOpenVex, external_layer);
+        policy.add_layer(VexAuthority::VendorCsaf, vendor_layer);
+
+        let mut f = make_test_finding(
+            "UIRAPIA-SCA-001",
+            "arbitrary prose without CVE parenthesis",
+            "Cargo.lock",
+            "1".repeat(64),
+            Some("pkg:cargo/demo@1.0.0"),
+        );
+        f.vuln_id = Some("GHSA-aaaa-bbbb-cccc".to_string());
+        f.aliases = vec!["CVE-2025-1111".to_string()];
+
+        let decision = policy.resolver().resolve_finding(&f);
+        assert_eq!(
+            decision.as_ref().map(|d| d.status),
+            Some(VexStatus::Affected)
+        );
+        assert_eq!(
+            decision.as_ref().map(|d| d.authority),
+            Some(VexAuthority::Local)
+        );
+        assert!(VexAuthority::Local > VexAuthority::VendorCsaf);
+        assert!(VexAuthority::VendorCsaf > VexAuthority::ExternalOpenVex);
+        assert!(VexAuthority::ExternalOpenVex > VexAuthority::AstUnreachable);
+    }
+
+    #[test]
+    fn alias_matching_and_legacy_sbom_fingerprint_resolution_work() {
+        let mut f = make_test_finding(
+            "UIRAPIA-SCA-001",
+            "arbitrary prose without CVE parenthesis",
+            "Cargo.lock",
+            "1".repeat(64),
+            Some("pkg:cargo/demo@1.0.0"),
+        );
+        f.vuln_id = Some("GHSA-aaaa-bbbb-cccc".to_string());
+        f.aliases = vec!["CVE-2025-1111".to_string()];
+
+        let mut alias_bl = Baseline::default();
+        alias_bl.vex_rules.push(OpenVexRule::new(
+            "CVE-2025-1111".to_string(),
+            Some("cargo".to_string()),
+            None,
+            Some("demo".to_string()),
+            Some("1.0.0".to_string()),
+            "not_affected".to_string(),
+            "vulnerable_code_not_in_execute_path".to_string(),
+        ));
+        let alias_dec = alias_bl.resolve_finding(&f);
+        assert_eq!(
+            alias_dec.as_ref().map(|d| d.status),
+            Some(VexStatus::NotAffected)
+        );
+
+        let mut legacy_bl = Baseline::default();
+        legacy_bl.upsert_entry(BaselineEntry::new(
+            "2".repeat(64),
+            "CVE-2025-2222".to_string(),
+            "false_positive".to_string(),
+            "inline_mitigations_already_exist".to_string(),
+        ));
+        let mut sbom_vuln = SbomVulnerability::new(
+            "CVE-2025-2222".to_string(),
+            "pkg:cargo/demo@1.0.0".to_string(),
+            "demo".to_string(),
+            "1.0.0".to_string(),
+            "1.0.1".to_string(),
+            "cargo".to_string(),
+            "Cargo.lock".to_string(),
+            Severity::High,
+            "summary".to_string(),
+            true,
+            0.2,
+            false,
+            "3".repeat(64),
+        );
+        sbom_vuln.legacy_fingerprint = Some("2".repeat(64));
+        let resolved_vuln = legacy_bl.resolve_sbom_vulnerability(&sbom_vuln);
+        assert_eq!(
+            resolved_vuln.as_ref().map(|d| d.status),
+            Some(VexStatus::FalsePositive)
+        );
+        assert_eq!(
+            resolved_vuln
+                .as_ref()
+                .and_then(|d| d.justification)
+                .map(VexJustification::as_cyclonedx_str),
+            Some("protected_by_mitigating_control")
+        );
+        assert_eq!(
+            resolved_vuln
+                .as_ref()
+                .and_then(|d| d.justification)
+                .and_then(VexJustification::as_openvex_str),
+            Some("inline_mitigations_already_exist")
+        );
+    }
+}

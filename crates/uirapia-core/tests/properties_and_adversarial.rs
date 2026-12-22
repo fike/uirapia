@@ -82,27 +82,21 @@ proptest! {
             return Err(TestCaseError::fail("valid openvex json must parse"));
         };
 
-        let mk = |purl: &str| Finding {
-            rule_id: "UIRAPIA-SCA-001".to_string(),
-            engine: EngineKind::Sca,
-            severity: Severity::High,
-            confidence: Confidence::High,
-            cwe: CweId::new(1395),
-            owasp: None,
-            message: format!("Vulnerable dependency `{pkg}@{ver}` (CVE-2025-0001: test)"),
-            remediation: None,
-            path: std::path::PathBuf::from("go.mod"),
-            start: SourcePosition::one(),
-            end_line: None,
-            snippet: None,
-            fingerprint: compute_fingerprint("UIRAPIA-SCA-001", "go.mod", purl),
-            legacy_fingerprint: None,
-            reachable: Some(true),
-            epss: None,
-            epss_percentile: None,
-            kev: None,
-            purl: Some(purl.to_string()),
-            vex_status: None,
+        let mk = |purl: &str| {
+            let mut f = Finding::new(
+                "UIRAPIA-SCA-001".to_string(),
+                EngineKind::Sca,
+                Severity::High,
+                Confidence::High,
+                format!("Vulnerable dependency `{pkg}@{ver}` (CVE-2025-0001: test)"),
+                std::path::PathBuf::from("go.mod"),
+                SourcePosition::one(),
+                compute_fingerprint("UIRAPIA-SCA-001", "go.mod", purl),
+            );
+            f.cwe = CweId::new(1395);
+            f.reachable = Some(true);
+            f.purl = Some(purl.to_string());
+            f
         };
 
         let (kept_same, sup_same) = bl.filter_findings(vec![mk(&same_purl)]);

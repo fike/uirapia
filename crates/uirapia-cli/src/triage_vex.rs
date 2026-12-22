@@ -7,9 +7,9 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Value, json};
 use uirapia_core::{
-    Baseline, BaselineEntry, MAX_BASELINE_BYTES, ensure_no_symlink_between, is_bidi_override,
-    normalize_rel_path, read_bounded_regular_file, safe_write_file_atomic_no_symlink,
-    sanitize_snippet, validate_finding_fingerprint,
+    Baseline, BaselineEntry, CoreError, MAX_BASELINE_BYTES, ensure_no_symlink_between,
+    is_bidi_override, normalize_rel_path, read_bounded_regular_file,
+    safe_write_file_atomic_no_symlink, sanitize_snippet, validate_finding_fingerprint,
 };
 use uirapia_mcp::TriageVexRequest;
 use uirapia_sarif::{
@@ -196,15 +196,12 @@ fn resolve_confined_baseline_target(
         ));
     };
 
-    ensure_no_symlink_between(&canon_root, &candidate, true).map_err(|err| {
-        if err.contains("outside workspace root") || err.contains("escapes workspace root") {
-            format!(
-                "baseline_path `{requested}` escapes allowed MCP workspace root `{}`",
-                canon_root.display()
-            )
-        } else {
-            err
-        }
+    ensure_no_symlink_between(&canon_root, &candidate, true).map_err(|err| match err {
+        CoreError::PathPolicy(_) => format!(
+            "baseline_path `{requested}` escapes allowed MCP workspace root `{}`",
+            canon_root.display()
+        ),
+        other => other.to_string(),
     })?;
 
     let canonical_parent = fs::canonicalize(parent).map_err(|err| {
@@ -231,13 +228,13 @@ fn read_existing_triage_file(target: &Path) -> Result<Option<String>, String> {
     {
         return Ok(None);
     }
-    let bytes = read_bounded_regular_file(target, MAX_BASELINE_BYTES, true).map_err(|err| {
-        if err.contains("refusing symlinked file") {
-            format!("refusing symlinked baseline file `{}`", target.display())
-        } else {
-            err
-        }
-    })?;
+    let bytes =
+        read_bounded_regular_file(target, MAX_BASELINE_BYTES, true).map_err(|err| match err {
+            CoreError::SymlinkRejected(_) => {
+                format!("refusing symlinked baseline file `{}`", target.display())
+            }
+            other => other.to_string(),
+        })?;
     let raw = String::from_utf8(bytes)
         .map_err(|err| format!("failed reading `{}` as UTF-8: {err}", target.display()))?;
     Ok(Some(raw))
@@ -312,13 +309,12 @@ pub(crate) fn record_confined_triage(
                 Some(raw) => Baseline::from_json_str(&raw)?,
                 None => Baseline::default(),
             };
-            let action = baseline.upsert_entry(BaselineEntry {
-                fingerprint: fingerprint.clone(),
-                rule_id: rule_id.clone(),
-                status: status.to_string(),
-                justification: justification.clone(),
-                statement_ordinal: None,
-            });
+            let action = baseline.upsert_entry(BaselineEntry::new(
+                fingerprint.clone(),
+                rule_id.clone(),
+                status.to_string(),
+                justification.clone(),
+            ));
             let json_out = serde_json::to_string_pretty(&baseline)
                 .map_err(|err| format!("failed serializing baseline JSON: {err}"))?;
             (json_out, action, baseline.entries.len())

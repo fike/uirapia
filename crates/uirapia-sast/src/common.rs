@@ -284,20 +284,20 @@ pub(crate) fn enclosing_scope(node: Node<'_>, src: &str) -> String {
     parts.join("::")
 }
 
-/// Computes `(uirapia_v2, legacy_v1)` fingerprints for an anchored `Tree-sitter` AST node.
+/// Computes `(uirapia_v2, legacy_v1, scope)` fingerprints for an anchored `Tree-sitter` AST node.
 pub(crate) fn compute_node_fingerprints(
     file: &ScannedFile,
     rule_id: &str,
     rel_path: &str,
     node: Node<'_>,
     line_num: usize,
-) -> (String, String) {
+) -> (String, String, String) {
     let raw_node = node_text(node, &file.content);
     let legacy_token = format!("{line_num}:{raw_node}");
     let legacy_v1 = compute_fingerprint(rule_id, rel_path, &legacy_token);
     let scope = enclosing_scope(node, &file.content);
     let fp_v2 = compute_fingerprint_v2(rule_id, rel_path, &scope, raw_node, 0);
-    (fp_v2, legacy_v1)
+    (fp_v2, legacy_v1, scope)
 }
 
 /// Constructs a canonical [`Finding`] anchored at `node` with a sanitized preview and `SHA-256` fingerprint.
@@ -320,31 +320,29 @@ pub(crate) fn make_finding(
     );
     let snippet = file.line_index.sanitized_line(&file.content, start.line);
     let rel_path = file.rel_path_str();
-    let (fingerprint, legacy_v1) =
+    let (fingerprint, legacy_v1, scope) =
         compute_node_fingerprints(file, spec.id, &rel_path, node, start.line.get());
 
-    Finding {
-        rule_id: spec.id.to_string(),
-        engine: EngineKind::Sast,
-        severity: severity_override.unwrap_or(spec.severity),
-        confidence: spec.confidence,
-        cwe: CweId::new(cwe_override.unwrap_or(spec.cwe)),
-        owasp: Some(spec.owasp.to_string()),
-        message: custom_message.unwrap_or(spec.message).to_string(),
-        remediation: Some(spec.remediation.to_string()),
-        path: file.rel_path.clone(),
+    let mut finding = Finding::new(
+        spec.id.to_string(),
+        EngineKind::Sast,
+        severity_override.unwrap_or(spec.severity),
+        spec.confidence,
+        custom_message.unwrap_or(spec.message).to_string(),
+        file.rel_path.clone(),
         start,
-        end_line,
-        snippet,
         fingerprint,
-        legacy_fingerprint: Some(legacy_v1),
-        reachable: Some(true),
-        epss: None,
-        epss_percentile: None,
-        kev: None,
-        purl: None,
-        vex_status: None,
-    }
+    );
+    finding.cwe = CweId::new(cwe_override.unwrap_or(spec.cwe));
+    finding.owasp = Some(spec.owasp.to_string());
+    finding.remediation = Some(spec.remediation.to_string());
+    finding.end_line = end_line;
+    finding.snippet = snippet;
+    finding.legacy_fingerprint = Some(legacy_v1);
+    finding.reachable = Some(true);
+    let clean_scope = uirapia_core::sanitize_snippet(&scope);
+    finding.scope = (!clean_scope.is_empty()).then_some(clean_scope);
+    finding
 }
 
 /// Checks whether `node` or any descendant within `MAX_AST_DEPTH` has `kind() == target_kind`.

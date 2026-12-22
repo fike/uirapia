@@ -1123,31 +1123,29 @@ fn build_custom_finding(
             .line,
     );
     let snippet = file.line_index.sanitized_line(&file.content, start.line);
-    let (fingerprint, legacy_v1) =
+    let (fingerprint, legacy_v1, scope) =
         compute_node_fingerprints(file, &meta.id, rel_path, node, start.line.get());
 
-    Finding {
-        rule_id: meta.id.clone(),
-        engine: EngineKind::Sast,
-        severity: meta.severity,
-        confidence: meta.confidence,
-        cwe: meta.cwe,
-        owasp: meta.owasp.clone(),
-        message: meta.message.clone(),
-        remediation: Some(meta.remediation.clone()),
-        path: file.rel_path.clone(),
+    let mut finding = Finding::new(
+        meta.id.clone(),
+        EngineKind::Sast,
+        meta.severity,
+        meta.confidence,
+        meta.message.clone(),
+        file.rel_path.clone(),
         start,
-        end_line,
-        snippet,
         fingerprint,
-        legacy_fingerprint: Some(legacy_v1),
-        reachable: Some(true),
-        epss: None,
-        epss_percentile: None,
-        kev: None,
-        purl: None,
-        vex_status: None,
-    }
+    );
+    finding.cwe = meta.cwe;
+    finding.owasp.clone_from(&meta.owasp);
+    finding.remediation = Some(meta.remediation.clone());
+    finding.end_line = end_line;
+    finding.snippet = snippet;
+    finding.legacy_fingerprint = Some(legacy_v1);
+    finding.reachable = Some(true);
+    let clean_scope = sanitize_snippet(&scope);
+    finding.scope = (!clean_scope.is_empty()).then_some(clean_scope);
+    finding
 }
 
 #[cfg(test)]

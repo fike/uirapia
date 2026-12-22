@@ -706,28 +706,25 @@ fn push_tf_finding(
         311 | 319 | 295 => "A02:2021-Cryptographic Failures",
         _ => "A05:2021-Security Misconfiguration",
     };
-    findings.push(Finding {
-        rule_id: rule_id.to_string(),
-        engine: EngineKind::Iac,
+    let mut finding = Finding::new(
+        rule_id.to_string(),
+        EngineKind::Iac,
         severity,
-        confidence: Confidence::High,
-        cwe: CweId::new(cwe_num),
-        owasp: Some(owasp.to_string()),
+        Confidence::High,
         message,
-        remediation: Some(remediation.to_string()),
-        path: ctx.file.rel_path.clone(),
-        start: pos,
-        end_line: Some(pos.line),
-        snippet,
-        fingerprint: fp_v2,
-        legacy_fingerprint: Some(legacy_v1),
-        reachable: None,
-        epss: None,
-        epss_percentile: None,
-        kev: None,
-        purl: None,
-        vex_status: None,
-    });
+        ctx.file.rel_path.clone(),
+        pos,
+        fp_v2,
+    );
+    finding.cwe = CweId::new(cwe_num);
+    finding.owasp = Some(owasp.to_string());
+    finding.remediation = Some(remediation.to_string());
+    finding.end_line = Some(pos.line);
+    finding.snippet = snippet;
+    finding.legacy_fingerprint = Some(legacy_v1);
+    let clean_scope = uirapia_core::sanitize_snippet(ctx.scope);
+    finding.scope = (!clean_scope.is_empty()).then_some(clean_scope);
+    findings.push(finding);
 }
 
 fn port_range_covers_sensitive(from: i64, to: i64) -> Option<(Severity, String)> {

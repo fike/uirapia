@@ -355,6 +355,7 @@ fn save_registry(plugin_dir: &Path, reg: &PluginRegistry) -> Result<(), String> 
     let serialized = toml::to_string_pretty(&sorted)
         .map_err(|err| format!("failed serializing plugin registry: {err}"))?;
     safe_write_file_atomic_no_symlink_with_mode(&reg_path, serialized.as_bytes(), Some(0o600))
+        .map_err(String::from)
 }
 
 fn verify_plugin_binary(plugin_dir: &Path, entry: &TrustedPluginEntry) -> Result<PathBuf, String> {
@@ -476,6 +477,13 @@ fn scrub_plugin_finding(mut f: Finding) -> Finding {
     f.legacy_fingerprint = scrub_optional_field(f.legacy_fingerprint.take());
     f.purl = scrub_optional_field(f.purl.take());
     f.vex_status = scrub_optional_field(f.vex_status.take());
+    f.scope = scrub_optional_field(f.scope.take());
+    f.vuln_id = scrub_optional_field(f.vuln_id.take());
+    f.aliases = f
+        .aliases
+        .into_iter()
+        .filter_map(|alias| scrub_optional_field(Some(alias)))
+        .collect();
     f
 }
 
@@ -643,7 +651,8 @@ pub(crate) fn execute_verified_plugin(
             "`--timeout-secs` must be >= 1".to_string(),
         ));
     }
-    let valid_name = validate_plugin_name(name).map_err(ScanError::ConfigOrInput)?;
+    let valid_name =
+        validate_plugin_name(name).map_err(|e| ScanError::ConfigOrInput(e.to_string()))?;
     let reg = load_registry(plugin_dir).map_err(ScanError::ConfigOrInput)?;
     let entry = reg
         .plugins
@@ -909,7 +918,8 @@ fn copy_plugin_binary_atomic_0700(
 ) -> Result<String, CliError> {
     static PLUGIN_TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
-    let mut src_file = open_regular_file_for_read(src, false).map_err(CliError::Usage)?;
+    let mut src_file =
+        open_regular_file_for_read(src, false).map_err(|e| CliError::Usage(e.to_string()))?;
     let pid = std::process::id();
     let subsec = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
@@ -971,7 +981,7 @@ fn copy_plugin_binary_atomic_0700(
         Ok(hex) => hex,
         Err(err) => {
             let _ = fs::remove_file(&tmp_path);
-            return Err(CliError::Engine(err));
+            return Err(CliError::Engine(err.to_string()));
         }
     };
 
@@ -1055,7 +1065,7 @@ fn cmd_plugin_trust(args: &[String]) -> Result<ExitCode, CliError> {
         None => infer_plugin_name_from_path(&src)?,
     };
     let valid_name = validate_plugin_name(&raw_name)
-        .map_err(CliError::Usage)?
+        .map_err(|e| CliError::Usage(e.to_string()))?
         .to_string();
     let plugin_dir =
         resolve_trusted_plugin_dir(parsed.plugin_dir.as_deref()).map_err(CliError::Usage)?;
@@ -1069,7 +1079,8 @@ fn cmd_plugin_trust(args: &[String]) -> Result<ExitCode, CliError> {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt as _;
-            let dest_file = open_regular_file_for_read(&dest, true).map_err(CliError::Engine)?;
+            let dest_file = open_regular_file_for_read(&dest, true)
+                .map_err(|e| CliError::Engine(e.to_string()))?;
             let mut perms = dest_file
                 .metadata()
                 .map_err(|e| CliError::Engine(format!("failed reading permissions: {e}")))?
@@ -1079,7 +1090,7 @@ fn cmd_plugin_trust(args: &[String]) -> Result<ExitCode, CliError> {
                 CliError::Engine(format!("failed chmod 0700 {}: {e}", dest.display()))
             })?;
         }
-        sha256_file_hex(&dest).map_err(CliError::Engine)?
+        sha256_file_hex(&dest).map_err(|e| CliError::Engine(e.to_string()))?
     } else {
         copy_plugin_binary_atomic_0700(&src, &canonical_dir, &dest)?
     };
@@ -1121,7 +1132,7 @@ fn parse_plugin_target_args(args: &[String], subcmd: &str) -> Result<PluginTarge
             }
             target_name = Some(
                 validate_plugin_name(arg)
-                    .map_err(CliError::Usage)?
+                    .map_err(|e| CliError::Usage(e.to_string()))?
                     .to_string(),
             );
             idx += 1;
@@ -1145,7 +1156,7 @@ fn parse_plugin_target_args(args: &[String], subcmd: &str) -> Result<PluginTarge
                 }
                 target_name = Some(
                     validate_plugin_name(positional)
-                        .map_err(CliError::Usage)?
+                        .map_err(|e| CliError::Usage(e.to_string()))?
                         .to_string(),
                 );
             }
@@ -1323,7 +1334,7 @@ fn parse_plugin_run_args(args: &[String]) -> Result<PluginRunArgs, CliError> {
                 }
                 name = Some(
                     validate_plugin_name(positional)
-                        .map_err(CliError::Usage)?
+                        .map_err(|e| CliError::Usage(e.to_string()))?
                         .to_string(),
                 );
             }
@@ -1373,7 +1384,7 @@ fn cmd_plugin_run(args: &[String]) -> Result<ExitCode, CliError> {
     let sorted = dedup_and_sort(raw_findings);
     let resolved_bl = resolve_default_baseline(&ws_root, parsed.baseline.as_deref());
     let loaded_baseline = if let Some(bp) = resolved_bl {
-        Some(Baseline::load(&bp).map_err(CliError::Usage)?)
+        Some(Baseline::load(&bp).map_err(|e| CliError::Usage(e.to_string()))?)
     } else {
         None
     };
@@ -1621,29 +1632,31 @@ mod tests {
     #[test]
     fn scrub_plugin_finding_and_parse_plugin_output_sanitize_all_fields() {
         let tok = concat!("ghp_", "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789");
-        let raw_finding = Finding {
-            rule_id: format!("ORG\x1b[31m-\u{202E}-{tok}"),
-            engine: uirapia_core::EngineKind::Iac,
-            severity: Severity::High,
-            confidence: uirapia_core::Confidence::High,
-            cwe: uirapia_core::CweId::new(78),
-            owasp: Some(format!("A03\x1b[31m\u{202E}-{tok}")),
-            message: format!("Msg\x1b[31m\u{202E}-{tok}"),
-            remediation: Some(format!("Rem\x1b[31m\u{202E}-{tok}")),
-            path: PathBuf::from(format!("src/\x1b[31m\u{202E}a-{tok}.py")),
-            start: uirapia_core::SourcePosition::one(),
-            end_line: None,
-            snippet: Some(format!("Snip\x1b[31m\u{202E}-{tok}")),
-            fingerprint: format!("fp\x1b[31m\u{202E}-{tok}"),
-            legacy_fingerprint: Some(format!("lfp\x1b[31m\u{202E}-{tok}")),
-            reachable: None,
-            epss: None,
-            epss_percentile: None,
-            kev: None,
-            purl: Some(format!("pkg:npm/a@1.0.0\x1b[31m\u{202E}-{tok}")),
-            vex_status: Some(format!("affected\x1b[31m\u{202E}-{tok}")),
-        };
+        let mut raw_finding = Finding::new(
+            format!("ORG\x1b[31m-\u{202E}-{tok}"),
+            uirapia_core::EngineKind::Iac,
+            Severity::High,
+            uirapia_core::Confidence::High,
+            format!("Msg\x1b[31m\u{202E}-{tok}"),
+            PathBuf::from(format!("src/\x1b[31m\u{202E}a-{tok}.py")),
+            uirapia_core::SourcePosition::one(),
+            format!("fp\x1b[31m\u{202E}-{tok}"),
+        );
+        raw_finding.cwe = uirapia_core::CweId::new(78);
+        raw_finding.owasp = Some(format!("A03\x1b[31m\u{202E}-{tok}"));
+        raw_finding.remediation = Some(format!("Rem\x1b[31m\u{202E}-{tok}"));
+        raw_finding.snippet = Some(format!("Snip\x1b[31m\u{202E}-{tok}"));
+        raw_finding.legacy_fingerprint = Some(format!("lfp\x1b[31m\u{202E}-{tok}"));
+        raw_finding.purl = Some(format!("pkg:npm/a@1.0.0\x1b[31m\u{202E}-{tok}"));
+        raw_finding.vex_status = Some(format!("affected\x1b[31m\u{202E}-{tok}"));
+        raw_finding.scope = Some(format!("scope\x1b[31m\u{202E}-{tok}"));
+        raw_finding.vuln_id = Some(format!("CVE-2024-1\x1b[31m\u{202E}-{tok}"));
+        raw_finding.aliases = vec![
+            format!("GHSA-1\x1b[31m\u{202E}-{tok}"),
+            "\x1b[31m\u{202E}".to_string(),
+        ];
         let clean = scrub_plugin_finding(raw_finding);
+        assert_eq!(clean.aliases.len(), 1);
         for val in [
             clean.rule_id.as_str(),
             clean.owasp.as_deref().unwrap_or(""),
@@ -1655,6 +1668,9 @@ mod tests {
             clean.legacy_fingerprint.as_deref().unwrap_or(""),
             clean.purl.as_deref().unwrap_or(""),
             clean.vex_status.as_deref().unwrap_or(""),
+            clean.scope.as_deref().unwrap_or(""),
+            clean.vuln_id.as_deref().unwrap_or(""),
+            clean.aliases.first().map_or("", String::as_str),
         ] {
             assert_ne!(val, "");
             assert!(!val.contains(tok), "leaked token in sanitized value");
@@ -1663,33 +1679,31 @@ mod tests {
         }
 
         // Empty optional fields collapse to None when stripped completely.
-        let mut empty_opt = Finding {
-            rule_id: "R1".to_string(),
-            engine: uirapia_core::EngineKind::Sast,
-            severity: Severity::Low,
-            confidence: uirapia_core::Confidence::Low,
-            cwe: None,
-            owasp: Some("\x1b[31m\u{202E}".to_string()),
-            message: "ok".to_string(),
-            remediation: None,
-            path: PathBuf::from("a.py"),
-            start: uirapia_core::SourcePosition::one(),
-            end_line: None,
-            snippet: None,
-            fingerprint: "f".repeat(64),
-            legacy_fingerprint: Some("\x1b[31m".to_string()),
-            reachable: None,
-            epss: None,
-            epss_percentile: None,
-            kev: None,
-            purl: Some("\u{202E}".to_string()),
-            vex_status: Some("\x1b[0m".to_string()),
-        };
+        let mut empty_opt = Finding::new(
+            "R1".to_string(),
+            uirapia_core::EngineKind::Sast,
+            Severity::Low,
+            uirapia_core::Confidence::Low,
+            "ok".to_string(),
+            PathBuf::from("a.py"),
+            uirapia_core::SourcePosition::one(),
+            "f".repeat(64),
+        );
+        empty_opt.owasp = Some("\x1b[31m\u{202E}".to_string());
+        empty_opt.legacy_fingerprint = Some("\x1b[31m".to_string());
+        empty_opt.purl = Some("\u{202E}".to_string());
+        empty_opt.vex_status = Some("\x1b[0m".to_string());
+        empty_opt.scope = Some("\x1b[31m".to_string());
+        empty_opt.vuln_id = Some("\u{202E}".to_string());
+        empty_opt.aliases = vec!["\x1b[0m".to_string()];
         empty_opt = scrub_plugin_finding(empty_opt);
         assert!(empty_opt.owasp.is_none());
         assert!(empty_opt.legacy_fingerprint.is_none());
         assert!(empty_opt.purl.is_none());
         assert!(empty_opt.vex_status.is_none());
+        assert!(empty_opt.scope.is_none());
+        assert!(empty_opt.vuln_id.is_none());
+        assert_eq!(empty_opt.aliases, [] as [String; 0]);
 
         // `parse_plugin_output` formats: empty, array, findings envelope, SARIF, and errors.
         assert!(parse_plugin_output(b"   \n").is_ok_and(|v| v.is_empty()));

@@ -376,16 +376,19 @@ pub(crate) fn render_scan_report(
                 .iter()
                 .map(|f| f.fingerprint.as_str())
                 .collect();
-            let filtered_report = SbomReport {
-                components: report.sbom_report.components.clone(),
-                vulnerabilities: report
+            let mut filtered_report = SbomReport::new(
+                report.sbom_report.components.clone(),
+                report
                     .sbom_report
                     .vulnerabilities
                     .iter()
                     .filter(|v| active_fps.contains(v.fingerprint.as_str()))
                     .cloned()
                     .collect(),
-            };
+            );
+            filtered_report
+                .dependencies
+                .clone_from(&report.sbom_report.dependencies);
             let bom = build_cyclonedx_bom_with_baseline(
                 &report.workspace_name,
                 &filtered_report,
@@ -554,7 +557,8 @@ fn cmd_rules(args: &[String]) -> Result<ExitCode, CliError> {
     let cwd =
         env::current_dir().map_err(|e| CliError::Engine(format!("failed resolving CWD: {e}")))?;
     let ws_root = discover_workspace_root(&cwd);
-    let repo_cfg = UirapiaConfig::load_from_root(&ws_root).map_err(CliError::Usage)?;
+    let repo_cfg =
+        UirapiaConfig::load_from_root(&ws_root).map_err(|e| CliError::Usage(e.to_string()))?;
     let (_custom, rules) =
         resolve_custom_rules(Some(&ws_root), Some(&repo_cfg), &custom_rule_paths).map_err(
             |err| match err {
@@ -884,28 +888,19 @@ mod tests {
             assert!(format_severity_badge(sev, true).contains("\x1b[0m"));
         }
 
-        let sample = Finding {
-            rule_id: "UIRAPIA-TEST-001".to_string(),
-            engine: EngineKind::Sast,
-            severity: Severity::High,
-            confidence: Confidence::High,
-            cwe: CweId::new(78),
-            owasp: None,
-            message: "Unsafe command".to_string(),
-            remediation: None,
-            path: PathBuf::from("src/app.py"),
-            start: SourcePosition::from_1_based(12, 4),
-            end_line: None,
-            snippet: Some("os.system(cmd)".to_string()),
-            fingerprint: "a".repeat(64),
-            legacy_fingerprint: None,
-            reachable: Some(true),
-            epss: None,
-            epss_percentile: None,
-            kev: None,
-            purl: None,
-            vex_status: None,
-        };
+        let mut sample = Finding::new(
+            "UIRAPIA-TEST-001".to_string(),
+            EngineKind::Sast,
+            Severity::High,
+            Confidence::High,
+            "Unsafe command".to_string(),
+            PathBuf::from("src/app.py"),
+            SourcePosition::from_1_based(12, 4),
+            "a".repeat(64),
+        );
+        sample.cwe = CweId::new(78);
+        sample.snippet = Some("os.system(cmd)".to_string());
+        sample.reachable = Some(true);
         let mut buf = Vec::new();
         assert!(write_text_report(&[sample], &mut buf, false).is_ok());
         let txt = String::from_utf8_lossy(&buf);

@@ -1,0 +1,293 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! `uirapia.toml` configuration schema, TOML parser, and fail-closed validator.
+
+use std::fmt;
+use std::fs;
+use std::path::Path;
+
+use serde::{Deserialize, Serialize};
+
+use crate::error::CoreError;
+use crate::fs_safe::read_bounded_regular_file;
+use crate::model::Severity;
+
+/// Controls how `.git` commit history secret scanning behaves when `.git` metadata is absent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum GitHistoryMode {
+    #[default]
+    Never,
+    Auto,
+    Always,
+}
+
+impl GitHistoryMode {
+    /// Parses `"never" | "auto" | "always"` (plus boolean aliases `"true"`/`"false"`/`"on"`/`"off"`).
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "never" | "false" | "off" => Some(Self::Never),
+            "auto" => Some(Self::Auto),
+            "always" | "true" | "on" => Some(Self::Always),
+            _ => None,
+        }
+    }
+
+    /// Returns `true` when commit history scanning is requested (`Auto` or `Always`).
+    pub const fn is_enabled(self) -> bool {
+        !matches!(self, Self::Never)
+    }
+}
+
+impl<'de> Deserialize<'de> for GitHistoryMode {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct GitHistoryModeVisitor;
+
+        impl serde::de::Visitor<'_> for GitHistoryModeVisitor {
+            type Value = GitHistoryMode;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("`never`, `auto`, `always`, or a boolean")
+            }
+
+            fn visit_bool<E>(self, v: bool) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                Ok(if v {
+                    GitHistoryMode::Always
+                } else {
+                    GitHistoryMode::Never
+                })
+            }
+
+            fn visit_str<E>(self, v: &str) -> Result<Self::Value, E>
+            where
+                E: serde::de::Error,
+            {
+                GitHistoryMode::parse(v).ok_or_else(|| {
+                    E::invalid_value(serde::de::Unexpected::Str(v), &"never|auto|always")
+                })
+            }
+        }
+
+        deserializer.deserialize_any(GitHistoryModeVisitor)
+    }
+}
+
+/// Parsed `uirapia.toml` workspace configuration.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UirapiaConfig {
+    #[serde(default)]
+    pub scan: ScanSectionConfig,
+    #[serde(default)]
+    pub rules: RulesSectionConfig,
+    #[serde(default)]
+    pub advisories: AdvisoriesSectionConfig,
+}
+
+/// Workspace `[scan]` configuration section inside `uirapia.toml`.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ScanSectionConfig {
+    pub fail_on: Option<Severity>,
+    pub max_file_bytes: Option<u64>,
+    pub max_history_commits: Option<usize>,
+    #[serde(default)]
+    pub git_history: Option<GitHistoryMode>,
+    #[serde(default)]
+    pub exclude: Vec<String>,
+}
+
+/// Custom declarative rule directory configuration (`[rules]` section in `uirapia.toml`).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RulesSectionConfig {
+    #[serde(default)]
+    pub dirs: Vec<String>,
+}
+
+/// Offline `OSV` advisory freshness gate configuration (`[advisories]` section in `uirapia.toml`).
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AdvisoriesSectionConfig {
+    #[serde(default)]
+    pub require_fresh: bool,
+    pub max_age_hours: Option<u64>,
+}
+
+/// Parses `raw` as a `uirapia.toml` [`UirapiaConfig`] document (for fuzz targets and external
+/// callers without direct `toml` dependency coupling), rejecting unknown fields and invalid values.
+pub fn parse_uirapia_config_toml(raw: &str) -> Result<UirapiaConfig, CoreError> {
+    let cfg: UirapiaConfig = toml::from_str(raw)
+        .map_err(|err| CoreError::InvalidInput(format!("invalid TOML: {err}")))?;
+    cfg.validate()?;
+    Ok(cfg)
+}
+
+impl UirapiaConfig {
+    /// Validates semantic invariants on a parsed [`UirapiaConfig`] (for example, `scan.max_file_bytes > 0`).
+    pub fn validate(&self) -> Result<(), CoreError> {
+        if self.scan.max_file_bytes == Some(0) {
+            return Err(CoreError::InvalidInput(
+                "invalid `scan.max_file_bytes`: must be greater than 0".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Loads `<workspace_root>/uirapia.toml` if present; returns `Ok(default)` when absent, or
+    /// `Err` if the TOML file is symlinked, non-regular, oversized, malformed, contains unknown
+    /// keys, or violates [`UirapiaConfig::validate`].
+    pub fn load_from_root(workspace_root: &Path) -> Result<Self, CoreError> {
+        const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
+        let cfg_path = workspace_root.join("uirapia.toml");
+        if let Err(err) = fs::symlink_metadata(&cfg_path)
+            && err.kind() == std::io::ErrorKind::NotFound
+        {
+            return Ok(Self::default());
+        }
+        let buf =
+            read_bounded_regular_file(&cfg_path, MAX_CONFIG_BYTES, true).map_err(
+                |err| match err {
+                    CoreError::SymlinkRejected(_) => CoreError::SymlinkRejected(format!(
+                        "refusing symlinked config file `{}`",
+                        cfg_path.display()
+                    )),
+                    other => other,
+                },
+            )?;
+        let raw = String::from_utf8(buf).map_err(|err| {
+            CoreError::InvalidInput(format!("failed reading {}: {err}", cfg_path.display()))
+        })?;
+        let cfg: Self = toml::from_str(&raw).map_err(|err| {
+            CoreError::InvalidInput(format!("invalid TOML in {}: {err}", cfg_path.display()))
+        })?;
+        cfg.validate()?;
+        Ok(cfg)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn uirapia_config_deserializes_rules_section_and_defaults() {
+        let with_rules: Result<UirapiaConfig, _> = toml::from_str(
+            r#"
+[scan]
+fail_on = "medium"
+
+[rules]
+dirs = ["rules/custom", "policies/sast.yaml"]
+"#,
+        );
+        assert!(with_rules.is_ok());
+        if let Ok(cfg) = with_rules {
+            assert_eq!(cfg.scan.fail_on, Some(Severity::Medium));
+            assert_eq!(cfg.rules.dirs, vec!["rules/custom", "policies/sast.yaml"]);
+        }
+
+        let without_rules: Result<UirapiaConfig, _> =
+            toml::from_str("[scan]\nfail_on = \"high\"\n");
+        assert!(without_rules.is_ok());
+        if let Ok(cfg) = without_rules {
+            assert_eq!(cfg.rules.dirs, Vec::<String>::new());
+        }
+    }
+
+    #[test]
+    fn uirapia_config_parses_advisories_and_git_history_modes() {
+        let auto_toml: Result<UirapiaConfig, _> = toml::from_str(
+            r#"
+[scan]
+fail_on = "medium"
+git_history = "auto"
+
+[advisories]
+require_fresh = true
+max_age_hours = 24
+"#,
+        );
+        assert!(auto_toml.is_ok());
+        if let Ok(cfg) = auto_toml {
+            assert_eq!(cfg.scan.git_history, Some(GitHistoryMode::Auto));
+            assert!(cfg.advisories.require_fresh);
+            assert_eq!(cfg.advisories.max_age_hours, Some(24));
+        }
+
+        let bool_toml: Result<UirapiaConfig, _> = toml::from_str("[scan]\ngit_history = true\n");
+        assert!(bool_toml.is_ok());
+        if let Ok(cfg) = bool_toml {
+            assert_eq!(cfg.scan.git_history, Some(GitHistoryMode::Always));
+        }
+
+        let false_toml: Result<UirapiaConfig, _> = toml::from_str("[scan]\ngit_history = false\n");
+        assert!(false_toml.is_ok());
+        if let Ok(cfg) = false_toml {
+            assert_eq!(cfg.scan.git_history, Some(GitHistoryMode::Never));
+        }
+
+        let bad_toml: Result<UirapiaConfig, _> =
+            toml::from_str("[scan]\ngit_history = \"bogus\"\n");
+        assert!(bad_toml.is_err());
+
+        assert_eq!(GitHistoryMode::parse("auto"), Some(GitHistoryMode::Auto));
+        assert_eq!(
+            GitHistoryMode::parse("always"),
+            Some(GitHistoryMode::Always)
+        );
+        assert_eq!(GitHistoryMode::parse("never"), Some(GitHistoryMode::Never));
+        assert_eq!(GitHistoryMode::parse("invalid"), None);
+        assert!(GitHistoryMode::Auto.is_enabled());
+        assert!(GitHistoryMode::Always.is_enabled());
+        assert!(!GitHistoryMode::Never.is_enabled());
+    }
+
+    #[test]
+    fn uirapia_config_rejects_unknown_fields_and_zero_max_file_bytes() {
+        for bad_toml in [
+            "unknown_top = 1\n",
+            "[unknown]\nkey = true\n",
+            "[scan]\nmax_commits = 10\n",
+            "[scan]\nfail-on = \"high\"\n",
+            "[scan]\nexcludes = [\"dist\"]\n",
+            "[rules]\ndir = [\"rules\"]\n",
+            "[advisories]\nrequire_fresh_advisories = true\n",
+            "[scan]\nmax_file_bytes = 0\n",
+        ] {
+            assert!(
+                parse_uirapia_config_toml(bad_toml).is_err(),
+                "expected config rejection for:\n{bad_toml}"
+            );
+        }
+
+        let Ok(tmp) = tempfile::tempdir() else {
+            return;
+        };
+        assert!(
+            fs::write(
+                tmp.path().join("uirapia.toml"),
+                "[scan]\nmax_file_bytes = 0\n"
+            )
+            .is_ok()
+        );
+        let zero_res = UirapiaConfig::load_from_root(tmp.path());
+        assert!(matches!(zero_res, Err(CoreError::InvalidInput(_))));
+
+        assert!(
+            fs::write(
+                tmp.path().join("uirapia.toml"),
+                "[scan]\nmax_commits = 100\n"
+            )
+            .is_ok()
+        );
+        let unknown_res = UirapiaConfig::load_from_root(tmp.path());
+        assert!(matches!(unknown_res, Err(CoreError::InvalidInput(_))));
+    }
+}

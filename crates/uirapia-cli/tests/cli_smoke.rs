@@ -2295,6 +2295,93 @@ fn verify_oci_manifest_via_cli(
     }
 }
 
+fn assemble_pem_template(raw: &str) -> String {
+    const PK_KIND: &str = "PRIVATE KEY";
+    let begin_enc = format!("-----BEGIN ENCRYPTED {PK_KIND}-----");
+    let end_enc = format!("-----END ENCRYPTED {PK_KIND}-----");
+    let begin_rsa = format!("-----BEGIN RSA {PK_KIND}-----");
+    let end_rsa = format!("-----END RSA {PK_KIND}-----");
+    raw.replace("{{PEM_BEGIN_ENCRYPTED}}", &begin_enc)
+        .replace("{{PEM_END_ENCRYPTED}}", &end_enc)
+        .replace("{{PEM_BEGIN_RSA}}", &begin_rsa)
+        .replace("{{PEM_END_RSA}}", &end_rsa)
+}
+
+fn verify_assembled_pem_manifest_via_cli(
+    parent: &Path,
+    manifest: &serde_json::Value,
+    covered: &mut std::collections::BTreeSet<String>,
+) {
+    let Ok(td) = tempfile::tempdir() else { return };
+    let mut files = std::collections::BTreeSet::new();
+    if let Some(arr) = manifest
+        .get("must_be_clean_files")
+        .and_then(serde_json::Value::as_array)
+    {
+        for name in arr.iter().filter_map(serde_json::Value::as_str) {
+            files.insert(name.to_string());
+        }
+    }
+    let want = manifest_tuples(manifest);
+    for entry in &want {
+        files.insert(entry.0.clone());
+    }
+    for name in files {
+        let raw = fs::read_to_string(parent.join(&name)).unwrap_or_default();
+        assert_ne!(raw.len(), 0, "missing PEM template `{name}`");
+        let dst = td.path().join(&name);
+        if let Some(dir) = dst.parent() {
+            assert!(fs::create_dir_all(dir).is_ok());
+        }
+        assert!(fs::write(&dst, assemble_pem_template(&raw)).is_ok());
+    }
+    let scan_out = Command::new(uirapia_bin())
+        .args(["scan", "--format", "json"])
+        .arg(td.path())
+        .output();
+    assert!(scan_out.is_ok());
+    let Ok(res) = scan_out else { return };
+    assert!(matches!(res.status.code(), Some(0 | 1)));
+    let got_vals: Vec<serde_json::Value> = serde_json::from_slice(&res.stdout).unwrap_or_default();
+    let mut got = Vec::new();
+    for f in &got_vals {
+        let p = f
+            .get("path")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        assert!(
+            !is_safe_corpus_path(Path::new(p)),
+            "FP on safe assembled PEM fixture `{p}`"
+        );
+        let rid = f
+            .get("rule_id")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        covered.insert(rid.clone());
+        got.push((
+            p.replace('\\', "/"),
+            rid,
+            f.pointer("/start/line")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0),
+            f.pointer("/start/column")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0),
+            f.get("cwe")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            f.get("severity")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .to_ascii_lowercase(),
+        ));
+    }
+    got.sort();
+    assert_eq!(got, want, "assembled PEM manifest mismatch");
+}
+
 fn verify_fs_manifest_against_findings(
     corpus_dir: &Path,
     mp: &Path,
@@ -2410,10 +2497,12 @@ fn cli_corpus_manifests_match_live_scan_and_cover_all_builtin_rules() {
         let raw = fs::read_to_string(&mp).unwrap_or_default();
         let val: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
         let Some(parent) = mp.parent() else { continue };
-        if val.get("scan_mode").and_then(serde_json::Value::as_str) == Some("oci_config") {
-            verify_oci_manifest_via_cli(parent, &val, &mut covered);
-        } else {
-            verify_fs_manifest_against_findings(&corpus_dir, &mp, parent, &val, &fs_findings);
+        match val.get("scan_mode").and_then(serde_json::Value::as_str) {
+            Some("oci_config") => verify_oci_manifest_via_cli(parent, &val, &mut covered),
+            Some("assembled_pem") => {
+                verify_assembled_pem_manifest_via_cli(parent, &val, &mut covered);
+            }
+            _ => verify_fs_manifest_against_findings(&corpus_dir, &mp, parent, &val, &fs_findings),
         }
     }
     let uncovered: Vec<&String> = live_rules.difference(&covered).collect();

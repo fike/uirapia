@@ -861,6 +861,152 @@ fn scan_oci_manifest_dir(
     Ok(got.len())
 }
 
+fn assemble_pem_template(raw: &str) -> String {
+    const PK_KIND: &str = "PRIVATE KEY";
+    let begin_enc = format!("-----BEGIN ENCRYPTED {PK_KIND}-----");
+    let end_enc = format!("-----END ENCRYPTED {PK_KIND}-----");
+    let begin_rsa = format!("-----BEGIN RSA {PK_KIND}-----");
+    let end_rsa = format!("-----END RSA {PK_KIND}-----");
+    raw.replace("{{PEM_BEGIN_ENCRYPTED}}", &begin_enc)
+        .replace("{{PEM_END_ENCRYPTED}}", &end_enc)
+        .replace("{{PEM_BEGIN_RSA}}", &begin_rsa)
+        .replace("{{PEM_END_RSA}}", &end_rsa)
+}
+
+fn scan_assembled_pem_inner(
+    bin_path: &Path,
+    dir: &Path,
+    tmp_dir: &Path,
+    manifest: &JsonVal,
+    covered_rules: &mut BTreeSet<String>,
+) -> Result<usize, String> {
+    let want = manifest_expected_tuples(manifest)?;
+    let mut all_files: BTreeSet<String> = json_string_vec(manifest, "must_be_clean_files")
+        .into_iter()
+        .collect();
+    for entry in &want {
+        all_files.insert(entry.0.clone());
+    }
+    for name in all_files {
+        let raw = fs::read_to_string(dir.join(&name))
+            .map_err(|e| format!("read template {name}: {e}"))?;
+        let dst = tmp_dir.join(&name);
+        if let Some(parent) = dst.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("create_dir_all {}: {e}", parent.display()))?;
+        }
+        fs::write(&dst, assemble_pem_template(&raw))
+            .map_err(|e| format!("write {}: {e}", dst.display()))?;
+    }
+    let out = Command::new(bin_path)
+        .args(["scan", "--format", "json"])
+        .arg(tmp_dir)
+        .output()
+        .map_err(|e| format!("failed scanning assembled PEM fixture: {e}"))?;
+    if !matches!(out.status.code(), Some(0 | 1)) {
+        return Err(format!("assembled PEM scan errored: {}", out.status));
+    }
+    let parsed = parse_json(&String::from_utf8(out.stdout).map_err(|e| e.to_string())?)?;
+    let mut got = Vec::new();
+    for f in parsed.as_arr().into_iter().flatten() {
+        let path_str = f.get("path").and_then(JsonVal::as_str).unwrap_or("");
+        if is_safe_corpus_path(Path::new(path_str)) {
+            return Err(format!(
+                "false positive on safe assembled PEM fixture: `{path_str}`"
+            ));
+        }
+        let tup = finding_tuple(f, None);
+        covered_rules.insert(tup.1.clone());
+        got.push(tup);
+    }
+    got.sort();
+    if got != want {
+        return Err(format!(
+            "assembled PEM manifest mismatch in {} (got {got:?} vs want {want:?})",
+            dir.display()
+        ));
+    }
+    Ok(got.len())
+}
+
+fn scan_assembled_pem_manifest_dir(
+    bin_path: &Path,
+    dir: &Path,
+    manifest: &JsonVal,
+    covered_rules: &mut BTreeSet<String>,
+) -> Result<usize, String> {
+    let tmp_dir = std::env::temp_dir().join(format!("uirapia-xtask-pem-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp_dir);
+    fs::create_dir_all(&tmp_dir)
+        .map_err(|e| format!("create_dir_all {}: {e}", tmp_dir.display()))?;
+    let res = scan_assembled_pem_inner(bin_path, dir, &tmp_dir, manifest, covered_rules);
+    let _ = fs::remove_dir_all(&tmp_dir);
+    res
+}
+
+fn verify_single_manifest(
+    bin_path: &Path,
+    corpus_dir: &Path,
+    m_path: &Path,
+    fs_items: &[JsonVal],
+    covered_rules: &mut BTreeSet<String>,
+) -> Result<usize, String> {
+    let m_raw = fs::read_to_string(m_path).map_err(|e| e.to_string())?;
+    let manifest = parse_json(&m_raw)?;
+    let parent = m_path
+        .parent()
+        .ok_or_else(|| format!("missing parent for {}", m_path.display()))?;
+    match manifest.get("scan_mode").and_then(JsonVal::as_str) {
+        Some("oci_config") => {
+            return scan_oci_manifest_dir(bin_path, parent, &manifest, covered_rules);
+        }
+        Some("assembled_pem") => {
+            return scan_assembled_pem_manifest_dir(bin_path, parent, &manifest, covered_rules);
+        }
+        Some(other) => {
+            return Err(format!(
+                "unsupported scan_mode `{other}` in {}",
+                m_path.display()
+            ));
+        }
+        None => {}
+    }
+    for clean in json_string_vec(&manifest, "must_be_clean_files") {
+        if !parent.join(&clean).is_file() {
+            return Err(format!(
+                "missing clean fixture `{clean}` referenced by {}",
+                m_path.display()
+            ));
+        }
+    }
+    let rel_prefix = parent
+        .strip_prefix(corpus_dir)
+        .map_err(|e| e.to_string())?
+        .to_string_lossy()
+        .replace('\\', "/")
+        + "/";
+    let mut got: Vec<FindingKey> = fs_items
+        .iter()
+        .filter(|f| {
+            f.get("path")
+                .and_then(JsonVal::as_str)
+                .is_some_and(|p| p.replace('\\', "/").starts_with(&rel_prefix))
+        })
+        .map(|f| finding_tuple(f, Some(&rel_prefix)))
+        .collect();
+    got.sort();
+    let want = manifest_expected_tuples(&manifest)?;
+    if got != want {
+        return Err(format!(
+            "manifest mismatch in {} (got {} vs want {})",
+            m_path.display(),
+            got.len(),
+            want.len()
+        ));
+    }
+    Ok(got.len())
+}
+
 pub(crate) fn check_rules_yaml_and_corpus_parity(
     root: &Path,
     bin_path: &Path,
@@ -902,49 +1048,8 @@ pub(crate) fn check_rules_yaml_and_corpus_parity(
     manifests.sort();
     let mut total_tp = 0usize;
     for m_path in manifests {
-        let m_raw = fs::read_to_string(&m_path).map_err(|e| e.to_string())?;
-        let manifest = parse_json(&m_raw)?;
-        let parent = m_path
-            .parent()
-            .ok_or_else(|| format!("missing parent for {}", m_path.display()))?;
-        if manifest.get("scan_mode").and_then(JsonVal::as_str) == Some("oci_config") {
-            total_tp += scan_oci_manifest_dir(bin_path, parent, &manifest, &mut covered_rules)?;
-            continue;
-        }
-        for clean in json_string_vec(&manifest, "must_be_clean_files") {
-            if !parent.join(&clean).is_file() {
-                return Err(format!(
-                    "missing clean fixture `{clean}` referenced by {}",
-                    m_path.display()
-                ));
-            }
-        }
-        let rel_prefix = parent
-            .strip_prefix(&corpus_dir)
-            .map_err(|e| e.to_string())?
-            .to_string_lossy()
-            .replace('\\', "/")
-            + "/";
-        let mut got: Vec<FindingKey> = fs_items
-            .iter()
-            .filter(|f| {
-                f.get("path")
-                    .and_then(JsonVal::as_str)
-                    .is_some_and(|p| p.replace('\\', "/").starts_with(&rel_prefix))
-            })
-            .map(|f| finding_tuple(f, Some(&rel_prefix)))
-            .collect();
-        got.sort();
-        let want = manifest_expected_tuples(&manifest)?;
-        if got != want {
-            return Err(format!(
-                "manifest mismatch in {} (got {} vs want {})",
-                m_path.display(),
-                got.len(),
-                want.len()
-            ));
-        }
-        total_tp += got.len();
+        total_tp +=
+            verify_single_manifest(bin_path, &corpus_dir, &m_path, fs_items, &mut covered_rules)?;
     }
 
     let uncovered: Vec<&String> = live_ids.difference(&covered_rules).collect();
@@ -1024,5 +1129,18 @@ references:
 ";
         let parsed = parse_builtin_rule_yaml(good, Path::new("good.yaml"));
         assert!(parsed.is_ok());
+    }
+
+    #[test]
+    fn assemble_pem_template_expands_placeholders() {
+        const PK_KIND: &str = "PRIVATE KEY";
+        let input =
+            "{{PEM_BEGIN_ENCRYPTED}}\n{{PEM_END_ENCRYPTED}}\n{{PEM_BEGIN_RSA}}\n{{PEM_END_RSA}}";
+        let out = assemble_pem_template(input);
+        assert!(!out.contains("{{PEM_"));
+        assert!(out.contains(&format!("-----BEGIN ENCRYPTED {PK_KIND}-----")));
+        assert!(out.contains(&format!("-----END ENCRYPTED {PK_KIND}-----")));
+        assert!(out.contains(&format!("-----BEGIN RSA {PK_KIND}-----")));
+        assert!(out.contains(&format!("-----END RSA {PK_KIND}-----")));
     }
 }

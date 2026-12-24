@@ -1805,15 +1805,36 @@ api_key: projects/my-proj-123/secrets/api-key/versions/latest
         digits.parse::<usize>().ok()
     }
 
-    type SecretsExpectedMap = BTreeMap<String, Vec<(String, usize, usize, String, String)>>;
+    type CorpusExpectedMap = BTreeMap<String, Vec<(String, usize, usize, String, String)>>;
 
-    fn parse_secrets_manifest_raw(raw: &str) -> (SecretsExpectedMap, Vec<String>) {
-        let mut expected_by_file: SecretsExpectedMap = BTreeMap::new();
+    struct CorpusManifestData {
+        scan_mode: Option<String>,
+        expected_by_file: CorpusExpectedMap,
+        clean_files: Vec<String>,
+    }
+
+    fn assemble_pem_fixture(template: &str) -> String {
+        const PK_KIND: &str = "PRIVATE KEY";
+        let begin_enc = format!("-----BEGIN ENCRYPTED {PK_KIND}-----");
+        let end_enc = format!("-----END ENCRYPTED {PK_KIND}-----");
+        let begin_rsa = format!("-----BEGIN RSA {PK_KIND}-----");
+        let end_rsa = format!("-----END RSA {PK_KIND}-----");
+        template
+            .replace("{{PEM_BEGIN_ENCRYPTED}}", &begin_enc)
+            .replace("{{PEM_END_ENCRYPTED}}", &end_enc)
+            .replace("{{PEM_BEGIN_RSA}}", &begin_rsa)
+            .replace("{{PEM_END_RSA}}", &end_rsa)
+    }
+
+    fn parse_corpus_manifest_json(raw: &str) -> CorpusManifestData {
+        let scan_mode = extract_json_str_field(raw, "scan_mode");
+        let mut expected_by_file: CorpusExpectedMap = BTreeMap::new();
         if let Some((_, after_exp)) = raw.split_once("\"expected_findings\"")
             && let Some((_, after_open)) = after_exp.split_once('[')
             && let Some((array_body, _)) = after_open.split_once(']')
+            && let Some((_, after_brace)) = array_body.split_once('{')
         {
-            for chunk in array_body.split('{').skip(1) {
+            for chunk in after_brace.split('{') {
                 let Some((obj, _)) = chunk.split_once('}') else {
                     continue;
                 };
@@ -1846,22 +1867,35 @@ api_key: projects/my-proj-123/secrets/api-key/versions/latest
                 rest = tail;
             }
         }
-        (expected_by_file, clean_files)
+        CorpusManifestData {
+            scan_mode,
+            expected_by_file,
+            clean_files,
+        }
     }
 
-    fn verify_secrets_corpus_dir(rel_dir: &str) {
+    fn verify_corpus_manifest_dir(rel_dir: &str) {
         let base = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
             .join(rel_dir);
         let raw = fs::read_to_string(base.join("expected.findings.json")).unwrap_or_default();
         assert_ne!(raw.len(), 0, "missing manifest in {rel_dir}");
-        let (expected_by_file, clean_files) = parse_secrets_manifest_raw(&raw);
-        assert!(!expected_by_file.is_empty(), "no SEC entries in {rel_dir}");
-        for (file_rel, mut want) in expected_by_file {
+        let manifest = parse_corpus_manifest_json(&raw);
+        let is_assembled_pem = manifest.scan_mode.as_deref() == Some("assembled_pem");
+        assert!(
+            !manifest.expected_by_file.is_empty(),
+            "no SEC entries in {rel_dir}"
+        );
+        for (file_rel, mut want) in manifest.expected_by_file {
             let src = fs::read_to_string(base.join(&file_rel)).unwrap_or_default();
             assert_ne!(src.len(), 0, "missing {rel_dir}/{file_rel}");
+            let content = if is_assembled_pem {
+                assemble_pem_fixture(&src)
+            } else {
+                src
+            };
             let mut got: Vec<(String, usize, usize, String, String)> =
-                scan_file(&mem_file(&file_rel, &src))
+                scan_file(&mem_file(&file_rel, &content))
                     .into_iter()
                     .map(|f| {
                         (
@@ -1877,11 +1911,16 @@ api_key: projects/my-proj-123/secrets/api-key/versions/latest
             want.sort();
             assert_eq!(got, want, "manifest mismatch in {rel_dir}/{file_rel}");
         }
-        for name in clean_files {
+        for name in manifest.clean_files {
             let src = fs::read_to_string(base.join(&name)).unwrap_or_default();
             assert_ne!(src.len(), 0, "missing clean fixture {rel_dir}/{name}");
+            let content = if is_assembled_pem {
+                assemble_pem_fixture(&src)
+            } else {
+                src
+            };
             assert_eq!(
-                scan_file(&mem_file(&name, &src)).len(),
+                scan_file(&mem_file(&name, &content)).len(),
                 0,
                 "FP in {rel_dir}/{name}"
             );
@@ -1889,10 +1928,10 @@ api_key: projects/my-proj-123/secrets/api-key/versions/latest
     }
 
     #[test]
-    fn secrets_corpus_manifests_match_exactly() {
-        verify_secrets_corpus_dir("testdata/corpus/secrets/json-and-provider-tokens");
-        verify_secrets_corpus_dir("testdata/corpus/secrets/unquoted-env-and-yaml");
-        verify_secrets_corpus_dir("testdata/corpus/secrets/pem-private-keys");
-        verify_secrets_corpus_dir("testdata/corpus/iac/mcp-config");
+    fn corpus_manifests_match_exactly() {
+        verify_corpus_manifest_dir("testdata/corpus/secrets/json-and-provider-tokens");
+        verify_corpus_manifest_dir("testdata/corpus/secrets/unquoted-env-and-yaml");
+        verify_corpus_manifest_dir("testdata/corpus/secrets/pem-private-keys");
+        verify_corpus_manifest_dir("testdata/corpus/iac/mcp-config");
     }
 }

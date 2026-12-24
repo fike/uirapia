@@ -25,6 +25,7 @@ static JAVA_PREFILTER: LazyLock<Option<AhoCorasick>> = LazyLock::new(|| {
             "createQuery",
             "createNativeQuery",
             "X509TrustManager",
+            "X509ExtendedTrustManager",
             "NoopHostnameVerifier",
             "ALLOW_ALL_HOSTNAME_VERIFIER",
             "XMLDecoder",
@@ -180,7 +181,7 @@ fn record_ois_params(method_node: Node<'_>, src: &str, scope: &mut MethodScope) 
 
 fn record_method_state(node: Node<'_>, src: &str, scope: &mut MethodScope) {
     match node.kind() {
-        "variable_declarator" => {
+        "variable_declarator" | "resource" => {
             let (Some(name_node), Some(val_node)) = (
                 node.child_by_field_name("name"),
                 node.child_by_field_name("value"),
@@ -190,9 +191,13 @@ fn record_method_state(node: Node<'_>, src: &str, scope: &mut MethodScope) {
             let var_name = node_text(name_node, src);
             if is_dynamic_java_sql(val_node, src, &scope.tainted_sql_vars, 0) {
                 scope.tainted_sql_vars.insert(var_name.to_string());
+            } else {
+                scope.tainted_sql_vars.remove(var_name);
             }
             if is_ois_creation(val_node, src) {
                 scope.ois_vars.insert(var_name.to_string());
+            } else {
+                scope.ois_vars.remove(var_name);
             }
         }
         "assignment_expression" => {
@@ -202,11 +207,31 @@ fn record_method_state(node: Node<'_>, src: &str, scope: &mut MethodScope) {
             ) else {
                 return;
             };
-            if lhs.kind() == "identifier" {
-                let var_name = node_text(lhs, src);
-                let is_plus_eq = node_text(node, src).contains("+=") && !is_static_java_str(rhs, 0);
-                if is_plus_eq || is_dynamic_java_sql(rhs, src, &scope.tainted_sql_vars, 0) {
+            if lhs.kind() != "identifier" {
+                return;
+            }
+            let var_name = node_text(lhs, src);
+            let op = node
+                .child_by_field_name("operator")
+                .map_or("", |o| node_text(o, src));
+            if op == "+=" {
+                if !is_static_java_str(rhs, 0)
+                    || is_dynamic_java_sql(rhs, src, &scope.tainted_sql_vars, 0)
+                {
                     scope.tainted_sql_vars.insert(var_name.to_string());
+                }
+            } else if op == "=" {
+                if is_dynamic_java_sql(rhs, src, &scope.tainted_sql_vars, 0) {
+                    scope.tainted_sql_vars.insert(var_name.to_string());
+                } else {
+                    scope.tainted_sql_vars.remove(var_name);
+                }
+                let rhs_is_ois = is_ois_creation(rhs, src)
+                    || (rhs.kind() == "identifier" && scope.ois_vars.contains(node_text(rhs, src)));
+                if rhs_is_ois {
+                    scope.ois_vars.insert(var_name.to_string());
+                } else {
+                    scope.ois_vars.remove(var_name);
                 }
             }
         }
@@ -301,6 +326,47 @@ fn check_runtime_exec(node: Node<'_>, file: &ScannedFile, findings: &mut Vec<Fin
     }
 }
 
+fn extract_process_builder_elems<'a>(arg_nodes: &[Node<'a>], src: &str) -> Vec<Node<'a>> {
+    if arg_nodes.len() >= 2 {
+        return arg_nodes.to_vec();
+    }
+    let Some(only) = arg_nodes.first() else {
+        return Vec::new();
+    };
+    match only.kind() {
+        "method_invocation" => {
+            let obj = only
+                .child_by_field_name("object")
+                .map_or("", |n| node_text(n, src));
+            let name = only
+                .child_by_field_name("name")
+                .map_or("", |n| node_text(n, src));
+            let is_list_factory = (obj.ends_with("List") && name == "of")
+                || (obj.ends_with("Arrays") && name == "asList");
+            if !is_list_factory {
+                return Vec::new();
+            }
+            let Some(args) = only.child_by_field_name("arguments") else {
+                return Vec::new();
+            };
+            let mut c = args.walk();
+            args.named_children(&mut c)
+                .filter(|n| !n.kind().contains("comment"))
+                .collect()
+        }
+        "array_creation_expression" => {
+            let Some(init) = only.child_by_field_name("value") else {
+                return Vec::new();
+            };
+            let mut c = init.walk();
+            init.named_children(&mut c)
+                .filter(|n| !n.kind().contains("comment"))
+                .collect()
+        }
+        _ => Vec::new(),
+    }
+}
+
 fn check_process_builder(node: Node<'_>, file: &ScannedFile, findings: &mut Vec<Finding>) {
     let src = &file.content;
     let Some(ty) = node.child_by_field_name("type") else {
@@ -317,27 +383,23 @@ fn check_process_builder(node: Node<'_>, file: &ScannedFile, findings: &mut Vec<
         .named_children(&mut c)
         .filter(|n| !n.kind().contains("comment"))
         .collect();
-    if arg_nodes.len() == 1
-        && let Some(only) = arg_nodes.first()
-        && !is_static_java_str(*only, 0)
-    {
-        findings.push(make_finding(file, &JAVA_001, node, None, None, None));
+    let cmd_elems = extract_process_builder_elems(&arg_nodes, src);
+    let (Some(first), Some(second), Some(third)) =
+        (cmd_elems.first(), cmd_elems.get(1), cmd_elems.get(2))
+    else {
+        return;
+    };
+    if first.kind() != "string_literal" || second.kind() != "string_literal" {
         return;
     }
-    if let (Some(first), Some(second)) = (arg_nodes.first(), arg_nodes.get(1)) {
-        let first_s = node_text(*first, src).trim_matches('"');
-        let sec_s = node_text(*second, src).trim_matches('"');
-        let invokes_shell = matches!(
-            first_s,
-            "sh" | "/bin/sh" | "bash" | "/bin/bash" | "cmd" | "cmd.exe"
-        ) && matches!(sec_s, "-c" | "/c");
-        if invokes_shell
-            && arg_nodes
-                .get(2)
-                .is_some_and(|cmd| !is_static_java_str(*cmd, 0))
-        {
-            findings.push(make_finding(file, &JAVA_001, node, None, None, None));
-        }
+    let first_s = node_text(*first, src).trim_matches('"');
+    let sec_s = node_text(*second, src).trim_matches('"');
+    let invokes_shell = matches!(
+        first_s,
+        "sh" | "/bin/sh" | "bash" | "/bin/bash" | "cmd" | "cmd.exe"
+    ) && matches!(sec_s, "-c" | "/c");
+    if invokes_shell && !is_static_java_str(*third, 0) {
+        findings.push(make_finding(file, &JAVA_001, node, None, None, None));
     }
 }
 
@@ -393,10 +455,13 @@ fn has_empty_check_server_trusted<'a>(class_body: Node<'a>, src: &str) -> Option
 
 fn check_trust_manager_class(node: Node<'_>, file: &ScannedFile, findings: &mut Vec<Finding>) {
     let src = &file.content;
-    let Some(ifaces) = node.child_by_field_name("interfaces") else {
-        return;
-    };
-    if !node_text(ifaces, src).contains("X509TrustManager") {
+    let implements_tm = node
+        .child_by_field_name("interfaces")
+        .is_some_and(|ifaces| node_text(ifaces, src).contains("X509TrustManager"));
+    let extends_tm = node
+        .child_by_field_name("superclass")
+        .is_some_and(|sup| node_text(sup, src).contains("X509ExtendedTrustManager"));
+    if !implements_tm && !extends_tm {
         return;
     }
     if let Some(body) = node.child_by_field_name("body")
@@ -421,7 +486,7 @@ fn check_object_creation_sinks(node: Node<'_>, file: &ScannedFile, findings: &mu
         return;
     };
     let ty_txt = node_text(ty, src);
-    if ty_txt.ends_with("X509TrustManager") {
+    if ty_txt.ends_with("X509TrustManager") || ty_txt.ends_with("X509ExtendedTrustManager") {
         let mut c = node.walk();
         if let Some(body) = node
             .named_children(&mut c)
@@ -458,7 +523,10 @@ fn check_noop_hostname_verifier(node: Node<'_>, file: &ScannedFile, findings: &m
         return;
     }
     let txt = node_text(node, &file.content);
-    if txt.ends_with("ALLOW_ALL_HOSTNAME_VERIFIER") || txt == "NoopHostnameVerifier.INSTANCE" {
+    if txt.ends_with("ALLOW_ALL_HOSTNAME_VERIFIER")
+        || txt == "NoopHostnameVerifier.INSTANCE"
+        || txt.ends_with(".NoopHostnameVerifier.INSTANCE")
+    {
         findings.push(make_finding(
             file,
             &JAVA_003,
@@ -541,5 +609,141 @@ fn check_deser_read_object(
         || (obj.kind() == "identifier" && scope.ois_vars.contains(node_text(obj, src)));
     if is_ois {
         findings.push(make_finding(file, &JAVA_004, node, None, None, None));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use uirapia_core::LineIndex;
+
+    use super::*;
+
+    fn scan_java(src: &str) -> Vec<Finding> {
+        let file = ScannedFile {
+            abs_path: PathBuf::from("Test.java"),
+            rel_path: PathBuf::from("Test.java"),
+            content: src.to_string(),
+            line_index: LineIndex::new(src),
+        };
+        scan(&file, None)
+    }
+
+    #[test]
+    fn process_builder_list_and_var_are_clean_while_shell_wrappers_fire() {
+        let safe = r#"
+import java.util.List;
+class Safe {
+    void run(String host, List<String> cmd) throws Exception {
+        new ProcessBuilder(List.of("ping", "-c", "1", host)).start();
+        new ProcessBuilder(cmd).start();
+        new ProcessBuilder("sh", "-c", "echo ok").start();
+    }
+}
+"#;
+        let safe_hits = scan_java(safe);
+        assert_eq!(safe_hits.len(), 0, "unexpected FPs: {safe_hits:?}");
+
+        let bad = r#"
+import java.util.Arrays;
+import java.util.List;
+class Bad {
+    void run(String userCmd, String host) throws Exception {
+        new ProcessBuilder("sh", "-c", userCmd).start();
+        new ProcessBuilder(List.of("sh", "-c", userCmd)).start();
+        new ProcessBuilder(Arrays.asList("/bin/bash", "-c", "ping " + host)).start();
+        new ProcessBuilder(new String[]{"cmd.exe", "/c", userCmd}).start();
+    }
+}
+"#;
+        let hits = scan_java(bad);
+        assert_eq!(
+            hits.iter()
+                .filter(|f| f.rule_id == "UIRAPIA-JAVA-001")
+                .count(),
+            4,
+            "got: {hits:?}"
+        );
+    }
+
+    #[test]
+    fn sql_taint_kill_structural_plus_eq_ois_reassignment_extended_tm_and_fqn_noop() {
+        let safe = r#"
+import java.net.Socket;
+import java.security.cert.X509Certificate;
+import java.sql.Statement;
+import javax.net.ssl.X509ExtendedTrustManager;
+class SafeSql {
+    void run(Statement stmt, String u) throws Exception {
+        String sql = "SELECT " + u;
+        sql = "SELECT * FROM users WHERE id = ?";
+        stmt.executeQuery(sql);
+        String opSql = "SELECT * FROM t WHERE op = '+='";
+        stmt.executeQuery(opSql);
+        opSql = buildSafe("a += b");
+        stmt.executeQuery(opSql);
+    }
+    String buildSafe(String x) { return x; }
+}
+class GoodTm extends X509ExtendedTrustManager {
+    public void checkServerTrusted(X509Certificate[] c, String a, Socket s) {
+        if (c == null) throw new IllegalArgumentException();
+    }
+}
+"#;
+        let safe_hits = scan_java(safe);
+        assert_eq!(safe_hits.len(), 0, "unexpected FPs: {safe_hits:?}");
+
+        let bad = r#"
+import java.io.InputStream;
+import java.io.ObjectInputStream;
+import java.net.Socket;
+import java.security.cert.X509Certificate;
+import java.sql.Statement;
+import javax.net.ssl.X509ExtendedTrustManager;
+class Bad {
+    void run(InputStream in, Statement stmt, String user) throws Exception {
+        ObjectInputStream ois = null;
+        ois = new ObjectInputStream(in);
+        ois.readObject();
+        try (ObjectInputStream ois2 = new ObjectInputStream(in)) {
+            ois2.readObject();
+        }
+        String sql = "SELECT * FROM u WHERE id = ";
+        sql += user;
+        stmt.executeQuery(sql);
+        Object hv = org.apache.http.conn.ssl.NoopHostnameVerifier.INSTANCE;
+        X509ExtendedTrustManager anon = new X509ExtendedTrustManager() {
+            public void checkServerTrusted(X509Certificate[] c, String a, Socket s) {}
+        };
+    }
+}
+class BadTm extends X509ExtendedTrustManager {
+    public void checkServerTrusted(X509Certificate[] c, String a, Socket s) {}
+}
+"#;
+        let hits = scan_java(bad);
+        assert_eq!(
+            hits.iter()
+                .filter(|f| f.rule_id == "UIRAPIA-JAVA-004")
+                .count(),
+            2,
+            "expected 2 JAVA-004 hits, got: {hits:?}"
+        );
+        assert_eq!(
+            hits.iter()
+                .filter(|f| f.rule_id == "UIRAPIA-JAVA-002")
+                .count(),
+            1,
+            "expected 1 JAVA-002 hit, got: {hits:?}"
+        );
+        assert_eq!(
+            hits.iter()
+                .filter(|f| f.rule_id == "UIRAPIA-JAVA-003")
+                .count(),
+            3,
+            "expected 3 JAVA-003 hits, got: {hits:?}"
+        );
     }
 }

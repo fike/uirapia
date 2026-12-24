@@ -8,4 +8,9 @@ class SafeUsersController < ApplicationController
     User.where(email: params[:email])
     YAML.safe_load(params[:payload])
   end
+
+  def search(filters)
+    User.where(filters)
+    User.where("a" + "b" + "c")
+  end
 end

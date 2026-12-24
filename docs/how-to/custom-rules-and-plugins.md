@@ -43,7 +43,7 @@ query: |
 
 Key authoring rules:
 - **Rule IDs:** Use an organization prefix (e.g., `ORG-PY-001`). The entire `UIRAPIA-` prefix is reserved (case-insensitively); using `UIRAPIA-*` or duplicating rule IDs fails loudly with exit code `2`.
-- **`languages`:** Accepts `python` (`py`), `javascript` (`js`, `jsx`), `typescript` (compiles against **both** `.ts` and `.tsx`), `ts` (`.ts` only), `tsx` (`.tsx` only), `go` (`golang`), `rust` (`rs`), `java`, `php`, `c`, `cpp` (`c++`, `cxx`), and `ruby` (`rb`).
+- **`languages`:** Accepts `python` (`py`), `javascript` (`js`, `jsx`), `typescript` (compiles against **both** `.ts`/`.mts`/`.cts` and `.tsx`), `ts` (`.ts`, `.mts`, `.cts` only), `tsx` (`.tsx` only), `go` (`golang`), `rust` (`rs`), `java`, `php`, `c`, `cpp` (`c++`, `cxx`), and `ruby` (`rb`).
 - **`prefilters` (optional, recommended):** Literal substrings checked in a single `AhoCorasick` pass before executing matching `Tree-sitter` queries so non-matching files or rules skip query evaluation completely.
 - **Supported `Tree-sitter` predicates:** `#eq?`, `#not-eq?`, `#any-eq?`, `#any-not-eq?`, `#match?`, `#not-match?`, `#any-match?`, `#any-not-match?`, `#any-of?`, and `#not-any-of?`. Unsupported predicates or directives (such as `#contains?`, `#equals?`, `#is?`, `#is-not?`, or `#set!`) are rejected at compile time with exit code `2`.
 - **Capture precedence:** Findings anchor on `@finding` -> `@sink` / `@vuln` -> first non-`_` capture.
@@ -91,7 +91,7 @@ uirapia scan ./tests --rules .uirapia/rules --format text
 Expected output: `tests/unsafe.py` reports `1` `ORG-PY-001` finding and exits `1`, while `tests/safe.py` reports `0` findings.
 
 If a custom rule does not behave as expected:
-1. **Verify `languages`:** Confirm the `languages` array covers the target extension (`typescript` compiles against both `.ts` and `.tsx`; use `ts` or `tsx` to target one individually).
+1. **Verify `languages`:** Confirm the `languages` array covers the target extension (`typescript` compiles against both `.ts`/`.mts`/`.cts` and `.tsx`; use `ts` or `tsx` to target one individually).
 2. **Isolate `prefilters`:** Temporarily clear `prefilters` to confirm whether a literal substring skipped the file or the `Tree-sitter` query itself missed the pattern.
 3. **Inspect CST node kinds:** Run `tree-sitter parse tests/unsafe.py` (or the Tree-sitter Playground) to verify exact AST node names and ensure `@finding` wraps the intended node.
 

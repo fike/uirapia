@@ -130,7 +130,7 @@ query: |
     (#eq? @fn "md5"))
 ```
 
-- **Supported `languages` (11 `Tree-sitter` grammars):** `python` (`py`), `javascript` (`js`, `jsx`), `typescript` (compiles against **both** `.ts` and `.tsx`), `ts` (`.ts` only), `tsx` (`.tsx` only), `go` (`golang`), `rust` (`rs`), `java`, `php`, `c`, `cpp` (`c++`, `cxx`), `ruby` (`rb`).
+- **Supported `languages` (11 `Tree-sitter` grammars):** `python` (`py`), `javascript` (`js`, `jsx`), `typescript` (compiles against **both** `.ts`/`.mts`/`.cts` and `.tsx`), `ts` (`.ts`, `.mts`, `.cts` only), `tsx` (`.tsx` only), `go` (`golang`), `rust` (`rs`), `java`, `php`, `c`, `cpp` (`c++`, `cxx`), `ruby` (`rb`).
 - **Optional fields:** `references` (URL/doc list exported to `RuleMetadata.references`) and `prefilters` (literal substrings checked prior to CST query execution).
 - **Guardrails:** `[rules].dirs` must remain confined inside the workspace root with no symlink traversal; malformed YAML, unknown keys, anchors/aliases, built-in ID collisions, or invalid `Tree-sitter` S-expressions fail loudly with exit code `2`.
 

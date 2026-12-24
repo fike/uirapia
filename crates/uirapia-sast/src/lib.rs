@@ -60,7 +60,9 @@ pub fn scan_file_with_custom(file: &ScannedFile, custom: Option<&CustomRuleSet>)
         }
         match lower.get(..ext.len()).unwrap_or(&[]) {
             b"py" => python::scan(file, custom),
-            b"js" | b"jsx" | b"ts" | b"tsx" | b"mjs" | b"cjs" => js::scan(file, custom),
+            b"js" | b"jsx" | b"ts" | b"tsx" | b"mjs" | b"cjs" | b"mts" | b"cts" => {
+                js::scan(file, custom)
+            }
             b"go" => go::scan(file, custom),
             b"rs" => rust_lang::scan(file, custom),
             b"java" => java::scan(file, custom),
@@ -947,6 +949,52 @@ mod tests {
             assert!(!snip.contains(raw_pw));
             assert!(!snip.contains("StraddlingByte240"));
             assert!(!format!("{f:?}").contains(raw_pw));
+        }
+    }
+
+    #[test]
+    fn ts_mts_and_cts_extensions_dispatch_builtin_and_custom_rules() {
+        let yaml = r#"# SPDX-License-Identifier: Apache-2.0
+id: ORG-TS-EXT-001
+license: Apache-2.0
+engine: sast
+languages: [typescript]
+severity: medium
+confidence: high
+cwe: CWE-94
+message: "Banned custom_eval helper."
+remediation: "Remove custom_eval."
+prefilters:
+  - custom_eval
+query: |
+  (call_expression
+    function: (identifier) @finding
+    (#eq? @finding "custom_eval"))
+"#;
+        let parsed = CustomRuleSet::from_yaml_str(yaml, Path::new("ts-ext.yaml"));
+        assert!(parsed.is_ok(), "failed compiling custom YAML: {parsed:?}");
+        let Ok(rules) = parsed else {
+            return;
+        };
+
+        let unsafe_ts = "export function run(src: string): void { eval(src); custom_eval(src); }\n";
+        let safe_ts = "export function ok(name: string): string { return name.trim(); }\n";
+        for ext in ["mts", "cts"] {
+            let findings =
+                scan_file_with_custom(&mem_file(&format!("mod.{ext}"), unsafe_ts), Some(&rules));
+            assert!(
+                findings.iter().any(|f| f.rule_id == "UIRAPIA-JS-001"),
+                "expected UIRAPIA-JS-001 for .{ext}, got: {findings:?}"
+            );
+            assert!(
+                findings.iter().any(|f| f.rule_id == "ORG-TS-EXT-001"),
+                "expected ORG-TS-EXT-001 for .{ext}, got: {findings:?}"
+            );
+            assert_eq!(
+                scan_file_with_custom(&mem_file(&format!("safe.{ext}"), safe_ts), Some(&rules))
+                    .len(),
+                0
+            );
         }
     }
 }

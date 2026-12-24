@@ -25,6 +25,24 @@
       "line": 18,
       "cwe": "CWE-416",
       "severity": "high"
+    },
+    {
+      "file": "unsafe.cpp",
+      "line": 25,
+      "cwe": "CWE-78",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe.cpp",
+      "line": 26,
+      "cwe": "CWE-120",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe.cpp",
+      "line": 27,
+      "cwe": "CWE-78",
+      "severity": "high"
     }
   ],
   "must_be_clean_files": [

@@ -31,6 +31,30 @@
       "line": 13,
       "cwe": "CWE-98",
       "severity": "high"
+    },
+    {
+      "file": "unsafe.php",
+      "line": 14,
+      "cwe": "CWE-89",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe.php",
+      "line": 15,
+      "cwe": "CWE-502",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe.php",
+      "line": 16,
+      "cwe": "CWE-89",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe.php",
+      "line": 17,
+      "cwe": "CWE-89",
+      "severity": "high"
     }
   ],
   "must_be_clean_files": [

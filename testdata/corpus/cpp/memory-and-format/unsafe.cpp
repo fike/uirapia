@@ -18,3 +18,12 @@ void handle_untrusted(const char* user_input, const char* cmd) {
     int leaked = s->role;
     (void)leaked;
 }
+
+void handle_assigned_and_exec(char* dst, const char* src, const char* cmd, char* const argv[], char* const envp[]) {
+    int rc = 0;
+    char buf[32];
+    rc = system(cmd);
+    scanf("%*d %s", buf);
+    execvp("/bin/sh", argv);
+    (void)dst; (void)src; (void)rc; (void)envp;
+}

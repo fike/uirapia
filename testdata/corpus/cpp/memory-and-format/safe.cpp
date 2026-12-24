@@ -17,3 +17,10 @@ void handle_safe(const char* user_input) {
     auto s = std::make_unique<Session>();
     s->role = 2;
 }
+
+void handle_safe_exec_and_scanf(const char* user_input, char* const argv[], char* const envp[]) {
+    char buf[32];
+    scanf("%*d %15s", buf);
+    execl("/usr/bin/ls", "ls", "-la", user_input, NULL);
+    execve("/usr/bin/git", argv, envp);
+}

@@ -139,6 +139,10 @@ struct PhpScope {
     user_tainted: HashSet<String>,
     /// Variables holding dynamically concatenated/interpolated strings (e.g. `$sql = "SELECT " . $x`).
     dynamic_str_vars: HashSet<String>,
+    /// Variables proven to hold only compile-time static string/path expressions.
+    static_str_vars: HashSet<String>,
+    /// Variables proven to be escaped specifically for shell sinks (`escapeshellarg`/`escapeshellcmd`).
+    shell_escaped_vars: HashSet<String>,
 }
 
 pub(crate) fn scan(file: &ScannedFile, custom: Option<&CustomRuleSet>) -> Vec<Finding> {
@@ -185,7 +189,7 @@ fn walk_php(
 
     match node.kind() {
         "shell_command_expression" => {
-            if !is_static_php_expr(node, &file.content, 0) {
+            if !is_static_template_literal(node) {
                 findings.push(make_finding(file, &PHP_001, node, None, None, None));
             }
         }
@@ -197,7 +201,7 @@ fn walk_php(
         "include_expression"
         | "include_once_expression"
         | "require_expression"
-        | "require_once_expression" => check_file_inclusion(node, file, findings),
+        | "require_once_expression" => check_file_inclusion(node, file, scope, findings),
         _ => {}
     }
 
@@ -258,40 +262,86 @@ fn record_php_assignment(node: Node<'_>, src: &str, scope: &mut PhpScope) {
     if var_name.is_empty() || is_superglobal_name(var_name) {
         return;
     }
-    if expr_has_user_taint(rhs, src, scope, 0) {
+    let rhs_tainted = expr_has_user_taint(rhs, src, scope, 0);
+    let rhs_static = is_static_php_expr_with_scope(rhs, src, Some(scope), 0);
+    let rhs_shell_safe = is_shell_safe_php_expr(rhs, src, scope, 0);
+    if node.kind() == "augmented_assignment_expression" {
+        let prev_static = scope.static_str_vars.contains(var_name);
+        let prev_shell_safe = prev_static || scope.shell_escaped_vars.contains(var_name);
+        if rhs_tainted {
+            scope.user_tainted.insert(var_name.to_string());
+        }
+        if prev_static && rhs_static {
+            scope.static_str_vars.insert(var_name.to_string());
+            scope.shell_escaped_vars.remove(var_name);
+        } else {
+            scope.static_str_vars.remove(var_name);
+            scope.dynamic_str_vars.insert(var_name.to_string());
+            if prev_shell_safe && rhs_shell_safe {
+                scope.shell_escaped_vars.insert(var_name.to_string());
+            } else {
+                scope.shell_escaped_vars.remove(var_name);
+            }
+        }
+        return;
+    }
+
+    if rhs_tainted {
         scope.user_tainted.insert(var_name.to_string());
         scope.dynamic_str_vars.insert(var_name.to_string());
-    } else if !is_static_php_expr(rhs, src, 0) {
+        scope.static_str_vars.remove(var_name);
+        if rhs_shell_safe {
+            scope.shell_escaped_vars.insert(var_name.to_string());
+        } else {
+            scope.shell_escaped_vars.remove(var_name);
+        }
+    } else if rhs_static {
+        scope.static_str_vars.insert(var_name.to_string());
+        scope.user_tainted.remove(var_name);
+        scope.dynamic_str_vars.remove(var_name);
+        scope.shell_escaped_vars.remove(var_name);
+    } else {
         scope.dynamic_str_vars.insert(var_name.to_string());
+        scope.user_tainted.remove(var_name);
+        scope.static_str_vars.remove(var_name);
+        if rhs_shell_safe {
+            scope.shell_escaped_vars.insert(var_name.to_string());
+        } else {
+            scope.shell_escaped_vars.remove(var_name);
+        }
     }
 }
 
-fn is_static_php_expr(node: Node<'_>, src: &str, depth: usize) -> bool {
+fn is_static_template_literal(node: Node<'_>) -> bool {
+    let mut c = node.walk();
+    node.named_children(&mut c)
+        .all(|ch| matches!(ch.kind(), "string_content" | "escape_sequence"))
+}
+
+fn is_static_php_expr_with_scope(
+    node: Node<'_>,
+    src: &str,
+    scope: Option<&PhpScope>,
+    depth: usize,
+) -> bool {
     if depth > MAX_AST_DEPTH {
         return false;
     }
     match node.kind() {
         "string" | "nowdoc_string" | "integer" | "float" | "boolean" | "null" => true,
         "name" => is_safe_path_constant(node_text(node, src)),
-        "encapsed_string" => {
-            let mut c = node.walk();
-            !node.named_children(&mut c).any(|ch| {
-                matches!(
-                    ch.kind(),
-                    "variable_name"
-                        | "dynamic_variable_name"
-                        | "subscript_expression"
-                        | "member_access_expression"
-                        | "function_call_expression"
-                )
-            })
+        "variable_name" => {
+            let var = node_text(node, src).trim_start_matches('$');
+            scope.is_some_and(|s| s.static_str_vars.contains(var))
         }
+        "encapsed_string" => is_static_template_literal(node),
         "binary_expression" => {
             if let (Some(l), Some(r)) = (
                 node.child_by_field_name("left"),
                 node.child_by_field_name("right"),
             ) {
-                is_static_php_expr(l, src, depth + 1) && is_static_php_expr(r, src, depth + 1)
+                is_static_php_expr_with_scope(l, src, scope, depth + 1)
+                    && is_static_php_expr_with_scope(r, src, scope, depth + 1)
             } else {
                 false
             }
@@ -299,17 +349,14 @@ fn is_static_php_expr(node: Node<'_>, src: &str, depth: usize) -> bool {
         "parenthesized_expression" => {
             let mut c = node.walk();
             node.named_children(&mut c)
-                .all(|ch| is_static_php_expr(ch, src, depth + 1))
+                .all(|ch| is_static_php_expr_with_scope(ch, src, scope, depth + 1))
         }
         "function_call_expression" => {
             let fn_name = node
                 .child_by_field_name("function")
                 .map_or("", |f| node_text(f, src))
                 .trim_start_matches('\\');
-            if fn_name.eq_ignore_ascii_case("escapeshellarg")
-                || fn_name.eq_ignore_ascii_case("intval")
-                || fn_name.eq_ignore_ascii_case("floatval")
-            {
+            if fn_name.eq_ignore_ascii_case("intval") || fn_name.eq_ignore_ascii_case("floatval") {
                 return true;
             }
             if fn_name.eq_ignore_ascii_case("dirname")
@@ -318,9 +365,56 @@ fn is_static_php_expr(node: Node<'_>, src: &str, depth: usize) -> bool {
                 let mut c = args.walk();
                 return args
                     .named_children(&mut c)
-                    .all(|a| is_static_php_expr(prune_arg(a), src, depth + 1));
+                    .all(|a| is_static_php_expr_with_scope(prune_arg(a), src, scope, depth + 1));
             }
             false
+        }
+        _ => false,
+    }
+}
+
+fn is_shell_safe_php_expr(node: Node<'_>, src: &str, scope: &PhpScope, depth: usize) -> bool {
+    if depth > MAX_AST_DEPTH {
+        return false;
+    }
+    if is_static_php_expr_with_scope(node, src, Some(scope), depth) {
+        return true;
+    }
+    match node.kind() {
+        "variable_name" => {
+            let var = node_text(node, src).trim_start_matches('$');
+            scope.shell_escaped_vars.contains(var)
+        }
+        "encapsed_string" => {
+            let mut c = node.walk();
+            node.named_children(&mut c).all(|ch| {
+                matches!(ch.kind(), "string_content" | "escape_sequence")
+                    || is_shell_safe_php_expr(ch, src, scope, depth + 1)
+            })
+        }
+        "binary_expression" => {
+            if let (Some(l), Some(r)) = (
+                node.child_by_field_name("left"),
+                node.child_by_field_name("right"),
+            ) {
+                is_shell_safe_php_expr(l, src, scope, depth + 1)
+                    && is_shell_safe_php_expr(r, src, scope, depth + 1)
+            } else {
+                false
+            }
+        }
+        "parenthesized_expression" => {
+            let mut c = node.walk();
+            node.named_children(&mut c)
+                .all(|ch| is_shell_safe_php_expr(ch, src, scope, depth + 1))
+        }
+        "function_call_expression" => {
+            let fn_name = node
+                .child_by_field_name("function")
+                .map_or("", |f| node_text(f, src))
+                .trim_start_matches('\\');
+            fn_name.eq_ignore_ascii_case("escapeshellarg")
+                || fn_name.eq_ignore_ascii_case("escapeshellcmd")
         }
         _ => false,
     }
@@ -401,30 +495,12 @@ fn expr_has_user_taint(node: Node<'_>, src: &str, scope: &PhpScope, depth: usize
     false
 }
 
-fn is_dynamic_sql_or_cmd(node: Node<'_>, src: &str, scope: &PhpScope) -> bool {
-    if is_static_php_expr(node, src, 0) {
-        return false;
-    }
-    if node.kind() == "function_call_expression" {
-        let fn_name = node
-            .child_by_field_name("function")
-            .map_or("", |f| node_text(f, src))
-            .trim_start_matches('\\')
-            .to_ascii_lowercase();
-        if matches!(
-            fn_name.as_str(),
-            "escapeshellarg" | "escapeshellcmd" | "intval"
-        ) {
-            return false;
-        }
-    }
-    if node.kind() == "variable_name" {
-        let var = node_text(node, src).trim_start_matches('$');
-        return is_superglobal_name(var)
-            || scope.user_tainted.contains(var)
-            || scope.dynamic_str_vars.contains(var);
-    }
-    true
+fn is_dynamic_for_shell(node: Node<'_>, src: &str, scope: &PhpScope) -> bool {
+    !is_shell_safe_php_expr(node, src, scope, 0)
+}
+
+fn is_dynamic_for_sql(node: Node<'_>, src: &str, scope: &PhpScope) -> bool {
+    !is_static_php_expr_with_scope(node, src, Some(scope), 0)
 }
 
 fn check_php_function_call(
@@ -446,9 +522,10 @@ fn check_php_function_call(
         fn_name.as_str(),
         "exec" | "shell_exec" | "system" | "passthru" | "popen" | "proc_open" | "pcntl_exec"
     ) {
-        if args.first().is_some_and(|a| {
-            !is_static_php_expr(*a, src, 0) && is_dynamic_sql_or_cmd(*a, src, scope)
-        }) {
+        if args
+            .first()
+            .is_some_and(|a| is_dynamic_for_shell(*a, src, scope))
+        {
             findings.push(make_finding(file, &PHP_001, node, None, None, None));
         }
         return;
@@ -460,7 +537,7 @@ fn check_php_function_call(
     ) {
         if args
             .first()
-            .is_some_and(|q| is_dynamic_sql_or_cmd(*q, src, scope))
+            .is_some_and(|q| is_dynamic_for_sql(*q, src, scope))
         {
             findings.push(make_finding(file, &PHP_002, node, None, None, None));
         }
@@ -472,7 +549,7 @@ fn check_php_function_call(
         "mysqli_query" | "mysqli_real_query" | "mysqli_multi_query"
     ) {
         let query_arg = args.get(1).or_else(|| args.first());
-        if query_arg.is_some_and(|q| is_dynamic_sql_or_cmd(*q, src, scope)) {
+        if query_arg.is_some_and(|q| is_dynamic_for_sql(*q, src, scope)) {
             findings.push(make_finding(file, &PHP_002, node, None, None, None));
         }
         return;
@@ -483,7 +560,7 @@ fn check_php_function_call(
         return;
     }
 
-    check_php_eval_deser_preg(&fn_name, &args, node, file, findings);
+    check_php_eval_deser_preg(&fn_name, &args, node, file, scope, findings);
 }
 
 fn check_php_define_secret(
@@ -547,11 +624,110 @@ fn check_php_define_secret(
     findings.push(f);
 }
 
+fn strip_php_string_quotes(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if let Some(inner) = trimmed
+        .strip_prefix('\'')
+        .and_then(|s| s.strip_suffix('\''))
+    {
+        return inner;
+    }
+    if let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+        return inner;
+    }
+    trimmed
+}
+
+fn preg_pattern_has_eval_modifier(pat: Node<'_>, src: &str) -> bool {
+    if !matches!(pat.kind(), "string" | "encapsed_string") {
+        return false;
+    }
+    let unquoted = strip_php_string_quotes(node_text(pat, src));
+    let Some(delim) = unquoted.chars().next() else {
+        return false;
+    };
+    if delim.is_alphanumeric() || delim == '\\' || delim.is_whitespace() {
+        return false;
+    }
+    let close_delim = match delim {
+        '(' => ')',
+        '{' => '}',
+        '[' => ']',
+        '<' => '>',
+        other => other,
+    };
+    let Some(rest) = unquoted.get(delim.len_utf8()..) else {
+        return false;
+    };
+    let Some((_, flags)) = rest.rsplit_once(close_delim) else {
+        return false;
+    };
+    !flags.is_empty() && flags.bytes().all(|b| b.is_ascii_alphabetic()) && flags.contains('e')
+}
+
+fn is_static_allowed_classes_list(arr: Node<'_>) -> bool {
+    let mut c = arr.walk();
+    for elem in arr.named_children(&mut c) {
+        if elem.kind() != "array_element_initializer" {
+            return false;
+        }
+        let mut ec = elem.walk();
+        let vals: Vec<Node<'_>> = elem
+            .named_children(&mut ec)
+            .filter(|ch| !ch.kind().contains("comment"))
+            .collect();
+        let Some(val) = vals.last() else {
+            return false;
+        };
+        let is_static_class = match val.kind() {
+            "string" | "class_constant_access_expression" => true,
+            "encapsed_string" => is_static_template_literal(*val),
+            _ => false,
+        };
+        if !is_static_class {
+            return false;
+        }
+    }
+    true
+}
+
+fn has_safe_unserialize_options(opts: Node<'_>, src: &str) -> bool {
+    if opts.kind() != "array_creation_expression" {
+        return false;
+    }
+    let mut c = opts.walk();
+    for elem in opts.named_children(&mut c) {
+        if elem.kind() != "array_element_initializer" {
+            continue;
+        }
+        let mut ec = elem.walk();
+        let parts: Vec<Node<'_>> = elem
+            .named_children(&mut ec)
+            .filter(|ch| !ch.kind().contains("comment"))
+            .collect();
+        let (Some(key), Some(val)) = (parts.first(), parts.get(1)) else {
+            continue;
+        };
+        if strip_php_string_quotes(node_text(*key, src)).eq_ignore_ascii_case("allowed_classes") {
+            if val.kind() == "boolean" && node_text(*val, src).trim().eq_ignore_ascii_case("false")
+            {
+                return true;
+            }
+            if val.kind() == "array_creation_expression" {
+                return is_static_allowed_classes_list(*val);
+            }
+            return false;
+        }
+    }
+    false
+}
+
 fn check_php_eval_deser_preg(
     fn_name: &str,
     args: &[Node<'_>],
     node: Node<'_>,
     file: &ScannedFile,
+    scope: &PhpScope,
     findings: &mut Vec<Finding>,
 ) {
     let src = &file.content;
@@ -561,13 +737,15 @@ fn check_php_eval_deser_preg(
         } else {
             args.first()
         };
-        if target_arg.is_some_and(|a| !is_static_php_expr(*a, src, 0)) {
+        if target_arg.is_some_and(|a| !is_static_php_expr_with_scope(*a, src, Some(scope), 0)) {
             findings.push(make_finding(file, &PHP_004, node, None, Some(94), None));
         }
     } else if fn_name == "unserialize" {
         if let Some(first) = args.first()
-            && !is_static_php_expr(*first, src, 0)
-            && args.len() < 2
+            && !is_static_php_expr_with_scope(*first, src, Some(scope), 0)
+            && !args
+                .get(1)
+                .is_some_and(|opts| has_safe_unserialize_options(*opts, src))
         {
             findings.push(make_finding(
                 file,
@@ -580,22 +758,16 @@ fn check_php_eval_deser_preg(
         }
     } else if fn_name == "preg_replace"
         && let Some(pat) = args.first()
+        && preg_pattern_has_eval_modifier(*pat, src)
     {
-        let pat_txt = node_text(*pat, src).trim_matches(['"', '\'']);
-        if let Some(delim) = pat_txt.chars().next()
-            && !delim.is_alphanumeric()
-            && let Some((_, flags)) = pat_txt.rsplit_once(delim)
-            && flags.contains('e')
-        {
-            findings.push(make_finding(
-                file,
-                &PHP_004,
-                node,
-                None,
-                Some(94),
-                Some("`preg_replace()` uses deprecated `/e` code-evaluation modifier."),
-            ));
-        }
+        findings.push(make_finding(
+            file,
+            &PHP_004,
+            node,
+            None,
+            Some(94),
+            Some("`preg_replace()` uses deprecated `/e` code-evaluation modifier."),
+        ));
     }
 }
 
@@ -612,7 +784,17 @@ fn check_php_method_call(
     let method = node_text(name_node, src).to_ascii_lowercase();
     if !matches!(
         method.as_str(),
-        "query" | "exec" | "prepare" | "raw" | "whereraw" | "selectraw" | "orderraw"
+        "query"
+            | "exec"
+            | "prepare"
+            | "raw"
+            | "whereraw"
+            | "orwhereraw"
+            | "selectraw"
+            | "orderbyraw"
+            | "havingraw"
+            | "orhavingraw"
+            | "groupbyraw"
     ) {
         return;
     }
@@ -644,7 +826,7 @@ fn check_php_method_call(
                 | "anonymous_function"
                 | "arrow_function"
         )
-        && is_dynamic_sql_or_cmd(*q, src, scope)
+        && is_dynamic_for_sql(*q, src, scope)
     {
         findings.push(make_finding(file, &PHP_002, node, None, None, None));
     }
@@ -667,7 +849,12 @@ fn check_echo_or_print(
     }
 }
 
-fn check_file_inclusion(node: Node<'_>, file: &ScannedFile, findings: &mut Vec<Finding>) {
+fn check_file_inclusion(
+    node: Node<'_>,
+    file: &ScannedFile,
+    scope: &PhpScope,
+    findings: &mut Vec<Finding>,
+) {
     let src = &file.content;
     let mut c = node.walk();
     let Some(arg) = node
@@ -676,7 +863,7 @@ fn check_file_inclusion(node: Node<'_>, file: &ScannedFile, findings: &mut Vec<F
     else {
         return;
     };
-    if !is_static_php_expr(arg, src, 0) {
+    if !is_static_php_expr_with_scope(arg, src, Some(scope), 0) {
         findings.push(make_finding(
             file,
             &PHP_004,
@@ -685,5 +872,295 @@ fn check_file_inclusion(node: Node<'_>, file: &ScannedFile, findings: &mut Vec<F
             Some(98),
             Some("Dynamic path passed to `include`/`require` allows Local/Remote File Inclusion (`LFI`/`RFI`)."),
         ));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use uirapia_core::{CweId, LineIndex};
+
+    use super::*;
+
+    fn scan_php(src: &str) -> Vec<Finding> {
+        let file = ScannedFile {
+            abs_path: PathBuf::from("sample.php"),
+            rel_path: PathBuf::from("sample.php"),
+            content: src.to_string(),
+            line_index: LineIndex::new(src),
+        };
+        scan(&file, None)
+    }
+
+    #[test]
+    fn encapsed_string_detects_method_nullsafe_and_scoped_calls() {
+        let bad = r#"<?php
+$pdo->query("SELECT * FROM u WHERE id = {$req->get('id')}");
+exec("ping {$user->getHost()}");
+$pdo->query("SELECT {$user?->id}");
+$pdo->query("SELECT {$user?->getId()}");
+exec("cmd " . "{${Foo::bar()}}");
+"#;
+        let findings = scan_php(bad);
+        assert_eq!(findings.len(), 5, "got: {findings:?}");
+        assert_eq!(
+            findings
+                .iter()
+                .filter(|f| f.rule_id == "UIRAPIA-PHP-002")
+                .count(),
+            3
+        );
+        assert_eq!(
+            findings
+                .iter()
+                .filter(|f| f.rule_id == "UIRAPIA-PHP-001")
+                .count(),
+            2
+        );
+
+        let safe = "<?php\n$pdo->query(\"SELECT 1\");\n";
+        assert_eq!(scan_php(safe).len(), 0);
+    }
+
+    #[test]
+    fn preg_replace_handles_paired_delimiters_without_false_positives() {
+        let safe = r"<?php
+preg_replace('(hello)', 'hi', $input);
+preg_replace('{echo}', 'x', $input);
+preg_replace('[a-z]+', 'x', $input);
+preg_replace('<test>', 'x', $input);
+preg_replace($regex, 'x', $input);
+";
+        assert_eq!(scan_php(safe).len(), 0);
+
+        let bad = r"<?php
+preg_replace('(hello)e', 'hi', $input);
+preg_replace('{foo}ie', 'bar', $input);
+preg_replace('[a-z]e', 'x', $input);
+preg_replace('<foo>e', 'x', $input);
+preg_replace('/foo/ie', 'bar', $input);
+";
+        let findings = scan_php(bad);
+        assert_eq!(findings.len(), 5, "got: {findings:?}");
+        assert!(
+            findings
+                .iter()
+                .all(|f| f.rule_id == "UIRAPIA-PHP-004" && f.cwe == CweId::new(94))
+        );
+    }
+
+    #[test]
+    fn backtick_allows_static_commands_but_flags_dynamic_and_keeps_output_dynamic() {
+        let safe = "<?php\n`ls -la`;\n";
+        assert_eq!(scan_php(safe).len(), 0);
+
+        let bad = r"<?php
+`ping $host`;
+`ping {$user->getHost()}`;
+$out = `ls -la`;
+$pdo->query($out);
+";
+        let findings = scan_php(bad);
+        assert_eq!(
+            findings
+                .iter()
+                .filter(|f| f.rule_id == "UIRAPIA-PHP-001")
+                .count(),
+            2,
+            "got: {findings:?}"
+        );
+        assert_eq!(
+            findings
+                .iter()
+                .filter(|f| f.rule_id == "UIRAPIA-PHP-002")
+                .count(),
+            1,
+            "command output must stay dynamic for SQL sink, got: {findings:?}"
+        );
+    }
+
+    #[test]
+    fn unserialize_validates_allowed_classes_option() {
+        let bad = r"<?php
+unserialize($x);
+unserialize($x, ['allowed_classes' => true]);
+unserialize($x, []);
+unserialize($x, ['max_depth' => 5]);
+unserialize($x, $opts);
+unserialize($x, ['allowed_classes' => [$cls]]);
+";
+        let findings = scan_php(bad);
+        assert_eq!(findings.len(), 6, "got: {findings:?}");
+        assert!(
+            findings
+                .iter()
+                .all(|f| f.rule_id == "UIRAPIA-PHP-004" && f.cwe == CweId::new(502))
+        );
+
+        let safe = r"<?php
+unserialize($x, ['allowed_classes' => false]);
+unserialize($x, array('allowed_classes' => false));
+unserialize($x, ['allowed_classes' => []]);
+unserialize($x, ['allowed_classes' => [SafeDto::class]]);
+";
+        assert_eq!(scan_php(safe).len(), 0);
+    }
+
+    #[test]
+    fn escapeshellarg_only_sanitizes_shell_sinks() {
+        let bad = r#"<?php
+$pdo->query("SELECT * FROM u WHERE id = " . escapeshellarg($_GET['id']));
+mysqli_query($c, escapeshellarg($q));
+include escapeshellarg($_GET['page']);
+eval(escapeshellarg($_GET['code']));
+$s = escapeshellarg($_GET['x']);
+$pdo->query($s);
+include $s;
+"#;
+        let findings = scan_php(bad);
+        assert_eq!(findings.len(), 6, "got: {findings:?}");
+        assert_eq!(
+            findings
+                .iter()
+                .filter(|f| f.rule_id == "UIRAPIA-PHP-002")
+                .count(),
+            3
+        );
+        assert_eq!(
+            findings
+                .iter()
+                .filter(|f| f.rule_id == "UIRAPIA-PHP-004" && f.cwe == CweId::new(98))
+                .count(),
+            2
+        );
+        assert_eq!(
+            findings
+                .iter()
+                .filter(|f| f.rule_id == "UIRAPIA-PHP-004" && f.cwe == CweId::new(94))
+                .count(),
+            1
+        );
+
+        let safe = r#"<?php
+exec("ping -c 1 " . escapeshellarg($_GET['host']));
+$s = escapeshellarg($_GET['host']);
+exec("ping " . $s);
+"#;
+        assert_eq!(scan_php(safe).len(), 0);
+    }
+
+    #[test]
+    fn laravel_raw_methods_and_scope_aware_file_inclusion() {
+        let bad_sql = r#"<?php
+$q->orderByRaw("name " . $dir);
+$q->orWhereRaw("age > " . $_GET['a']);
+$q->havingRaw("c > " . $min);
+$q->orHavingRaw("c > " . $min);
+$q->groupByRaw($col);
+"#;
+        let sql_findings = scan_php(bad_sql);
+        assert_eq!(sql_findings.len(), 5, "got: {sql_findings:?}");
+        assert!(sql_findings.iter().all(|f| f.rule_id == "UIRAPIA-PHP-002"));
+
+        let safe_sql = r#"<?php
+$q->orderByRaw("created_at DESC");
+$q->orWhereRaw("age > ?", [$a]);
+"#;
+        assert_eq!(scan_php(safe_sql).len(), 0);
+
+        let safe_inc = r"<?php
+$cfg = __DIR__ . '/config.php';
+require_once $cfg;
+$dir = __DIR__ . '/inc';
+require_once $dir . '/boot.php';
+$p = __DIR__;
+$p .= '/a.php';
+require_once $p;
+";
+        assert_eq!(scan_php(safe_inc).len(), 0);
+
+        let bad_inc = r"<?php
+$p = $_GET['p'];
+require_once $p;
+require_once $unknown;
+$q = __DIR__ . '/a.php';
+$q = $_GET['p'];
+require_once $q;
+";
+        let inc_findings = scan_php(bad_inc);
+        assert_eq!(inc_findings.len(), 3, "got: {inc_findings:?}");
+        assert!(
+            inc_findings
+                .iter()
+                .all(|f| f.rule_id == "UIRAPIA-PHP-004" && f.cwe == CweId::new(98))
+        );
+    }
+
+    #[test]
+    fn define_xss_eval_dirname_and_receiver_exclusions_work() {
+        let dyn_secret = concat!("DbPass", "Value987654321");
+        let code = format!(
+            r#"<?php
+define('DB_PASSWORD', '{dyn_secret}');
+define('DB_PASSWORD', 'changeme_placeholder');
+define('APP_TITLE', 'HelloWorld');
+$id = $_GET['id'];
+echo $id;
+print htmlspecialchars($id, ENT_QUOTES, 'UTF-8');
+print (int)$id;
+mysqli_query($conn, "SELECT * FROM t WHERE id = $id");
+mysql_query("SELECT * FROM t WHERE id = $id");
+eval($id);
+assert($id);
+create_function('$x', $id);
+$request->query('page');
+DB::raw("COUNT(*) + $id");
+require_once dirname(__DIR__) . '/init.php';
+function helper($param) {{
+    $pdo->query("SELECT " . $param);
+}}
+"#
+        );
+        let findings = scan_php(&code);
+        let php005: Vec<_> = findings
+            .iter()
+            .filter(|f| f.rule_id == "UIRAPIA-PHP-005")
+            .collect();
+        assert_eq!(php005.len(), 1);
+        assert!(
+            php005
+                .first()
+                .is_some_and(|f| !f.message.contains(dyn_secret)
+                    && !f.snippet.as_deref().unwrap_or("").contains(dyn_secret))
+        );
+        assert_eq!(
+            findings
+                .iter()
+                .filter(|f| f.rule_id == "UIRAPIA-PHP-003")
+                .count(),
+            1
+        );
+        assert_eq!(
+            findings
+                .iter()
+                .filter(|f| f.rule_id == "UIRAPIA-PHP-002")
+                .count(),
+            4
+        );
+        assert_eq!(
+            findings
+                .iter()
+                .filter(|f| f.rule_id == "UIRAPIA-PHP-004" && f.cwe == CweId::new(94))
+                .count(),
+            3
+        );
+        assert_eq!(
+            findings
+                .iter()
+                .filter(|f| f.rule_id == "UIRAPIA-PHP-004" && f.cwe == CweId::new(98))
+                .count(),
+            0
+        );
     }
 }

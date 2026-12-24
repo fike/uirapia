@@ -42,6 +42,20 @@ static CPP_PREFILTER: LazyLock<Option<AhoCorasick>> = LazyLock::new(|| {
             "_wsystem",
             "popen",
             "_popen",
+            "execl",
+            "execlp",
+            "execle",
+            "execv",
+            "execvp",
+            "execvpe",
+            "execve",
+            "_execl",
+            "_execlp",
+            "_execle",
+            "_execv",
+            "_execvp",
+            "_execvpe",
+            "_execve",
             "mktemp",
             "_mktemp",
             "tmpnam",
@@ -213,53 +227,39 @@ fn walk_c_cpp(
         return;
     }
     if node.kind() == "return_statement" {
-        check_uaf_in_subtree(node, file, freed_ptrs, findings, 0);
+        let mut c = node.walk();
+        for child in node.children(&mut c) {
+            walk_c_cpp(child, file, freed_ptrs, findings, depth + 1);
+        }
         freed_ptrs.clear();
         return;
     }
 
-    if handle_lifetime_statements(node, file, freed_ptrs, findings) {
-        return;
-    }
-
-    if node.kind() == "call_expression" {
-        check_call_sinks(node, file, freed_ptrs, findings);
-    }
-
-    let mut c = node.walk();
-    for child in node.children(&mut c) {
-        walk_c_cpp(child, file, freed_ptrs, findings, depth + 1);
-    }
-}
-
-fn handle_lifetime_statements(
-    node: Node<'_>,
-    file: &ScannedFile,
-    freed_ptrs: &mut HashSet<String>,
-    findings: &mut Vec<Finding>,
-) -> bool {
-    let src = &file.content;
     match node.kind() {
         "assignment_expression" => {
             if let Some(rhs) = node.child_by_field_name("right") {
-                check_uaf_in_subtree(rhs, file, freed_ptrs, findings, 0);
+                walk_c_cpp(rhs, file, freed_ptrs, findings, depth + 1);
             }
             if let Some(lhs) = node.child_by_field_name("left") {
                 if lhs.kind() == "identifier" {
-                    freed_ptrs.remove(node_text(lhs, src));
+                    freed_ptrs.remove(node_text(lhs, &file.content));
                 } else {
-                    check_uaf_in_subtree(lhs, file, freed_ptrs, findings, 0);
+                    walk_c_cpp(lhs, file, freed_ptrs, findings, depth + 1);
                 }
             }
-            true
+            return;
         }
         "delete_expression" => {
             let mut c = node.walk();
+            for child in node.children(&mut c) {
+                walk_c_cpp(child, file, freed_ptrs, findings, depth + 1);
+            }
+            let mut c2 = node.walk();
             if let Some(target) = node
-                .named_children(&mut c)
+                .named_children(&mut c2)
                 .find(|n| n.kind() == "identifier")
             {
-                let name = node_text(target, src);
+                let name = node_text(target, &file.content);
                 if !freed_ptrs.insert(name.to_string()) {
                     findings.push(make_finding(
                         file,
@@ -271,13 +271,20 @@ fn handle_lifetime_statements(
                     ));
                 }
             }
-            true
+            return;
         }
         "pointer_expression" | "field_expression" | "subscript_expression" => {
             check_uaf_deref(node, file, freed_ptrs, findings);
-            false
         }
-        _ => false,
+        "call_expression" => {
+            check_call_sinks(node, file, freed_ptrs, findings);
+        }
+        _ => {}
+    }
+
+    let mut c = node.walk();
+    for child in node.children(&mut c) {
+        walk_c_cpp(child, file, freed_ptrs, findings, depth + 1);
     }
 }
 
@@ -317,28 +324,6 @@ fn check_uaf_deref(
             Some(416),
             Some("Pointer dereferenced after `free()` / `delete` (Use-After-Free)."),
         ));
-    }
-}
-
-fn check_uaf_in_subtree(
-    node: Node<'_>,
-    file: &ScannedFile,
-    freed_ptrs: &HashSet<String>,
-    findings: &mut Vec<Finding>,
-    depth: usize,
-) {
-    if depth > MAX_AST_DEPTH || freed_ptrs.is_empty() {
-        return;
-    }
-    if matches!(
-        node.kind(),
-        "pointer_expression" | "field_expression" | "subscript_expression"
-    ) {
-        check_uaf_deref(node, file, freed_ptrs, findings);
-    }
-    let mut c = node.walk();
-    for child in node.children(&mut c) {
-        check_uaf_in_subtree(child, file, freed_ptrs, findings, depth + 1);
     }
 }
 
@@ -388,7 +373,8 @@ fn has_unbounded_percent_s(fmt_lit: &str) -> bool {
             }
             let mut j = i + 1;
             if bytes.get(j) == Some(&b'*') {
-                return false;
+                i = j + 1;
+                continue;
             }
             let mut has_width = false;
             while let Some(&d) = bytes.get(j) {
@@ -405,6 +391,8 @@ fn has_unbounded_percent_s(fmt_lit: &str) -> bool {
             if bytes.get(j) == Some(&b's') && !has_width {
                 return true;
             }
+            i = j.max(i + 1);
+            continue;
         }
         i += 1;
     }
@@ -499,6 +487,75 @@ fn check_buffer_and_format_calls(
     }
 }
 
+fn strip_c_string_quotes(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if let Some(inner) = trimmed.strip_prefix('"').and_then(|s| s.strip_suffix('"')) {
+        return inner;
+    }
+    trimmed
+}
+
+fn is_null_c_expr(node: Node<'_>, src: &str) -> bool {
+    let compact: String = node_text(node, src)
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace())
+        .collect();
+    matches!(
+        compact.as_str(),
+        "NULL" | "nullptr" | "0" | "(void*)0" | "((void*)0)"
+    )
+}
+
+fn is_shell_exec_literal(arg: Node<'_>, src: &str) -> bool {
+    if !is_static_c_string(arg, 0) {
+        return false;
+    }
+    let unquoted = strip_c_string_quotes(node_text(arg, src));
+    let base = unquoted.rsplit(['/', '\\']).next().unwrap_or(unquoted);
+    matches!(
+        base.to_ascii_lowercase().as_str(),
+        "sh" | "bash"
+            | "dash"
+            | "zsh"
+            | "ksh"
+            | "ash"
+            | "csh"
+            | "tcsh"
+            | "cmd"
+            | "cmd.exe"
+            | "powershell"
+            | "powershell.exe"
+            | "pwsh"
+    )
+}
+
+fn is_unsafe_exec_call(name: &str, args: &[Node<'_>], src: &str) -> bool {
+    let Some(exec_path) = args.first() else {
+        return false;
+    };
+    if !is_static_c_string(*exec_path, 0) {
+        return true;
+    }
+    if !is_shell_exec_literal(*exec_path, src) {
+        return false;
+    }
+    if matches!(
+        name,
+        "execv" | "execvp" | "execvpe" | "execve" | "_execv" | "_execvp" | "_execvpe" | "_execve"
+    ) {
+        return args.get(1).is_some();
+    }
+    for arg in args.iter().skip(2) {
+        if is_null_c_expr(*arg, src) {
+            break;
+        }
+        if !is_static_c_string(*arg, 0) {
+            return true;
+        }
+    }
+    false
+}
+
 fn check_cmd_and_tmp_calls(
     name: &str,
     args: &[Node<'_>],
@@ -509,6 +566,12 @@ fn check_cmd_and_tmp_calls(
     match name {
         "system" | "_wsystem" | "popen" | "_popen"
             if args.first().is_some_and(|c| !is_static_c_string(*c, 0)) =>
+        {
+            findings.push(make_finding(file, &CPP_003, node, None, None, None));
+        }
+        "execl" | "execlp" | "execle" | "execv" | "execvp" | "execvpe" | "execve" | "_execl"
+        | "_execlp" | "_execle" | "_execv" | "_execvp" | "_execvpe" | "_execve"
+            if is_unsafe_exec_call(name, args, &file.content) =>
         {
             findings.push(make_finding(file, &CPP_003, node, None, None, None));
         }
@@ -523,5 +586,219 @@ fn check_cmd_and_tmp_calls(
             ));
         }
         _ => {}
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use uirapia_core::LineIndex;
+
+    use super::*;
+
+    fn scan_c(src: &str) -> Vec<Finding> {
+        let file = ScannedFile {
+            abs_path: PathBuf::from("sample.c"),
+            rel_path: PathBuf::from("sample.c"),
+            content: src.to_string(),
+            line_index: LineIndex::new(src),
+        };
+        scan(&file, false, None)
+    }
+
+    fn scan_cpp(src: &str) -> Vec<Finding> {
+        let file = ScannedFile {
+            abs_path: PathBuf::from("sample.cpp"),
+            rel_path: PathBuf::from("sample.cpp"),
+            content: src.to_string(),
+            line_index: LineIndex::new(src),
+        };
+        scan(&file, true, None)
+    }
+
+    #[test]
+    fn assignment_and_return_sinks_fire_while_preserving_uaf_tracking() {
+        let code = r"
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+int f(char* dst, const char* src, const char* fmt, const char* cmd) {
+    int rc;
+    char* p;
+    int n;
+    rc = system(cmd);
+    p = strcpy(dst, src);
+    n = printf(fmt);
+    (void)rc; (void)p; (void)n;
+    return system(cmd);
+}
+int uaf_use(void) {
+    int* p = (int*)malloc(sizeof(int));
+    free(p);
+    *p = 1;
+    return *p;
+}
+int uaf_reassigned(void) {
+    int* p = (int*)malloc(sizeof(int));
+    free(p);
+    p = (int*)malloc(sizeof(int));
+    *p = 1;
+    return *p;
+}
+";
+        let findings = scan_c(code);
+        assert_eq!(
+            findings
+                .iter()
+                .filter(|f| f.rule_id == "UIRAPIA-CPP-003")
+                .count(),
+            2,
+            "expected system() in assignment and return, got: {findings:?}"
+        );
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.rule_id == "UIRAPIA-CPP-001" && f.start.line.get() == 10),
+            "expected strcpy() in assignment, got: {findings:?}"
+        );
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.rule_id == "UIRAPIA-CPP-002" && f.start.line.get() == 11),
+            "expected printf() in assignment, got: {findings:?}"
+        );
+        let uaf_lines: Vec<usize> = findings
+            .iter()
+            .filter(|f| f.rule_id == "UIRAPIA-CPP-004")
+            .map(|f| f.start.line.get())
+            .collect();
+        assert_eq!(uaf_lines, vec![18, 19]);
+    }
+
+    #[test]
+    fn scanf_suppressed_star_does_not_skip_later_unbounded_percent_s() {
+        let code = r#"
+#include <cstdio>
+void f(const char* in, char* buf) {
+    scanf("%*d %s", buf);
+    sscanf(in, "%*[^:]:%s", buf);
+    scanf("%*s");
+    scanf("%*d %15s", buf);
+}
+"#;
+        let lines: Vec<usize> = scan_c(code)
+            .into_iter()
+            .filter(|f| f.rule_id == "UIRAPIA-CPP-001")
+            .map(|f| f.start.line.get())
+            .collect();
+        assert_eq!(lines, vec![4, 5]);
+    }
+
+    #[test]
+    fn exec_family_flags_dynamic_and_shell_exec_but_allows_direct_static_binaries() {
+        let bad = r#"
+#include <unistd.h>
+void run_bad(const char* user_cmd, char* const argv[], char* const envp[]) {
+    execl("/bin/sh", "sh", "-c", user_cmd, NULL);
+    execle("/bin/bash", "bash", "-c", user_cmd, NULL, envp);
+    execvp(user_cmd, argv);
+    execvp("/bin/sh", argv);
+    execve(user_cmd, argv, envp);
+    execve("/bin/sh", argv, envp);
+}
+"#;
+        let bad_lines: Vec<usize> = scan_c(bad)
+            .into_iter()
+            .filter(|f| f.rule_id == "UIRAPIA-CPP-003")
+            .map(|f| f.start.line.get())
+            .collect();
+        assert_eq!(bad_lines, vec![4, 5, 6, 7, 8, 9]);
+
+        let safe = r#"
+#include <unistd.h>
+void run_safe(const char* user_dir, char* const argv[], char* const envp[]) {
+    execl("/usr/bin/ls", "ls", "-la", user_dir, NULL);
+    execve("/usr/bin/git", argv, envp);
+    execl("/bin/sh", "sh", "-c", "echo ok", NULL);
+}
+"#;
+        assert_eq!(scan_cpp(safe).len(), 0);
+    }
+
+    #[test]
+    fn buffer_format_tmp_double_free_delete_and_branch_clearing_work() {
+        let code = r#"
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+void sinks(char* buf, const char* fmt, const char* cmd, int flag) {
+    gets(buf);
+    sprintf(buf, "%s", fmt);
+    fprintf(stderr, fmt);
+    snprintf(buf, 32, fmt);
+    popen(cmd, "r");
+    mktemp(buf);
+    tmpnam(buf);
+    scanf("%%s %s", buf);
+    char* a = (char*)malloc(8);
+    free(a);
+    free(a);
+    int* b = new int(1);
+    delete b;
+    delete b;
+    char* c = (char*)malloc(8);
+    free(c);
+    char ch = c[0];
+    (void)ch;
+    char* d = (char*)malloc(8);
+    if (flag) {
+        free(d);
+    }
+    d[0] = 'x';
+}
+"#;
+        let findings = scan_cpp(code);
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.rule_id == "UIRAPIA-CPP-001" && f.cwe == uirapia_core::CweId::new(242))
+        );
+        assert_eq!(
+            findings
+                .iter()
+                .filter(|f| f.rule_id == "UIRAPIA-CPP-002")
+                .count(),
+            2
+        );
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.rule_id == "UIRAPIA-CPP-003" && f.start.line.get() == 10)
+        );
+        assert_eq!(
+            findings
+                .iter()
+                .filter(|f| f.rule_id == "UIRAPIA-CPP-004"
+                    && f.cwe == uirapia_core::CweId::new(377))
+                .count(),
+            2
+        );
+        assert_eq!(
+            findings
+                .iter()
+                .filter(|f| f.rule_id == "UIRAPIA-CPP-004"
+                    && f.cwe == uirapia_core::CweId::new(415))
+                .count(),
+            2
+        );
+        assert_eq!(
+            findings
+                .iter()
+                .filter(|f| f.rule_id == "UIRAPIA-CPP-004"
+                    && f.cwe == uirapia_core::CweId::new(416))
+                .count(),
+            1
+        );
     }
 }

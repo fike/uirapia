@@ -14,8 +14,8 @@ use uirapia_sarif::{
 };
 
 use crate::CliError;
-use crate::image_cmd::{resolve_default_advisory_db, resolve_default_baseline};
-use crate::pipeline::{ScanError, generate_workspace_sbom};
+use crate::scan_engine::{SbomFormat, generate_workspace_sbom};
+use crate::workspace_ctx::{ScanError, resolve_default_advisory_db, resolve_default_baseline};
 
 const SBOM_USAGE: &str = "\
 Emit CycloneDX 1.6 SBOM or OpenVEX v0.2.0 statements.
@@ -32,24 +32,6 @@ OPTIONS:
     -o, --output <FILE>        Write output to <FILE> instead of stdout
     -h, --help                 Print this help message
 ";
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum SbomFormat {
-    CycloneDx,
-    OpenVex,
-}
-
-impl SbomFormat {
-    pub(crate) fn parse(raw: &str) -> Result<Self, String> {
-        match raw.trim().to_ascii_lowercase().as_str() {
-            "cyclonedx" | "cdx" => Ok(Self::CycloneDx),
-            "openvex" | "vex" => Ok(Self::OpenVex),
-            other => Err(format!(
-                "unsupported SBOM format `{other}` (expected `cyclonedx` or `openvex`)"
-            )),
-        }
-    }
-}
 
 struct SbomArgs {
     target: PathBuf,

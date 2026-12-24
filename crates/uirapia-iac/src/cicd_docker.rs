@@ -8,38 +8,35 @@ use uirapia_core::{
     compute_fingerprint, compute_fingerprint_v2, disambiguate_v2_fingerprints,
 };
 
+use crate::{has_ext_ascii_ci, path_has_parent_segments_ci, starts_with_ascii_ci};
+
 pub const RULE_GHA_UNPINNED_ACTION: &str = "UIRAPIA-GHA-001";
 pub const RULE_GHA_SCRIPT_INJECTION: &str = "UIRAPIA-GHA-002";
 pub const RULE_DOCKER_TLS_BYPASS: &str = "UIRAPIA-DOCKER-001";
 pub const RULE_DOCKER_ROOT_USER: &str = "UIRAPIA-DOCKER-002";
 
 pub(crate) fn is_github_workflow_file(file: &ScannedFile) -> bool {
-    let rel = file.rel_path_str().to_ascii_lowercase();
-    let abs = file.abs_path_str().to_ascii_lowercase();
-    (rel.contains(".github/workflows/") || abs.contains("/.github/workflows/"))
-        && file
-            .extension_lower()
-            .is_some_and(|ext| ext == "yml" || ext == "yaml")
+    (has_ext_ascii_ci(file, "yml") || has_ext_ascii_ci(file, "yaml"))
+        && (path_has_parent_segments_ci(&file.rel_path, &[".github", "workflows"])
+            || path_has_parent_segments_ci(&file.abs_path, &[".github", "workflows"]))
 }
 
 pub(crate) fn is_dockerfile(file: &ScannedFile) -> bool {
     let Some(name) = file.file_name_str() else {
         return false;
     };
-    let lower = name.to_ascii_lowercase();
-    if lower == "dockerfile"
-        || lower == "containerfile"
-        || lower.starts_with("dockerfile.")
-        || lower.starts_with("dockerfile_")
-        || lower.starts_with("dockerfile-")
-        || lower.starts_with("containerfile.")
-        || lower.starts_with("containerfile_")
-        || lower.starts_with("containerfile-")
+    if name.eq_ignore_ascii_case("dockerfile")
+        || name.eq_ignore_ascii_case("containerfile")
+        || starts_with_ascii_ci(name, "dockerfile.")
+        || starts_with_ascii_ci(name, "dockerfile_")
+        || starts_with_ascii_ci(name, "dockerfile-")
+        || starts_with_ascii_ci(name, "containerfile.")
+        || starts_with_ascii_ci(name, "containerfile_")
+        || starts_with_ascii_ci(name, "containerfile-")
     {
         return true;
     }
-    file.extension_lower()
-        .is_some_and(|ext| ext == "dockerfile" || ext == "containerfile")
+    has_ext_ascii_ci(file, "dockerfile") || has_ext_ascii_ci(file, "containerfile")
 }
 
 fn is_safe_gha_scalar_event_ref(tok: &str) -> bool {

@@ -78,10 +78,7 @@ fn is_terraform_json_name(name: &str) -> bool {
 }
 
 pub(crate) fn is_terraform_file(file: &ScannedFile) -> bool {
-    if file
-        .extension_lower()
-        .is_some_and(|ext| ext == "tf" || ext == "tofu")
-    {
+    if crate::has_ext_ascii_ci(file, "tf") || crate::has_ext_ascii_ci(file, "tofu") {
         return true;
     }
     file.file_name_str().is_some_and(is_terraform_json_name)

@@ -20,8 +20,8 @@ use uirapia_core::{
 };
 use uirapia_sarif::{parse_sarif_json, sarif_to_findings};
 
-use crate::image_cmd::resolve_default_baseline;
-use crate::pipeline::{ScanError, ScanReport, dedup_and_sort};
+use crate::scan_engine::{ScanReport, finalize_findings};
+use crate::workspace_ctx::{ScanError, all_builtin_rules, resolve_default_baseline};
 use crate::{CliError, OutputFormat, render_scan_report, use_ansi_color};
 
 const REGISTRY_FILENAME: &str = "plugins.toml";
@@ -1381,29 +1381,24 @@ fn cmd_plugin_run(args: &[String]) -> Result<ExitCode, CliError> {
         ScanError::Engine(m) => CliError::Engine(m),
     })?;
 
-    let sorted = dedup_and_sort(raw_findings);
     let resolved_bl = resolve_default_baseline(&ws_root, parsed.baseline.as_deref());
     let loaded_baseline = if let Some(bp) = resolved_bl {
         Some(Baseline::load(&bp).map_err(|e| CliError::Usage(e.to_string()))?)
     } else {
         None
     };
-    let (findings, suppressed_count) = if let Some(bl) = &loaded_baseline {
-        bl.filter_findings(sorted)
-    } else {
-        (sorted, 0)
-    };
+    let finalized = finalize_findings(raw_findings, loaded_baseline.as_ref());
 
     let report = ScanReport {
-        findings,
+        findings: finalized.findings,
         files_scanned: 1,
         history_commits_scanned: 0,
-        suppressed_count,
+        suppressed_count: finalized.suppressed_count,
         effective_fail_on: parsed.fail_on,
         workspace_name: parsed.name.clone(),
         sbom_report: SbomReport::default(),
         loaded_baseline,
-        active_rules: crate::pipeline::all_builtin_rules(),
+        active_rules: all_builtin_rules(),
         advisories_status: None,
         git_history_ran: false,
         git_history_skipped_note: None,

@@ -11,7 +11,10 @@ use uirapia_core::{
     Confidence, CweId, EngineKind, Finding, RuleMetadata, Severity, SourcePosition,
 };
 use uirapia_lsp::{file_uri_to_path, run_lsp_loop};
-use uirapia_mcp::{McpBackend, TriageVexRequest, run_mcp_loop, wrap_untrusted_snippet};
+use uirapia_mcp::{
+    McpBackend, McpSbomRequest, McpScanOutcome, McpScanRequest, TriageVexRequest, run_mcp_loop,
+    wrap_untrusted_snippet,
+};
 
 fn mock_findings_for(path: &Path, text: &str) -> Vec<Finding> {
     if text.is_empty() {
@@ -42,11 +45,14 @@ fn mock_findings_for(path: &Path, text: &str) -> Vec<Finding> {
 struct MockFuzzBackend;
 
 impl McpBackend for MockFuzzBackend {
-    fn scan(&self, path: &str, _diff_ref: Option<&str>) -> Result<Vec<Finding>, String> {
-        Ok(mock_findings_for(Path::new(path), path))
+    fn scan(&self, req: &McpScanRequest) -> Result<McpScanOutcome, String> {
+        Ok(McpScanOutcome::new(mock_findings_for(
+            Path::new(&req.path),
+            &req.path,
+        )))
     }
 
-    fn sbom(&self, _path: &str, _format: &str, _with_vex: bool) -> Result<String, String> {
+    fn sbom(&self, _req: &McpSbomRequest) -> Result<String, String> {
         Ok("{\"bomFormat\":\"CycloneDX\",\"specVersion\":\"1.6\",\"components\":[]}".to_string())
     }
 

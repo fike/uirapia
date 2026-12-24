@@ -11,7 +11,7 @@ use uirapia_core::{
     compute_fingerprint, compute_fingerprint_v2, disambiguate_v2_fingerprints,
 };
 
-use crate::cicd_docker::is_github_workflow_file;
+use crate::{has_ext_ascii_ci, path_has_parent_segments_ci, starts_with_ascii_ci};
 
 pub const RULE_K8S_PRIVILEGED_OR_CAPS: &str = "UIRAPIA-K8S-001";
 pub const RULE_K8S_HOST_NAMESPACE_OR_PATH: &str = "UIRAPIA-K8S-002";
@@ -142,27 +142,17 @@ impl RbacRuleAcc {
     }
 }
 
-pub(crate) fn is_k8s_or_helm_yaml_file(file: &ScannedFile) -> bool {
-    !is_github_workflow_file(file)
-        && file
-            .extension_lower()
-            .is_some_and(|ext| ext == "yaml" || ext == "yml")
-}
-
 fn is_helm_values_file(file: &ScannedFile) -> bool {
-    let ext_ok = file
-        .extension_lower()
-        .is_some_and(|ext| ext == "yaml" || ext == "yml");
+    let ext_ok = has_ext_ascii_ci(file, "yaml") || has_ext_ascii_ci(file, "yml");
     ext_ok
         && file
             .file_name_str()
-            .is_some_and(|n| n.to_ascii_lowercase().starts_with("values"))
+            .is_some_and(|n| starts_with_ascii_ci(n, "values"))
 }
 
 fn is_helm_template_path(file: &ScannedFile) -> bool {
-    let rel = file.rel_path_str().to_ascii_lowercase();
-    let abs = file.abs_path_str().to_ascii_lowercase();
-    rel.contains("/templates/") || rel.starts_with("templates/") || abs.contains("/templates/")
+    path_has_parent_segments_ci(&file.rel_path, &["templates"])
+        || path_has_parent_segments_ci(&file.abs_path, &["templates"])
 }
 
 fn should_scan_yaml(file: &ScannedFile) -> bool {

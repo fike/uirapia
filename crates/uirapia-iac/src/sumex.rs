@@ -43,19 +43,11 @@ impl CallKind {
     }
 }
 
-fn has_sumex_segment(normalized_path: &str) -> bool {
-    normalized_path.starts_with(".sumex/") || normalized_path.contains("/.sumex/")
-}
-
 pub(crate) fn is_sumex_pipeline_file(file: &ScannedFile) -> bool {
-    if !file
-        .extension_lower()
-        .is_some_and(|ext| ext == "ts" || ext == "mts")
-    {
+    if !crate::has_ext_ascii_ci(file, "ts") && !crate::has_ext_ascii_ci(file, "mts") {
         return false;
     }
-    let rel = file.rel_path_str().to_ascii_lowercase();
-    if has_sumex_segment(&rel) {
+    if crate::path_has_parent_segments_ci(&file.rel_path, &[".sumex"]) {
         return true;
     }
     let rel_depth = file

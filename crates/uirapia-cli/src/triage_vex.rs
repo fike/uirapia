@@ -368,16 +368,14 @@ mod tests {
     use super::*;
 
     fn valid_req() -> TriageVexRequest {
-        TriageVexRequest {
-            fingerprint: "c".repeat(64),
-            rule_id: "UIRAPIA-PY-001".to_string(),
-            status: "not_affected".to_string(),
-            vex_justification: Some("vulnerable_code_not_in_execute_path".to_string()),
-            justification: "Unit-tested sanitizer blocks shell metacharacters".to_string(),
-            purl: None,
-            format: None,
-            baseline_path: None,
-        }
+        let mut req = TriageVexRequest::new(
+            "c".repeat(64),
+            "UIRAPIA-PY-001".to_string(),
+            "not_affected".to_string(),
+            "Unit-tested sanitizer blocks shell metacharacters".to_string(),
+        );
+        req.vex_justification = Some("vulnerable_code_not_in_execute_path".to_string());
+        req
     }
 
     #[test]

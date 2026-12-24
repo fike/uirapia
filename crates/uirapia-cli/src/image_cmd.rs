@@ -12,7 +12,10 @@ use uirapia_core::{
     Baseline, LineIndex, ScannedFile, Severity, UirapiaConfig, discover_workspace_root,
 };
 
-use crate::pipeline::{ScanError, ScanReport, dedup_and_sort, scrub_cross_engine_snippets};
+use crate::scan_engine::{ScanReport, finalize_findings};
+use crate::workspace_ctx::{
+    ScanError, all_builtin_rules, resolve_default_advisory_db, resolve_default_baseline,
+};
 use crate::{CliError, OutputFormat, render_scan_report, use_ansi_color};
 
 const IMAGE_USAGE: &str = "\
@@ -45,41 +48,6 @@ pub(crate) struct ImageCmdReport {
     pub(crate) scan: ScanReport,
     pub(crate) layers_scanned: usize,
     pub(crate) packages_inventoried: usize,
-}
-
-fn resolve_default_root_file(
-    anchor: &Path,
-    filename: &str,
-    explicit: Option<&Path>,
-) -> Option<PathBuf> {
-    explicit.map(Path::to_path_buf).or_else(|| {
-        let parent_root = anchor.parent().map(discover_workspace_root);
-        if let Some(root) = parent_root {
-            let p = root.join(filename);
-            if p.is_file() {
-                return Some(p);
-            }
-        }
-        env::current_dir()
-            .ok()
-            .map(|cwd| cwd.join(filename))
-            .filter(|p| p.is_file())
-    })
-}
-
-pub(crate) fn resolve_default_advisory_db(
-    anchor: &Path,
-    explicit: Option<&Path>,
-) -> Option<PathBuf> {
-    resolve_default_root_file(
-        anchor,
-        crate::advisories_cmd::DEFAULT_ADVISORY_CACHE_FILENAME,
-        explicit,
-    )
-}
-
-pub(crate) fn resolve_default_baseline(anchor: &Path, explicit: Option<&Path>) -> Option<PathBuf> {
-    resolve_default_root_file(anchor, ".uirapia-baseline.json", explicit)
 }
 
 fn load_image_workspace_config(archive: &Path) -> Result<UirapiaConfig, ScanError> {
@@ -145,18 +113,12 @@ pub(crate) fn execute_image_scan(inv: &ImageScanInvocation) -> Result<ImageCmdRe
         ));
     }
 
-    scrub_cross_engine_snippets(&mut all_findings);
-    let sorted = dedup_and_sort(all_findings);
     let loaded_baseline = if let Some(bp) = &resolved_bl {
         Some(Baseline::load(bp).map_err(|e| ScanError::ConfigOrInput(e.to_string()))?)
     } else {
         None
     };
-    let (findings, suppressed_count) = if let Some(bl) = &loaded_baseline {
-        bl.filter_findings(sorted)
-    } else {
-        (sorted, 0)
-    };
+    let finalized = finalize_findings(all_findings, loaded_baseline.as_ref());
 
     let packages_inventoried = report.sbom_report.components.len();
     let effective_fail_on = inv
@@ -165,15 +127,15 @@ pub(crate) fn execute_image_scan(inv: &ImageScanInvocation) -> Result<ImageCmdRe
         .unwrap_or(Severity::High);
     Ok(ImageCmdReport {
         scan: ScanReport {
-            findings,
+            findings: finalized.findings,
             files_scanned: packages_inventoried,
             history_commits_scanned: 0,
-            suppressed_count,
+            suppressed_count: finalized.suppressed_count,
             effective_fail_on,
             workspace_name: report.image_name,
             sbom_report: report.sbom_report,
             loaded_baseline,
-            active_rules: crate::pipeline::all_builtin_rules(),
+            active_rules: all_builtin_rules(),
             advisories_status: None,
             git_history_ran: false,
             git_history_skipped_note: None,

@@ -8,10 +8,13 @@
 mod advisories_cmd;
 mod image_cmd;
 mod init_cmd;
-mod pipeline;
+mod lsp_scanner;
+mod mcp_backend;
 mod plugin_cmd;
 mod sbom_cmd;
+mod scan_engine;
 mod triage_vex;
+mod workspace_ctx;
 
 use std::collections::HashSet;
 use std::env;
@@ -19,10 +22,9 @@ use std::io::{self, IsTerminal, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use pipeline::{
-    ScanError, ScanInvocation, UirapiaMcpEngine, execute_scan, resolve_custom_rules,
-    scan_in_memory_document,
-};
+use lsp_scanner::scan_in_memory_document;
+use mcp_backend::UirapiaMcpEngine;
+use scan_engine::{ScanInvocation, ScanReport, execute_scan};
 use uirapia_core::{
     Finding, GitHistoryMode, MAX_SARIF_INPUT_BYTES, SbomReport, Severity, UirapiaConfig,
     discover_workspace_root, read_bounded_regular_file,
@@ -31,6 +33,7 @@ use uirapia_sarif::{
     build_cyclonedx_bom_with_baseline, build_openvex_document, findings_to_sarif, merge_sarif_logs,
     parse_sarif_json, to_cyclonedx_json_pretty, to_openvex_json_pretty, to_sarif_json_pretty,
 };
+use workspace_ctx::{ScanError, resolve_custom_rules};
 
 pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
 
@@ -354,7 +357,7 @@ fn parse_scan_args(args: &[String]) -> Result<(ScanInvocation, OutputFormat), Cl
 
 pub(crate) fn render_scan_report(
     fmt: OutputFormat,
-    report: &pipeline::ScanReport,
+    report: &ScanReport,
     color: bool,
 ) -> Result<String, CliError> {
     match fmt {

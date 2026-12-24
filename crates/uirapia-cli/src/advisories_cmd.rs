@@ -20,8 +20,7 @@ use uirapia_sca::{
 };
 
 use crate::CliError;
-
-pub(crate) const DEFAULT_ADVISORY_CACHE_FILENAME: &str = ".uirapia-advisories.json";
+use crate::workspace_ctx::DEFAULT_ADVISORY_CACHE_FILENAME;
 
 const ADVISORIES_USAGE: &str = "\
 Sync OSV.dev + EPSS/KEV advisories or inspect offline cache freshness.

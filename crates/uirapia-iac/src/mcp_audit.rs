@@ -12,7 +12,7 @@ use uirapia_core::{
     redact_secret, sanitize_snippet,
 };
 
-use crate::sumex;
+use crate::{ends_with_ascii_ci, has_ext_ascii_ci, path_has_parent_segments_ci, sumex};
 
 pub const RULE_MCP_UNPINNED_EXEC: &str = "UIRAPIA-MCP-001";
 pub const RULE_MCP_HARDCODED_SECRET: &str = "UIRAPIA-MCP-002";
@@ -22,24 +22,22 @@ pub(crate) fn is_mcp_config_file(file: &ScannedFile) -> bool {
     let Some(name) = file.file_name_str() else {
         return false;
     };
-    let lower = name.to_ascii_lowercase();
-    if matches!(
-        lower.as_str(),
-        "mcp.json"
-            | ".mcp.json"
-            | "mcp_config.json"
-            | "mcp.jsonc"
-            | ".mcp.jsonc"
-            | "opencode.json"
-            | "opencode.jsonc"
-            | "claude_desktop_config.json"
-    ) {
+    if [
+        "mcp.json",
+        ".mcp.json",
+        "mcp_config.json",
+        "mcp.jsonc",
+        ".mcp.jsonc",
+        "opencode.json",
+        "opencode.jsonc",
+        "claude_desktop_config.json",
+    ]
+    .iter()
+    .any(|known| name.eq_ignore_ascii_case(known))
+    {
         return true;
     }
-    lower
-        .strip_suffix("json")
-        .or_else(|| lower.strip_suffix("jsonc"))
-        .is_some_and(|stem| stem.ends_with(".mcp."))
+    ends_with_ascii_ci(name, ".mcp.json") || ends_with_ascii_ci(name, ".mcp.jsonc")
 }
 
 fn copy_json_string_literal(input: &str, bytes: &[u8], start: usize, out: &mut Vec<u8>) -> usize {
@@ -193,19 +191,20 @@ pub(crate) fn is_agent_markdown_file(file: &ScannedFile) -> bool {
     let Some(name) = file.file_name_str() else {
         return false;
     };
-    let lower = name.to_ascii_lowercase();
-    if matches!(
-        lower.as_str(),
-        "skill.md" | "agents.md" | "claude.md" | "copilot-instructions.md"
-    ) {
+    if [
+        "skill.md",
+        "agents.md",
+        "claude.md",
+        "copilot-instructions.md",
+    ]
+    .iter()
+    .any(|known| name.eq_ignore_ascii_case(known))
+    {
         return true;
     }
-    let rel = file.rel_path_str().to_ascii_lowercase();
-    let abs = file.abs_path_str().to_ascii_lowercase();
-    (rel.contains(".cursor/rules/") || abs.contains("/.cursor/rules/"))
-        && file
-            .extension_lower()
-            .is_some_and(|ext| ext.eq_ignore_ascii_case("mdc"))
+    has_ext_ascii_ci(file, "mdc")
+        && (path_has_parent_segments_ci(&file.rel_path, &[".cursor", "rules"])
+            || path_has_parent_segments_ci(&file.abs_path, &[".cursor", "rules"]))
 }
 
 fn is_exact_semver(ver: &str) -> bool {

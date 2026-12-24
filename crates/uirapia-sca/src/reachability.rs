@@ -8,7 +8,8 @@ use std::path::Path;
 
 use uirapia_core::ScannedFile;
 
-use crate::lockfiles::is_lockfile;
+use crate::advisories::normalize_pep503_name;
+use crate::lockfiles::{ParsedDependency, is_lockfile};
 
 pub(crate) const ECO_CARGO: u8 = 1 << 0;
 pub(crate) const ECO_PYPI: u8 = 1 << 1;
@@ -44,6 +45,13 @@ pub(crate) fn ecosystem_mask_bit(ecosystem: &str) -> u8 {
 
 pub(crate) fn normalize_pkg_ident(raw: &str) -> String {
     raw.trim().to_ascii_lowercase().replace('-', "_")
+}
+
+pub(crate) fn normalize_watch_ident(ecosystem: &str, raw: &str) -> String {
+    if ecosystem.eq_ignore_ascii_case("pypi") {
+        return normalize_pep503_name(raw).replace('-', "_");
+    }
+    normalize_pkg_ident(raw)
 }
 
 fn emit_normalized<F: FnMut(&str)>(raw: &str, emit: &mut F) {
@@ -110,9 +118,9 @@ fn extension_ecosystem_bit(ext: &str) -> u8 {
     match lower.get(..ext.len()).unwrap_or(&[]) {
         b"rs" => ECO_CARGO,
         b"py" => ECO_PYPI,
-        b"js" | b"ts" | b"tsx" | b"jsx" | b"mjs" | b"cjs" => ECO_NPM,
+        b"js" | b"ts" | b"tsx" | b"jsx" | b"mjs" | b"cjs" | b"mts" | b"cts" => ECO_NPM,
         b"go" => ECO_GO,
-        b"java" => ECO_MAVEN,
+        b"java" | b"kt" | b"kts" | b"scala" | b"groovy" => ECO_MAVEN,
         b"php" | b"phtml" | b"php5" | b"inc" => ECO_PACKAGIST,
         b"c" | b"h" | b"cc" | b"cpp" | b"cxx" | b"hpp" | b"hh" | b"hxx" => ECO_CPP,
         b"rb" | b"rake" | b"ru" => ECO_RUBYGEMS,
@@ -127,9 +135,9 @@ pub(crate) fn path_ecosystem_bit(rel_path: &Path) -> u8 {
         .map_or(0, extension_ecosystem_bit)
 }
 
-/// Visits normalized imported package identifiers from `file` when its language matches
+/// Visits `(ecosystem_bit, normalized_ident)` pairs from `file` when its language matches
 /// `active_ecosystems_mask`.
-pub(crate) fn visit_file_imports<F: FnMut(&str)>(
+pub(crate) fn visit_file_imports_scoped<F: FnMut(u8, &str)>(
     file: &ScannedFile,
     active_ecosystems_mask: u8,
     emit: &mut F,
@@ -144,22 +152,23 @@ pub(crate) fn visit_file_imports<F: FnMut(&str)>(
     if (active_ecosystems_mask & bit) == 0 {
         return;
     }
+    let mut scoped = |ident: &str| emit(bit, ident);
     match bit {
-        ECO_CARGO => scan_rust_imports(&file.content, emit),
-        ECO_PYPI => scan_python_imports(&file.content, emit),
-        ECO_NPM => scan_js_ts_imports(&file.content, emit),
-        ECO_GO => scan_go_imports(&file.content, emit),
-        ECO_MAVEN => scan_java_imports(&file.content, emit),
-        ECO_PACKAGIST => scan_php_imports(&file.content, emit),
-        ECO_CPP => scan_cpp_includes(&file.content, emit),
+        ECO_CARGO => scan_rust_imports(&file.content, &mut scoped),
+        ECO_PYPI => scan_python_imports(&file.content, &mut scoped),
+        ECO_NPM => scan_js_ts_imports(&file.content, &mut scoped),
+        ECO_GO => scan_go_imports(&file.content, &mut scoped),
+        ECO_MAVEN => scan_java_imports(&file.content, &mut scoped),
+        ECO_PACKAGIST => scan_php_imports(&file.content, &mut scoped),
+        ECO_CPP => scan_cpp_includes(&file.content, &mut scoped),
         ECO_RUBYGEMS => {
             if file
                 .file_name_str()
                 .is_some_and(|n| n.eq_ignore_ascii_case("puma.rb"))
             {
-                emit("puma");
+                scoped("puma");
             }
-            scan_ruby_imports(&file.content, emit);
+            scan_ruby_imports(&file.content, &mut scoped);
         }
         _ => {}
     }
@@ -167,29 +176,42 @@ pub(crate) fn visit_file_imports<F: FnMut(&str)>(
 
 /// Extracts normalized imported package identifiers from a single non-lockfile source file.
 pub fn record_file_imports(file: &ScannedFile, imported: &mut BTreeSet<String>) {
-    visit_file_imports(file, ECO_ALL, &mut |ident| {
+    visit_file_imports_scoped(file, ECO_ALL, &mut |_, ident| {
         imported.insert(ident.to_string());
     });
 }
 
-/// Collects normalized package identifiers imported across non-lockfile workspace sources.
-pub(crate) fn collect_imported_packages(files: &[ScannedFile]) -> BTreeSet<String> {
+/// Collects ecosystem-scoped normalized package identifiers across non-lockfile workspace sources.
+pub(crate) fn collect_scoped_imported_packages(files: &[ScannedFile]) -> BTreeSet<(u8, String)> {
     let mut imported = BTreeSet::new();
     for file in files {
-        record_file_imports(file, &mut imported);
+        visit_file_imports_scoped(file, ECO_ALL, &mut |bit, ident| {
+            imported.insert((bit, ident.to_string()));
+        });
     }
     imported
 }
 
-pub(crate) fn is_package_reachable(pkg_name: &str, imported: &BTreeSet<String>) -> bool {
-    let norm = normalize_pkg_ident(pkg_name);
-    if imported.contains(&norm) {
-        return true;
-    }
-    if let Some((_, unscoped)) = pkg_name.rsplit_once('/') {
-        return imported.contains(&normalize_pkg_ident(unscoped));
-    }
-    false
+pub(crate) fn dependency_watch_key(dep: &ParsedDependency) -> (u8, String) {
+    let bit = ecosystem_mask_bit(dep.ecosystem);
+    let primary = if dep.ecosystem.eq_ignore_ascii_case("go") {
+        dep.osv_package.as_deref().unwrap_or(&dep.name)
+    } else {
+        dep.name.as_str()
+    };
+    (bit, normalize_watch_ident(dep.ecosystem, primary))
+}
+
+pub(crate) fn is_dependency_reachable(
+    dep: &ParsedDependency,
+    imported: &BTreeSet<(u8, String)>,
+) -> bool {
+    imported.contains(&dependency_watch_key(dep))
+}
+
+pub(crate) fn is_package_reachable(dep: &ParsedDependency, imported: &BTreeSet<String>) -> bool {
+    let (_, norm) = dependency_watch_key(dep);
+    imported.contains(&norm)
 }
 
 fn is_ident_char(ch: char) -> bool {
@@ -247,35 +269,81 @@ fn scan_rust_imports<F: FnMut(&str)>(content: &str, emit: &mut F) {
     }
 }
 
-fn insert_python_module<F: FnMut(&str)>(mod_spec: &str, emit: &mut F) {
+fn insert_python_module<F: FnMut(&str)>(mod_spec: &str, emit: &mut F) -> Option<String> {
     let trimmed = mod_spec.trim();
     if trimmed.is_empty() || trimmed.starts_with('.') {
-        return;
+        return None;
     }
     let first_tok = trimmed.split_whitespace().next().unwrap_or("");
-    let root = first_tok.split('.').next().unwrap_or("");
-    if !root.is_empty() && root.chars().all(is_ident_char) {
-        if root.eq_ignore_ascii_case("yaml") {
-            emit("pyyaml");
+    let mut prefix = String::new();
+    let mut root_out = None;
+    for (idx, seg) in first_tok.split('.').take(4).enumerate() {
+        if seg.is_empty() || !seg.chars().all(is_ident_char) {
+            break;
         }
-        if root.eq_ignore_ascii_case("pil") {
-            emit("pillow");
+        if idx == 0 {
+            if seg.eq_ignore_ascii_case("yaml") {
+                emit("pyyaml");
+            }
+            if seg.eq_ignore_ascii_case("pil") {
+                emit("pillow");
+            }
+            root_out = Some(seg.to_ascii_lowercase());
+            prefix.push_str(&seg.to_ascii_lowercase());
+        } else {
+            prefix.push('_');
+            prefix.push_str(&seg.to_ascii_lowercase());
         }
-        emit_normalized(root, emit);
+        emit_normalized(&prefix, emit);
+    }
+    root_out.map(|_| prefix)
+}
+
+fn emit_python_from_items<F: FnMut(&str)>(mod_prefix: &str, items: &str, emit: &mut F) {
+    for raw_item in items.split(',') {
+        let item = raw_item
+            .trim()
+            .trim_end_matches(')')
+            .split_whitespace()
+            .next()
+            .unwrap_or("");
+        if !item.is_empty() && item != "*" && item.chars().all(is_ident_char) {
+            emit_joined_normalized(mod_prefix, "_", item, emit);
+        }
     }
 }
 
 fn scan_python_imports<F: FnMut(&str)>(content: &str, emit: &mut F) {
+    let mut pending_from_mod: Option<String> = None;
     for raw_line in content.lines() {
         let line = raw_line.split('#').next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(mod_prefix) = pending_from_mod.clone() {
+            emit_python_from_items(&mod_prefix, line, emit);
+            if line.contains(')') {
+                pending_from_mod = None;
+            }
+            continue;
+        }
         if let Some(rest) = line.strip_prefix("import ") {
             for item in rest.split(',') {
-                insert_python_module(item, emit);
+                let _ = insert_python_module(item, emit);
             }
         } else if let Some(rest) = line.strip_prefix("from ")
-            && let Some((mod_part, _)) = rest.split_once(" import ")
+            && let Some((mod_part, items_part)) = rest.split_once(" import ")
+            && let Some(mod_prefix) = insert_python_module(mod_part, emit)
         {
-            insert_python_module(mod_part, emit);
+            let trimmed_items = items_part.trim();
+            if let Some(after_open) = trimmed_items.strip_prefix('(') {
+                emit_python_from_items(&mod_prefix, after_open, emit);
+                if !after_open.contains(')') {
+                    pending_from_mod = Some(mod_prefix);
+                }
+            } else {
+                emit_python_from_items(&mod_prefix, trimmed_items, emit);
+            }
         }
     }
 }
@@ -297,7 +365,6 @@ fn record_js_specifier<F: FnMut(&str)>(spec: &str, emit: &mut F) {
             && !pkg.is_empty()
         {
             emit_joined_normalized(scope, "/", pkg, emit);
-            emit_normalized(pkg, emit);
         }
     } else if let Some(root) = clean.split('/').next()
         && !root.is_empty()
@@ -1137,11 +1204,59 @@ fn scan_go_imports<F: FnMut(&str)>(content: &str, emit: &mut F) {
         let mut parts = line.split('"');
         let _ = parts.next();
         if let Some(import_path) = parts.next() {
-            for seg in import_path.split('/') {
-                if !seg.is_empty() && !seg.contains('.') {
-                    emit_normalized(seg, emit);
-                }
+            let trimmed = import_path.trim().trim_matches('/');
+            if trimmed.is_empty() {
+                continue;
             }
+            let mut prefix = String::new();
+            for (idx, seg) in trimmed.split('/').enumerate() {
+                if seg.is_empty() {
+                    continue;
+                }
+                if idx > 0 {
+                    prefix.push('/');
+                }
+                prefix.push_str(seg);
+                emit_normalized(&prefix, emit);
+            }
+        }
+    }
+}
+
+fn emit_jvm_import_path<F: FnMut(&str)>(raw_path: &str, emit: &mut F) {
+    let no_alias = raw_path
+        .split(" as ")
+        .next()
+        .unwrap_or(raw_path)
+        .trim_end_matches(';')
+        .trim();
+    if no_alias.is_empty() || no_alias.starts_with("java.") || no_alias.starts_with("javax.") {
+        return;
+    }
+    let lower = no_alias.to_ascii_lowercase();
+    if lower.contains("org.apache.logging.log4j") {
+        emit("log4j_core");
+        emit("log4j_api");
+    }
+    if lower.contains("org.yaml.snakeyaml") {
+        emit("snakeyaml");
+    }
+    if lower.contains("com.fasterxml.jackson.databind") {
+        emit("jackson_databind");
+    }
+    if lower.contains("org.apache.commons.text") {
+        emit("commons_text");
+    }
+    if lower.contains("org.springframework") {
+        emit("spring_beans");
+        emit("spring_webmvc");
+    }
+    for seg in lower.split('.') {
+        if !seg.is_empty()
+            && !matches!(seg, "com" | "org" | "net" | "io" | "br" | "*" | "_")
+            && seg.chars().all(is_ident_char)
+        {
+            emit_normalized(seg, emit);
         }
     }
 }
@@ -1157,79 +1272,101 @@ fn scan_java_imports<F: FnMut(&str)>(content: &str, emit: &mut F) {
             .unwrap_or(rest)
             .trim_end_matches(';')
             .trim();
-        if path.starts_with("java.") || path.starts_with("javax.") {
-            continue;
-        }
-        let lower = path.to_ascii_lowercase();
-        if lower.contains("org.apache.logging.log4j") {
-            emit("log4j_core");
-            emit("log4j_api");
-        }
-        if lower.contains("org.yaml.snakeyaml") {
-            emit("snakeyaml");
-        }
-        if lower.contains("com.fasterxml.jackson.databind") {
-            emit("jackson_databind");
-        }
-        if lower.contains("org.apache.commons.text") {
-            emit("commons_text");
-        }
-        if lower.contains("org.springframework") {
-            emit("spring_beans");
-            emit("spring_webmvc");
-        }
-        for seg in lower.split('.') {
-            if !seg.is_empty()
-                && !matches!(seg, "com" | "org" | "net" | "io" | "br" | "*")
-                && seg.chars().all(is_ident_char)
-            {
-                emit_normalized(seg, emit);
+        if let Some((prefix, tail)) = path.split_once('{') {
+            let clean_prefix = prefix.trim().trim_end_matches('.');
+            let body = tail.split('}').next().unwrap_or(tail);
+            for item in body.split(',') {
+                let member = item.trim();
+                if !member.is_empty() {
+                    emit_jvm_import_path(&format!("{clean_prefix}.{member}"), emit);
+                }
             }
+        } else {
+            emit_jvm_import_path(path, emit);
+        }
+    }
+}
+
+fn emit_php_namespace<F: FnMut(&str)>(raw_ns: &str, emit: &mut F) {
+    let ns = raw_ns
+        .trim()
+        .strip_prefix("function ")
+        .or_else(|| raw_ns.trim().strip_prefix("const "))
+        .unwrap_or(raw_ns.trim())
+        .split(" as ")
+        .next()
+        .unwrap_or("")
+        .trim_end_matches(';')
+        .trim_start_matches('\\')
+        .trim()
+        .to_ascii_lowercase();
+    if ns.is_empty() {
+        return;
+    }
+    if ns.starts_with("guzzlehttp\\") {
+        emit("guzzlehttp/guzzle");
+        emit("guzzle");
+    }
+    if ns.starts_with("firebase\\jwt") {
+        emit("firebase/php_jwt");
+        emit("php_jwt");
+    }
+    if ns.starts_with("twig\\") {
+        emit("twig/twig");
+        emit("twig");
+    }
+    if ns.starts_with("symfony\\component\\httpkernel") {
+        emit("symfony/http_kernel");
+        emit("http_kernel");
+    }
+    if ns.starts_with("facade\\ignition") {
+        emit("facade/ignition");
+        emit("ignition");
+    }
+    let mut segs = ns.split('\\');
+    if let (Some(vendor), Some(pkg)) = (segs.next(), segs.next()) {
+        emit_joined_normalized(vendor, "/", pkg, emit);
+        emit_normalized(pkg, emit);
+    }
+}
+
+fn emit_php_group_members<F: FnMut(&str)>(prefix: &str, members: &str, emit: &mut F) {
+    let body = members.split('}').next().unwrap_or(members);
+    for item in body.split(',') {
+        let member = item.trim().trim_start_matches('\\');
+        if !member.is_empty() {
+            emit_php_namespace(&format!("{prefix}{member}"), emit);
         }
     }
 }
 
 fn scan_php_imports<F: FnMut(&str)>(content: &str, emit: &mut F) {
+    let mut pending_prefix: Option<String> = None;
     for raw_line in content.lines() {
         let line = raw_line.split("//").next().unwrap_or("").trim();
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(prefix) = pending_prefix.clone() {
+            emit_php_group_members(&prefix, line, emit);
+            if line.contains('}') {
+                pending_prefix = None;
+            }
+            continue;
+        }
         let Some(rest) = line.strip_prefix("use ") else {
             continue;
         };
-        let ns = rest
-            .strip_prefix("function ")
-            .or_else(|| rest.strip_prefix("const "))
-            .unwrap_or(rest)
-            .split(" as ")
-            .next()
-            .unwrap_or("")
-            .trim_end_matches(';')
-            .trim_start_matches('\\')
-            .trim()
-            .to_ascii_lowercase();
-        if ns.starts_with("guzzlehttp\\") {
-            emit("guzzlehttp/guzzle");
-            emit("guzzle");
-        }
-        if ns.starts_with("firebase\\jwt") {
-            emit("firebase/php_jwt");
-            emit("php_jwt");
-        }
-        if ns.starts_with("twig\\") {
-            emit("twig/twig");
-            emit("twig");
-        }
-        if ns.starts_with("symfony\\component\\httpkernel") {
-            emit("symfony/http_kernel");
-            emit("http_kernel");
-        }
-        if ns.starts_with("facade\\ignition") {
-            emit("facade/ignition");
-            emit("ignition");
-        }
-        let mut segs = ns.split('\\');
-        if let (Some(vendor), Some(pkg)) = (segs.next(), segs.next()) {
-            emit_joined_normalized(vendor, "/", pkg, emit);
-            emit_normalized(pkg, emit);
+        if let Some((prefix_raw, tail)) = rest.split_once('{') {
+            let prefix = prefix_raw.trim_start_matches('\\').trim();
+            emit_php_group_members(prefix, tail, emit);
+            if !tail.contains('}') {
+                pending_prefix = Some(prefix.to_string());
+            }
+        } else {
+            for item in rest.split(',') {
+                emit_php_namespace(item, emit);
+            }
         }
     }
 }
@@ -1266,7 +1403,10 @@ fn scan_cpp_includes<F: FnMut(&str)>(content: &str, emit: &mut F) {
         if stem == "webp" {
             emit("libwebp");
         }
-        if !stem.is_empty() && stem.chars().all(is_ident_char) {
+        if !stem.is_empty()
+            && stem.chars().all(|c| is_ident_char(c) || c == '-')
+            && stem.chars().any(|c| c.is_ascii_alphanumeric())
+        {
             emit_normalized(stem, emit);
             emit_joined_normalized("lib", "", stem, emit);
         }
@@ -1384,12 +1524,10 @@ mod tests {
             "axios",
             "dotenv",
             "@scope/pkg",
-            "pkg",
             "combo_pkg",
             "from_pkg",
             "brace_from",
             "@scope/reexport",
-            "reexport",
             "star_ns",
             "reexport_named",
             "type_reexport",
@@ -1406,7 +1544,15 @@ mod tests {
                 "expected `{expected}` in {imports:?}"
             );
         }
-        for unexpected in ["json", "ws", "str_member", "local_module", "abs_path"] {
+        for unexpected in [
+            "pkg",
+            "reexport",
+            "json",
+            "ws",
+            "str_member",
+            "local_module",
+            "abs_path",
+        ] {
             assert!(
                 !imports.contains(unexpected),
                 "unexpected `{unexpected}` in {imports:?}"
@@ -1591,5 +1737,83 @@ mod tests {
             assert_eq!(f.reachable, Some(true));
             assert_eq!(f.confidence, Confidence::High);
         }
+    }
+
+    #[test]
+    fn ecosystem_scoped_reachability_and_new_extensions_and_syntaxes() {
+        // 1. Missing extensions: .mts, .cts, .kt, .kts, .scala, .groovy
+        assert_eq!(path_ecosystem_bit(Path::new("src/app.mts")), ECO_NPM);
+        assert_eq!(path_ecosystem_bit(Path::new("src/app.cts")), ECO_NPM);
+        assert_eq!(path_ecosystem_bit(Path::new("src/App.kt")), ECO_MAVEN);
+        assert_eq!(path_ecosystem_bit(Path::new("build.kts")), ECO_MAVEN);
+        assert_eq!(path_ecosystem_bit(Path::new("src/Main.scala")), ECO_MAVEN);
+        assert_eq!(path_ecosystem_bit(Path::new("src/App.groovy")), ECO_MAVEN);
+
+        // 2. Scoped npm import must NOT emit bare package tail
+        let scoped = collect_js_ts("import * as grpc from '@grpc/grpc-js';\n");
+        assert!(scoped.contains("@grpc/grpc_js"), "got: {scoped:?}");
+        assert!(!scoped.contains("grpc_js"), "bare tail leaked: {scoped:?}");
+
+        // 3. C/C++ hyphenated header
+        let mut cpp_imps = BTreeSet::new();
+        scan_cpp_includes("#include <json-c/json.h>\n", &mut |s| {
+            cpp_imps.insert(s.to_string());
+        });
+        assert!(cpp_imps.contains("json_c"), "got: {cpp_imps:?}");
+
+        // 4. Python dotted module & parenthesized from-import
+        let mut py_imps = BTreeSet::new();
+        scan_python_imports(
+            "import zope.interface\nfrom ruamel import (\n  yaml,\n)\n",
+            &mut |s| {
+                py_imps.insert(s.to_string());
+            },
+        );
+        assert!(py_imps.contains("zope_interface"), "got: {py_imps:?}");
+        assert!(py_imps.contains("ruamel_yaml"), "got: {py_imps:?}");
+
+        // 5. PHP group `use` (single-line and multi-line)
+        let mut php_imps = BTreeSet::new();
+        scan_php_imports(
+            "<?php\nuse Symfony\\Component\\{\n    HttpKernel\\Kernel,\n    Routing\\Route as R,\n};\n",
+            &mut |s| {
+                php_imps.insert(s.to_string());
+            },
+        );
+        assert!(
+            php_imps.contains("symfony/http_kernel"),
+            "got: {php_imps:?}"
+        );
+
+        // 6. Kotlin/Scala imports
+        let mut jvm_imps = BTreeSet::new();
+        scan_java_imports(
+            "import org.apache.logging.log4j.LogManager as LM\nimport org.yaml.snakeyaml.{Yaml, DumperOptions}\n",
+            &mut |s| {
+                jvm_imps.insert(s.to_string());
+            },
+        );
+        assert!(jvm_imps.contains("log4j_core"), "got: {jvm_imps:?}");
+        assert!(jvm_imps.contains("snakeyaml"), "got: {jvm_imps:?}");
+
+        // 7. Polyglot collision guard: Go grpc import must NOT mark npm/python package reachable
+        let files = vec![
+            ScannedFile {
+                abs_path: PathBuf::from("package-lock.json"),
+                rel_path: PathBuf::from("package-lock.json"),
+                content: "{\"packages\":{\"node_modules/@grpc/grpc-js\":{\"version\":\"1.14.0\"}}}"
+                    .to_string(),
+                line_index: LineIndex::lazy(),
+            },
+            ScannedFile {
+                abs_path: PathBuf::from("main.go"),
+                rel_path: PathBuf::from("main.go"),
+                content: "package main\nimport \"google.golang.org/grpc\"\n".to_string(),
+                line_index: LineIndex::lazy(),
+            },
+        ];
+        let findings = crate::scan_workspace(&files, None).unwrap_or_default();
+        assert_eq!(findings.len(), 1);
+        assert_eq!(findings.first().and_then(|f| f.reachable), Some(false));
     }
 }

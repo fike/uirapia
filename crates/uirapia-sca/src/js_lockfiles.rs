@@ -7,9 +7,8 @@ use std::collections::BTreeSet;
 
 use uirapia_core::{ScannedFile, SourcePosition};
 
-use crate::lockfiles::ParsedDependency;
+use crate::lockfiles::{MAX_LOCKFILE_DEPENDENCIES, ParsedDependency};
 
-const MAX_LOCKFILE_DEPENDENCIES: usize = 100_000;
 const MAX_KEY_BYTES: usize = 512;
 const MAX_BUN_LOCK_BYTES: usize = 16 * 1024 * 1024;
 const MAX_JSONC_DEPTH: usize = 64;
@@ -48,7 +47,7 @@ fn clean_semver_token(raw: &str) -> Option<String> {
         || clean == "0.0.0-use.local"
         || !clean.bytes().next().is_some_and(|b| b.is_ascii_digit())
         || clean.contains(char::is_whitespace)
-        || clean.contains(['\'', '"', ':', '&', '*'])
+        || clean.contains(['\'', '"', ':', '&', '*', '/'])
     {
         return None;
     }
@@ -78,18 +77,25 @@ fn split_pnpm_name_and_version(spec: &str) -> Option<(String, String)> {
     };
     let tail = clean.get(search_start..)?;
 
-    let (raw_name, raw_ver) = if let Some(rel_at) = tail.find('@') {
-        let at_pos = search_start + rel_at;
-        let lhs = clean.get(..at_pos)?;
-        let rhs = clean.get(at_pos + 1..)?;
-        if let Some(aliased) = rhs.strip_prefix("npm:") {
-            return split_pnpm_name_and_version(aliased);
+    let (raw_name, raw_ver) = match (tail.find('@'), tail.find('/')) {
+        (Some(rel_at), Some(rel_slash)) if rel_slash < rel_at => {
+            let slash_pos = search_start + rel_slash;
+            (clean.get(..slash_pos)?, clean.get(slash_pos + 1..)?)
         }
-        (lhs, rhs)
-    } else {
-        let rel_slash = tail.find('/')?;
-        let slash_pos = search_start + rel_slash;
-        (clean.get(..slash_pos)?, clean.get(slash_pos + 1..)?)
+        (Some(rel_at), _) => {
+            let at_pos = search_start + rel_at;
+            let lhs = clean.get(..at_pos)?;
+            let rhs = clean.get(at_pos + 1..)?;
+            if let Some(aliased) = rhs.strip_prefix("npm:") {
+                return split_pnpm_name_and_version(aliased);
+            }
+            (lhs, rhs)
+        }
+        (None, Some(rel_slash)) => {
+            let slash_pos = search_start + rel_slash;
+            (clean.get(..slash_pos)?, clean.get(slash_pos + 1..)?)
+        }
+        (None, None) => return None,
     };
 
     if !is_valid_npm_pkg_name(raw_name) {
@@ -151,6 +157,35 @@ fn flush_pnpm_entry(
     }
 }
 
+fn extract_pnpm_mapping_key(line: &str) -> Option<&str> {
+    let without_comment = line.split(" #").next().unwrap_or(line).trim_end();
+    if let Some(raw_key) = without_comment.strip_suffix(':') {
+        return Some(raw_key);
+    }
+    let bytes = without_comment.as_bytes();
+    let quote = bytes.first().copied().filter(|&b| b == b'\'' || b == b'"');
+    let mut i = usize::from(quote.is_some());
+    while let Some(&b) = bytes.get(i) {
+        if let Some(q) = quote {
+            if b == q {
+                let after = without_comment.get(i + 1..)?.trim_start();
+                let rhs = after.strip_prefix(':')?.trim_start();
+                if rhs.is_empty() || rhs.starts_with('{') {
+                    return without_comment.get(..=i);
+                }
+                return None;
+            }
+        } else if b == b':' {
+            let rhs = without_comment.get(i + 1..)?.trim_start();
+            if rhs.is_empty() || rhs.starts_with('{') {
+                return without_comment.get(..i);
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
 pub(crate) fn parse_pnpm_lock_yaml(file: &ScannedFile) -> Vec<ParsedDependency> {
     let mut out = Vec::new();
     let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
@@ -177,8 +212,7 @@ pub(crate) fn parse_pnpm_lock_yaml(file: &ScannedFile) -> Vec<ParsedDependency> 
             && !after2.starts_with([' ', '\t'])
         {
             flush_pnpm_entry(&mut pending, &mut seen, &mut out);
-            let without_comment = after2.split(" #").next().unwrap_or(after2).trim_end();
-            let Some(raw_key) = without_comment.strip_suffix(':') else {
+            let Some(raw_key) = extract_pnpm_mapping_key(after2) else {
                 continue;
             };
             let parsed = parse_pnpm_package_key(raw_key);
@@ -1274,5 +1308,38 @@ export { grpc, createSignal, test };
         ] {
             assert_eq!(parse_bun_lock(&mem_file("bun.lock", hostile)).len(), 0);
         }
+    }
+
+    #[test]
+    fn pnpm_parses_inline_empty_objects_and_v54_scoped_peer_deps() {
+        let pnpm = "\
+lockfileVersion: 5.4
+
+packages:
+  lodash@4.17.20: {}
+  '@grpc/grpc-js@1.14.0': {}
+  /@babel/plugin-transform-runtime/7.18.6_@babel+core@7.18.6:
+    resolution: {integrity: sha512-abc}
+  /eslint-plugin-react/7.31.11_eslint@8.28.0:
+    resolution: {integrity: sha512-def}
+";
+        let deps = parse_pnpm_lock_yaml(&mem_file("pnpm-lock.yaml", pnpm));
+        assert_eq!(deps.len(), 4, "got pnpm deps: {deps:?}");
+        assert!(
+            deps.iter()
+                .any(|d| d.name == "lodash" && d.version == "4.17.20")
+        );
+        assert!(
+            deps.iter()
+                .any(|d| d.name == "@grpc/grpc-js" && d.version == "1.14.0")
+        );
+        assert!(
+            deps.iter()
+                .any(|d| d.name == "@babel/plugin-transform-runtime" && d.version == "7.18.6")
+        );
+        assert!(
+            deps.iter()
+                .any(|d| d.name == "eslint-plugin-react" && d.version == "7.31.11")
+        );
     }
 }

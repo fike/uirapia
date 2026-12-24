@@ -112,6 +112,16 @@ impl SbomComponent {
     }
 }
 
+/// Provenance of dependency reachability evaluation for an [`SbomVulnerability`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum ReachabilityProvenance {
+    DirectImport,
+    NotImported,
+    Unknown,
+}
+
 /// Vulnerable third-party component enriched with reachability, `EPSS`, `CISA` `KEV`, and fingerprint.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -128,6 +138,8 @@ pub struct SbomVulnerability {
     pub cwe: Option<CweId>,
     pub summary: String,
     pub reachable: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reachability_provenance: Option<ReachabilityProvenance>,
     pub epss: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub epss_percentile: Option<f64>,
@@ -139,7 +151,8 @@ pub struct SbomVulnerability {
 
 impl SbomVulnerability {
     /// Constructs an [`SbomVulnerability`] with required core triage fields and optional fields
-    /// (`cwe`, `epss_percentile`, `legacy_fingerprint`) initialized to `None`.
+    /// (`cwe`, `reachability_provenance`, `epss_percentile`, `legacy_fingerprint`) initialized to
+    /// `None`.
     #[allow(clippy::too_many_arguments)]
     pub const fn new(
         id: String,
@@ -168,11 +181,23 @@ impl SbomVulnerability {
             cwe: None,
             summary,
             reachable,
+            reachability_provenance: None,
             epss,
             epss_percentile: None,
             kev,
             fingerprint,
             legacy_fingerprint: None,
+        }
+    }
+
+    /// Returns the explicit [`ReachabilityProvenance`] when recorded, falling back to
+    /// [`ReachabilityProvenance::DirectImport`] / [`ReachabilityProvenance::NotImported`] from
+    /// `self.reachable` for legacy `v0.3.x` payloads.
+    pub const fn effective_reachability(&self) -> ReachabilityProvenance {
+        match self.reachability_provenance {
+            Some(prov) => prov,
+            None if self.reachable => ReachabilityProvenance::DirectImport,
+            None => ReachabilityProvenance::NotImported,
         }
     }
 }

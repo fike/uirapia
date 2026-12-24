@@ -31,7 +31,6 @@ pub const DEFAULT_OSV_API_URL: &str = "https://api.osv.dev/v1";
 const MAX_QUERY_BATCH_SIZE: usize = 500;
 const MAX_EXACT_VERSION_RANGES: usize = 512;
 const HYDRATE_WORKER_THREADS: usize = 6;
-const UNPATCHED_SENTINEL_VERSION: &str = "999999.0.0";
 const MAX_OSV_VULN_ID_LEN: usize = 128;
 pub(crate) const MAX_UNIQUE_OSV_VULN_IDS: usize = 10_000;
 pub(crate) const MAX_TOTAL_HYDRATED_BYTES: u64 = 128 * 1024 * 1024;
@@ -411,6 +410,11 @@ fn collect_query_targets(files: &[ScannedFile]) -> (usize, Vec<QueryTarget>) {
                 continue;
             };
             let osv_name = dep.osv_package.unwrap_or_else(|| dep.name.clone());
+            let local_name = if matches!(dep.ecosystem, "go" | "maven") {
+                osv_name.clone()
+            } else {
+                dep.name
+            };
             let osv_version = normalize_osv_query_version(dep.ecosystem, &dep.version);
             if osv_name.is_empty() || osv_version.is_empty() {
                 continue;
@@ -419,7 +423,7 @@ fn collect_query_targets(files: &[ScannedFile]) -> (usize, Vec<QueryTarget>) {
                 local_ecosystem: dep.ecosystem.to_string(),
                 osv_ecosystem: osv_eco.to_string(),
                 version_ecosystem: dep.ecosystem.to_string(),
-                local_name: dep.name,
+                local_name,
                 osv_name,
                 local_version: dep.version,
                 osv_version,
@@ -579,15 +583,37 @@ fn qualitative_severity(raw: &str) -> Option<Severity> {
     }
 }
 
-fn parse_severity_entry_score(entry: &OsvSeverityEntry) -> Option<f64> {
+fn parse_severity_entry(entry: &OsvSeverityEntry) -> Option<(Option<String>, f64)> {
     let raw = entry.score.trim();
     if let Ok(num) = raw.parse::<f64>()
         && num.is_finite()
         && (0.0..=10.0).contains(&num)
     {
-        return Some(num);
+        return Some((None, num));
     }
-    parse_cvss_base_score(raw)
+    parse_cvss_base_score(raw).map(|score| (Some(raw.to_string()), score))
+}
+
+fn extract_osv_cvss(
+    vuln: &OsvVulnerability,
+    matched_affected: &[&OsvAffected],
+) -> (Option<String>, Option<f64>) {
+    let best_top = vuln
+        .severity
+        .iter()
+        .filter_map(parse_severity_entry)
+        .max_by(|a, b| a.1.total_cmp(&b.1));
+    let best = best_top.or_else(|| {
+        matched_affected
+            .iter()
+            .flat_map(|aff| aff.severity.iter())
+            .filter_map(parse_severity_entry)
+            .max_by(|a, b| a.1.total_cmp(&b.1))
+    });
+    match best {
+        Some((vec, score)) => (vec, Some(score)),
+        None => (None, None),
+    }
 }
 
 fn parse_osv_severity_for_affected(
@@ -598,21 +624,7 @@ fn parse_osv_severity_for_affected(
         return sev;
     }
 
-    if let Some(score) = vuln
-        .severity
-        .iter()
-        .filter_map(parse_severity_entry_score)
-        .reduce(f64::max)
-    {
-        return cvss_score_to_severity(score);
-    }
-
-    if let Some(score) = matched_affected
-        .iter()
-        .flat_map(|aff| aff.severity.iter())
-        .filter_map(parse_severity_entry_score)
-        .reduce(f64::max)
-    {
+    if let Some(score) = extract_osv_cvss(vuln, matched_affected).1 {
         return cvss_score_to_severity(score);
     }
 
@@ -909,7 +921,7 @@ fn extract_ranges_from_affected(
             saw_non_git_range_events |=
                 extract_ranges_from_range_obj(rng, ecosystem, &mut aff_seen, &mut aff_ranges);
         }
-        if aff_ranges.is_empty() && !aff.versions.is_empty() {
+        if !aff.versions.is_empty() {
             if !inst_trimmed.is_empty()
                 && let Some(matched_raw) = aff.versions.iter().find(|v| {
                     let vt = v.trim();
@@ -920,26 +932,39 @@ fn extract_ranges_from_affected(
                 })
             {
                 let ver_trimmed = matched_raw.trim();
-                push_unique_range(
-                    &mut aff_seen,
-                    &mut aff_ranges,
-                    AdvisoryVersionRange {
-                        introduced: Some(ver_trimmed.to_string()),
-                        fixed: None,
-                        last_affected: Some(ver_trimmed.to_string()),
-                        limit: None,
-                    },
-                    MAX_EXACT_VERSION_RANGES,
-                );
+                let already_covered = aff_ranges
+                    .iter()
+                    .any(|r| r.contains_version(ecosystem, ver_trimmed));
+                if !already_covered {
+                    push_unique_range(
+                        &mut aff_seen,
+                        &mut aff_ranges,
+                        AdvisoryVersionRange {
+                            introduced: Some(ver_trimmed.to_string()),
+                            fixed: None,
+                            last_affected: Some(ver_trimmed.to_string()),
+                            limit: None,
+                        },
+                        MAX_TOTAL_RANGES,
+                    );
+                }
             }
+            let mut added_exact = 0usize;
             for raw_ver in &aff.versions {
-                if aff_ranges.len() >= MAX_EXACT_VERSION_RANGES {
+                if added_exact >= MAX_EXACT_VERSION_RANGES || aff_ranges.len() >= MAX_TOTAL_RANGES {
                     break;
                 }
                 let ver = raw_ver.trim();
                 if ver.is_empty() {
                     continue;
                 }
+                let already_covered = aff_ranges
+                    .iter()
+                    .any(|r| r.contains_version(ecosystem, ver));
+                if already_covered {
+                    continue;
+                }
+                let prev_len = aff_ranges.len();
                 push_unique_range(
                     &mut aff_seen,
                     &mut aff_ranges,
@@ -949,8 +974,11 @@ fn extract_ranges_from_affected(
                         last_affected: Some(ver.to_string()),
                         limit: None,
                     },
-                    MAX_EXACT_VERSION_RANGES,
+                    MAX_TOTAL_RANGES,
                 );
+                if aff_ranges.len() > prev_len {
+                    added_exact += 1;
+                }
             }
         }
         for range in aff_ranges {
@@ -967,7 +995,7 @@ fn select_fixed_version(
     vuln: &OsvVulnerability,
     ecosystem: &str,
     installed_ver: &str,
-) -> (String, bool) {
+) -> (Option<String>, bool) {
     let all: Vec<&OsvAffected> = vuln.affected.iter().collect();
     let (ranges, _) = extract_ranges_from_affected(&all, ecosystem, installed_ver);
     let best = ranges
@@ -982,11 +1010,23 @@ fn select_fixed_version(
         })
         .min_by(|a, b| compare_ecosystem_versions(ecosystem, a, b))
         .map(str::to_string);
-    if let Some(fix) = best {
-        (fix, true)
-    } else {
-        (UNPATCHED_SENTINEL_VERSION.to_string(), false)
+    let has_fix = best.is_some();
+    (best, has_fix)
+}
+
+fn collect_vuln_aliases(vuln: &OsvVulnerability, primary_cve: &str) -> Vec<String> {
+    let mut seen = BTreeSet::new();
+    let mut out = Vec::new();
+    for cand in std::iter::once(&vuln.id).chain(vuln.aliases.iter()) {
+        let trimmed = cand.trim();
+        if !trimmed.is_empty()
+            && !trimmed.eq_ignore_ascii_case(primary_cve)
+            && seen.insert(trimmed.to_ascii_uppercase())
+        {
+            out.push(trimmed.to_string());
+        }
     }
+    out
 }
 
 fn build_advisory_entry(target: &QueryTarget, vuln: &OsvVulnerability) -> Option<AdvisoryEntry> {
@@ -999,7 +1039,7 @@ fn build_advisory_entry(target: &QueryTarget, vuln: &OsvVulnerability) -> Option
         return None;
     }
 
-    let (ranges, saw_constraint) = extract_ranges_from_affected(
+    let (mut ranges, saw_constraint) = extract_ranges_from_affected(
         &matched_affected,
         &target.version_ecosystem,
         &target.local_version,
@@ -1025,12 +1065,21 @@ fn build_advisory_entry(target: &QueryTarget, vuln: &OsvVulnerability) -> Option
             })
             .min_by(|a, b| compare_ecosystem_versions(&target.version_ecosystem, a, b))
             .map(str::to_string);
-        match best_fix {
-            Some(fix) => (fix, true),
-            None => (UNPATCHED_SENTINEL_VERSION.to_string(), false),
-        }
+        let has_fix = best_fix.is_some();
+        (best_fix, has_fix)
     } else {
-        (UNPATCHED_SENTINEL_VERSION.to_string(), false)
+        // Scope `GIT`-only or unconstrained OSV hits strictly to the queried version so newer
+        // upgraded releases are not falsely flagged on subsequent offline scans.
+        let queried = target.local_version.trim();
+        if !queried.is_empty() {
+            ranges.push(AdvisoryVersionRange {
+                introduced: Some(queried.to_string()),
+                fixed: None,
+                last_affected: Some(queried.to_string()),
+                limit: None,
+            });
+        }
+        (None, false)
     };
 
     let cve = vuln
@@ -1039,6 +1088,8 @@ fn build_advisory_entry(target: &QueryTarget, vuln: &OsvVulnerability) -> Option
         .find(|a| a.starts_with("CVE-"))
         .cloned()
         .unwrap_or_else(|| vuln.id.clone());
+    let aliases = collect_vuln_aliases(vuln, &cve);
+    let (cvss_vector, cvss_score) = extract_osv_cvss(vuln, &matched_affected);
     let raw_summary = if vuln.summary.trim().is_empty() {
         vuln.details.lines().next().unwrap_or("OSV advisory").trim()
     } else {
@@ -1057,11 +1108,17 @@ fn build_advisory_entry(target: &QueryTarget, vuln: &OsvVulnerability) -> Option
         fixed_version,
         ranges,
         cve,
+        aliases,
         cwe: parse_osv_cwe(vuln),
         severity: parse_osv_severity_for_affected(vuln, &matched_affected),
+        cvss_vector,
+        cvss_score,
         epss: 0.0,
         epss_percentile: None,
         kev: false,
+        kev_date_added: None,
+        kev_due_date: None,
+        kev_ransomware_use: None,
         summary,
     })
 }
@@ -1167,11 +1224,16 @@ pub fn sync_image_osv_advisories_with_options(
                 )
             } else if let Some(osv_eco) = map_osv_ecosystem(dep.ecosystem) {
                 let query_name = dep.osv_package.unwrap_or_else(|| dep.name.clone());
+                let local_name = if matches!(dep.ecosystem, "go" | "maven") {
+                    query_name.clone()
+                } else {
+                    dep.name
+                };
                 (
                     dep.ecosystem.to_string(),
                     osv_eco.to_string(),
                     dep.ecosystem.to_string(),
-                    dep.name,
+                    local_name,
                     query_name,
                 )
             } else {
@@ -1208,6 +1270,43 @@ pub fn sync_image_osv_advisories(
             ..Default::default()
         },
     )
+}
+
+fn merge_ranged_advisory(
+    existing: &mut AdvisoryEntry,
+    incoming: &mut AdvisoryEntry,
+    version_ecosystem: &str,
+) {
+    for range in incoming.ranges.drain(..) {
+        if !existing.ranges.contains(&range) {
+            existing.ranges.push(range);
+        }
+    }
+    for alias in incoming.aliases.drain(..) {
+        if !existing
+            .aliases
+            .iter()
+            .any(|a| a.eq_ignore_ascii_case(&alias))
+        {
+            existing.aliases.push(alias);
+        }
+    }
+    match (&existing.fixed_version, &incoming.fixed_version) {
+        (None, Some(new_fix)) => existing.fixed_version = Some(new_fix.clone()),
+        (Some(old_fix), Some(new_fix))
+            if compare_ecosystem_versions(version_ecosystem, new_fix, old_fix)
+                == std::cmp::Ordering::Less =>
+        {
+            existing.fixed_version = Some(new_fix.clone());
+        }
+        _ => {}
+    }
+    if let Some(new_score) = incoming.cvss_score
+        && existing.cvss_score.is_none_or(|old| new_score > old)
+    {
+        existing.cvss_score = Some(new_score);
+        existing.cvss_vector.clone_from(&incoming.cvss_vector);
+    }
 }
 
 fn execute_osv_sync(
@@ -1265,19 +1364,7 @@ fn execute_osv_sync(
                 if let Some(&idx) = ranged_entry_idx.get(&ranged_key)
                     && let Some(existing) = advisories.get_mut(idx)
                 {
-                    for range in entry.ranges.drain(..) {
-                        if !existing.ranges.contains(&range) {
-                            existing.ranges.push(range);
-                        }
-                    }
-                    if compare_ecosystem_versions(
-                        &target.version_ecosystem,
-                        &entry.fixed_version,
-                        &existing.fixed_version,
-                    ) == std::cmp::Ordering::Less
-                    {
-                        existing.fixed_version = entry.fixed_version;
-                    }
+                    merge_ranged_advisory(existing, &mut entry, &target.version_ecosystem);
                     continue;
                 }
                 let idx = advisories.len();
@@ -1389,16 +1476,19 @@ mod tests {
         assert_eq!(report.advisories.len(), 2);
 
         let axios = report.advisories.iter().find(|a| a.package == "axios");
-        let grpc = report.advisories.iter().find(|a| a.package == "grpc");
+        let grpc = report
+            .advisories
+            .iter()
+            .find(|a| a.package == "google.golang.org/grpc");
         assert!(axios.is_some());
         assert!(grpc.is_some());
         if let Some(a) = axios {
-            assert_eq!(a.fixed_version, "1.16.0");
+            assert_eq!(a.fixed_version.as_deref(), Some("1.16.0"));
             assert_eq!(a.cve, "CVE-2026-44494");
             assert_eq!(a.severity, Severity::High);
         }
         if let Some(g) = grpc {
-            assert_eq!(g.fixed_version, "1.79.3");
+            assert_eq!(g.fixed_version.as_deref(), Some("1.79.3"));
             assert_eq!(g.cve, "CVE-2026-33186");
             assert_eq!(g.severity, Severity::Critical);
         }
@@ -1658,11 +1748,11 @@ mod tests {
         );
         assert_eq!(
             select_fixed_version(&deb_epoch, "Debian:12", "1:1.2.11.dfsg-2"),
-            ("1:1.2.11.dfsg-4".to_string(), true)
+            (Some("1:1.2.11.dfsg-4".to_string()), true)
         );
         assert_eq!(
             select_fixed_version(&deb_epoch, "deb", "1:1.2.11.dfsg-10"),
-            (UNPATCHED_SENTINEL_VERSION.to_string(), false)
+            (None, false)
         );
 
         let deb_tilde = parse_test_vuln(
@@ -1670,7 +1760,7 @@ mod tests {
         );
         assert_eq!(
             select_fixed_version(&deb_tilde, "Debian:12", "3.0.13-1~deb12u1"),
-            ("3.0.13-1~deb12u2".to_string(), true)
+            (Some("3.0.13-1~deb12u2".to_string()), true)
         );
 
         let apk_rev = parse_test_vuln(
@@ -1678,7 +1768,7 @@ mod tests {
         );
         assert_eq!(
             select_fixed_version(&apk_rev, "Alpine:v3.20", "1.3.1-r1"),
-            ("1.3.1-r5".to_string(), true)
+            (Some("1.3.1-r5".to_string()), true)
         );
     }
 
@@ -1724,7 +1814,10 @@ mod tests {
                 Some(Severity::Critical)
             );
             assert_eq!(
-                report.advisories.first().map(|a| a.fixed_version.as_str()),
+                report
+                    .advisories
+                    .first()
+                    .and_then(|a| a.fixed_version.as_deref()),
                 Some("2.0.0")
             );
         }
@@ -1762,13 +1855,13 @@ mod tests {
         let v0 = build_advisory_entry(&npm_target("axios", "0.30.0"), &multi_branch);
         assert!(v0.is_some());
         if let Some(entry) = v0 {
-            assert_eq!(entry.fixed_version, "0.31.1");
+            assert_eq!(entry.fixed_version.as_deref(), Some("0.31.1"));
             assert_eq!(entry.ranges.len(), 2);
         }
         let v1 = build_advisory_entry(&npm_target("axios", "1.15.0"), &multi_branch);
         assert!(v1.is_some());
         if let Some(entry) = v1 {
-            assert_eq!(entry.fixed_version, "1.16.0");
+            assert_eq!(entry.fixed_version.as_deref(), Some("1.16.0"));
             assert_eq!(entry.ranges.len(), 2);
         }
 
@@ -1799,7 +1892,7 @@ mod tests {
         let filtered = build_advisory_entry(&npm_target("axios", "1.1.0"), &multi_pkg);
         assert!(filtered.is_some());
         if let Some(entry) = filtered {
-            assert_eq!(entry.fixed_version, "1.2.0");
+            assert_eq!(entry.fixed_version.as_deref(), Some("1.2.0"));
             assert_eq!(entry.severity, Severity::Low);
             assert_eq!(entry.ranges.len(), 1);
         }
@@ -1856,7 +1949,7 @@ mod tests {
         let la_hit = build_advisory_entry(&npm_target("demo", "1.5.2"), &last_aff_vuln);
         assert!(la_hit.is_some());
         if let Some(entry) = la_hit {
-            assert_eq!(entry.fixed_version, UNPATCHED_SENTINEL_VERSION);
+            assert_eq!(entry.fixed_version, None);
             assert!(entry.summary.contains("no upstream fix version"));
             assert!(entry.matches_version("npm", "1.0.0"));
             assert!(!entry.matches_version("npm", "1.5.3"));
@@ -2121,7 +2214,7 @@ mod tests {
         let limit_entry = build_advisory_entry(&npm_target("demo", "1.9.0"), &with_limit);
         assert!(limit_entry.is_some());
         if let Some(entry) = limit_entry {
-            assert_eq!(entry.fixed_version, super::UNPATCHED_SENTINEL_VERSION);
+            assert_eq!(entry.fixed_version, None);
             assert!(
                 entry
                     .ranges
@@ -2151,7 +2244,7 @@ mod tests {
         );
         let star_entry = build_advisory_entry(&npm_target("demo", "99.0.0"), &wildcard_limit);
         assert!(star_entry.is_some());
-        assert!(star_entry.is_some_and(|e| e.fixed_version == super::UNPATCHED_SENTINEL_VERSION));
+        assert!(star_entry.is_some_and(|e| e.fixed_version.is_none()));
 
         let overlapping = parse_test_vuln(
             r#"{
@@ -2676,6 +2769,164 @@ mod tests {
                     ok.sca_findings
                         .iter()
                         .all(|f| f.message.contains("CVE-2026-7777"))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn osv_unions_versions_with_ranges_and_scopes_git_only_hits() {
+        let union_vuln = parse_test_vuln(
+            r#"{
+                "id":"GHSA-union",
+                "summary":"Range plus out-of-range exact version",
+                "affected":[{
+                    "package":{"ecosystem":"npm","name":"demo"},
+                    "ranges":[{"type":"SEMVER","events":[{"introduced":"2.0.0"},{"fixed":"2.1.0"}]}],
+                    "versions":["1.5.0","2.0.5"]
+                }]
+            }"#,
+        );
+        let hit_exact = build_advisory_entry(&npm_target("demo", "1.5.0"), &union_vuln);
+        assert!(
+            hit_exact.is_some(),
+            "expected 1.5.0 from versions[] to union with ranges[]"
+        );
+        if let Some(entry) = hit_exact {
+            assert!(entry.matches_version("npm", "1.5.0"));
+            assert!(entry.matches_version("npm", "2.0.5"));
+            assert!(!entry.matches_version("npm", "1.6.0"));
+        }
+
+        let git_only = parse_test_vuln(
+            r#"{
+                "id":"OSV-GIT-ONLY",
+                "summary":"Commit-only advisory",
+                "affected":[{
+                    "package":{"ecosystem":"npm","name":"demo"},
+                    "ranges":[{"type":"GIT","events":[{"introduced":"aaaa"},{"fixed":"bbbb"}]}]
+                }]
+            }"#,
+        );
+        let git_hit = build_advisory_entry(&npm_target("demo", "1.2.3"), &git_only);
+        assert!(git_hit.is_some());
+        if let Some(entry) = git_hit {
+            assert!(entry.matches_version("npm", "1.2.3"));
+            assert!(
+                !entry.matches_version("npm", "2.0.0"),
+                "GIT-only hit must not poison newer versions"
+            );
+        }
+    }
+
+    fn spawn_mock_go_maven_osv_server(listener: TcpListener) -> thread::JoinHandle<()> {
+        thread::spawn(move || {
+            for _ in 0..3 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(buf.get(..n).unwrap_or(&[]));
+                let first_line = req.lines().next().unwrap_or("");
+                let body = if first_line.starts_with("POST /v1/querybatch") {
+                    r#"{"results":[{"vulns":[{"id":"GO-2026-GRPC"}]},{"vulns":[{"id":"GHSA-LOG4J"}]}]}"#
+                } else if first_line.contains("/v1/vulns/GO-2026-GRPC") {
+                    r#"{"id":"GO-2026-GRPC","aliases":["CVE-2026-33186","GHSA-grpc-alias"],"summary":"gRPC bypass","severity":[{"type":"CVSS_V3","score":"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}],"affected":[{"package":{"ecosystem":"Go","name":"google.golang.org/grpc"},"ranges":[{"type":"SEMVER","events":[{"introduced":"0"},{"fixed":"1.79.3"}]}]}]}"#
+                } else {
+                    r#"{"id":"GHSA-LOG4J","aliases":["CVE-2021-44228"],"summary":"Log4Shell","database_specific":{"severity":"CRITICAL"},"affected":[{"package":{"ecosystem":"Maven","name":"org.apache.logging.log4j:log4j-core"},"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"2.0.0"},{"fixed":"2.17.1"}]}]}]}"#
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        })
+    }
+
+    #[test]
+    fn sync_image_go_and_maven_stores_full_coordinates_and_roundtrips_rescan() {
+        let Ok(listener) = TcpListener::bind("127.0.0.1:0") else {
+            return;
+        };
+        let Ok(addr) = listener.local_addr() else {
+            return;
+        };
+        let handle = spawn_mock_go_maven_osv_server(listener);
+
+        let layer = crate::tests::build_tar_bytes(&[
+            (
+                "app/go.mod",
+                b'0',
+                b"module demo\nrequire google.golang.org/grpc v1.76.0\n",
+                "",
+            ),
+            (
+                "app/pom.xml",
+                b'0',
+                b"<project><dependencies><dependency><groupId>org.apache.logging.log4j</groupId><artifactId>log4j-core</artifactId><version>2.14.1</version></dependency></dependencies></project>",
+                "",
+            ),
+        ]);
+        let manifest =
+            br#"[{"Config":"cfg.json","RepoTags":["polyglot:1.0"],"Layers":["l1.tar"]}]"#;
+        let outer = crate::tests::build_tar_bytes(&[
+            ("l1.tar", b'0', &layer, ""),
+            ("cfg.json", b'0', br"{}", ""),
+            ("manifest.json", b'0', manifest, ""),
+        ]);
+        let Ok(archive_tmp) = tempfile::NamedTempFile::new() else {
+            return;
+        };
+        assert!(std::fs::write(archive_tmp.path(), outer).is_ok());
+        let url = format!("http://{addr}/v1");
+        let sync_res = sync_image_osv_advisories(archive_tmp.path(), Some(&url));
+        let _ = handle.join();
+        assert!(sync_res.is_ok(), "sync failed: {sync_res:?}");
+        let Ok(report) = sync_res else { return };
+        let grpc = report
+            .advisories
+            .iter()
+            .find(|a| a.package == "google.golang.org/grpc");
+        let log4j = report
+            .advisories
+            .iter()
+            .find(|a| a.package == "org.apache.logging.log4j:log4j-core");
+        assert!(grpc.is_some(), "expected full Go coordinate");
+        assert!(log4j.is_some(), "expected full Maven coordinate");
+        if let Some(g) = grpc {
+            assert!(g.aliases.iter().any(|a| a == "GO-2026-GRPC"));
+            assert!(g.aliases.iter().any(|a| a == "GHSA-grpc-alias"));
+            assert_eq!(
+                g.cvss_vector.as_deref(),
+                Some("CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H")
+            );
+            assert_eq!(g.cvss_score, Some(9.8));
+        }
+
+        let Ok(db_tmp) = tempfile::NamedTempFile::new() else {
+            return;
+        };
+        let encoded = serde_json::to_string_pretty(&report.advisories).unwrap_or_default();
+        assert!(std::fs::write(db_tmp.path(), encoded).is_ok());
+        let rescan = crate::scan_oci_image_archive_with_visitor(
+            archive_tmp.path(),
+            Some(db_tmp.path()),
+            |_, _, _| Vec::new(),
+        );
+        assert!(rescan.is_ok());
+        if let Ok(ok) = rescan {
+            assert_eq!(ok.sca_findings.len(), 2, "got: {:?}", ok.sca_findings);
+            for f in &ok.sca_findings {
+                assert_eq!(f.reachable, None);
+                assert_eq!(f.confidence, uirapia_core::Confidence::Medium);
+                assert!(f.message.contains("reachability unknown"));
+            }
+            for v in &ok.sbom_report.vulnerabilities {
+                assert_eq!(
+                    v.reachability_provenance,
+                    Some(uirapia_core::ReachabilityProvenance::Unknown)
                 );
             }
         }

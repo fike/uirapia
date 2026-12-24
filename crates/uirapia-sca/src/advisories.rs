@@ -3,16 +3,30 @@
 //! Curated offline `OSV`/`EPSS`/`CISA` `KEV` advisory database, custom JSON loader,
 //! and `SemVer` version comparison for `uirapia-sca`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::Read as _;
 use std::path::Path;
 use std::time::SystemTime;
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 use uirapia_core::{
     CweId, DEFAULT_MAX_ADVISORY_AGE_HOURS, ScanAdvisoriesStatus, Severity, format_unix_utc_rfc3339,
 };
+
+use crate::lockfiles::ParsedDependency;
+
+const LEGACY_UNPATCHED_SENTINEL: &str = "999999.0.0";
+
+fn deserialize_optional_fixed_version<'de, D>(deserializer: D) -> Result<Option<String>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let raw: Option<String> = Option::deserialize(deserializer)?;
+    Ok(raw
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty() && s != LEGACY_UNPATCHED_SENTINEL))
+}
 
 /// Inclusive/exclusive version interval representing one affected release branch of an
 /// advisory (`OSV` `introduced`, `fixed`, `last_affected`, and `limit` events).
@@ -114,18 +128,34 @@ pub struct AdvisoryEntry {
     pub package: String,
     #[serde(default)]
     pub ecosystem: Option<String>,
-    #[serde(default)]
-    pub fixed_version: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "deserialize_optional_fixed_version"
+    )]
+    pub fixed_version: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ranges: Vec<AdvisoryVersionRange>,
     pub cve: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<String>,
     #[serde(default)]
     pub cwe: Option<CweId>,
     pub severity: Severity,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cvss_vector: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cvss_score: Option<f64>,
     pub epss: f64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub epss_percentile: Option<f64>,
     pub kev: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kev_date_added: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kev_due_date: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kev_ransomware_use: Option<String>,
     #[serde(default)]
     pub summary: String,
 }
@@ -135,7 +165,11 @@ impl AdvisoryEntry {
     /// or strictly precedes `self.fixed_version` when `self.ranges` is empty.
     pub fn matches_version(&self, ecosystem: &str, installed: &str) -> bool {
         if self.ranges.is_empty() {
-            return is_ecosystem_version_vulnerable(ecosystem, installed, &self.fixed_version);
+            return self
+                .fixed_version
+                .as_deref()
+                .filter(|s| !s.trim().is_empty() && s.trim() != LEGACY_UNPATCHED_SENTINEL)
+                .is_some_and(|fixed| is_ecosystem_version_vulnerable(ecosystem, installed, fixed));
         }
         self.ranges
             .iter()
@@ -143,10 +177,15 @@ impl AdvisoryEntry {
     }
 
     /// Selects the lowest `fixed` version across intervals containing `installed`, falling back
-    /// to `self.fixed_version` for legacy entries or unpatched intervals.
-    pub fn effective_fixed_version(&self, ecosystem: &str, installed: &str) -> &str {
+    /// to `self.fixed_version` only when `self.ranges` is empty. Returns `None` for unpatched
+    /// intervals or legacy `"999999.0.0"` sentinel records.
+    pub fn effective_fixed_version(&self, ecosystem: &str, installed: &str) -> Option<&str> {
         if self.ranges.is_empty() {
-            return &self.fixed_version;
+            return self
+                .fixed_version
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty() && *s != LEGACY_UNPATCHED_SENTINEL);
         }
         self.ranges
             .iter()
@@ -156,18 +195,20 @@ impl AdvisoryEntry {
                     .fixed
                     .as_deref()
                     .map(str::trim)
-                    .filter(|s| !s.is_empty())
+                    .filter(|s| !s.is_empty() && *s != LEGACY_UNPATCHED_SENTINEL)
             })
             .min_by(|a, b| compare_ecosystem_versions(ecosystem, a, b))
-            .unwrap_or(&self.fixed_version)
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ParsedSemver {
+    pub(crate) epoch: u64,
     pub(crate) tuple: (u64, u64, u64),
     pub(crate) subpatch: u64,
     pub(crate) prerelease: Option<String>,
+    pub(crate) post: Option<u64>,
+    pub(crate) dev: Option<u64>,
 }
 
 fn split_numeric_and_suffix(seg: &str) -> Option<(u64, Option<&str>)> {
@@ -180,14 +221,82 @@ fn split_numeric_and_suffix(seg: &str) -> Option<(u64, Option<&str>)> {
     Some((num, rest))
 }
 
+fn is_maven_final_qualifier(tok: &str) -> bool {
+    tok.eq_ignore_ascii_case("release")
+        || tok.eq_ignore_ascii_case("final")
+        || tok.eq_ignore_ascii_case("ga")
+}
+
+enum PrefixedNum {
+    Bare,
+    Num(u64),
+}
+
+fn parse_prefixed_num(tok: &str, prefixes: &[&str]) -> Option<PrefixedNum> {
+    let lower = tok.to_ascii_lowercase();
+    for pref in prefixes {
+        if let Some(rest) = lower.strip_prefix(pref) {
+            if rest.is_empty() {
+                return Some(PrefixedNum::Bare);
+            }
+            if rest.bytes().all(|b| b.is_ascii_digit()) {
+                return rest.parse::<u64>().ok().map(PrefixedNum::Num);
+            }
+        }
+    }
+    None
+}
+
+fn apply_extra_qualifier(
+    token: &str,
+    prerelease: &mut Option<String>,
+    post: &mut Option<u64>,
+    dev: &mut Option<u64>,
+    pending_post: &mut bool,
+) {
+    let trimmed = token.trim();
+    if trimmed.is_empty() || is_maven_final_qualifier(trimmed) {
+        return;
+    }
+    if let Some(parsed) = parse_prefixed_num(trimmed, &["post", "sp"]) {
+        match parsed {
+            PrefixedNum::Num(n) => {
+                *post = Some(n);
+                *pending_post = false;
+            }
+            PrefixedNum::Bare => {
+                *post = post.or(Some(0));
+                *pending_post = true;
+            }
+        }
+        return;
+    }
+    if let Some(parsed) = parse_prefixed_num(trimmed, &["dev"]) {
+        *dev = Some(match parsed {
+            PrefixedNum::Num(n) => n,
+            PrefixedNum::Bare => 0,
+        });
+        return;
+    }
+    *prerelease = Some(trimmed.to_ascii_lowercase());
+}
+
 pub(crate) fn parse_semver(raw: &str) -> Option<ParsedSemver> {
-    let trimmed = raw.trim().trim_start_matches(['v', 'V', '=']);
+    let mut trimmed = raw.trim().trim_start_matches(['v', 'V', '=']);
     if trimmed.is_empty() {
         return None;
     }
+    let mut epoch = 0u64;
+    if let Some((ep, rest)) = trimmed.split_once('!')
+        && !ep.is_empty()
+        && ep.bytes().all(|b| b.is_ascii_digit())
+    {
+        epoch = ep.parse::<u64>().ok()?;
+        trimmed = rest;
+    }
     let without_build = trimmed.split(['+', '#']).next().unwrap_or(trimmed);
     let (core, hyphen_pre) = match without_build.split_once('-') {
-        Some((c, pre)) => (c, (!pre.is_empty()).then(|| pre.to_ascii_lowercase())),
+        Some((c, pre)) => (c, (!pre.is_empty()).then_some(pre)),
         None => (without_build, None),
     };
     let mut parts = core.split('.');
@@ -202,27 +311,67 @@ pub(crate) fn parse_semver(raw: &str) -> Option<ParsedSemver> {
     };
     let mut subpatch = 0u64;
     let mut saw_subpatch = false;
-    let mut extra_pre: Option<String> = minor_suf
-        .or(patch_suf)
-        .filter(|s| !s.starts_with("post"))
-        .map(str::to_ascii_lowercase);
+    let mut prerelease: Option<String> = None;
+    let mut post: Option<u64> = None;
+    let mut dev: Option<u64> = None;
+    let mut pending_post = false;
+
+    if let Some(suf) = minor_suf.or(patch_suf) {
+        apply_extra_qualifier(suf, &mut prerelease, &mut post, &mut dev, &mut pending_post);
+    }
     for extra in parts {
-        if extra.eq_ignore_ascii_case("post") || extra.to_ascii_lowercase().starts_with("post") {
-            continue;
-        }
         if extra.bytes().all(|b| b.is_ascii_digit()) {
-            if !saw_subpatch && let Ok(num) = extra.parse::<u64>() {
+            if pending_post {
+                if let Ok(num) = extra.parse::<u64>() {
+                    post = Some(num);
+                }
+                pending_post = false;
+            } else if !saw_subpatch && let Ok(num) = extra.parse::<u64>() {
                 subpatch = num;
                 saw_subpatch = true;
             }
             continue;
         }
-        extra_pre = Some(extra.to_ascii_lowercase());
+        pending_post = false;
+        apply_extra_qualifier(
+            extra,
+            &mut prerelease,
+            &mut post,
+            &mut dev,
+            &mut pending_post,
+        );
+    }
+    if let Some(hpre) = hyphen_pre {
+        let mut h_pre = None;
+        let mut h_post = None;
+        let mut h_dev = None;
+        let mut h_pending = false;
+        for seg in hpre.split(['.', '-']) {
+            if h_pending && seg.bytes().all(|b| b.is_ascii_digit()) {
+                h_post = seg.parse::<u64>().ok();
+                h_pending = false;
+            } else {
+                h_pending = false;
+                apply_extra_qualifier(seg, &mut h_pre, &mut h_post, &mut h_dev, &mut h_pending);
+            }
+        }
+        if h_post.is_some() {
+            post = h_post;
+        }
+        if h_dev.is_some() {
+            dev = h_dev;
+        }
+        if h_pre.is_some() {
+            prerelease = Some(hpre.to_ascii_lowercase());
+        }
     }
     Some(ParsedSemver {
+        epoch,
         tuple: (major, minor, patch),
         subpatch,
-        prerelease: hyphen_pre.or(extra_pre),
+        prerelease,
+        post,
+        dev,
     })
 }
 
@@ -235,6 +384,50 @@ fn compare_numeric_str_ascii(a: &str, b: &str) -> std::cmp::Ordering {
     let ta = a.trim_start_matches('0');
     let tb = b.trim_start_matches('0');
     ta.len().cmp(&tb.len()).then_with(|| ta.cmp(tb))
+}
+
+fn next_alnum_chunk(s: &str, idx: &mut usize) -> Option<(bool, usize, usize)> {
+    let bytes = s.as_bytes();
+    let start = *idx;
+    let first = *bytes.get(start)?;
+    let is_num = first.is_ascii_digit();
+    let mut end = start + 1;
+    while let Some(&b) = bytes.get(end) {
+        if b.is_ascii_digit() != is_num {
+            break;
+        }
+        end += 1;
+    }
+    *idx = end;
+    Some((is_num, start, end))
+}
+
+fn compare_alnum_segment(a_seg: &str, b_seg: &str) -> std::cmp::Ordering {
+    let mut ai = 0usize;
+    let mut bi = 0usize;
+    loop {
+        match (
+            next_alnum_chunk(a_seg, &mut ai),
+            next_alnum_chunk(b_seg, &mut bi),
+        ) {
+            (None, None) => return std::cmp::Ordering::Equal,
+            (None, Some(_)) => return std::cmp::Ordering::Less,
+            (Some(_), None) => return std::cmp::Ordering::Greater,
+            (Some((a_num, a_s, a_e)), Some((b_num, b_s, b_e))) => {
+                let a_slice = a_seg.get(a_s..a_e).unwrap_or("");
+                let b_slice = b_seg.get(b_s..b_e).unwrap_or("");
+                let ord = match (a_num, b_num) {
+                    (true, true) => compare_numeric_str_ascii(a_slice, b_slice),
+                    (true, false) => std::cmp::Ordering::Less,
+                    (false, true) => std::cmp::Ordering::Greater,
+                    (false, false) => a_slice.cmp(b_slice),
+                };
+                if ord != std::cmp::Ordering::Equal {
+                    return ord;
+                }
+            }
+        }
+    }
 }
 
 fn compare_semver_prerelease(ap: &str, bp: &str) -> std::cmp::Ordering {
@@ -252,7 +445,7 @@ fn compare_semver_prerelease(ap: &str, bp: &str) -> std::cmp::Ordering {
                     (true, true) => compare_numeric_str_ascii(a_seg, b_seg),
                     (true, false) => std::cmp::Ordering::Less,
                     (false, true) => std::cmp::Ordering::Greater,
-                    (false, false) => a_seg.cmp(b_seg),
+                    (false, false) => compare_alnum_segment(a_seg, b_seg),
                 };
                 if ord != std::cmp::Ordering::Equal {
                     return ord;
@@ -262,16 +455,37 @@ fn compare_semver_prerelease(ap: &str, bp: &str) -> std::cmp::Ordering {
     }
 }
 
+fn semver_phase(v: &ParsedSemver) -> u8 {
+    if v.prerelease.is_none() && v.post.is_none() && v.dev.is_some() {
+        0 // final dev: 1.0.0.dev1 < 1.0.0a1 < 1.0.0
+    } else if v.prerelease.is_some() {
+        1 // prerelease: 1.0.0a1 < 1.0.0
+    } else {
+        2 // final or post: 1.0.0 < 1.0.0.post1
+    }
+}
+
+fn compare_dev_opt(a: Option<u64>, b: Option<u64>) -> std::cmp::Ordering {
+    match (a, b) {
+        (None, None) => std::cmp::Ordering::Equal,
+        (Some(_), None) => std::cmp::Ordering::Less,
+        (None, Some(_)) => std::cmp::Ordering::Greater,
+        (Some(an), Some(bn)) => an.cmp(&bn),
+    }
+}
+
 fn compare_parsed_semver(pa: &ParsedSemver, pb: &ParsedSemver) -> std::cmp::Ordering {
-    pa.tuple
-        .cmp(&pb.tuple)
+    pa.epoch
+        .cmp(&pb.epoch)
+        .then_with(|| pa.tuple.cmp(&pb.tuple))
         .then_with(|| pa.subpatch.cmp(&pb.subpatch))
+        .then_with(|| semver_phase(pa).cmp(&semver_phase(pb)))
         .then_with(|| match (&pa.prerelease, &pb.prerelease) {
-            (None, None) => std::cmp::Ordering::Equal,
-            (Some(_), None) => std::cmp::Ordering::Less,
-            (None, Some(_)) => std::cmp::Ordering::Greater,
             (Some(ap), Some(bp)) => compare_semver_prerelease(ap, bp),
+            _ => std::cmp::Ordering::Equal,
         })
+        .then_with(|| pa.post.cmp(&pb.post))
+        .then_with(|| compare_dev_opt(pa.dev, pb.dev))
 }
 
 fn compare_versions_checked(ecosystem: &str, a: &str, b: &str) -> Option<std::cmp::Ordering> {
@@ -470,591 +684,442 @@ fn compare_os_version(a_raw: &str, b_raw: &str, alpine: bool) -> std::cmp::Order
     compare_os_part(a_up, b_up).then_with(|| compare_os_part(a_rev, b_rev))
 }
 
+fn builtin_entry(
+    ecosystem: &'static str,
+    package: &'static str,
+    fixed_version: &'static str,
+    cve: &'static str,
+    cwe_num: u32,
+    triage: (Severity, f64, bool),
+    summary: &'static str,
+) -> AdvisoryEntry {
+    AdvisoryEntry {
+        package: package.to_string(),
+        ecosystem: Some(ecosystem.to_string()),
+        fixed_version: Some(fixed_version.to_string()),
+        ranges: Vec::new(),
+        cve: cve.to_string(),
+        aliases: Vec::new(),
+        cwe: cwe(cwe_num),
+        severity: triage.0,
+        cvss_vector: None,
+        cvss_score: None,
+        epss: triage.1,
+        epss_percentile: None,
+        kev: triage.2,
+        kev_date_added: None,
+        kev_due_date: None,
+        kev_ransomware_use: None,
+        summary: summary.to_string(),
+    }
+}
+
 fn npm_advisories() -> Vec<AdvisoryEntry> {
     vec![
-        AdvisoryEntry {
-            package: "lodash".to_string(),
-            ecosystem: Some("npm".to_string()),
-            fixed_version: "4.17.21".to_string(),
-            ranges: Vec::new(),
-            cve: "CVE-2021-23337".to_string(),
-            cwe: cwe(94),
-            severity: Severity::High,
-            epss: 0.0124,
-            epss_percentile: None,
-            kev: false,
-            summary: "Command injection via template function in lodash".to_string(),
-        },
-        AdvisoryEntry {
-            package: "axios".to_string(),
-            ecosystem: Some("npm".to_string()),
-            fixed_version: "0.28.0".to_string(),
-            ranges: Vec::new(),
-            cve: "CVE-2023-45857".to_string(),
-            cwe: cwe(359),
-            severity: Severity::Medium,
-            epss: 0.0042,
-            epss_percentile: None,
-            kev: false,
-            summary: "Cross-site request forgery token leakage in axios".to_string(),
-        },
-        AdvisoryEntry {
-            package: "xlsx".to_string(),
-            ecosystem: Some("npm".to_string()),
-            fixed_version: "0.19.3".to_string(),
-            ranges: Vec::new(),
-            cve: "CVE-2023-30533".to_string(),
-            cwe: cwe(1321),
-            severity: Severity::High,
-            epss: 0.0089,
-            epss_percentile: None,
-            kev: false,
-            summary: "Prototype pollution in SheetJS xlsx".to_string(),
-        },
-        AdvisoryEntry {
-            package: "@grpc/grpc-js".to_string(),
-            ecosystem: Some("npm".to_string()),
-            fixed_version: "1.14.4".to_string(),
-            ranges: Vec::new(),
-            cve: "CVE-2026-48068".to_string(),
-            cwe: cwe(400),
-            severity: Severity::High,
-            epss: 0.0110,
-            epss_percentile: None,
-            kev: false,
-            summary: "Malformed gRPC request triggers server crash in @grpc/grpc-js".to_string(),
-        },
-        AdvisoryEntry {
-            package: "@apollo/server".to_string(),
-            ecosystem: Some("npm".to_string()),
-            fixed_version: "5.4.0".to_string(),
-            ranges: Vec::new(),
-            cve: "CVE-2026-23897".to_string(),
-            cwe: cwe(400),
-            severity: Severity::High,
-            epss: 0.0080,
-            epss_percentile: None,
-            kev: false,
-            summary: "Denial of service in @apollo/server startStandaloneServer".to_string(),
-        },
+        builtin_entry(
+            "npm",
+            "lodash",
+            "4.17.21",
+            "CVE-2021-23337",
+            94,
+            (Severity::High, 0.0124, false),
+            "Command injection via template function in lodash",
+        ),
+        builtin_entry(
+            "npm",
+            "axios",
+            "0.28.0",
+            "CVE-2023-45857",
+            359,
+            (Severity::Medium, 0.0042, false),
+            "Cross-site request forgery token leakage in axios",
+        ),
+        builtin_entry(
+            "npm",
+            "xlsx",
+            "0.19.3",
+            "CVE-2023-30533",
+            1321,
+            (Severity::High, 0.0089, false),
+            "Prototype pollution in SheetJS xlsx",
+        ),
+        builtin_entry(
+            "npm",
+            "@grpc/grpc-js",
+            "1.14.4",
+            "CVE-2026-48068",
+            400,
+            (Severity::High, 0.0110, false),
+            "Malformed gRPC request triggers server crash in @grpc/grpc-js",
+        ),
+        builtin_entry(
+            "npm",
+            "@apollo/server",
+            "5.4.0",
+            "CVE-2026-23897",
+            400,
+            (Severity::High, 0.0080, false),
+            "Denial of service in @apollo/server startStandaloneServer",
+        ),
     ]
 }
 
 fn pypi_advisories() -> Vec<AdvisoryEntry> {
     vec![
-        AdvisoryEntry {
-            package: "PyYAML".to_string(),
-            ecosystem: Some("pypi".to_string()),
-            fixed_version: "5.4".to_string(),
-            ranges: Vec::new(),
-            cve: "CVE-2020-14343".to_string(),
-            cwe: cwe(20),
-            severity: Severity::Critical,
-            epss: 0.0431,
-            epss_percentile: None,
-            kev: false,
-            summary: "Arbitrary code execution on untrusted YAML input in PyYAML".to_string(),
-        },
-        AdvisoryEntry {
-            package: "requests".to_string(),
-            ecosystem: Some("pypi".to_string()),
-            fixed_version: "2.31.0".to_string(),
-            ranges: Vec::new(),
-            cve: "CVE-2023-32681".to_string(),
-            cwe: cwe(200),
-            severity: Severity::Medium,
-            epss: 0.0035,
-            epss_percentile: None,
-            kev: false,
-            summary: "Proxy-Authorization header leak on cross-origin redirect in requests"
-                .to_string(),
-        },
-        AdvisoryEntry {
-            package: "urllib3".to_string(),
-            ecosystem: Some("pypi".to_string()),
-            fixed_version: "2.0.7".to_string(),
-            ranges: Vec::new(),
-            cve: "CVE-2023-45803".to_string(),
-            cwe: cwe(200),
-            severity: Severity::Medium,
-            epss: 0.0021,
-            epss_percentile: None,
-            kev: false,
-            summary: "Request body not stripped on HTTP redirect in urllib3".to_string(),
-        },
-        AdvisoryEntry {
-            package: "ecdsa".to_string(),
-            ecosystem: Some("pypi".to_string()),
-            fixed_version: "0.20.0".to_string(),
-            ranges: Vec::new(),
-            cve: "CVE-2024-23342".to_string(),
-            cwe: cwe(203),
-            severity: Severity::Medium,
-            epss: 0.0019,
-            epss_percentile: None,
-            kev: false,
-            summary: "Minerva timing side-channel attack on P-256 ECDSA signatures in python-ecdsa"
-                .to_string(),
-        },
-        AdvisoryEntry {
-            package: "pillow".to_string(),
-            ecosystem: Some("pypi".to_string()),
-            fixed_version: "10.0.1".to_string(),
-            ranges: Vec::new(),
-            cve: "CVE-2023-4863".to_string(),
-            cwe: cwe(787),
-            severity: Severity::Critical,
-            epss: 0.9412,
-            epss_percentile: None,
-            kev: true,
-            summary: "Heap buffer overflow in bundled libwebp (CISA KEV)".to_string(),
-        },
+        builtin_entry(
+            "pypi",
+            "PyYAML",
+            "5.4",
+            "CVE-2020-14343",
+            20,
+            (Severity::Critical, 0.0431, false),
+            "Arbitrary code execution on untrusted YAML input in PyYAML",
+        ),
+        builtin_entry(
+            "pypi",
+            "requests",
+            "2.31.0",
+            "CVE-2023-32681",
+            200,
+            (Severity::Medium, 0.0035, false),
+            "Proxy-Authorization header leak on cross-origin redirect in requests",
+        ),
+        builtin_entry(
+            "pypi",
+            "urllib3",
+            "2.0.7",
+            "CVE-2023-45803",
+            200,
+            (Severity::Medium, 0.0021, false),
+            "Request body not stripped on HTTP redirect in urllib3",
+        ),
+        builtin_entry(
+            "pypi",
+            "ecdsa",
+            "0.20.0",
+            "CVE-2024-23342",
+            203,
+            (Severity::Medium, 0.0019, false),
+            "Minerva timing side-channel attack on P-256 ECDSA signatures in python-ecdsa",
+        ),
+        builtin_entry(
+            "pypi",
+            "pillow",
+            "10.0.1",
+            "CVE-2023-4863",
+            787,
+            (Severity::Critical, 0.9412, true),
+            "Heap buffer overflow in bundled libwebp (CISA KEV)",
+        ),
     ]
 }
 
 fn systems_advisories() -> Vec<AdvisoryEntry> {
     vec![
-        AdvisoryEntry {
-            package: "openssl".to_string(),
-            ecosystem: Some("cargo".to_string()),
-            fixed_version: "0.10.55".to_string(),
-            ranges: Vec::new(),
-            cve: "CVE-2023-2650".to_string(),
-            cwe: cwe(400),
-            severity: Severity::High,
-            epss: 0.0068,
-            epss_percentile: None,
-            kev: false,
-            summary: "Denial of service processing ASN.1 object identifiers in openssl".to_string(),
-        },
-        AdvisoryEntry {
-            package: "jwt-go".to_string(),
-            ecosystem: Some("go".to_string()),
-            fixed_version: "4.0.0".to_string(),
-            ranges: Vec::new(),
-            cve: "CVE-2020-26160".to_string(),
-            cwe: cwe(287),
-            severity: Severity::High,
-            epss: 0.0156,
-            epss_percentile: None,
-            kev: false,
-            summary: "Audience claim verification bypass in dgrijalva/jwt-go".to_string(),
-        },
-        AdvisoryEntry {
-            package: "quinn-proto".to_string(),
-            ecosystem: Some("cargo".to_string()),
-            fixed_version: "0.11.15".to_string(),
-            ranges: Vec::new(),
-            cve: "CVE-2026-25800".to_string(),
-            cwe: cwe(400),
-            severity: Severity::High,
-            epss: 0.0145,
-            epss_percentile: None,
-            kev: false,
-            summary: "Remote memory exhaustion in quinn-proto out-of-order stream reassembly"
-                .to_string(),
-        },
-        AdvisoryEntry {
-            package: "bytes".to_string(),
-            ecosystem: Some("cargo".to_string()),
-            fixed_version: "1.11.1".to_string(),
-            ranges: Vec::new(),
-            cve: "CVE-2026-25541".to_string(),
-            cwe: cwe(190),
-            severity: Severity::High,
-            epss: 0.0090,
-            epss_percentile: None,
-            kev: false,
-            summary: "Integer overflow in bytes BytesMut::reserve (RUSTSEC-2026-0007)".to_string(),
-        },
-        AdvisoryEntry {
-            package: "grpc".to_string(),
-            ecosystem: Some("go".to_string()),
-            fixed_version: "1.79.3".to_string(),
-            ranges: Vec::new(),
-            cve: "CVE-2026-33186".to_string(),
-            cwe: cwe(285),
-            severity: Severity::Critical,
-            epss: 0.0320,
-            epss_percentile: None,
-            kev: false,
-            summary: "Authorization bypass via missing leading slash in :path in gRPC-Go"
-                .to_string(),
-        },
-        AdvisoryEntry {
-            package: "crypto".to_string(),
-            ecosystem: Some("go".to_string()),
-            fixed_version: "0.52.0".to_string(),
-            ranges: Vec::new(),
-            cve: "CVE-2026-42508".to_string(),
-            cwe: cwe(287),
-            severity: Severity::Critical,
-            epss: 0.0240,
-            epss_percentile: None,
-            kev: false,
-            summary: "Authentication bypass via unenforced @revoked status in golang.org/x/crypto"
-                .to_string(),
-        },
-        AdvisoryEntry {
-            package: "compress".to_string(),
-            ecosystem: Some("go".to_string()),
-            fixed_version: "1.18.7".to_string(),
-            ranges: Vec::new(),
-            cve: "CVE-2026-63209".to_string(),
-            cwe: cwe(787),
-            severity: Severity::High,
-            epss: 0.0130,
-            epss_percentile: None,
-            kev: false,
-            summary: "Integer overflow and out-of-bounds write/read in klauspost/compress/s2"
-                .to_string(),
-        },
+        builtin_entry(
+            "cargo",
+            "openssl",
+            "0.10.55",
+            "CVE-2023-2650",
+            400,
+            (Severity::High, 0.0068, false),
+            "Denial of service processing ASN.1 object identifiers in openssl",
+        ),
+        builtin_entry(
+            "go",
+            "github.com/dgrijalva/jwt-go",
+            "4.0.0",
+            "CVE-2020-26160",
+            287,
+            (Severity::High, 0.0156, false),
+            "Audience claim verification bypass in dgrijalva/jwt-go",
+        ),
+        builtin_entry(
+            "cargo",
+            "quinn-proto",
+            "0.11.15",
+            "CVE-2026-25800",
+            400,
+            (Severity::High, 0.0145, false),
+            "Remote memory exhaustion in quinn-proto out-of-order stream reassembly",
+        ),
+        builtin_entry(
+            "cargo",
+            "bytes",
+            "1.11.1",
+            "CVE-2026-25541",
+            190,
+            (Severity::High, 0.0090, false),
+            "Integer overflow in bytes BytesMut::reserve (RUSTSEC-2026-0007)",
+        ),
+        builtin_entry(
+            "go",
+            "google.golang.org/grpc",
+            "1.79.3",
+            "CVE-2026-33186",
+            285,
+            (Severity::Critical, 0.0320, false),
+            "Authorization bypass via missing leading slash in :path in gRPC-Go",
+        ),
+        builtin_entry(
+            "go",
+            "golang.org/x/crypto",
+            "0.52.0",
+            "CVE-2026-42508",
+            287,
+            (Severity::Critical, 0.0240, false),
+            "Authentication bypass via unenforced @revoked status in golang.org/x/crypto",
+        ),
+        builtin_entry(
+            "go",
+            "github.com/klauspost/compress",
+            "1.18.7",
+            "CVE-2026-63209",
+            787,
+            (Severity::High, 0.0130, false),
+            "Integer overflow and out-of-bounds write/read in klauspost/compress/s2",
+        ),
     ]
 }
 
 fn maven_advisories() -> Vec<AdvisoryEntry> {
     vec![
-        AdvisoryEntry {
-            package: "log4j-core".to_string(),
-            ecosystem: Some("maven".to_string()),
-            fixed_version: "2.17.1".to_string(),
-            ranges: Vec::new(),
-            cve: "CVE-2021-44228".to_string(),
-            cwe: cwe(502),
-            severity: Severity::Critical,
-            epss: 0.9750,
-            epss_percentile: None,
-            kev: true,
-            summary: "Log4Shell JNDI remote code execution in Apache Log4j2 (CISA KEV)".to_string(),
-        },
-        AdvisoryEntry {
-            package: "commons-text".to_string(),
-            ecosystem: Some("maven".to_string()),
-            fixed_version: "1.10.0".to_string(),
-            ranges: Vec::new(),
-            cve: "CVE-2022-42889".to_string(),
-            cwe: cwe(94),
-            severity: Severity::Critical,
-            epss: 0.9680,
-            epss_percentile: None,
-            kev: true,
-            summary: "Text4Shell script interpolation RCE in Apache Commons Text (CISA KEV)"
-                .to_string(),
-        },
-        AdvisoryEntry {
-            package: "spring-beans".to_string(),
-            ecosystem: Some("maven".to_string()),
-            fixed_version: "5.3.18".to_string(),
-            ranges: Vec::new(),
-            cve: "CVE-2022-22965".to_string(),
-            cwe: cwe(94),
-            severity: Severity::Critical,
-            epss: 0.9740,
-            epss_percentile: None,
-            kev: true,
-            summary: "Spring4Shell data-binding RCE in Spring Framework (CISA KEV)".to_string(),
-        },
-        AdvisoryEntry {
-            package: "snakeyaml".to_string(),
-            ecosystem: Some("maven".to_string()),
-            fixed_version: "2.0.0".to_string(),
-            ranges: Vec::new(),
-            cve: "CVE-2022-1471".to_string(),
-            cwe: cwe(502),
-            severity: Severity::High,
-            epss: 0.0410,
-            epss_percentile: None,
-            kev: false,
-            summary: "Unsafe Constructor deserialization RCE in SnakeYAML".to_string(),
-        },
-        AdvisoryEntry {
-            package: "jackson-databind".to_string(),
-            ecosystem: Some("maven".to_string()),
-            fixed_version: "2.13.5".to_string(),
-            ranges: Vec::new(),
-            cve: "CVE-2022-42003".to_string(),
-            cwe: cwe(502),
-            severity: Severity::High,
-            epss: 0.0150,
-            epss_percentile: None,
-            kev: false,
-            summary: "Deep wrapper array deserialization DoS in jackson-databind".to_string(),
-        },
+        builtin_entry(
+            "maven",
+            "org.apache.logging.log4j:log4j-core",
+            "2.17.1",
+            "CVE-2021-44228",
+            502,
+            (Severity::Critical, 0.9750, true),
+            "Log4Shell JNDI remote code execution in Apache Log4j2 (CISA KEV)",
+        ),
+        builtin_entry(
+            "maven",
+            "org.apache.commons:commons-text",
+            "1.10.0",
+            "CVE-2022-42889",
+            94,
+            (Severity::Critical, 0.9680, true),
+            "Text4Shell script interpolation RCE in Apache Commons Text (CISA KEV)",
+        ),
+        builtin_entry(
+            "maven",
+            "org.springframework:spring-beans",
+            "5.3.18",
+            "CVE-2022-22965",
+            94,
+            (Severity::Critical, 0.9740, true),
+            "Spring4Shell data-binding RCE in Spring Framework (CISA KEV)",
+        ),
+        builtin_entry(
+            "maven",
+            "org.yaml:snakeyaml",
+            "2.0.0",
+            "CVE-2022-1471",
+            502,
+            (Severity::High, 0.0410, false),
+            "Unsafe Constructor deserialization RCE in SnakeYAML",
+        ),
+        builtin_entry(
+            "maven",
+            "com.fasterxml.jackson.core:jackson-databind",
+            "2.13.5",
+            "CVE-2022-42003",
+            502,
+            (Severity::High, 0.0150, false),
+            "Deep wrapper array deserialization DoS in jackson-databind",
+        ),
     ]
 }
 
 fn packagist_advisories() -> Vec<AdvisoryEntry> {
     vec![
-        AdvisoryEntry {
-            package: "facade/ignition".to_string(),
-            ecosystem: Some("packagist".to_string()),
-            fixed_version: "2.5.2".to_string(),
-            ranges: Vec::new(),
-            cve: "CVE-2021-3129".to_string(),
-            cwe: cwe(94),
-            severity: Severity::Critical,
-            epss: 0.9742,
-            epss_percentile: None,
-            kev: true,
-            summary: "Unauthenticated Phar deserialization RCE in Laravel Ignition (CISA KEV)"
-                .to_string(),
-        },
-        AdvisoryEntry {
-            package: "guzzlehttp/guzzle".to_string(),
-            ecosystem: Some("packagist".to_string()),
-            fixed_version: "7.4.5".to_string(),
-            ranges: Vec::new(),
-            cve: "CVE-2022-31090".to_string(),
-            cwe: cwe(200),
-            severity: Severity::High,
-            epss: 0.0085,
-            epss_percentile: None,
-            kev: false,
-            summary: "Authorization header leak on cross-host redirect in Guzzle".to_string(),
-        },
-        AdvisoryEntry {
-            package: "firebase/php-jwt".to_string(),
-            ecosystem: Some("packagist".to_string()),
-            fixed_version: "6.0.0".to_string(),
-            ranges: Vec::new(),
-            cve: "CVE-2021-46743".to_string(),
-            cwe: cwe(347),
-            severity: Severity::High,
-            epss: 0.0190,
-            epss_percentile: None,
-            kev: false,
-            summary: "Algorithm confusion signature verification bypass in firebase/php-jwt"
-                .to_string(),
-        },
-        AdvisoryEntry {
-            package: "twig/twig".to_string(),
-            ecosystem: Some("packagist".to_string()),
-            fixed_version: "3.4.3".to_string(),
-            ranges: Vec::new(),
-            cve: "CVE-2022-39261".to_string(),
-            cwe: cwe(22),
-            severity: Severity::High,
-            epss: 0.0092,
-            epss_percentile: None,
-            kev: false,
-            summary: "Template loader path traversal outside configured namespace in Twig"
-                .to_string(),
-        },
-        AdvisoryEntry {
-            package: "symfony/http-kernel".to_string(),
-            ecosystem: Some("packagist".to_string()),
-            fixed_version: "6.0.20".to_string(),
-            ranges: Vec::new(),
-            cve: "CVE-2022-24894".to_string(),
-            cwe: cwe(200),
-            severity: Severity::High,
-            epss: 0.0061,
-            epss_percentile: None,
-            kev: false,
-            summary: "Private response headers stored in Symfony HTTP cache".to_string(),
-        },
+        builtin_entry(
+            "packagist",
+            "facade/ignition",
+            "2.5.2",
+            "CVE-2021-3129",
+            94,
+            (Severity::Critical, 0.9742, true),
+            "Unauthenticated Phar deserialization RCE in Laravel Ignition (CISA KEV)",
+        ),
+        builtin_entry(
+            "packagist",
+            "guzzlehttp/guzzle",
+            "7.4.5",
+            "CVE-2022-31090",
+            200,
+            (Severity::High, 0.0085, false),
+            "Authorization header leak on cross-host redirect in Guzzle",
+        ),
+        builtin_entry(
+            "packagist",
+            "firebase/php-jwt",
+            "6.0.0",
+            "CVE-2021-46743",
+            347,
+            (Severity::High, 0.0190, false),
+            "Algorithm confusion signature verification bypass in firebase/php-jwt",
+        ),
+        builtin_entry(
+            "packagist",
+            "twig/twig",
+            "3.4.3",
+            "CVE-2022-39261",
+            22,
+            (Severity::High, 0.0092, false),
+            "Template loader path traversal outside configured namespace in Twig",
+        ),
+        builtin_entry(
+            "packagist",
+            "symfony/http-kernel",
+            "6.0.20",
+            "CVE-2022-24894",
+            200,
+            (Severity::High, 0.0061, false),
+            "Private response headers stored in Symfony HTTP cache",
+        ),
     ]
 }
 
 fn cpp_advisories() -> Vec<AdvisoryEntry> {
     vec![
-        AdvisoryEntry {
-            package: "libwebp".to_string(),
-            ecosystem: Some("cpp".to_string()),
-            fixed_version: "1.3.2".to_string(),
-            ranges: Vec::new(),
-            cve: "CVE-2023-4863".to_string(),
-            cwe: cwe(787),
-            severity: Severity::Critical,
-            epss: 0.9412,
-            epss_percentile: None,
-            kev: true,
-            summary: "Huffman table heap buffer overflow in libwebp (CISA KEV)".to_string(),
-        },
-        AdvisoryEntry {
-            package: "zlib".to_string(),
-            ecosystem: Some("cpp".to_string()),
-            fixed_version: "1.2.12".to_string(),
-            ranges: Vec::new(),
-            cve: "CVE-2022-37434".to_string(),
-            cwe: cwe(787),
-            severity: Severity::Critical,
-            epss: 0.6820,
-            epss_percentile: None,
-            kev: false,
-            summary: "Heap buffer overflow in zlib inflateGetHeader".to_string(),
-        },
-        AdvisoryEntry {
-            package: "expat".to_string(),
-            ecosystem: Some("cpp".to_string()),
-            fixed_version: "2.4.5".to_string(),
-            ranges: Vec::new(),
-            cve: "CVE-2022-25235".to_string(),
-            cwe: cwe(190),
-            severity: Severity::Critical,
-            epss: 0.0520,
-            epss_percentile: None,
-            kev: false,
-            summary: "Integer overflow / malformed UTF-8 processing in libexpat".to_string(),
-        },
-        AdvisoryEntry {
-            package: "curl".to_string(),
-            ecosystem: Some("cpp".to_string()),
-            fixed_version: "8.4.0".to_string(),
-            ranges: Vec::new(),
-            cve: "CVE-2023-38545".to_string(),
-            cwe: cwe(787),
-            severity: Severity::Critical,
-            epss: 0.9320,
-            epss_percentile: None,
-            kev: false,
-            summary: "SOCKS5 handshake heap buffer overflow in libcurl".to_string(),
-        },
+        builtin_entry(
+            "cpp",
+            "libwebp",
+            "1.3.2",
+            "CVE-2023-4863",
+            787,
+            (Severity::Critical, 0.9412, true),
+            "Huffman table heap buffer overflow in libwebp (CISA KEV)",
+        ),
+        builtin_entry(
+            "cpp",
+            "zlib",
+            "1.2.12",
+            "CVE-2022-37434",
+            787,
+            (Severity::Critical, 0.6820, false),
+            "Heap buffer overflow in zlib inflateGetHeader",
+        ),
+        builtin_entry(
+            "cpp",
+            "expat",
+            "2.4.5",
+            "CVE-2022-25235",
+            190,
+            (Severity::Critical, 0.0520, false),
+            "Integer overflow / malformed UTF-8 processing in libexpat",
+        ),
+        builtin_entry(
+            "cpp",
+            "curl",
+            "8.4.0",
+            "CVE-2023-38545",
+            787,
+            (Severity::Critical, 0.9320, false),
+            "SOCKS5 handshake heap buffer overflow in libcurl",
+        ),
     ]
 }
 
 fn rubygems_advisories() -> Vec<AdvisoryEntry> {
     vec![
-        AdvisoryEntry {
-            package: "actionpack".to_string(),
-            ecosystem: Some("rubygems".to_string()),
-            fixed_version: "6.0.3.7".to_string(),
-            ranges: Vec::new(),
-            cve: "CVE-2021-22885".to_string(),
-            cwe: cwe(200),
-            severity: Severity::High,
-            epss: 0.0140,
-            epss_percentile: None,
-            kev: false,
-            summary: "Information disclosure / unintended method invocation in Rails Action Pack"
-                .to_string(),
-        },
-        AdvisoryEntry {
-            package: "nokogiri".to_string(),
-            ecosystem: Some("rubygems".to_string()),
-            fixed_version: "1.13.4".to_string(),
-            ranges: Vec::new(),
-            cve: "CVE-2022-24836".to_string(),
-            cwe: cwe(400),
-            severity: Severity::High,
-            epss: 0.0095,
-            epss_percentile: None,
-            kev: false,
-            summary: "Regular expression denial of service in Nokogiri XML/HTML parser".to_string(),
-        },
-        AdvisoryEntry {
-            package: "puma".to_string(),
-            ecosystem: Some("rubygems".to_string()),
-            fixed_version: "5.6.4".to_string(),
-            ranges: Vec::new(),
-            cve: "CVE-2022-23634".to_string(),
-            cwe: cwe(444),
-            severity: Severity::High,
-            epss: 0.0180,
-            epss_percentile: None,
-            kev: false,
-            summary: "HTTP request smuggling and response body information leak in Puma"
-                .to_string(),
-        },
-        AdvisoryEntry {
-            package: "rack".to_string(),
-            ecosystem: Some("rubygems".to_string()),
-            fixed_version: "2.2.3.1".to_string(),
-            ranges: Vec::new(),
-            cve: "CVE-2022-30122".to_string(),
-            cwe: cwe(400),
-            severity: Severity::High,
-            epss: 0.0070,
-            epss_percentile: None,
-            kev: false,
-            summary: "Denial of service crafting RFC2183 multipart headers in Rack".to_string(),
-        },
-        AdvisoryEntry {
-            package: "rubyzip".to_string(),
-            ecosystem: Some("rubygems".to_string()),
-            fixed_version: "1.3.0".to_string(),
-            ranges: Vec::new(),
-            cve: "CVE-2019-16892".to_string(),
-            cwe: cwe(22),
-            severity: Severity::High,
-            epss: 0.0210,
-            epss_percentile: None,
-            kev: false,
-            summary: "Zip-Slip arbitrary file write via path traversal in rubyzip".to_string(),
-        },
-        AdvisoryEntry {
-            package: "doorkeeper".to_string(),
-            ecosystem: Some("rubygems".to_string()),
-            fixed_version: "5.9.1".to_string(),
-            ranges: Vec::new(),
-            cve: "CVE-2026-115472".to_string(),
-            cwe: cwe(285),
-            severity: Severity::High,
-            epss: 0.0105,
-            epss_percentile: None,
-            kev: false,
-            summary: "Public OAuth client can revoke arbitrary access tokens in Doorkeeper"
-                .to_string(),
-        },
-        AdvisoryEntry {
-            package: "rails-html-sanitizer".to_string(),
-            ecosystem: Some("rubygems".to_string()),
-            fixed_version: "1.7.2".to_string(),
-            ranges: Vec::new(),
-            cve: "CVE-2026-128069".to_string(),
-            cwe: cwe(79),
-            severity: Severity::High,
-            epss: 0.0120,
-            epss_percentile: None,
-            kev: false,
-            summary: "Cross-site scripting via shared scrubber state in rails-html-sanitizer"
-                .to_string(),
-        },
+        builtin_entry(
+            "rubygems",
+            "actionpack",
+            "6.0.3.7",
+            "CVE-2021-22885",
+            200,
+            (Severity::High, 0.0140, false),
+            "Information disclosure / unintended method invocation in Rails Action Pack",
+        ),
+        builtin_entry(
+            "rubygems",
+            "nokogiri",
+            "1.13.4",
+            "CVE-2022-24836",
+            400,
+            (Severity::High, 0.0095, false),
+            "Regular expression denial of service in Nokogiri XML/HTML parser",
+        ),
+        builtin_entry(
+            "rubygems",
+            "puma",
+            "5.6.4",
+            "CVE-2022-23634",
+            444,
+            (Severity::High, 0.0180, false),
+            "HTTP request smuggling and response body information leak in Puma",
+        ),
+        builtin_entry(
+            "rubygems",
+            "rack",
+            "2.2.3.1",
+            "CVE-2022-30122",
+            400,
+            (Severity::High, 0.0070, false),
+            "Denial of service crafting RFC2183 multipart headers in Rack",
+        ),
+        builtin_entry(
+            "rubygems",
+            "rubyzip",
+            "1.3.0",
+            "CVE-2019-16892",
+            22,
+            (Severity::High, 0.0210, false),
+            "Zip-Slip arbitrary file write via path traversal in rubyzip",
+        ),
+        builtin_entry(
+            "rubygems",
+            "doorkeeper",
+            "5.9.1",
+            "CVE-2026-115472",
+            285,
+            (Severity::High, 0.0105, false),
+            "Public OAuth client can revoke arbitrary access tokens in Doorkeeper",
+        ),
+        builtin_entry(
+            "rubygems",
+            "rails-html-sanitizer",
+            "1.7.2",
+            "CVE-2026-128069",
+            79,
+            (Severity::High, 0.0120, false),
+            "Cross-site scripting via shared scrubber state in rails-html-sanitizer",
+        ),
     ]
 }
 
 fn os_advisories() -> Vec<AdvisoryEntry> {
     vec![
-        AdvisoryEntry {
-            package: "zlib1g".to_string(),
-            ecosystem: Some("deb".to_string()),
-            fixed_version: "1:1.2.11.dfsg-4".to_string(),
-            ranges: Vec::new(),
-            cve: "CVE-2018-25032".to_string(),
-            cwe: cwe(787),
-            severity: Severity::High,
-            epss: 0.0320,
-            epss_percentile: None,
-            kev: false,
-            summary: "Heap-based buffer over-read/corruption in zlib deflate".to_string(),
-        },
-        AdvisoryEntry {
-            package: "libexpat1".to_string(),
-            ecosystem: Some("deb".to_string()),
-            fixed_version: "2.4.5-1".to_string(),
-            ranges: Vec::new(),
-            cve: "CVE-2022-25235".to_string(),
-            cwe: cwe(787),
-            severity: Severity::Critical,
-            epss: 0.0510,
-            epss_percentile: None,
-            kev: false,
-            summary: "Malformed UTF-8 sequence handling vulnerability in Expat XML parser"
-                .to_string(),
-        },
-        AdvisoryEntry {
-            package: "busybox".to_string(),
-            ecosystem: Some("apk".to_string()),
-            fixed_version: "1.34.1-r5".to_string(),
-            ranges: Vec::new(),
-            cve: "CVE-2022-28391".to_string(),
-            cwe: cwe(94),
-            severity: Severity::Critical,
-            epss: 0.0440,
-            epss_percentile: None,
-            kev: false,
-            summary: "Terminal escape sequence handling issue in BusyBox utilities".to_string(),
-        },
+        builtin_entry(
+            "deb",
+            "zlib1g",
+            "1:1.2.11.dfsg-4",
+            "CVE-2018-25032",
+            787,
+            (Severity::High, 0.0320, false),
+            "Heap-based buffer over-read/corruption in zlib deflate",
+        ),
+        builtin_entry(
+            "deb",
+            "libexpat1",
+            "2.4.5-1",
+            "CVE-2022-25235",
+            787,
+            (Severity::Critical, 0.0510, false),
+            "Malformed UTF-8 sequence handling vulnerability in Expat XML parser",
+        ),
+        builtin_entry(
+            "apk",
+            "busybox",
+            "1.34.1-r5",
+            "CVE-2022-28391",
+            94,
+            (Severity::Critical, 0.0440, false),
+            "Terminal escape sequence handling issue in BusyBox utilities",
+        ),
     ]
 }
 
@@ -1098,6 +1163,21 @@ pub(crate) fn normalize_pep503_name(name: &str) -> String {
     out
 }
 
+pub(crate) fn normalize_cargo_name(name: &str) -> String {
+    name.trim().to_ascii_lowercase().replace('_', "-")
+}
+
+pub(crate) fn normalize_package_key(ecosystem: &str, name: &str) -> String {
+    if ecosystem.eq_ignore_ascii_case("pypi") {
+        normalize_pep503_name(name)
+    } else if ecosystem.eq_ignore_ascii_case("cargo") || ecosystem.eq_ignore_ascii_case("crates.io")
+    {
+        normalize_cargo_name(name)
+    } else {
+        name.trim().to_ascii_lowercase()
+    }
+}
+
 pub(crate) fn matches_package_with_distro(
     advisory: &AdvisoryEntry,
     ecosystem: &str,
@@ -1118,7 +1198,140 @@ pub(crate) fn matches_package_with_distro(
     if ecosystem.eq_ignore_ascii_case("pypi") {
         return normalize_pep503_name(&advisory.package) == normalize_pep503_name(dep_name);
     }
+    if ecosystem.eq_ignore_ascii_case("cargo") || ecosystem.eq_ignore_ascii_case("crates.io") {
+        return normalize_cargo_name(&advisory.package) == normalize_cargo_name(dep_name);
+    }
     false
+}
+
+pub(crate) fn matches_dependency_with_distro(
+    advisory: &AdvisoryEntry,
+    dep: &ParsedDependency,
+    distro_ecosystem: Option<&str>,
+) -> bool {
+    if let Some(adv_eco) = &advisory.ecosystem {
+        let exact_eco = adv_eco.eq_ignore_ascii_case(dep.ecosystem);
+        let exact_distro =
+            distro_ecosystem.is_some_and(|distro| adv_eco.eq_ignore_ascii_case(distro));
+        if !exact_eco && !exact_distro {
+            return false;
+        }
+    }
+    let adv_pkg = advisory.package.trim();
+    if dep.ecosystem.eq_ignore_ascii_case("go") && adv_pkg.contains('/') {
+        let target = dep.osv_package.as_deref().unwrap_or(&dep.name);
+        return adv_pkg.eq_ignore_ascii_case(target);
+    }
+    if dep.ecosystem.eq_ignore_ascii_case("maven") && adv_pkg.contains(':') {
+        let target = dep.osv_package.as_deref().unwrap_or(&dep.name);
+        return adv_pkg.eq_ignore_ascii_case(target);
+    }
+    if matches_package_with_distro(advisory, dep.ecosystem, distro_ecosystem, &dep.name) {
+        return true;
+    }
+    dep.osv_package.as_deref().is_some_and(|full| {
+        full != dep.name
+            && matches_package_with_distro(advisory, dep.ecosystem, distro_ecosystem, full)
+    })
+}
+
+/// `O(1)` normalized index over [`AdvisoryEntry`] records keyed by `(ecosystem, package)` with
+/// ecosystem-wildcard fallback, avoiding `O(D * A)` linear scans per dependency.
+#[derive(Debug, Default)]
+pub(crate) struct AdvisoryIndex {
+    entries: Vec<AdvisoryEntry>,
+    by_eco_pkg: HashMap<(String, String), Vec<usize>>,
+    wildcard_eco_by_pkg: HashMap<String, Vec<usize>>,
+}
+
+impl AdvisoryIndex {
+    pub(crate) fn from_advisories(entries: Vec<AdvisoryEntry>) -> Self {
+        let mut by_eco_pkg: HashMap<(String, String), Vec<usize>> = HashMap::new();
+        let mut wildcard_eco_by_pkg: HashMap<String, Vec<usize>> = HashMap::new();
+
+        for (idx, entry) in entries.iter().enumerate() {
+            if let Some(eco) = entry
+                .ecosystem
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                let eco_lower = eco.to_ascii_lowercase();
+                let pkg_key = normalize_package_key(&eco_lower, &entry.package);
+                by_eco_pkg
+                    .entry((eco_lower, pkg_key))
+                    .or_default()
+                    .push(idx);
+            } else {
+                let raw_lower = entry.package.trim().to_ascii_lowercase();
+                wildcard_eco_by_pkg.entry(raw_lower).or_default().push(idx);
+                let pep = normalize_pep503_name(&entry.package);
+                if !wildcard_eco_by_pkg
+                    .get(&pep)
+                    .is_some_and(|v| v.contains(&idx))
+                {
+                    wildcard_eco_by_pkg.entry(pep).or_default().push(idx);
+                }
+                let cargo = normalize_cargo_name(&entry.package);
+                if !wildcard_eco_by_pkg
+                    .get(&cargo)
+                    .is_some_and(|v| v.contains(&idx))
+                {
+                    wildcard_eco_by_pkg.entry(cargo).or_default().push(idx);
+                }
+            }
+        }
+
+        Self {
+            entries,
+            by_eco_pkg,
+            wildcard_eco_by_pkg,
+        }
+    }
+
+    pub(crate) fn matching_for_dep(
+        &self,
+        dep: &ParsedDependency,
+        distro_ecosystem: Option<&str>,
+    ) -> Vec<&AdvisoryEntry> {
+        let mut seen = HashSet::new();
+        let mut out = Vec::new();
+        let eco_lower = dep.ecosystem.to_ascii_lowercase();
+        let distro_lower = distro_ecosystem.map(|d| d.trim().to_ascii_lowercase());
+
+        let mut check_bucket = |bucket: Option<&Vec<usize>>| {
+            let Some(indices) = bucket else { return };
+            for &idx in indices {
+                if let Some(adv) = self.entries.get(idx)
+                    && seen.insert(idx)
+                    && matches_dependency_with_distro(adv, dep, distro_ecosystem)
+                {
+                    out.push(adv);
+                }
+            }
+        };
+
+        let mut names = [dep.name.as_str(), dep.osv_package.as_deref().unwrap_or("")];
+        if names[0] == names[1] {
+            names[1] = "";
+        }
+        for name in names {
+            if name.is_empty() {
+                continue;
+            }
+            let norm = normalize_package_key(&eco_lower, name);
+            check_bucket(self.by_eco_pkg.get(&(eco_lower.clone(), norm.clone())));
+            if let Some(dl) = &distro_lower {
+                check_bucket(
+                    self.by_eco_pkg
+                        .get(&(dl.clone(), name.trim().to_ascii_lowercase())),
+                );
+            }
+            check_bucket(self.wildcard_eco_by_pkg.get(&norm));
+        }
+
+        out
+    }
 }
 
 /// Bounded fuzz entry point exercising [`AdvisoryEntry`] JSON deserialization and version
@@ -1135,6 +1348,7 @@ pub fn fuzz_advisory_entries_json(raw_json: &str) {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn matches_package(advisory: &AdvisoryEntry, ecosystem: &str, dep_name: &str) -> bool {
     matches_package_with_distro(advisory, ecosystem, None, dep_name)
 }
@@ -1613,14 +1827,20 @@ mod tests {
         let entry = AdvisoryEntry {
             package: "serde".to_string(),
             ecosystem: Some("cargo".to_string()),
-            fixed_version: "1.0.210".to_string(),
+            fixed_version: Some("1.0.210".to_string()),
             ranges: Vec::new(),
             cve: "CVE-2099-0001".to_string(),
+            aliases: Vec::new(),
             cwe: cwe(20),
             severity: Severity::High,
+            cvss_vector: None,
+            cvss_score: None,
             epss: 0.42,
             epss_percentile: None,
             kev: true,
+            kev_date_added: None,
+            kev_due_date: None,
+            kev_ransomware_use: None,
             summary: "Test cached advisory".to_string(),
         };
         let encoded = serde_json::to_string(&vec![entry]).unwrap_or_default();
@@ -1656,7 +1876,7 @@ mod tests {
         let multi = AdvisoryEntry {
             package: "axios".to_string(),
             ecosystem: Some("npm".to_string()),
-            fixed_version: "1.16.0".to_string(),
+            fixed_version: Some("1.16.0".to_string()),
             ranges: vec![
                 AdvisoryVersionRange {
                     introduced: Some("0.1.0".to_string()),
@@ -1672,23 +1892,35 @@ mod tests {
                 },
             ],
             cve: "CVE-2026-44494".to_string(),
+            aliases: Vec::new(),
             cwe: cwe(1321),
             severity: Severity::High,
+            cvss_vector: None,
+            cvss_score: None,
             epss: 0.1,
             epss_percentile: None,
             kev: false,
+            kev_date_added: None,
+            kev_due_date: None,
+            kev_ransomware_use: None,
             summary: "Multi-branch fix".to_string(),
         };
         assert!(!multi.matches_version("npm", "0.0.9"));
         assert!(multi.matches_version("npm", "0.1.0"));
         assert!(multi.matches_version("npm", "0.30.0"));
-        assert_eq!(multi.effective_fixed_version("npm", "0.30.0"), "0.31.1");
+        assert_eq!(
+            multi.effective_fixed_version("npm", "0.30.0"),
+            Some("0.31.1")
+        );
         assert!(!multi.matches_version("npm", "0.31.1"));
         assert!(!multi.matches_version("npm", "0.31.2"));
         assert!(!multi.matches_version("npm", "0.99.0"));
         assert!(multi.matches_version("npm", "1.0.0"));
         assert!(multi.matches_version("npm", "1.15.9"));
-        assert_eq!(multi.effective_fixed_version("npm", "1.15.9"), "1.16.0");
+        assert_eq!(
+            multi.effective_fixed_version("npm", "1.15.9"),
+            Some("1.16.0")
+        );
         assert!(!multi.matches_version("npm", "1.16.0"));
 
         let last_aff = AdvisoryVersionRange {
@@ -1749,8 +1981,33 @@ mod tests {
             assert_eq!(entry.ranges.len(), 0);
             assert!(entry.matches_version("npm", "4.17.20"));
             assert!(!entry.matches_version("npm", "4.17.21"));
-            assert_eq!(entry.effective_fixed_version("npm", "4.17.20"), "4.17.21");
+            assert_eq!(
+                entry.effective_fixed_version("npm", "4.17.20"),
+                Some("4.17.21")
+            );
         }
+
+        let sentinel_json = r#"[{
+            "package": "demo",
+            "ecosystem": "npm",
+            "fixed_version": "999999.0.0",
+            "ranges": [{"introduced": "1.0.0"}],
+            "cve": "CVE-2099-0099",
+            "severity": "high",
+            "epss": 0.0,
+            "kev": false
+        }]"#;
+        let sentinel: Vec<AdvisoryEntry> = serde_json::from_str(sentinel_json).unwrap_or_default();
+        assert_eq!(
+            sentinel.first().and_then(|e| e.fixed_version.as_deref()),
+            None
+        );
+        assert_eq!(
+            sentinel
+                .first()
+                .and_then(|e| e.effective_fixed_version("npm", "1.2.0")),
+            None
+        );
 
         let range_only_json = r#"[{
             "package": "demo",
@@ -1775,7 +2032,7 @@ mod tests {
         let deb_entry = AdvisoryEntry {
             package: "zope.interface".to_string(),
             ecosystem: Some("pypi".to_string()),
-            fixed_version: "1:1.2.11.dfsg-4".to_string(),
+            fixed_version: Some("1:1.2.11.dfsg-4".to_string()),
             ranges: vec![AdvisoryVersionRange {
                 introduced: Some("1:1.2.11.dfsg-1".to_string()),
                 fixed: Some("1:1.2.11.dfsg-4".to_string()),
@@ -1783,11 +2040,17 @@ mod tests {
                 limit: None,
             }],
             cve: "CVE-2099-0003".to_string(),
+            aliases: Vec::new(),
             cwe: cwe(787),
             severity: Severity::High,
+            cvss_vector: None,
+            cvss_score: None,
             epss: 0.0,
             epss_percentile: None,
             kev: false,
+            kev_date_added: None,
+            kev_due_date: None,
+            kev_ransomware_use: None,
             summary: "OS and PEP503 range check".to_string(),
         };
         assert!(matches_package(&deb_entry, "pypi", "zope_interface"));
@@ -1795,6 +2058,16 @@ mod tests {
         assert!(!deb_entry.matches_version("deb", "1:1.2.11.dfsg-0"));
         assert!(deb_entry.matches_version("deb", "1:1.2.11.dfsg-2"));
         assert!(!deb_entry.matches_version("deb", "1:1.2.11.dfsg-4"));
+        let cargo_entry = builtin_entry(
+            "cargo",
+            "serde_json",
+            "1.0.99",
+            "CVE-2099-0004",
+            20,
+            (Severity::Medium, 0.0, false),
+            "Cargo underscore normalization",
+        );
+        assert!(matches_package(&cargo_entry, "cargo", "serde-json"));
     }
 
     #[test]
@@ -2132,5 +2405,58 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn pep440_maven_and_alnum_prerelease_version_ordering() {
+        assert_eq!(
+            compare_ecosystem_versions("pypi", "1.2.3", "1.2.3.post1"),
+            std::cmp::Ordering::Less
+        );
+        assert_eq!(
+            compare_ecosystem_versions("pypi", "1.2.3.post2", "1.2.3.post10"),
+            std::cmp::Ordering::Less
+        );
+        assert_eq!(
+            compare_ecosystem_versions("pypi", "1.0.0.dev1", "1.0.0a1"),
+            std::cmp::Ordering::Less
+        );
+        assert_eq!(
+            compare_ecosystem_versions("pypi", "1.0.0a2", "1.0.0a10"),
+            std::cmp::Ordering::Less
+        );
+        assert_eq!(
+            compare_ecosystem_versions("pypi", "1.0.0a10", "1.0.0"),
+            std::cmp::Ordering::Less
+        );
+        assert_eq!(
+            compare_ecosystem_versions("pypi", "9.9.9", "1!0.1.0"),
+            std::cmp::Ordering::Less
+        );
+        assert_eq!(
+            compare_ecosystem_versions("maven", "5.3.18.RELEASE", "5.3.18"),
+            std::cmp::Ordering::Equal
+        );
+        assert_eq!(
+            compare_ecosystem_versions("maven", "5.3.18.FINAL", "5.3.18"),
+            std::cmp::Ordering::Equal
+        );
+        assert_eq!(
+            compare_ecosystem_versions("maven", "5.3.18.GA", "5.3.18"),
+            std::cmp::Ordering::Equal
+        );
+        assert_eq!(
+            compare_ecosystem_versions("maven", "5.3.17.RELEASE", "5.3.18"),
+            std::cmp::Ordering::Less
+        );
+        assert_eq!(
+            compare_ecosystem_versions("maven", "5.3.18-RC1", "5.3.18.RELEASE"),
+            std::cmp::Ordering::Less
+        );
+        assert!(!is_ecosystem_version_vulnerable(
+            "maven",
+            "5.3.18.RELEASE",
+            "5.3.18"
+        ));
     }
 }

@@ -49,8 +49,8 @@ pub use model::{
 pub use purl::{ParsedPurl, build_purl, parse_purl};
 pub use sanitize::{is_bidi_override, redact_secret, sanitize_snippet, validate_plugin_name};
 pub use sbom::{
-    SbomComponent, SbomComponentType, SbomDependencyEdge, SbomHash, SbomReport, SbomVulnerability,
-    current_utc_rfc3339, format_unix_utc_rfc3339,
+    ReachabilityProvenance, SbomComponent, SbomComponentType, SbomDependencyEdge, SbomHash,
+    SbomReport, SbomVulnerability, current_utc_rfc3339, format_unix_utc_rfc3339,
 };
 pub use text::{LineIndex, apply_lsp_utf16_change, decode_text_bytes, is_probably_binary};
 pub use vex::{

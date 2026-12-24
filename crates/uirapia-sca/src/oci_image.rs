@@ -9,13 +9,11 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::Value;
 use uirapia_core::{
-    Finding, LineIndex, SbomComponent, SbomReport, ScannedFile, SourcePosition, build_purl,
-    compute_fingerprint, decode_text_bytes,
+    Finding, LineIndex, ReachabilityProvenance, SbomComponent, SbomReport, ScannedFile,
+    SourcePosition, build_purl, compute_fingerprint, decode_text_bytes,
 };
 
-use crate::advisories::{
-    AdvisoryEntry, is_os_ecosystem, load_advisories, matches_package_with_distro,
-};
+use crate::advisories::{AdvisoryEntry, AdvisoryIndex, is_os_ecosystem, load_advisories};
 use crate::build_sca_finding_from_parts;
 use crate::lockfiles::{ParsedDependency, is_lockfile_path, parse_lockfile};
 use crate::tar_stream::{
@@ -234,7 +232,7 @@ where
         &core.final_manifests,
         core.os_distro.as_deref(),
         &purl_distro,
-        &advisories,
+        advisories,
     );
 
     Ok(ImageScanReport {
@@ -904,8 +902,9 @@ fn evaluate_image_packages(
     manifests: &[(String, Vec<ParsedDependency>)],
     os_distro: Option<&str>,
     purl_distro: &str,
-    advisories: &[AdvisoryEntry],
+    advisories: Vec<AdvisoryEntry>,
 ) -> (SbomReport, Vec<Finding>) {
+    let advisory_index = AdvisoryIndex::from_advisories(advisories);
     let mut component_map: BTreeMap<String, SbomComponent> = BTreeMap::new();
     let mut findings = Vec::new();
     let mut vulnerabilities = Vec::new();
@@ -943,16 +942,7 @@ fn evaluate_image_packages(
             }
 
             let distro_hint = is_os_pkg.then_some(os_distro).flatten();
-            for adv in advisories {
-                let matched_name =
-                    matches_package_with_distro(adv, dep.ecosystem, distro_hint, &dep.name)
-                        || dep.osv_package.as_deref().is_some_and(|src| {
-                            src != dep.name
-                                && matches_package_with_distro(adv, dep.ecosystem, distro_hint, src)
-                        });
-                if !matched_name {
-                    continue;
-                }
+            for adv in advisory_index.matching_for_dep(dep, distro_hint) {
                 let raw_eco = adv.ecosystem.as_deref().unwrap_or(dep.ecosystem);
                 let effective_eco = if is_os_pkg && !is_os_ecosystem(raw_eco) {
                     dep.ecosystem
@@ -972,7 +962,7 @@ fn evaluate_image_packages(
                     Some(format!("{} {} (in container image)", dep.name, dep.version)),
                     dep,
                     adv,
-                    true,
+                    ReachabilityProvenance::Unknown,
                 );
                 finding.fingerprint = compute_fingerprint(
                     &finding.rule_id,
@@ -986,17 +976,19 @@ fn evaluate_image_packages(
                     dep.name.clone(),
                     dep.version.clone(),
                     adv.effective_fixed_version(effective_eco, &dep.version)
+                        .unwrap_or("")
                         .to_string(),
                     dep.ecosystem.to_string(),
                     manifest_path.clone(),
                     adv.severity,
                     adv.summary.clone(),
-                    true,
+                    false,
                     adv.epss,
                     adv.kev,
                     finding.fingerprint.clone(),
                 );
                 vuln.cwe = adv.cwe;
+                vuln.reachability_provenance = Some(ReachabilityProvenance::Unknown);
                 vuln.epss_percentile = adv.epss_percentile;
                 vulnerabilities.push(vuln);
                 findings.push(finding);

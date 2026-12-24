@@ -4,31 +4,41 @@
   "expected_findings": [
     {
       "file": "unsafe_main.tf",
+      "rule_id": "UIRAPIA-TF-001",
       "line": 8,
+      "column": 5,
       "cwe": "CWE-284",
       "severity": "critical"
     },
     {
       "file": "unsafe_main.tf",
+      "rule_id": "UIRAPIA-TF-002",
       "line": 14,
+      "column": 3,
       "cwe": "CWE-732",
       "severity": "high"
     },
     {
       "file": "unsafe_main.tf",
+      "rule_id": "UIRAPIA-TF-003",
       "line": 19,
+      "column": 3,
       "cwe": "CWE-311",
       "severity": "high"
     },
     {
       "file": "unsafe_main.tf",
+      "rule_id": "UIRAPIA-TF-004",
       "line": 24,
+      "column": 3,
       "cwe": "CWE-269",
       "severity": "high"
     },
     {
       "file": "unsafe_main.tf",
+      "rule_id": "UIRAPIA-TF-005",
       "line": 38,
+      "column": 3,
       "cwe": "CWE-319",
       "severity": "medium"
     }

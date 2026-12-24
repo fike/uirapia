@@ -41,10 +41,11 @@ pub(crate) fn check_fast_repo_parity(root: &Path) -> Result<(), String> {
     check_docs_navigation(root)?;
     check_defensive_js(root)?;
     check_site_source_hygiene(root)?;
+    crate::rules_parity::check_builtin_yaml_files_fast(root)?;
     let _ = check_fuzz_manifest_parity(root, &rust_version)?;
     let _ = writeln!(
         io::stdout(),
-        "xtask: verified fast repo parity (Cargo/MSRV, changelog.d, docs links, site hygiene, fuzz manifest)."
+        "xtask: verified fast repo parity (Cargo/MSRV, changelog.d, docs links, site hygiene, rules/*.yaml, fuzz manifest)."
     );
     Ok(())
 }
@@ -524,40 +525,12 @@ fn check_rules_and_corpus_parity(root: &Path, bin_path: &Path) -> Result<(), Str
         ));
     }
 
-    let corpus_out = Command::new(bin_path)
-        .args(["scan", "testdata/corpus", "--format", "json"])
-        .current_dir(root)
-        .output()
-        .map_err(|err| format!("failed scanning testdata/corpus: {err}"))?;
-    if !matches!(corpus_out.status.code(), Some(0 | 1)) {
-        let stderr = String::from_utf8_lossy(&corpus_out.stderr);
-        return Err(format!(
-            "`uirapia scan testdata/corpus` errored with {}: {stderr}",
-            corpus_out.status
-        ));
-    }
-    let corpus_json = String::from_utf8(corpus_out.stdout)
-        .map_err(|err| format!("invalid UTF-8 from corpus scan: {err}"))?;
-    let finding_paths = extract_json_string_fields(&corpus_json, "path");
-    if finding_paths.is_empty() {
-        return Err("`uirapia scan testdata/corpus` produced 0 findings".to_string());
-    }
-    for path_str in &finding_paths {
-        let file_name = Path::new(path_str)
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("");
-        if file_name.to_ascii_lowercase().starts_with("safe") {
-            return Err(format!(
-                "false positive on safe corpus fixture: `{path_str}`"
-            ));
-        }
-    }
+    let (rule_count, total_tp) =
+        crate::rules_parity::check_rules_yaml_and_corpus_parity(root, bin_path)?;
     let _ = writeln!(
         io::stdout(),
-        "xtask release-check: {} built-in rules verified; corpus = {} TP / 0 FP.",
-        rule_ids.len(),
-        finding_paths.len()
+        "xtask release-check: {rule_count}/{} built-in YAML rules verified; corpus = {total_tp} TP / 0 FP.",
+        rule_ids.len()
     );
     Ok(())
 }

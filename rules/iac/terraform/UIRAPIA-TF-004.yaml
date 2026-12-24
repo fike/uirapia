@@ -4,12 +4,12 @@ license: Apache-2.0
 engine: iac
 languages:
   - hcl
-  - terraform
+  - json
 severity: high
 confidence: high
 cwe: CWE-269
-owasp: "A01:2021-Broken Access Control"
-message: "Cloud IAM policy grants wildcard administrator permissions (`Action: \"*\"` on `Resource: \"*\"` or `roles/owner`)."
-remediation: "Apply least-privilege IAM actions and scoped resource ARNs instead of `*` wildcards or primitive owner roles."
+owasp: "A01:2021"
+message: "Terraform IAM policy grants wildcard administrator permissions (`Action: \"*\"` on `Resource: \"*\"` or `roles/owner`)."
+remediation: "Replace wildcard actions/resources and owner roles with least-privilege IAM permissions."
 references:
   - "https://cwe.mitre.org/data/definitions/269.html"

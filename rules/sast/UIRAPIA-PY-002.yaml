@@ -7,7 +7,7 @@ languages:
 severity: high
 confidence: high
 cwe: CWE-89
-owasp: A03:2021
+owasp: "A03:2021"
 message: "SQL query constructed dynamically inside `.execute()` / `.executemany()`."
 remediation: "Use parameterized placeholders (e.g., `cursor.execute(\"SELECT ... WHERE id = %s\", (uid,))`)."
 ast_matcher:
@@ -20,5 +20,5 @@ ast_matcher:
     - string_with_interpolation
     - str_format_call
 references:
-  - https://cwe.mitre.org/data/definitions/89.html
-  - https://cheatsheetseries.owasp.org/cheatsheets/Query_Parameterization_Cheat_Sheet.html
+  - "https://cwe.mitre.org/data/definitions/89.html"
+  - "https://cheatsheetseries.owasp.org/cheatsheets/Query_Parameterization_Cheat_Sheet.html"

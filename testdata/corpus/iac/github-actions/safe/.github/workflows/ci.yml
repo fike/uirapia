@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+name: Safe CI
+on: [issues]
+permissions:
+  contents: read
+jobs:
+  triage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11 # v4
+      - name: Print title
+        env:
+          ISSUE_TITLE: ${{ github.event.issue.title }}
+        run: printf '%s\n' "$ISSUE_TITLE"

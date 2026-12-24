@@ -8,7 +8,7 @@ languages:
 severity: high
 confidence: high
 cwe: CWE-22
-owasp: "A01:2021-Broken Access Control"
+owasp: "A01:2021"
 message: "Sumex `workdir`/`outputs` escapes repository root (`..`/absolute/`~/`) or side-effect `release`/`post_merge` step omits `cache_policy: \"disabled\"`."
 remediation: "Keep `workdir` and `outputs` confined to repository-relative paths and set `cache_policy: \"disabled\"` on `release` and side-effect `post_merge` steps."
 references:

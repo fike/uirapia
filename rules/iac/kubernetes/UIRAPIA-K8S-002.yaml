@@ -8,8 +8,8 @@ languages:
 severity: high
 confidence: high
 cwe: CWE-250
-owasp: "A05:2021-Security Misconfiguration"
-message: "Kubernetes workload enables `hostNetwork`/`hostPID`/`hostIPC` namespace sharing or mounts a sensitive `hostPath` (root, `/etc`, `/proc`, or Docker/containerd socket)."
-remediation: "Disable `hostNetwork`, `hostPID`, and `hostIPC`, and replace sensitive `hostPath` mounts with isolated `emptyDir` or CSI storage."
+owasp: "A05:2021"
+message: "Kubernetes workload enables `hostNetwork`/`hostPID`/`hostIPC` or mounts a sensitive `hostPath` (root, `/etc`, `/proc`, or container socket)."
+remediation: "Disable host namespace sharing and avoid mounting sensitive host directories or sockets via `hostPath`."
 references:
   - "https://cwe.mitre.org/data/definitions/250.html"

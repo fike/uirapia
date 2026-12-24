@@ -1,0 +1,17 @@
+{
+  "license": "Apache-2.0",
+  "case": "iac-mcp-skills",
+  "expected_findings": [
+    {
+      "file": "unsafe/SKILL.md",
+      "rule_id": "UIRAPIA-MCP-003",
+      "line": 9,
+      "column": 1,
+      "cwe": "CWE-74",
+      "severity": "high"
+    }
+  ],
+  "must_be_clean_files": [
+    "safe/SKILL.md"
+  ]
+}

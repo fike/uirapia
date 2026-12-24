@@ -3,68 +3,90 @@
   "case": "iac-mcp-jsonc-opencode-claude",
   "expected_findings": [
     {
-      "file": "unsafe/.vscode/mcp.json",
-      "line": 16,
-      "cwe": "CWE-829",
-      "severity": "high"
-    },
-    {
-      "file": "unsafe/.vscode/mcp.json",
-      "line": 19,
-      "cwe": "CWE-798",
-      "severity": "critical"
-    },
-    {
-      "file": "unsafe/.vscode/mcp.json",
-      "line": 20,
-      "cwe": "CWE-798",
-      "severity": "critical"
-    },
-    {
-      "file": "unsafe/.vscode/mcp.json",
-      "line": 21,
-      "cwe": "CWE-798",
-      "severity": "critical"
-    },
-    {
-      "file": "unsafe/opencode.jsonc",
-      "line": 18,
-      "cwe": "CWE-829",
-      "severity": "high"
-    },
-    {
-      "file": "unsafe/opencode.jsonc",
-      "line": 21,
-      "cwe": "CWE-798",
-      "severity": "critical"
-    },
-    {
-      "file": "unsafe/opencode.jsonc",
-      "line": 22,
-      "cwe": "CWE-798",
-      "severity": "critical"
-    },
-    {
-      "file": "unsafe/claude_desktop_config.json",
-      "line": 5,
-      "cwe": "CWE-829",
-      "severity": "high"
-    },
-    {
-      "file": "unsafe/claude_desktop_config.json",
-      "line": 7,
-      "cwe": "CWE-798",
-      "severity": "critical"
-    },
-    {
       "file": "unsafe.mcp.jsonc",
+      "rule_id": "UIRAPIA-MCP-001",
       "line": 6,
+      "column": 22,
       "cwe": "CWE-829",
       "severity": "high"
     },
     {
       "file": "unsafe.mcp.jsonc",
+      "rule_id": "UIRAPIA-MCP-002",
       "line": 8,
+      "column": 9,
+      "cwe": "CWE-798",
+      "severity": "critical"
+    },
+    {
+      "file": "unsafe/.vscode/mcp.json",
+      "rule_id": "UIRAPIA-MCP-001",
+      "line": 16,
+      "column": 9,
+      "cwe": "CWE-829",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe/.vscode/mcp.json",
+      "rule_id": "UIRAPIA-MCP-002",
+      "line": 19,
+      "column": 9,
+      "cwe": "CWE-798",
+      "severity": "critical"
+    },
+    {
+      "file": "unsafe/.vscode/mcp.json",
+      "rule_id": "UIRAPIA-MCP-002",
+      "line": 20,
+      "column": 9,
+      "cwe": "CWE-798",
+      "severity": "critical"
+    },
+    {
+      "file": "unsafe/.vscode/mcp.json",
+      "rule_id": "UIRAPIA-MCP-002",
+      "line": 21,
+      "column": 9,
+      "cwe": "CWE-798",
+      "severity": "critical"
+    },
+    {
+      "file": "unsafe/claude_desktop_config.json",
+      "rule_id": "UIRAPIA-MCP-001",
+      "line": 5,
+      "column": 22,
+      "cwe": "CWE-829",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe/claude_desktop_config.json",
+      "rule_id": "UIRAPIA-MCP-002",
+      "line": 7,
+      "column": 9,
+      "cwe": "CWE-798",
+      "severity": "critical"
+    },
+    {
+      "file": "unsafe/opencode.jsonc",
+      "rule_id": "UIRAPIA-MCP-001",
+      "line": 18,
+      "column": 9,
+      "cwe": "CWE-829",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe/opencode.jsonc",
+      "rule_id": "UIRAPIA-MCP-002",
+      "line": 21,
+      "column": 9,
+      "cwe": "CWE-798",
+      "severity": "critical"
+    },
+    {
+      "file": "unsafe/opencode.jsonc",
+      "rule_id": "UIRAPIA-MCP-002",
+      "line": 22,
+      "column": 9,
       "cwe": "CWE-798",
       "severity": "critical"
     }

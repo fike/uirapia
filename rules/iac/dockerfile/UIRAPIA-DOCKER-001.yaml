@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-DOCKER-001
+license: Apache-2.0
+engine: iac
+languages:
+  - dockerfile
+severity: high
+confidence: high
+cwe: CWE-295
+owasp: "A02:2021"
+message: "Dockerfile disables TLS certificate validation or configures a plaintext HTTP package registry."
+remediation: "Remove TLS bypass flags (`NODE_TLS_REJECT_UNAUTHORIZED=0`, `--tls-verify=false`, `http.sslVerify false`) and use HTTPS."
+references:
+  - "https://cwe.mitre.org/data/definitions/295.html"

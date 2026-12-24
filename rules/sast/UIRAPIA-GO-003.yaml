@@ -7,7 +7,7 @@ languages:
 severity: medium
 confidence: high
 cwe: CWE-327
-owasp: A02:2021
+owasp: "A02:2021"
 message: "Use of cryptographically weak hash function (`MD5` or `SHA-1`)."
 remediation: "Replace `crypto/md5` and `crypto/sha1` with `crypto/sha256` or `crypto/sha512`."
 ast_matcher:
@@ -18,5 +18,5 @@ ast_matcher:
     - sha1.New
     - sha1.Sum
 references:
-  - https://cwe.mitre.org/data/definitions/327.html
-  - https://pkg.go.dev/crypto/sha256
+  - "https://cwe.mitre.org/data/definitions/327.html"
+  - "https://pkg.go.dev/crypto/sha256"

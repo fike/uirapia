@@ -7,7 +7,7 @@ languages:
 severity: high
 confidence: high
 cwe: CWE-78
-owasp: A03:2021
+owasp: "A03:2021"
 message: "`Command::new(\"sh\" | \"bash\")` chained with `-c` and a non-literal command string."
 remediation: "Invoke the target binary directly via `Command::new(program).args([...])` without a shell."
 ast_matcher:
@@ -18,5 +18,5 @@ ast_matcher:
   chained_flag: "-c"
   require_non_literal_cmd: true
 references:
-  - https://cwe.mitre.org/data/definitions/78.html
-  - https://doc.rust-lang.org/std/process/struct.Command.html
+  - "https://cwe.mitre.org/data/definitions/78.html"
+  - "https://doc.rust-lang.org/std/process/struct.Command.html"

@@ -27,6 +27,7 @@
 mod changelog;
 mod release_check;
 mod release_macos;
+mod rules_parity;
 mod scorecard;
 
 use std::collections::BTreeSet;

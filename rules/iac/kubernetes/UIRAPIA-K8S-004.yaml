@@ -8,8 +8,8 @@ languages:
 severity: high
 confidence: high
 cwe: CWE-269
-owasp: "A01:2021-Broken Access Control"
-message: "Kubernetes RBAC `Role` or `ClusterRole` grants wildcard verbs/resources, wildcard access to `secrets`, or privilege-escalation verbs (`escalate`, `bind`, `impersonate`)."
-remediation: "Restrict RBAC rules to explicit minimum resources and verbs, and remove escalation verbs (`escalate`, `bind`, `impersonate`)."
+owasp: "A01:2021"
+message: "Kubernetes RBAC `Role` or `ClusterRole` grants wildcard permissions, wildcard access to `secrets`, or `escalate`/`bind`/`impersonate` verbs."
+remediation: "Scope RBAC `rules` to minimal explicit API resources and verbs without escalation privileges."
 references:
   - "https://cwe.mitre.org/data/definitions/269.html"

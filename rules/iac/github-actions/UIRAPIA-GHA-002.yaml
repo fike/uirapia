@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-GHA-002
+license: Apache-2.0
+engine: iac
+languages:
+  - yaml
+severity: high
+confidence: high
+cwe: CWE-78
+owasp: "A03:2021"
+message: "Untrusted `${{ github.event.* }}` value interpolated directly into a GitHub Actions `run:` script."
+remediation: "Pass untrusted GitHub event fields through step `env:` variables and quote them in shell."
+references:
+  - "https://cwe.mitre.org/data/definitions/78.html"

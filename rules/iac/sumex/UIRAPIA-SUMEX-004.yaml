@@ -8,9 +8,9 @@ languages:
 severity: medium
 confidence: medium
 cwe: CWE-400
-owasp: "LLM01:2025-Prompt Injection"
+owasp: "LLM01:2025"
 message: "Sumex `step(...)` omits bounded `resources` (`timeout_ms`/`memory_mb`) or `evalStep(...)` `rubric`/`prompt` contains prompt-injection overrides or invisible Unicode/BiDi characters."
-remediation: "Set positive `timeout_ms` and `memory_mb` limits in `resources` on every `step(...)` and strip prompt-injection overrides or hidden Unicode/BiDi characters from `evalStep(...)` rubrics."
+remediation: "Set positive `timeout_ms` and `memory_mb` limits in `resources` on every `step(...)` and remove prompt-injection overrides or hidden Unicode/BiDi characters from `evalStep(...)` rubrics."
 references:
   - "https://cwe.mitre.org/data/definitions/400.html"
-  - "https://cwe.mitre.org/data/definitions/77.html"
+  - "https://cwe.mitre.org/data/definitions/74.html"

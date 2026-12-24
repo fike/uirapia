@@ -7,7 +7,7 @@ languages:
 severity: high
 confidence: high
 cwe: CWE-295
-owasp: A07:2021
+owasp: "A02:2021"
 message: "`TLS` certificate verification disabled via `InsecureSkipVerify: true`."
 remediation: "Remove `InsecureSkipVerify: true` and configure a trusted `RootCAs` `x509.CertPool`."
 ast_matcher:
@@ -17,5 +17,5 @@ ast_matcher:
   field: InsecureSkipVerify
   value: "true"
 references:
-  - https://cwe.mitre.org/data/definitions/295.html
-  - https://pkg.go.dev/crypto/tls#Config
+  - "https://cwe.mitre.org/data/definitions/295.html"
+  - "https://pkg.go.dev/crypto/tls#Config"

@@ -4,92 +4,122 @@
   "expected_findings": [
     {
       "file": "unsafe/.sumex/unsafe.pipeline.ts",
+      "rule_id": "UIRAPIA-SUMEX-001",
       "line": 12,
+      "column": 17,
       "cwe": "CWE-78",
       "severity": "high"
     },
     {
       "file": "unsafe/.sumex/unsafe.pipeline.ts",
+      "rule_id": "UIRAPIA-SUMEX-001",
       "line": 16,
+      "column": 33,
       "cwe": "CWE-78",
       "severity": "high"
     },
     {
       "file": "unsafe/.sumex/unsafe.pipeline.ts",
+      "rule_id": "UIRAPIA-SUMEX-002",
       "line": 21,
+      "column": 23,
       "cwe": "CWE-200",
       "severity": "high"
     },
     {
       "file": "unsafe/.sumex/unsafe.pipeline.ts",
+      "rule_id": "UIRAPIA-SUMEX-002",
       "line": 29,
+      "column": 23,
       "cwe": "CWE-200",
       "severity": "high"
     },
     {
       "file": "unsafe/.sumex/unsafe.pipeline.ts",
+      "rule_id": "UIRAPIA-SUMEX-002",
       "line": 37,
+      "column": 23,
       "cwe": "CWE-200",
       "severity": "high"
     },
     {
       "file": "unsafe/.sumex/unsafe.pipeline.ts",
+      "rule_id": "UIRAPIA-SUMEX-003",
       "line": 42,
+      "column": 16,
       "cwe": "CWE-22",
       "severity": "high"
     },
     {
       "file": "unsafe/.sumex/unsafe.pipeline.ts",
+      "rule_id": "UIRAPIA-SUMEX-003",
       "line": 43,
+      "column": 17,
       "cwe": "CWE-22",
       "severity": "high"
     },
     {
       "file": "unsafe/.sumex/unsafe.pipeline.ts",
+      "rule_id": "UIRAPIA-SUMEX-003",
       "line": 48,
+      "column": 7,
       "cwe": "CWE-345",
       "severity": "high"
     },
     {
       "file": "unsafe/.sumex/unsafe.pipeline.ts",
+      "rule_id": "UIRAPIA-SUMEX-003",
       "line": 54,
+      "column": 7,
       "cwe": "CWE-345",
       "severity": "high"
     },
     {
       "file": "unsafe/.sumex/unsafe.pipeline.ts",
+      "rule_id": "UIRAPIA-SUMEX-004",
       "line": 58,
+      "column": 5,
       "cwe": "CWE-400",
       "severity": "medium"
     },
     {
       "file": "unsafe/.sumex/unsafe.pipeline.ts",
+      "rule_id": "UIRAPIA-SUMEX-004",
       "line": 63,
+      "column": 7,
       "cwe": "CWE-400",
       "severity": "medium"
     },
     {
       "file": "unsafe/.sumex/unsafe.pipeline.ts",
+      "rule_id": "UIRAPIA-SUMEX-004",
       "line": 66,
-      "cwe": "CWE-77",
+      "column": 7,
+      "cwe": "CWE-74",
       "severity": "medium"
     },
     {
       "file": "unsafe/.sumex/unsafe.pipeline.ts",
+      "rule_id": "UIRAPIA-SUMEX-004",
       "line": 69,
-      "cwe": "CWE-77",
+      "column": 7,
+      "cwe": "CWE-74",
       "severity": "medium"
     },
     {
       "file": "unsafe/.sumex/unsafe.pipeline.ts",
+      "rule_id": "UIRAPIA-SUMEX-001",
       "line": 72,
+      "column": 16,
       "cwe": "CWE-78",
       "severity": "high"
     },
     {
       "file": "unsafe/.sumex/unsafe.pipeline.ts",
+      "rule_id": "UIRAPIA-SUMEX-004",
       "line": 76,
-      "cwe": "CWE-77",
+      "column": 7,
+      "cwe": "CWE-74",
       "severity": "medium"
     }
   ],

@@ -82,7 +82,7 @@ pub fn builtin_rules() -> Vec<RuleMetadata> {
         severity: Severity::High,
         confidence: Confidence::High,
         cwe: CweId::new(1395),
-        owasp: Some("A06:2021-Vulnerable and Outdated Components".to_string()),
+        owasp: Some("A06:2021".to_string()),
         message: "Dependency version matches a known security advisory (`CWE-1395`).".to_string(),
         remediation:
             "Upgrade the dependency in your manifest/lockfile to at least the patched version."
@@ -173,7 +173,7 @@ pub(crate) fn build_sca_finding_from_parts(
         compute_fingerprint(RULE_SCA_VULNERABLE_DEP, rel_path_str, &token),
     );
     finding.cwe = adv.cwe.or_else(|| CweId::new(1395));
-    finding.owasp = Some("A06:2021-Vulnerable and Outdated Components".to_string());
+    finding.owasp = Some("A06:2021".to_string());
     finding.remediation = remediation;
     finding.end_line = Some(dep.pos.line);
     finding.snippet = snippet;
@@ -1582,5 +1582,82 @@ end
                 .first()
                 .is_some_and(|f| f.vuln_id.as_deref() == Some("CVE-2099-5555"))
         );
+    }
+
+    #[test]
+    fn sca_corpus_manifest_matches_exactly() {
+        let base = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../testdata/corpus/sca/vulnerable-lockfiles");
+        let raw = std::fs::read_to_string(base.join("expected.findings.json")).unwrap_or_default();
+        let parsed: Result<serde_json::Value, _> = serde_json::from_str(&raw);
+        assert!(parsed.is_ok(), "invalid SCA corpus manifest");
+        let Ok(manifest) = parsed else { return };
+        let mut files = Vec::new();
+        for rel in [
+            "unsafe/Cargo.lock",
+            "unsafe/src/lib.rs",
+            "safe/Cargo.lock",
+            "safe/src/lib.rs",
+        ] {
+            let content = std::fs::read_to_string(base.join(rel)).unwrap_or_default();
+            assert_ne!(content.len(), 0, "missing {rel}");
+            files.push(mem_file(rel, &content));
+        }
+        let mut got: Vec<(String, String, usize, usize, String, String)> =
+            scan_workspace(&files, None)
+                .unwrap_or_default()
+                .into_iter()
+                .map(|f| {
+                    (
+                        f.path.to_string_lossy().replace('\\', "/"),
+                        f.rule_id,
+                        f.start.line.get(),
+                        f.start.column.get(),
+                        f.cwe.map(|c| c.to_string()).unwrap_or_default(),
+                        f.severity.as_str().to_string(),
+                    )
+                })
+                .collect();
+        let mut want: Vec<(String, String, usize, usize, String, String)> = manifest
+            .get("expected_findings")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .map(|item| {
+                (
+                    item.get("file")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    item.get("rule_id")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    usize::try_from(
+                        item.get("line")
+                            .and_then(serde_json::Value::as_u64)
+                            .unwrap_or(0),
+                    )
+                    .unwrap_or(0),
+                    usize::try_from(
+                        item.get("column")
+                            .and_then(serde_json::Value::as_u64)
+                            .unwrap_or(0),
+                    )
+                    .unwrap_or(0),
+                    item.get("cwe")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                    item.get("severity")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("")
+                        .to_string(),
+                )
+            })
+            .collect();
+        got.sort();
+        want.sort();
+        assert_eq!(got, want);
     }
 }

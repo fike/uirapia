@@ -177,9 +177,9 @@ fn emit_gha_finding(
     let v2_tok = snippet.as_deref().unwrap_or(rule_id);
     let fp_v2 = compute_fingerprint_v2(rule_id, &rel, scope, v2_tok, 0);
     let owasp = if cwe_num == 78 {
-        "A03:2021-Injection"
+        "A03:2021"
     } else {
-        "A08:2021-Software and Data Integrity Failures"
+        "A08:2021"
     };
     let mut finding = Finding::new(
         rule_id.to_string(),
@@ -233,7 +233,7 @@ fn check_gha_uses_line(
             format!(
                 "GitHub Action `{action_repo}` is referenced by mutable ref `@{git_ref}` instead of a full commit SHA or version tag."
             ),
-            "Pin third-party GitHub Actions to a full 40-character commit SHA (or immutable release tag).",
+            "Pin third-party GitHub Actions to a full 40-character commit SHA (with an optional version comment, e.g., `@<40-char-sha> # v4`).",
         ));
     }
     None
@@ -540,7 +540,7 @@ pub(crate) fn scan_dockerfile(file: &ScannedFile) -> Vec<Finding> {
                 RULE_DOCKER_TLS_BYPASS,
                 Severity::High,
                 295,
-                "A02:2021-Cryptographic Failures",
+                "A02:2021",
                 line_no,
                 format!("Dockerfile {reason}."),
                 "Enforce HTTPS with system/custom CA certificates instead of disabling TLS verification.",
@@ -574,7 +574,7 @@ pub(crate) fn scan_dockerfile(file: &ScannedFile) -> Vec<Finding> {
             RULE_DOCKER_ROOT_USER,
             Severity::Medium,
             250,
-            "A05:2021-Security Misconfiguration",
+            "A05:2021",
             line_no,
             format!(
                 "Final `USER` directive in Dockerfile explicitly runs container as privileged `{user_name}`."

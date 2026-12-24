@@ -12,3 +12,5 @@ message: "Dynamic code evaluation (`eval`/`assert`/`preg_replace /e`), unsafe `u
 remediation: "Remove `eval`/dynamic `include` paths; pass `['allowed_classes' => false]` to `unserialize()` or use `json_decode()`."
 references:
   - "https://cwe.mitre.org/data/definitions/94.html"
+  - "https://cwe.mitre.org/data/definitions/502.html"
+  - "https://cwe.mitre.org/data/definitions/98.html"

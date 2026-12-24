@@ -460,9 +460,9 @@ fn push_k8s_finding(file: &ScannedFile, spec: K8sFindingSpec<'_>, findings: &mut
     let legacy_v1 = compute_fingerprint(spec.rule_id, &rel, &v1_token);
     let fp_v2 = compute_fingerprint_v2(spec.rule_id, &rel, spec.scope, spec.v2_token, 0);
     let owasp = match spec.cwe_num {
-        269 => "A01:2021-Broken Access Control",
-        829 => "A08:2021-Software and Data Integrity Failures",
-        _ => "A05:2021-Security Misconfiguration",
+        269 => "A01:2021",
+        829 => "A08:2021",
+        _ => "A05:2021",
     };
     let mut finding = Finding::new(
         spec.rule_id.to_string(),

@@ -13,3 +13,4 @@ message: "Unbounded buffer copy or formatted write (`gets`, `strcpy`, `strcat`, 
 remediation: "Replace with bounded alternatives (`fgets`, `snprintf`, safe C++ `std::string`, width-bounded `scanf`)."
 references:
   - "https://cwe.mitre.org/data/definitions/120.html"
+  - "https://cwe.mitre.org/data/definitions/242.html"

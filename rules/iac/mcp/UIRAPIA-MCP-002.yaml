@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-MCP-002
+license: Apache-2.0
+engine: iac
+languages:
+  - json
+  - jsonc
+severity: critical
+confidence: high
+cwe: CWE-798
+owasp: "A07:2021"
+message: "Hardcoded credential literal stored inside MCP server `env` block."
+remediation: "Replace literal secrets with `${ENV_VAR}` interpolation or secret manager references."
+references:
+  - "https://cwe.mitre.org/data/definitions/798.html"

@@ -4,12 +4,12 @@ license: Apache-2.0
 engine: iac
 languages:
   - hcl
-  - terraform
+  - json
 severity: medium
 confidence: high
 cwe: CWE-319
-owasp: "A02:2021-Cryptographic Failures"
-message: "Load balancer listener, gateway, CDN, or storage endpoint uses plaintext HTTP without HTTPS redirection or allows deprecated TLS 1.0/1.1 protocols."
-remediation: "Enforce HTTPS (`protocol = \"HTTPS\"` or HTTP-to-HTTPS redirect) and require TLS 1.2+ security policies."
+owasp: "A02:2021"
+message: "Terraform load balancer listener, CDN, storage, or database endpoint uses plaintext HTTP without HTTPS redirect, disables `require_ssl`, or allows deprecated TLS 1.0/1.1."
+remediation: "Enforce HTTPS (or HTTP-to-HTTPS redirection), `require_ssl = true`, and TLS 1.2+ security policies."
 references:
   - "https://cwe.mitre.org/data/definitions/319.html"

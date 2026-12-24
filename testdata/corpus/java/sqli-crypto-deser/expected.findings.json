@@ -4,31 +4,41 @@
   "expected_findings": [
     {
       "file": "UnsafeApp.java",
+      "rule_id": "UIRAPIA-JAVA-003",
       "line": 14,
+      "column": 5,
       "cwe": "CWE-295",
       "severity": "high"
     },
     {
       "file": "UnsafeApp.java",
+      "rule_id": "UIRAPIA-JAVA-001",
       "line": 17,
+      "column": 9,
       "cwe": "CWE-78",
       "severity": "high"
     },
     {
       "file": "UnsafeApp.java",
+      "rule_id": "UIRAPIA-JAVA-002",
       "line": 19,
+      "column": 9,
       "cwe": "CWE-89",
       "severity": "high"
     },
     {
       "file": "UnsafeApp.java",
+      "rule_id": "UIRAPIA-JAVA-003",
       "line": 20,
+      "column": 9,
       "cwe": "CWE-327",
       "severity": "medium"
     },
     {
       "file": "UnsafeApp.java",
+      "rule_id": "UIRAPIA-JAVA-004",
       "line": 22,
+      "column": 9,
       "cwe": "CWE-502",
       "severity": "high"
     }

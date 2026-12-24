@@ -8,8 +8,8 @@ languages:
 severity: medium
 confidence: high
 cwe: CWE-250
-owasp: "A05:2021-Security Misconfiguration"
+owasp: "A05:2021"
 message: "Kubernetes workload configures `runAsUser: 0`, `runAsNonRoot: false`, or `allowPrivilegeEscalation: true`."
-remediation: "Enforce `runAsNonRoot: true`, bind a non-zero UID (`runAsUser: 65532`), and set `allowPrivilegeEscalation: false`."
+remediation: "Set `runAsNonRoot: true`, bind a non-zero `runAsUser`, and set `allowPrivilegeEscalation: false`."
 references:
   - "https://cwe.mitre.org/data/definitions/250.html"

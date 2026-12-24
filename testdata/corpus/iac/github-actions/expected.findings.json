@@ -1,0 +1,25 @@
+{
+  "license": "Apache-2.0",
+  "case": "iac-github-actions",
+  "expected_findings": [
+    {
+      "file": "unsafe/.github/workflows/ci.yml",
+      "rule_id": "UIRAPIA-GHA-001",
+      "line": 8,
+      "column": 1,
+      "cwe": "CWE-829",
+      "severity": "medium"
+    },
+    {
+      "file": "unsafe/.github/workflows/ci.yml",
+      "rule_id": "UIRAPIA-GHA-002",
+      "line": 10,
+      "column": 1,
+      "cwe": "CWE-78",
+      "severity": "high"
+    }
+  ],
+  "must_be_clean_files": [
+    "safe/.github/workflows/ci.yml"
+  ]
+}

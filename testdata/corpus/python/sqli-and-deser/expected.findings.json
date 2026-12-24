@@ -1,0 +1,41 @@
+{
+  "license": "Apache-2.0",
+  "case": "python-sqli-and-deser",
+  "expected_findings": [
+    {
+      "file": "unsafe.py",
+      "rule_id": "UIRAPIA-PY-002",
+      "line": 7,
+      "column": 5,
+      "cwe": "CWE-89",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe.py",
+      "rule_id": "UIRAPIA-PY-003",
+      "line": 8,
+      "column": 14,
+      "cwe": "CWE-95",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe.py",
+      "rule_id": "UIRAPIA-PY-003",
+      "line": 9,
+      "column": 11,
+      "cwe": "CWE-502",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe.py",
+      "rule_id": "UIRAPIA-PY-003",
+      "line": 10,
+      "column": 11,
+      "cwe": "CWE-502",
+      "severity": "high"
+    }
+  ],
+  "must_be_clean_files": [
+    "safe.py"
+  ]
+}

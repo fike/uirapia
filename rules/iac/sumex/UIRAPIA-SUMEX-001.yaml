@@ -8,8 +8,8 @@ languages:
 severity: high
 confidence: high
 cwe: CWE-78
-owasp: "A03:2021-Injection"
+owasp: "A03:2021"
 message: "Sumex pipeline step invokes a shell interpreter (`sh`/`bash`/`pwsh`/`cmd -c`) or `curl|sh` pipe instead of direct `argv` isolation."
-remediation: "Pass explicit executable and argument elements in `command: [...]` (or `commands`) without invoking a shell `-c` wrapper or remote pipe-to-shell."
+remediation: "Pass explicit executable and argument array entries in `command: [...]` without invoking a shell wrapper or remote pipe-to-shell."
 references:
   - "https://cwe.mitre.org/data/definitions/78.html"

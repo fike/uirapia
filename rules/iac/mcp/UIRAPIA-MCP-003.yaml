@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-MCP-003
+license: Apache-2.0
+engine: iac
+languages:
+  - markdown
+severity: high
+confidence: high
+cwe: CWE-74
+owasp: "LLM01:2025"
+message: "Indirect prompt injection or covert shell exfiltration detected in AI Agent skill/rules file."
+remediation: "Strip hidden HTML comment overrides, invisible Unicode tags, and untrusted shell commands."
+references:
+  - "https://cwe.mitre.org/data/definitions/74.html"

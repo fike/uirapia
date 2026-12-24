@@ -1,0 +1,24 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-SCA-001
+license: Apache-2.0
+engine: sca
+languages:
+  - rust
+  - javascript
+  - typescript
+  - python
+  - go
+  - java
+  - php
+  - c
+  - cpp
+  - ruby
+severity: high
+confidence: high
+cwe: CWE-1395
+owasp: "A06:2021"
+message: "Dependency version matches a known security advisory (`CWE-1395`)."
+remediation: "Upgrade the dependency in your manifest/lockfile to at least the patched version."
+references:
+  - "https://cwe.mitre.org/data/definitions/1395.html"
+  - "https://osv.dev/"

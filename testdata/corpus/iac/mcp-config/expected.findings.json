@@ -4,13 +4,25 @@
   "expected_findings": [
     {
       "file": "unsafe.mcp.json",
+      "rule_id": "UIRAPIA-MCP-001",
       "line": 5,
+      "column": 22,
       "cwe": "CWE-829",
       "severity": "high"
     },
     {
       "file": "unsafe.mcp.json",
+      "rule_id": "UIRAPIA-MCP-002",
       "line": 7,
+      "column": 9,
+      "cwe": "CWE-798",
+      "severity": "critical"
+    },
+    {
+      "file": "unsafe.mcp.json",
+      "rule_id": "UIRAPIA-SEC-002",
+      "line": 7,
+      "column": 21,
       "cwe": "CWE-798",
       "severity": "critical"
     }

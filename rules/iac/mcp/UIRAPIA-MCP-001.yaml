@@ -4,11 +4,12 @@ license: Apache-2.0
 engine: iac
 languages:
   - json
+  - jsonc
 severity: high
 confidence: high
 cwe: CWE-829
-owasp: "LLM03:2025 Supply Chain / MCP Security"
-message: "Unpinned remote package execution (`npx -y ...@latest`) or shell pipe detected in MCP server configuration."
-remediation: "Pin exact immutable package versions or digests, avoid `sh -c` wrappers, and pass secrets via host environment references rather than inline literals."
+owasp: "LLM03:2025"
+message: "MCP server executes unpinned remote package (`@latest` / unpinned `npx -y`) or shell/fetcher command."
+remediation: "Pin MCP server packages to an immutable `@X.Y.Z` version or invoke a local audited binary."
 references:
   - "https://cwe.mitre.org/data/definitions/829.html"

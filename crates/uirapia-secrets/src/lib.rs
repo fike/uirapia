@@ -87,6 +87,7 @@ struct SecretRuleSpec {
     owasp: &'static str,
     description: &'static str,
     remediation: &'static str,
+    extra_ref: Option<&'static str>,
 }
 
 const SEC_001: SecretRuleSpec = SecretRuleSpec {
@@ -96,6 +97,9 @@ const SEC_001: SecretRuleSpec = SecretRuleSpec {
     owasp: "A07:2021",
     description: "Hardcoded cloud or VCS credential (`AWS` `AKIA`/`ASIA` key or `GitHub` token) detected",
     remediation: "Revoke the credential immediately and inject short-lived `OIDC` or secret-manager tokens.",
+    extra_ref: Some(
+        "https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens",
+    ),
 };
 
 const SEC_002: SecretRuleSpec = SecretRuleSpec {
@@ -105,6 +109,7 @@ const SEC_002: SecretRuleSpec = SecretRuleSpec {
     owasp: "A07:2021",
     description: "Hardcoded AI or SaaS API token (`Anthropic`, `OpenAI`/`Stripe`, or `Slack`) detected",
     remediation: "Rotate the exposed API key immediately and read credentials from environment or vault storage.",
+    extra_ref: None,
 };
 
 const SEC_003: SecretRuleSpec = SecretRuleSpec {
@@ -114,6 +119,7 @@ const SEC_003: SecretRuleSpec = SecretRuleSpec {
     owasp: "A02:2021",
     description: "Hardcoded `PEM` private key block detected in source or configuration",
     remediation: "Remove the private key from version control, rotate key material, and mount keys via a secret store.",
+    extra_ref: Some("https://www.rfc-editor.org/rfc/rfc7468"),
 };
 
 const SEC_004: SecretRuleSpec = SecretRuleSpec {
@@ -123,10 +129,15 @@ const SEC_004: SecretRuleSpec = SecretRuleSpec {
     owasp: "A07:2021",
     description: "High-entropy hardcoded secret assigned to credential variable",
     remediation: "Externalize secrets into environment variables or a dedicated secret manager.",
+    extra_ref: None,
 };
 
 impl SecretRuleSpec {
     fn to_metadata(self) -> RuleMetadata {
+        let mut references = vec!["https://cwe.mitre.org/data/definitions/798.html".to_string()];
+        if let Some(extra) = self.extra_ref {
+            references.push(extra.to_string());
+        }
         RuleMetadata {
             id: self.id.to_string(),
             engine: EngineKind::Secrets,
@@ -137,7 +148,7 @@ impl SecretRuleSpec {
             owasp: Some(self.owasp.to_string()),
             message: format!("{}.", self.description),
             remediation: self.remediation.to_string(),
-            references: vec!["https://cwe.mitre.org/data/definitions/798.html".to_string()],
+            references,
         }
     }
 }
@@ -1777,5 +1788,150 @@ api_key: projects/my-proj-123/secrets/api-key/versions/latest
         assert_eq!(merged.first().map(|s| &s.range), Some(&(0..4)));
         assert_eq!(merged.get(1).map(|s| &s.range), Some(&(4..8)));
         assert_eq!(merged.get(2).map(|s| &s.range), Some(&(10..20)));
+    }
+
+    fn extract_json_str_field(obj: &str, key: &str) -> Option<String> {
+        let needle = format!("\"{key}\":");
+        let after = obj.split_once(&needle)?.1.trim_start();
+        let rest = after.strip_prefix('"')?;
+        let end = rest.find('"')?;
+        Some(rest.get(..end)?.to_string())
+    }
+
+    fn extract_json_usize_field(obj: &str, key: &str) -> Option<usize> {
+        let needle = format!("\"{key}\":");
+        let after = obj.split_once(&needle)?.1.trim_start();
+        let digits: String = after.chars().take_while(char::is_ascii_digit).collect();
+        digits.parse::<usize>().ok()
+    }
+
+    type CorpusExpectedMap = BTreeMap<String, Vec<(String, usize, usize, String, String)>>;
+
+    struct CorpusManifestData {
+        scan_mode: Option<String>,
+        expected_by_file: CorpusExpectedMap,
+        clean_files: Vec<String>,
+    }
+
+    fn assemble_pem_fixture(template: &str) -> String {
+        const PK_KIND: &str = "PRIVATE KEY";
+        let begin_enc = format!("-----BEGIN ENCRYPTED {PK_KIND}-----");
+        let end_enc = format!("-----END ENCRYPTED {PK_KIND}-----");
+        let begin_rsa = format!("-----BEGIN RSA {PK_KIND}-----");
+        let end_rsa = format!("-----END RSA {PK_KIND}-----");
+        template
+            .replace("{{PEM_BEGIN_ENCRYPTED}}", &begin_enc)
+            .replace("{{PEM_END_ENCRYPTED}}", &end_enc)
+            .replace("{{PEM_BEGIN_RSA}}", &begin_rsa)
+            .replace("{{PEM_END_RSA}}", &end_rsa)
+    }
+
+    fn parse_corpus_manifest_json(raw: &str) -> CorpusManifestData {
+        let scan_mode = extract_json_str_field(raw, "scan_mode");
+        let mut expected_by_file: CorpusExpectedMap = BTreeMap::new();
+        if let Some((_, after_exp)) = raw.split_once("\"expected_findings\"")
+            && let Some((_, after_open)) = after_exp.split_once('[')
+            && let Some((array_body, _)) = after_open.split_once(']')
+            && let Some((_, after_brace)) = array_body.split_once('{')
+        {
+            for chunk in after_brace.split('{') {
+                let Some((obj, _)) = chunk.split_once('}') else {
+                    continue;
+                };
+                let rule_id = extract_json_str_field(obj, "rule_id").unwrap_or_default();
+                if !rule_id.starts_with("UIRAPIA-SEC-") {
+                    continue;
+                }
+                let file = extract_json_str_field(obj, "file").unwrap_or_default();
+                let line = extract_json_usize_field(obj, "line").unwrap_or(0);
+                let col = extract_json_usize_field(obj, "column").unwrap_or(0);
+                let cwe = extract_json_str_field(obj, "cwe").unwrap_or_default();
+                let sev = extract_json_str_field(obj, "severity").unwrap_or_default();
+                expected_by_file
+                    .entry(file)
+                    .or_default()
+                    .push((rule_id, line, col, cwe, sev));
+            }
+        }
+        let mut clean_files = Vec::new();
+        if let Some((_, after_clean)) = raw.split_once("\"must_be_clean_files\"")
+            && let Some((_, after_open)) = after_clean.split_once('[')
+            && let Some((array_body, _)) = after_open.split_once(']')
+        {
+            let mut rest = array_body;
+            while let Some((_, after_q)) = rest.split_once('"') {
+                let Some((name, tail)) = after_q.split_once('"') else {
+                    break;
+                };
+                clean_files.push(name.to_string());
+                rest = tail;
+            }
+        }
+        CorpusManifestData {
+            scan_mode,
+            expected_by_file,
+            clean_files,
+        }
+    }
+
+    fn verify_corpus_manifest_dir(rel_dir: &str) {
+        let base = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../..")
+            .join(rel_dir);
+        let raw = fs::read_to_string(base.join("expected.findings.json")).unwrap_or_default();
+        assert_ne!(raw.len(), 0, "missing manifest in {rel_dir}");
+        let manifest = parse_corpus_manifest_json(&raw);
+        let is_assembled_pem = manifest.scan_mode.as_deref() == Some("assembled_pem");
+        assert!(
+            !manifest.expected_by_file.is_empty(),
+            "no SEC entries in {rel_dir}"
+        );
+        for (file_rel, mut want) in manifest.expected_by_file {
+            let src = fs::read_to_string(base.join(&file_rel)).unwrap_or_default();
+            assert_ne!(src.len(), 0, "missing {rel_dir}/{file_rel}");
+            let content = if is_assembled_pem {
+                assemble_pem_fixture(&src)
+            } else {
+                src
+            };
+            let mut got: Vec<(String, usize, usize, String, String)> =
+                scan_file(&mem_file(&file_rel, &content))
+                    .into_iter()
+                    .map(|f| {
+                        (
+                            f.rule_id,
+                            f.start.line.get(),
+                            f.start.column.get(),
+                            f.cwe.map(|c| c.to_string()).unwrap_or_default(),
+                            f.severity.as_str().to_string(),
+                        )
+                    })
+                    .collect();
+            got.sort();
+            want.sort();
+            assert_eq!(got, want, "manifest mismatch in {rel_dir}/{file_rel}");
+        }
+        for name in manifest.clean_files {
+            let src = fs::read_to_string(base.join(&name)).unwrap_or_default();
+            assert_ne!(src.len(), 0, "missing clean fixture {rel_dir}/{name}");
+            let content = if is_assembled_pem {
+                assemble_pem_fixture(&src)
+            } else {
+                src
+            };
+            assert_eq!(
+                scan_file(&mem_file(&name, &content)).len(),
+                0,
+                "FP in {rel_dir}/{name}"
+            );
+        }
+    }
+
+    #[test]
+    fn corpus_manifests_match_exactly() {
+        verify_corpus_manifest_dir("testdata/corpus/secrets/json-and-provider-tokens");
+        verify_corpus_manifest_dir("testdata/corpus/secrets/unquoted-env-and-yaml");
+        verify_corpus_manifest_dir("testdata/corpus/secrets/pem-private-keys");
+        verify_corpus_manifest_dir("testdata/corpus/iac/mcp-config");
     }
 }

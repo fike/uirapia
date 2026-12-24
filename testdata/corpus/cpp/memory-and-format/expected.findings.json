@@ -4,43 +4,57 @@
   "expected_findings": [
     {
       "file": "unsafe.cpp",
+      "rule_id": "UIRAPIA-CPP-001",
       "line": 12,
+      "column": 5,
       "cwe": "CWE-120",
       "severity": "high"
     },
     {
       "file": "unsafe.cpp",
+      "rule_id": "UIRAPIA-CPP-002",
       "line": 13,
+      "column": 5,
       "cwe": "CWE-134",
       "severity": "high"
     },
     {
       "file": "unsafe.cpp",
+      "rule_id": "UIRAPIA-CPP-003",
       "line": 14,
+      "column": 5,
       "cwe": "CWE-78",
       "severity": "high"
     },
     {
       "file": "unsafe.cpp",
+      "rule_id": "UIRAPIA-CPP-004",
       "line": 18,
+      "column": 18,
       "cwe": "CWE-416",
       "severity": "high"
     },
     {
       "file": "unsafe.cpp",
+      "rule_id": "UIRAPIA-CPP-003",
       "line": 25,
+      "column": 10,
       "cwe": "CWE-78",
       "severity": "high"
     },
     {
       "file": "unsafe.cpp",
+      "rule_id": "UIRAPIA-CPP-001",
       "line": 26,
+      "column": 5,
       "cwe": "CWE-120",
       "severity": "high"
     },
     {
       "file": "unsafe.cpp",
+      "rule_id": "UIRAPIA-CPP-003",
       "line": 27,
+      "column": 5,
       "cwe": "CWE-78",
       "severity": "high"
     }

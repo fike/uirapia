@@ -8,8 +8,8 @@ languages:
 severity: critical
 confidence: high
 cwe: CWE-250
-owasp: "A05:2021-Security Misconfiguration"
-message: "Kubernetes or Helm workload enables `privileged: true` or adds dangerous Linux capabilities (`SYS_ADMIN`, `ALL`, `NET_ADMIN`, `SYS_PTRACE`, `SYS_MODULE`)."
-remediation: "Set `securityContext.privileged: false`, configure `capabilities.drop: [\"ALL\"]`, and avoid adding dangerous kernel capabilities."
+owasp: "A05:2021"
+message: "Kubernetes or Helm workload enables `privileged: true` or grants dangerous Linux capabilities (`SYS_ADMIN`, `ALL`, `NET_ADMIN`, `SYS_PTRACE`, `SYS_MODULE`)."
+remediation: "Set `securityContext.privileged: false`, drop `ALL` capabilities, and avoid dangerous kernel capabilities."
 references:
   - "https://cwe.mitre.org/data/definitions/250.html"

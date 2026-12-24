@@ -7,7 +7,7 @@ languages:
 severity: high
 confidence: high
 cwe: CWE-295
-owasp: A07:2021
+owasp: "A02:2021"
 message: "`TLS` certificate or hostname verification disabled in Rust HTTP/TLS client."
 remediation: "Remove `danger_accept_invalid_certs(true)`, `danger_accept_invalid_hostnames(true)`, `SslVerifyMode::NONE`, or `ssl_verify_peer(false)` / `ssl_verify_host(false)` and configure a trusted CA bundle instead."
 ast_matcher:
@@ -20,5 +20,5 @@ ast_matcher:
     - ssl_verify_host(false)
   exclude_test_contexts: true
 references:
-  - https://cwe.mitre.org/data/definitions/295.html
-  - https://docs.rs/reqwest/latest/reqwest/struct.ClientBuilder.html#method.danger_accept_invalid_certs
+  - "https://cwe.mitre.org/data/definitions/295.html"
+  - "https://docs.rs/reqwest/latest/reqwest/struct.ClientBuilder.html#method.danger_accept_invalid_certs"

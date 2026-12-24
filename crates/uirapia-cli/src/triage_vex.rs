@@ -8,7 +8,7 @@ use std::path::{Component, Path, PathBuf};
 use serde_json::{Value, json};
 use uirapia_core::{
     Baseline, BaselineEntry, CoreError, MAX_BASELINE_BYTES, ensure_no_symlink_between,
-    is_bidi_override, normalize_rel_path, read_bounded_regular_file,
+    is_bidi_override, normalize_rel_path, parse_purl, read_bounded_regular_file,
     safe_write_file_atomic_no_symlink, sanitize_snippet, validate_finding_fingerprint,
 };
 use uirapia_mcp::TriageVexRequest;
@@ -70,6 +70,7 @@ fn validate_optional_purl(raw: Option<&str>) -> Result<Option<String>, String> {
         || trimmed
             .chars()
             .any(|c| c.is_whitespace() || c.is_control() || is_bidi_override(c))
+        || parse_purl(trimmed).is_none()
     {
         return Err(format!(
             "invalid purl `{trimmed}` (expected valid `pkg:` URI <= 512 chars without whitespace)"
@@ -680,5 +681,31 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn validate_optional_purl_uses_full_purl_parser() {
+        for bad in [
+            "pkg:",
+            "pkg:cargo/",
+            "pkg:cargo/openssl@",
+            "pkg:/foo",
+            "pkg:cargo",
+        ] {
+            assert!(
+                validate_optional_purl(Some(bad)).is_err(),
+                "expected malformed purl `{bad}` to be rejected"
+            );
+        }
+        assert_eq!(
+            validate_optional_purl(Some("pkg:cargo/openssl@0.10.50")),
+            Ok(Some("pkg:cargo/openssl@0.10.50".to_string()))
+        );
+        assert_eq!(
+            validate_optional_purl(Some("pkg:npm/%40scope/pkg@1.0.0")),
+            Ok(Some("pkg:npm/%40scope/pkg@1.0.0".to_string()))
+        );
+        assert_eq!(validate_optional_purl(None), Ok(None));
+        assert_eq!(validate_optional_purl(Some("   ")), Ok(None));
     }
 }

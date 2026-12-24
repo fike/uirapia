@@ -69,17 +69,14 @@ pub fn redact_secret(secret: &str) -> String {
     format!("{prefix}****{suffix}")
 }
 
-/// Strips ANSI escape sequences and ASCII/Unicode control characters from untrusted code snippets,
-/// capping output length at 240 characters.
-pub fn sanitize_snippet(raw: &str) -> String {
-    let mut cleaned = String::with_capacity(raw.len().min(240));
+/// Strips ANSI escape sequences and ASCII/Unicode control characters from untrusted text,
+/// capping output length at `max_chars` visible characters and appending `"..."` only when
+/// additional visible characters are truncated.
+pub fn sanitize_text_with_limit(raw: &str, max_chars: usize) -> String {
+    let mut cleaned = String::with_capacity(raw.len().min(max_chars));
     let mut char_count = 0usize;
     let mut chars = raw.chars().peekable();
     while let Some(ch) = chars.next() {
-        if char_count >= 240 {
-            cleaned.push_str("...");
-            break;
-        }
         if ch == '\x1b' {
             if chars.peek() == Some(&'[') {
                 let _ = chars.next();
@@ -91,15 +88,27 @@ pub fn sanitize_snippet(raw: &str) -> String {
             }
             continue;
         }
-        if ch == '\t' {
-            cleaned.push(' ');
-            char_count += 1;
+        let out_ch = if ch == '\t' {
+            ' '
         } else if !ch.is_control() && !is_bidi_override(ch) {
-            cleaned.push(ch);
-            char_count += 1;
+            ch
+        } else {
+            continue;
+        };
+        if char_count >= max_chars {
+            cleaned.push_str("...");
+            break;
         }
+        cleaned.push(out_ch);
+        char_count += 1;
     }
     cleaned
+}
+
+/// Strips ANSI escape sequences and ASCII/Unicode control characters from untrusted code snippets,
+/// capping output length at 240 characters.
+pub fn sanitize_snippet(raw: &str) -> String {
+    sanitize_text_with_limit(raw, 240)
 }
 
 /// Detects Unicode `BiDi` Trojan-Source control characters (`CVE-2021-42574`).

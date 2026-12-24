@@ -723,14 +723,37 @@ impl Baseline {
     }
 }
 
-fn extract_uirapia_fingerprint(text: &str) -> Option<String> {
-    let idx = text.find("uirapia fingerprint:")?;
-    let after = text.get(idx + "uirapia fingerprint:".len()..)?.trim_start();
-    let hex_len = after.bytes().take_while(u8::is_ascii_hexdigit).count();
-    (hex_len == 64)
-        .then(|| after.get(..64))
-        .flatten()
-        .map(str::to_ascii_lowercase)
+/// Extracts the last valid 64-character hexadecimal `uirapia fingerprint: <hex>` marker from
+/// untrusted `OpenVEX` note text, matching the label and hex digits case-insensitively and
+/// normalizing the returned digest to lowercase.
+pub fn extract_uirapia_fingerprint(text: &str) -> Option<String> {
+    let lower = text.to_ascii_lowercase();
+    let needle = "fingerprint:";
+    let mut search_end = lower.len();
+    while let Some(fp_idx) = lower.get(..search_end)?.rfind(needle) {
+        search_end = fp_idx;
+        let before_raw = lower.get(..fp_idx)?;
+        let before_trimmed = before_raw.trim_end();
+        if before_trimmed.len() == before_raw.len() {
+            continue;
+        }
+        let Some(prefix_before_uirapia) = before_trimmed.strip_suffix("uirapia") else {
+            continue;
+        };
+        if prefix_before_uirapia
+            .chars()
+            .next_back()
+            .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+        {
+            continue;
+        }
+        let after = lower.get(fp_idx + needle.len()..)?.trim_start();
+        let hex_len = after.bytes().take_while(u8::is_ascii_hexdigit).count();
+        if hex_len == 64 {
+            return after.get(..64).map(str::to_owned);
+        }
+    }
+    None
 }
 
 fn normalize_pkg_purl_candidate(raw: &str) -> Option<String> {
@@ -745,28 +768,33 @@ fn normalize_pkg_purl_candidate(raw: &str) -> Option<String> {
     }
 }
 
+fn push_unique_purl(purls: &mut Vec<String>, raw: &str) {
+    if let Some(purl) = normalize_pkg_purl_candidate(raw)
+        && !purls.contains(&purl)
+    {
+        purls.push(purl);
+    }
+}
+
 fn collect_statement_purls(stmt: &Value) -> Vec<String> {
     let mut purls = Vec::new();
     let Some(products) = stmt.get("products").and_then(Value::as_array) else {
         return purls;
     };
     for prod in products {
-        if let Some(id_str) = prod.get("@id").and_then(Value::as_str)
-            && let Some(purl) = normalize_pkg_purl_candidate(id_str)
-        {
-            purls.push(purl);
+        if let Some(id_str) = prod.get("@id").and_then(Value::as_str) {
+            push_unique_purl(&mut purls, id_str);
         }
-        if let Some(purl_str) = prod.pointer("/identifiers/purl").and_then(Value::as_str)
-            && let Some(purl) = normalize_pkg_purl_candidate(purl_str)
-        {
-            purls.push(purl);
+        if let Some(purl_str) = prod.pointer("/identifiers/purl").and_then(Value::as_str) {
+            push_unique_purl(&mut purls, purl_str);
         }
         if let Some(subcomps) = prod.get("subcomponents").and_then(Value::as_array) {
             for sub in subcomps {
-                if let Some(id_str) = sub.get("@id").and_then(Value::as_str)
-                    && let Some(purl) = normalize_pkg_purl_candidate(id_str)
-                {
-                    purls.push(purl);
+                if let Some(id_str) = sub.get("@id").and_then(Value::as_str) {
+                    push_unique_purl(&mut purls, id_str);
+                }
+                if let Some(purl_str) = sub.pointer("/identifiers/purl").and_then(Value::as_str) {
+                    push_unique_purl(&mut purls, purl_str);
                 }
             }
         }
@@ -867,16 +895,20 @@ pub(crate) fn parse_openvex_statements(
 }
 
 fn normalize_cmp_pkg(s: &str) -> String {
-    s.trim()
-        .chars()
-        .map(|c| {
-            if c == '_' || c == '.' {
-                '-'
-            } else {
-                c.to_ascii_lowercase()
+    let mut out = String::with_capacity(s.len());
+    let mut prev_sep = false;
+    for c in s.trim().chars() {
+        if matches!(c, '-' | '_' | '.') {
+            if !prev_sep {
+                out.push('-');
+                prev_sep = true;
             }
-        })
-        .collect()
+        } else {
+            out.push(c.to_ascii_lowercase());
+            prev_sep = false;
+        }
+    }
+    out
 }
 
 fn extract_sca_message_vuln_id(message: &str) -> Option<&str> {
@@ -1658,6 +1690,88 @@ mod tests {
                 .and_then(|d| d.justification)
                 .and_then(VexJustification::as_openvex_str),
             Some("inline_mitigations_already_exist")
+        );
+    }
+
+    #[test]
+    fn openvex_subcomponents_identifiers_purl_matches_sca_finding() {
+        let doc = serde_json::json!({
+            "@context": "https://openvex.dev/ns/v0.2.0",
+            "statements": [{
+                "vulnerability": { "name": "CVE-2023-2650" },
+                "products": [{
+                    "@id": "urn:product:app",
+                    "subcomponents": [{
+                        "@id": "urn:sub:dep",
+                        "identifiers": { "purl": "pkg:cargo/openssl@0.10.50" }
+                    }]
+                }],
+                "status": "not_affected",
+                "justification": "vulnerable_code_not_in_execute_path"
+            }]
+        });
+        let bl = Baseline::from_json_str(&doc.to_string()).unwrap_or_default();
+
+        let matching = make_test_finding(
+            "UIRAPIA-SCA-001",
+            "Vulnerable dependency `openssl@0.10.50` (CVE-2023-2650: ASN.1 DoS)",
+            "Cargo.lock",
+            "a".repeat(64),
+            Some("pkg:cargo/openssl@0.10.50"),
+        );
+        let wrong_ver = make_test_finding(
+            "UIRAPIA-SCA-001",
+            "Vulnerable dependency `openssl@0.10.51` (CVE-2023-2650: ASN.1 DoS)",
+            "Cargo.lock",
+            "b".repeat(64),
+            Some("pkg:cargo/openssl@0.10.51"),
+        );
+        let wrong_eco = make_test_finding(
+            "UIRAPIA-SCA-001",
+            "Vulnerable dependency `openssl@0.10.50` (CVE-2023-2650: ASN.1 DoS)",
+            "var/lib/dpkg/status",
+            "c".repeat(64),
+            Some("pkg:deb/debian/openssl@0.10.50"),
+        );
+
+        let (kept, suppressed) = bl.filter_findings(vec![matching, wrong_ver, wrong_eco]);
+        assert_eq!(suppressed, 1);
+        assert_eq!(kept.len(), 2);
+    }
+
+    #[test]
+    fn extract_uirapia_fingerprint_scans_right_to_left_case_insensitively() {
+        let lower_fp = "0123456789abcdef".repeat(4);
+        let upper_fp = lower_fp.to_ascii_uppercase();
+        assert_eq!(
+            extract_uirapia_fingerprint(&format!(
+                "note (uirapia fingerprint: deadbeef... (uirapia fingerprint: {lower_fp})"
+            )),
+            Some(lower_fp.clone())
+        );
+        assert_eq!(
+            extract_uirapia_fingerprint(&format!("Note (UIRAPIA   FINGERPRINT:   {upper_fp})")),
+            Some(lower_fp.clone())
+        );
+        assert_eq!(
+            extract_uirapia_fingerprint(&format!(
+                "Note (uirapia fingerprint: {lower_fp}) mentioning uirapia fingerprint: not_hex"
+            )),
+            Some(lower_fp.clone())
+        );
+        let short_63 = &lower_fp[..63];
+        let long_65 = format!("{lower_fp}a");
+        assert_eq!(
+            extract_uirapia_fingerprint(&format!("(uirapia fingerprint: {short_63})")),
+            None
+        );
+        assert_eq!(
+            extract_uirapia_fingerprint(&format!("(uirapia fingerprint: {long_65})")),
+            None
+        );
+        assert_eq!(
+            extract_uirapia_fingerprint(&format!("(notuirapia fingerprint: {lower_fp})")),
+            None
         );
     }
 }

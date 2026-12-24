@@ -7,12 +7,131 @@ use std::collections::HashSet;
 use serde::{Deserialize, Serialize};
 use uirapia_core::{
     Baseline, BaselineEntry, ReachabilityProvenance, SbomReport, SbomVulnerability,
-    VexJustification, VexStatus, compute_fingerprint, current_utc_rfc3339, sanitize_snippet,
+    VexJustification, VexStatus, compute_fingerprint, current_utc_rfc3339,
+    extract_uirapia_fingerprint, sanitize_snippet, sanitize_text_with_limit,
 };
 
 use crate::cyclonedx::clean_workspace_slug;
 
 pub const OPENVEX_CONTEXT_URL: &str = "https://openvex.dev/ns/v0.2.0";
+const OPENVEX_PROSE_MAX_CHARS: usize = 1024;
+
+fn find_uirapia_marker_start(lower: &str, fp_idx: usize) -> Option<usize> {
+    let before_raw = lower.get(..fp_idx)?;
+    let before_trimmed = before_raw.trim_end();
+    if before_trimmed.len() == before_raw.len() {
+        return None;
+    }
+    let prefix_before_uirapia = before_trimmed.strip_suffix("uirapia")?;
+    if prefix_before_uirapia
+        .chars()
+        .next_back()
+        .is_some_and(|c| c.is_ascii_alphanumeric() || c == '_')
+    {
+        return None;
+    }
+    Some(prefix_before_uirapia.len())
+}
+
+fn marker_span_end(
+    lower: &str,
+    value_start: usize,
+    value_slice: &str,
+    wrapped_open: bool,
+) -> Option<usize> {
+    let hex_len = value_slice
+        .bytes()
+        .take_while(u8::is_ascii_hexdigit)
+        .count();
+    if !wrapped_open {
+        return (hex_len == 64).then_some(value_start + 64);
+    }
+    let after_hex = value_slice.get(hex_len..)?;
+    if let Some(close_rel) = after_hex.find(')') {
+        let between = after_hex.get(..close_rel)?;
+        return between
+            .chars()
+            .all(|c| c == '.' || c.is_whitespace())
+            .then_some(value_start + hex_len + close_rel + 1);
+    }
+    after_hex
+        .chars()
+        .all(|c| c == '.' || c.is_whitespace())
+        .then_some(lower.len())
+}
+
+fn strip_fingerprint_markers(raw: &str) -> String {
+    let needle = "fingerprint:";
+    let mut out = raw.to_string();
+    loop {
+        let lower = out.to_ascii_lowercase();
+        let mut removed = false;
+        let mut search_end = lower.len();
+        while let Some(fp_idx) = lower.get(..search_end).and_then(|s| s.rfind(needle)) {
+            search_end = fp_idx;
+            let Some(uirapia_start) = find_uirapia_marker_start(&lower, fp_idx) else {
+                continue;
+            };
+            let after_start = fp_idx + needle.len();
+            let Some(after_raw) = lower.get(after_start..) else {
+                continue;
+            };
+            let ws_len = after_raw.len() - after_raw.trim_start().len();
+            let value_start = after_start + ws_len;
+            let Some(value_slice) = lower.get(value_start..) else {
+                continue;
+            };
+            let wrapped_open = lower.get(..uirapia_start).is_some_and(|s| s.ends_with('('));
+            let span_start = if wrapped_open {
+                uirapia_start - 1
+            } else {
+                uirapia_start
+            };
+            if let Some(end_idx) = marker_span_end(&lower, value_start, value_slice, wrapped_open) {
+                let prefix = out.get(..span_start).unwrap_or("").trim_end();
+                let suffix = out.get(end_idx..).unwrap_or("").trim_start();
+                out = if prefix.is_empty() {
+                    suffix.to_string()
+                } else if suffix.is_empty() {
+                    prefix.to_string()
+                } else {
+                    format!("{prefix} {suffix}")
+                };
+                removed = true;
+                break;
+            }
+        }
+        if !removed {
+            break;
+        }
+    }
+    out
+}
+
+fn format_note_with_fingerprint(
+    raw_note: &str,
+    fp: &str,
+    leading_justification: Option<&str>,
+) -> String {
+    let mut prose = strip_fingerprint_markers(raw_note);
+    if let Some(vj) = leading_justification {
+        let prefix = format!("{vj} | ");
+        while prose
+            .get(..prefix.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(&prefix))
+        {
+            prose = prose.get(prefix.len()..).unwrap_or("").to_string();
+        }
+    }
+    let clean_prose = sanitize_text_with_limit(&prose, OPENVEX_PROSE_MAX_CHARS);
+    let trimmed_prose = clean_prose.trim();
+    let fp_lower = fp.trim().to_ascii_lowercase();
+    if trimmed_prose.is_empty() {
+        format!("(uirapia fingerprint: {fp_lower})")
+    } else {
+        format!("{trimmed_prose} (uirapia fingerprint: {fp_lower})")
+    }
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OpenVexDocument {
@@ -100,21 +219,19 @@ fn build_statement_for_vuln(
         baseline.and_then(|bl| bl.resolve_sbom_vulnerability(vuln))
     {
         let ov_status = decision.status.as_openvex_str();
-        let clean_note = sanitize_snippet(&decision.note);
-        let fp_marker = format!("uirapia fingerprint: {}", vuln.fingerprint);
-        let with_fp = if clean_note.contains(&fp_marker) {
-            clean_note
+        let ov_just = if ov_status == "not_affected" {
+            decision
+                .justification
+                .and_then(VexJustification::as_openvex_str)
         } else {
-            format!("{clean_note} ({fp_marker})")
+            None
         };
+        let with_fp = format_note_with_fingerprint(&decision.note, &vuln.fingerprint, ov_just);
         match ov_status {
             "not_affected" => (
                 "not_affected".to_string(),
                 None,
-                decision
-                    .justification
-                    .and_then(VexJustification::as_openvex_str)
-                    .map(str::to_owned),
+                ov_just.map(str::to_owned),
                 Some(with_fp),
                 None,
             ),
@@ -190,22 +307,15 @@ fn build_statement_for_extra_baseline(
 ) -> OpenVexStatement {
     let status = VexStatus::parse_or_affected(&entry.status).as_openvex_str();
     let clean_rule = sanitize_snippet(&entry.rule_id);
-    let clean_just = sanitize_snippet(&entry.justification);
-    let fp_marker = format!("uirapia fingerprint: {}", entry.fingerprint);
-    let note_with_fp = if clean_just.contains(&fp_marker) {
-        clean_just
+    let ov_just = if status == "not_affected" {
+        VexJustification::parse(&entry.justification).and_then(VexJustification::as_openvex_str)
     } else {
-        format!("{clean_just} ({fp_marker})")
+        None
     };
+    let note_with_fp =
+        format_note_with_fingerprint(&entry.justification, &entry.fingerprint, ov_just);
     let (status_notes, justification, impact_statement, action_statement) = match status {
-        "not_affected" => (
-            None,
-            VexJustification::parse(&entry.justification)
-                .and_then(VexJustification::as_openvex_str)
-                .map(str::to_owned),
-            Some(note_with_fp),
-            None,
-        ),
+        "not_affected" => (None, ov_just.map(str::to_owned), Some(note_with_fp), None),
         "affected" => (None, None, None, Some(note_with_fp)),
         _ => (Some(note_with_fp), None, None, None),
     };
@@ -333,7 +443,7 @@ pub struct VexTriageInput<'a> {
     pub tool_version: &'a str,
 }
 
-fn statement_matches_fingerprint(stmt: &OpenVexStatement, marker: &str) -> bool {
+fn statement_matches_fingerprint(stmt: &OpenVexStatement, expected_fp_lower: &str) -> bool {
     [
         stmt.impact_statement.as_deref(),
         stmt.status_notes.as_deref(),
@@ -341,18 +451,26 @@ fn statement_matches_fingerprint(stmt: &OpenVexStatement, marker: &str) -> bool 
     ]
     .into_iter()
     .flatten()
-    .any(|field| field.contains(marker))
+    .filter_map(extract_uirapia_fingerprint)
+    .any(|fp| fp == expected_fp_lower)
 }
 
 fn build_triage_statement(input: &VexTriageInput<'_>, timestamp: &str) -> OpenVexStatement {
     let clean_rule = sanitize_snippet(input.rule_id);
-    let clean_note = sanitize_snippet(input.justification);
-    let marker = format!("uirapia fingerprint: {}", input.fingerprint);
-    let note_with_fp = if clean_note.contains(&marker) {
-        clean_note
+    let resolved_just = if input.status == "not_affected" {
+        input.vex_justification.map(str::to_owned).or_else(|| {
+            VexJustification::parse(input.justification)
+                .and_then(VexJustification::as_openvex_str)
+                .map(str::to_owned)
+        })
     } else {
-        format!("{clean_note} ({marker})")
+        None
     };
+    let note_with_fp = format_note_with_fingerprint(
+        input.justification,
+        input.fingerprint,
+        resolved_just.as_deref(),
+    );
 
     let product = if let Some(purl) = input.purl {
         OpenVexProduct {
@@ -370,16 +488,7 @@ fn build_triage_statement(input: &VexTriageInput<'_>, timestamp: &str) -> OpenVe
     };
 
     let (status_notes, justification, impact_statement, action_statement) = match input.status {
-        "not_affected" => (
-            None,
-            input.vex_justification.map(str::to_owned).or_else(|| {
-                VexJustification::parse(&note_with_fp)
-                    .and_then(VexJustification::as_openvex_str)
-                    .map(str::to_owned)
-            }),
-            Some(note_with_fp),
-            None,
-        ),
+        "not_affected" => (None, resolved_just, Some(note_with_fp), None),
         "affected" => (None, None, None, Some(note_with_fp)),
         _ => (Some(note_with_fp), None, None, None),
     };
@@ -409,13 +518,13 @@ pub fn upsert_openvex_triage(
     let timestamp = current_utc_rfc3339();
     let slug = clean_workspace_slug(input.workspace_name);
     let stmt = build_triage_statement(input, &timestamp);
-    let marker = format!("uirapia fingerprint: {}", input.fingerprint);
+    let expected_fp = input.fingerprint.trim().to_ascii_lowercase();
 
     let (mut doc, action) = match existing_doc {
         Some(mut doc) => {
             let before = doc.statements.len();
             doc.statements
-                .retain(|s| !statement_matches_fingerprint(s, &marker));
+                .retain(|s| !statement_matches_fingerprint(s, &expected_fp));
             let action = if doc.statements.len() < before {
                 "updated"
             } else {
@@ -812,5 +921,49 @@ mod tests {
                 .and_then(|s| s.status_notes.as_deref())
                 .is_some_and(|n| n.contains("reachability was not analyzed"))
         );
+    }
+
+    #[test]
+    fn upsert_openvex_triage_matches_uppercase_and_whitespace_fingerprint_variants() {
+        let lower_fp = "a1b2c3d4e5f60718".repeat(4);
+        let upper_fp = lower_fp.to_ascii_uppercase();
+        let existing_json = serde_json::json!({
+            "@context": "https://openvex.dev/ns/v0.2.0",
+            "@id": "https://github.com/fike/uirapia/openvex/test",
+            "author": "Uirapia AppSec Engine",
+            "role": "Automated Reachable SCA & Triage Scanner",
+            "timestamp": "2026-12-24T00:00:00Z",
+            "version": 1,
+            "tooling": "uirapia/0.3.0",
+            "statements": [{
+                "vulnerability": { "name": "CVE-2023-2650" },
+                "timestamp": "2026-12-24T00:00:00Z",
+                "products": [{ "@id": "pkg:cargo/openssl@0.10.50" }],
+                "status": "not_affected",
+                "justification": "vulnerable_code_not_in_execute_path",
+                "impact_statement": format!("Old note (UIRAPIA   FINGERPRINT:   {upper_fp})")
+            }]
+        });
+        let existing = parse_openvex_json(&existing_json.to_string()).ok();
+        let input = VexTriageInput {
+            fingerprint: &lower_fp,
+            rule_id: "CVE-2023-2650",
+            status: "not_affected",
+            vex_justification: Some("vulnerable_code_not_in_execute_path"),
+            justification: "Updated rationale confirming parser is unreachable",
+            purl: Some("pkg:cargo/openssl@0.10.50"),
+            workspace_name: "demo-repo",
+            tool_version: "0.3.0",
+        };
+        let (doc, action) = upsert_openvex_triage(existing, &input);
+        assert_eq!(action, "updated");
+        assert_eq!(doc.statements.len(), 1);
+        let impact = doc
+            .statements
+            .first()
+            .and_then(|s| s.impact_statement.as_deref())
+            .unwrap_or("");
+        assert_eq!(impact.matches("uirapia fingerprint:").count(), 1);
+        assert!(impact.ends_with(&format!("(uirapia fingerprint: {lower_fp})")));
     }
 }

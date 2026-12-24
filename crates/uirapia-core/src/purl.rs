@@ -18,19 +18,27 @@ pub struct ParsedPurl {
     pub qualifiers: Vec<(String, String)>,
 }
 
+fn collapse_pep503_name(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len());
+    let mut prev_sep = false;
+    for c in raw.trim().chars() {
+        if matches!(c, '-' | '_' | '.') {
+            if !prev_sep {
+                out.push('-');
+                prev_sep = true;
+            }
+        } else {
+            out.push(c.to_ascii_lowercase());
+            prev_sep = false;
+        }
+    }
+    out
+}
+
 fn normalize_ecosystem_pkg_name(purl_type: &str, name: &str) -> String {
     let trimmed = name.trim();
     match purl_type {
-        "pypi" => trimmed
-            .chars()
-            .map(|c| {
-                if c == '_' || c == '.' {
-                    '-'
-                } else {
-                    c.to_ascii_lowercase()
-                }
-            })
-            .collect(),
+        "pypi" => collapse_pep503_name(trimmed),
         "cargo" => trimmed
             .chars()
             .map(|c| {
@@ -133,16 +141,7 @@ fn purl_percent_encode(raw: &str, preserve_slash: bool) -> String {
 }
 
 fn normalize_pypi_purl_name(raw: &str) -> String {
-    clean_untrusted_token(raw)
-        .chars()
-        .map(|c| {
-            if c == '_' || c == '.' {
-                '-'
-            } else {
-                c.to_ascii_lowercase()
-            }
-        })
-        .collect()
+    collapse_pep503_name(&clean_untrusted_token(raw))
 }
 
 fn clean_composer_version(raw: &str) -> String {
@@ -383,8 +382,10 @@ pub fn parse_purl(raw: &str) -> Option<ParsedPurl> {
     let (path_part, version) = match raw_rest.rsplit_once('@') {
         Some((prefix, rhs)) if !rhs.contains('/') => {
             let decoded_ver = purl_percent_decode(rhs);
-            let ver = (!decoded_ver.is_empty()).then_some(decoded_ver);
-            (prefix, ver)
+            if decoded_ver.is_empty() {
+                return None;
+            }
+            (prefix, Some(decoded_ver))
         }
         _ => (raw_rest, None),
     };
@@ -516,5 +517,40 @@ mod tests {
 
         assert_eq!(parse_purl("pkg:cargo/"), None);
         assert_eq!(parse_purl("pkg:"), None);
+    }
+
+    #[test]
+    fn parse_purl_rejects_empty_trailing_version_and_collapses_pep503_runs() {
+        assert_eq!(parse_purl("pkg:cargo/openssl@"), None);
+        assert_eq!(parse_purl("pkg:cargo/openssl@   "), None);
+        assert_eq!(parse_purl("pkg:cargo/openssl@?arch=amd64"), None);
+        assert_eq!(parse_purl("pkg:npm/@scope/pkg@"), None);
+        assert!(parse_purl("pkg:npm/@scope/pkg").is_some());
+
+        let (_, _, pypi_purl) = build_purl(
+            "pypi",
+            "Py__YAML..Core---Ext",
+            None,
+            "5.3.1",
+            "requirements.txt",
+        );
+        assert_eq!(pypi_purl, "pkg:pypi/py-yaml-core-ext@5.3.1");
+
+        let variants = [
+            "pkg:pypi/foo__bar@1.0.0",
+            "pkg:pypi/foo..bar@1.0.0",
+            "pkg:pypi/foo---bar@1.0.0",
+            "pkg:pypi/foo-bar@1.0.0",
+        ];
+        for a in variants {
+            for b in variants {
+                let pa = parse_purl(a);
+                let pb = parse_purl(b);
+                assert!(pa.is_some() && pb.is_some(), "failed parsing {a} or {b}");
+                if let (Some(lhs), Some(rhs)) = (pa, pb) {
+                    assert!(lhs.matches(&rhs), "expected `{a}` to match `{b}`");
+                }
+            }
+        }
     }
 }

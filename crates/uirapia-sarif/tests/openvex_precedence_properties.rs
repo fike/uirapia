@@ -341,3 +341,134 @@ fn prefix_cve_id_never_suppresses_extended_cve_id_across_suffixes() {
         }
     }
 }
+
+#[test]
+fn openvex_long_note_multi_cycle_roundtrip_preserves_fingerprint_without_duplication() {
+    let sca_fp = compute_fingerprint("UIRAPIA-SCA-001", "package-lock.json", "long-note-sca");
+    let extra_fp = compute_fingerprint("UIRAPIA-PY-001", "app.py", "long-note-extra");
+    let purl = "pkg:npm/pkg@1.0.0";
+    let report = SbomReport::new(Vec::new(), vec![sbom_vuln("CVE-2024-12345", purl, &sca_fp)]);
+    let long_prose = format!(
+        "Verified across production routes and telemetry that this code path cannot be reached: {}",
+        "audited-call-graph-edge ".repeat(12)
+    );
+    assert!(long_prose.chars().count() > 300);
+
+    let mut bl = Baseline::new(
+        vec![
+            BaselineEntry::new(
+                sca_fp.clone(),
+                "CVE-2024-12345".to_string(),
+                "not_affected".to_string(),
+                format!("vulnerable_code_not_in_execute_path | {long_prose}"),
+            ),
+            BaselineEntry::new(
+                extra_fp.clone(),
+                "UIRAPIA-PY-001".to_string(),
+                "not_affected".to_string(),
+                format!("inline_mitigations_already_exist | {long_prose}"),
+            ),
+        ],
+        Vec::new(),
+    );
+
+    let mut cycle_lengths: Vec<(usize, usize)> = Vec::new();
+    for cycle in 0..5 {
+        let doc = build_openvex_document(
+            "repo",
+            &report,
+            Some(&bl),
+            "0.3.0",
+            Some("2026-12-24T00:00:00Z"),
+        );
+        assert_eq!(doc.statements.len(), 2, "cycle {cycle}");
+        let sca_imp = doc
+            .statements
+            .first()
+            .and_then(|s| s.impact_statement.as_deref())
+            .unwrap_or("");
+        let extra_imp = doc
+            .statements
+            .get(1)
+            .and_then(|s| s.impact_statement.as_deref())
+            .unwrap_or("");
+        assert_eq!(
+            sca_imp.matches("uirapia fingerprint:").count(),
+            1,
+            "cycle {cycle} sca impact: {sca_imp}"
+        );
+        assert_eq!(
+            extra_imp.matches("uirapia fingerprint:").count(),
+            1,
+            "cycle {cycle} extra impact: {extra_imp}"
+        );
+        assert!(
+            sca_imp.chars().count() > 240 + 64,
+            "cycle {cycle} truncated prose too aggressively: {sca_imp}"
+        );
+        assert!(
+            sca_imp.ends_with(&format!("(uirapia fingerprint: {sca_fp})")),
+            "cycle {cycle} sca impact missing trailing marker: {sca_imp}"
+        );
+        assert!(
+            extra_imp.ends_with(&format!("(uirapia fingerprint: {extra_fp})")),
+            "cycle {cycle} extra impact missing trailing marker: {extra_imp}"
+        );
+        cycle_lengths.push((sca_imp.len(), extra_imp.len()));
+
+        let json = to_openvex_json_pretty(&doc).unwrap_or_default();
+        let parsed = Baseline::from_json_str(&json);
+        assert!(parsed.is_ok(), "cycle {cycle} failed re-parse: {parsed:?}");
+        if let Ok(next_bl) = parsed {
+            assert_eq!(next_bl.entries.len(), 2, "cycle {cycle} lost entries");
+            let (_, suppressed) =
+                next_bl.filter_findings(vec![sca_finding("CVE-2024-12345", purl, &sca_fp)]);
+            assert_eq!(suppressed, 1, "cycle {cycle} lost SCA suppression");
+            bl = next_bl;
+        }
+    }
+
+    assert_eq!(cycle_lengths.get(2), cycle_lengths.get(3));
+    assert_eq!(cycle_lengths.get(3), cycle_lengths.get(4));
+}
+
+#[test]
+fn openvex_straddling_240_char_truncated_marker_recovers_suppression() {
+    let sca_fp = compute_fingerprint("UIRAPIA-SCA-001", "package-lock.json", "long-note-sca");
+    let purl = "pkg:npm/pkg@1.0.0";
+    let report = SbomReport::new(Vec::new(), vec![sbom_vuln("CVE-2024-12345", purl, &sca_fp)]);
+    let straddle_prose = "a".repeat(185);
+    let straddle_bl = Baseline::new(
+        vec![BaselineEntry::new(
+            sca_fp.clone(),
+            "CVE-2024-12345".to_string(),
+            "not_affected".to_string(),
+            format!(
+                "vulnerable_code_not_in_execute_path | {straddle_prose} (uirapia fingerprint: deadbeef... (uirapia fingerprint: {sca_fp})"
+            ),
+        )],
+        Vec::new(),
+    );
+    let straddle_doc = build_openvex_document(
+        "repo",
+        &report,
+        Some(&straddle_bl),
+        "0.3.0",
+        Some("2026-12-24T00:00:00Z"),
+    );
+    let straddle_imp = straddle_doc
+        .statements
+        .first()
+        .and_then(|s| s.impact_statement.as_deref())
+        .unwrap_or("");
+    assert_eq!(straddle_imp.matches("uirapia fingerprint:").count(), 1);
+    assert!(straddle_imp.ends_with(&format!("(uirapia fingerprint: {sca_fp})")));
+    let straddle_json = to_openvex_json_pretty(&straddle_doc).unwrap_or_default();
+    let re_straddle = Baseline::from_json_str(&straddle_json);
+    assert!(re_straddle.is_ok());
+    if let Ok(next_bl) = re_straddle {
+        let (_, suppressed) =
+            next_bl.filter_findings(vec![sca_finding("CVE-2024-12345", purl, &sca_fp)]);
+        assert_eq!(suppressed, 1);
+    }
+}

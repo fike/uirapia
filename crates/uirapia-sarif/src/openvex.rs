@@ -6,8 +6,8 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 use uirapia_core::{
-    Baseline, BaselineEntry, SbomReport, SbomVulnerability, VexJustification, VexStatus,
-    compute_fingerprint, current_utc_rfc3339, sanitize_snippet,
+    Baseline, BaselineEntry, ReachabilityProvenance, SbomReport, SbomVulnerability,
+    VexJustification, VexStatus, compute_fingerprint, current_utc_rfc3339, sanitize_snippet,
 };
 
 use crate::cyclonedx::clean_workspace_slug;
@@ -121,33 +121,50 @@ fn build_statement_for_vuln(
             "affected" => ("affected".to_string(), None, None, None, Some(with_fp)),
             other => (other.to_string(), Some(with_fp), None, None, None),
         }
-    } else if !vuln.reachable {
-        (
-            "not_affected".to_string(),
-            None,
-            Some("vulnerable_code_not_in_execute_path".to_string()),
-            Some(format!(
-                "Dependency `{}` is locked in `{}` but no workspace source imports reference this package (uirapia fingerprint: {}).",
-                sanitize_snippet(&vuln.package_name),
-                sanitize_snippet(&vuln.manifest_path),
-                vuln.fingerprint
-            )),
-            None,
-        )
     } else {
-        (
-            "affected".to_string(),
-            None,
-            None,
-            None,
-            Some(format!(
-                "Upgrade `{}` from `{}` to >= `{}` (uirapia fingerprint: {}).",
-                sanitize_snippet(&vuln.package_name),
-                sanitize_snippet(&vuln.installed_version),
-                sanitize_snippet(&vuln.fixed_version),
-                vuln.fingerprint
-            )),
-        )
+        match vuln.effective_reachability() {
+            ReachabilityProvenance::NotImported => (
+                "not_affected".to_string(),
+                None,
+                Some("vulnerable_code_not_in_execute_path".to_string()),
+                Some(format!(
+                    "Dependency `{}` is locked in `{}` but no workspace source imports reference this package (uirapia fingerprint: {}).",
+                    sanitize_snippet(&vuln.package_name),
+                    sanitize_snippet(&vuln.manifest_path),
+                    vuln.fingerprint
+                )),
+                None,
+            ),
+            ReachabilityProvenance::DirectImport => {
+                let clean_fixed = sanitize_snippet(&vuln.fixed_version);
+                let action = if clean_fixed.is_empty() || clean_fixed == "999999.0.0" {
+                    format!(
+                        "No upstream fix available yet for `{}` (`{}`) (uirapia fingerprint: {}).",
+                        sanitize_snippet(&vuln.package_name),
+                        sanitize_snippet(&vuln.installed_version),
+                        vuln.fingerprint
+                    )
+                } else {
+                    format!(
+                        "Upgrade `{}` from `{}` to >= `{clean_fixed}` (uirapia fingerprint: {}).",
+                        sanitize_snippet(&vuln.package_name),
+                        sanitize_snippet(&vuln.installed_version),
+                        vuln.fingerprint
+                    )
+                };
+                ("affected".to_string(), None, None, None, Some(action))
+            }
+            _ => (
+                "under_investigation".to_string(),
+                Some(format!(
+                    "Package is present in artifact/image; source reachability was not analyzed (uirapia fingerprint: {}).",
+                    vuln.fingerprint
+                )),
+                None,
+                None,
+                None,
+            ),
+        }
     };
 
     OpenVexStatement {
@@ -743,5 +760,57 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn unknown_reachability_and_unpatched_render_cleanly_in_cyclonedx_and_openvex() {
+        let mut vuln = SbomVulnerability::new(
+            "CVE-2026-8888".to_string(),
+            "pkg:apk/alpine/busybox@1.34.1-r0".to_string(),
+            "busybox".to_string(),
+            "1.34.1-r0".to_string(),
+            String::new(),
+            "apk".to_string(),
+            "lib/apk/db/installed".to_string(),
+            uirapia_core::Severity::High,
+            "Unpatched image finding".to_string(),
+            false,
+            0.1,
+            false,
+            "b".repeat(64),
+        );
+        vuln.reachability_provenance = Some(ReachabilityProvenance::Unknown);
+        let report = SbomReport::new(Vec::new(), vec![vuln]);
+
+        let cdx =
+            crate::build_cyclonedx_bom("img", &report, true, "0.3.0", Some("2026-12-24T00:00:00Z"));
+        let cdx_v = cdx.vulnerabilities.as_deref().and_then(|vs| vs.first());
+        assert_eq!(cdx_v.map(|v| v.analysis.state.as_str()), Some("in_triage"));
+        assert!(
+            cdx_v
+                .and_then(|v| v.recommendation.as_deref())
+                .is_some_and(|r| r.contains("No upstream fix available"))
+        );
+        assert_eq!(
+            cdx_v.and_then(|v| v
+                .properties
+                .iter()
+                .find(|p| p.name == "uirapia:reachable")
+                .map(|p| p.value.as_str())),
+            Some("unknown")
+        );
+
+        let vex =
+            build_openvex_document("img", &report, None, "0.3.0", Some("2026-12-24T00:00:00Z"));
+        assert_eq!(
+            vex.statements.first().map(|s| s.status.as_str()),
+            Some("under_investigation")
+        );
+        assert!(
+            vex.statements
+                .first()
+                .and_then(|s| s.status_notes.as_deref())
+                .is_some_and(|n| n.contains("reachability was not analyzed"))
+        );
     }
 }

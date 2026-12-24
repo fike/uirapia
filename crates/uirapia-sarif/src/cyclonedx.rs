@@ -4,8 +4,8 @@
 
 use serde::{Deserialize, Serialize};
 use uirapia_core::{
-    Baseline, CweId, SbomComponent, SbomReport, SbomVulnerability, compute_fingerprint,
-    current_utc_rfc3339, sanitize_snippet,
+    Baseline, CweId, ReachabilityProvenance, SbomComponent, SbomReport, SbomVulnerability,
+    compute_fingerprint, current_utc_rfc3339, sanitize_snippet,
 };
 
 pub const CYCLONEDX_SCHEMA_URL: &str = "http://cyclonedx.org/schema/bom-1.6.schema.json";
@@ -225,24 +225,31 @@ fn build_cdx_analysis(vuln: &SbomVulnerability, baseline: Option<&Baseline>) -> 
         };
     }
 
-    if vuln.reachable {
-        CdxAnalysis {
+    match vuln.effective_reachability() {
+        ReachabilityProvenance::DirectImport => CdxAnalysis {
             state: "in_triage".to_string(),
             justification: None,
             detail: Some(
                 "Package is imported in workspace source files (Uirapia import reachability)."
                     .to_string(),
             ),
-        }
-    } else {
-        CdxAnalysis {
+        },
+        ReachabilityProvenance::NotImported => CdxAnalysis {
             state: "not_affected".to_string(),
             justification: Some("code_not_reachable".to_string()),
             detail: Some(
                 "Package is locked in manifest but not imported in workspace source files."
                     .to_string(),
             ),
-        }
+        },
+        _ => CdxAnalysis {
+            state: "in_triage".to_string(),
+            justification: None,
+            detail: Some(
+                "Package is present in artifact/image; source reachability was not analyzed."
+                    .to_string(),
+            ),
+        },
     }
 }
 
@@ -252,10 +259,15 @@ fn map_cdx_vulnerability(
 ) -> CdxVulnerability {
     let analysis = build_cdx_analysis(vuln, baseline);
     let cwes = vuln.cwe.map(CweId::number).into_iter().collect();
+    let reachable_str = match vuln.effective_reachability() {
+        ReachabilityProvenance::DirectImport => "true",
+        ReachabilityProvenance::NotImported => "false",
+        _ => "unknown",
+    };
     let mut props = vec![
         CdxProperty {
             name: "uirapia:reachable".to_string(),
-            value: vuln.reachable.to_string(),
+            value: reachable_str.to_string(),
         },
         CdxProperty {
             name: "uirapia:epss".to_string(),
@@ -277,10 +289,24 @@ fn map_cdx_vulnerability(
         value: vuln.fingerprint.clone(),
     });
     let clean_id = sanitize_snippet(&vuln.id);
+    let clean_fixed = sanitize_snippet(&vuln.fixed_version);
+    let recommendation = if clean_fixed.is_empty() || clean_fixed == "999999.0.0" {
+        format!(
+            "No upstream fix available yet for `{}` (`{}`) ({clean_id}).",
+            sanitize_snippet(&vuln.package_name),
+            sanitize_snippet(&vuln.installed_version),
+        )
+    } else {
+        format!(
+            "Upgrade `{}` from `{}` to `{clean_fixed}` or newer to remediate {clean_id}.",
+            sanitize_snippet(&vuln.package_name),
+            sanitize_snippet(&vuln.installed_version),
+        )
+    };
     let fp12 = vuln.fingerprint.get(..12).unwrap_or(&vuln.fingerprint);
     CdxVulnerability {
         bom_ref: format!("vuln:{clean_id}:{}:{fp12}", vuln.purl),
-        id: clean_id.clone(),
+        id: clean_id,
         source: CdxVulnSource {
             name: "OSV".to_string(),
             url: "https://osv.dev/".to_string(),
@@ -290,12 +316,7 @@ fn map_cdx_vulnerability(
         }],
         cwes,
         description: (!vuln.summary.is_empty()).then(|| sanitize_snippet(&vuln.summary)),
-        recommendation: Some(format!(
-            "Upgrade `{}` from `{}` to `{}` or newer to remediate {clean_id}.",
-            sanitize_snippet(&vuln.package_name),
-            sanitize_snippet(&vuln.installed_version),
-            sanitize_snippet(&vuln.fixed_version)
-        )),
+        recommendation: Some(recommendation),
         analysis,
         affects: vec![CdxAffect {
             bom_ref: vuln.purl.clone(),

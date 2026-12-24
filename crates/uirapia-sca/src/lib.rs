@@ -18,6 +18,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+pub use uirapia_core::ReachabilityProvenance;
 use uirapia_core::{
     Confidence, CweId, EngineKind, Finding, RuleMetadata, SbomComponent, SbomReport,
     SbomVulnerability, ScannedFile, Severity, build_purl, compute_fingerprint,
@@ -41,11 +42,11 @@ pub use osv_sync::{
 pub use reachability::{fuzz_js_ts_imports, record_file_imports};
 pub use tar_stream::fuzz_tar_stream_bytes;
 
-use advisories::{load_advisories, matches_package};
+use advisories::{AdvisoryIndex, load_advisories};
 use lockfiles::{ParsedDependency, is_lockfile, parse_lockfile};
 use reachability::{
-    collect_imported_packages, ecosystem_mask_bit, is_package_reachable, normalize_pkg_ident,
-    path_ecosystem_bit, visit_file_imports,
+    collect_scoped_imported_packages, dependency_watch_key, ecosystem_mask_bit,
+    is_dependency_reachable, is_package_reachable, path_ecosystem_bit, visit_file_imports_scoped,
 };
 
 /// Returns `true` when `file` is a supported lockfile or dependency manifest.
@@ -99,17 +100,24 @@ pub(crate) fn build_sca_finding_from_parts(
     snippet: Option<String>,
     dep: &ParsedDependency,
     adv: &AdvisoryEntry,
-    reachable: bool,
+    reachability: ReachabilityProvenance,
 ) -> Finding {
-    let confidence = if reachable {
-        Confidence::High
-    } else {
-        Confidence::Low
-    };
-    let reach_note = if reachable {
-        "reachable: imported in workspace sources"
-    } else {
-        "unreachable: no direct imports found in workspace sources"
+    let (confidence, reachable_opt, reach_note) = match reachability {
+        ReachabilityProvenance::DirectImport => (
+            Confidence::High,
+            Some(true),
+            "reachable: imported in workspace sources",
+        ),
+        ReachabilityProvenance::NotImported => (
+            Confidence::Low,
+            Some(false),
+            "unreachable: no direct imports found in workspace sources",
+        ),
+        _ => (
+            Confidence::Medium,
+            None,
+            "reachability unknown: source reachability not analyzed",
+        ),
     };
     let kev_tag = if adv.kev { " [CISA KEV]" } else { "" };
     let detail = if adv.summary.is_empty() {
@@ -124,15 +132,27 @@ pub(crate) fn build_sca_finding_from_parts(
         } else {
             raw_eco
         };
-    let fixed_ver = adv.effective_fixed_version(effective_eco, &dep.version);
+    let fixed_opt = adv.effective_fixed_version(effective_eco, &dep.version);
+    let (fix_clause, remediation) = match fixed_opt {
+        Some(fixed_ver) => (
+            format!("upgrade to >= `{fixed_ver}`"),
+            Some(format!(
+                "Upgrade `{}` from `{}` to `{fixed_ver}` or newer to remediate {}.",
+                dep.name, dep.version, adv.cve
+            )),
+        ),
+        None => (
+            "no upstream fix available".to_string(),
+            Some(format!(
+                "No upstream fix available yet for `{}` ({}); monitor {} for patched releases or apply compensating controls.",
+                dep.name, dep.version, adv.cve
+            )),
+        ),
+    };
     let message = format!(
-        "Vulnerable dependency `{}@{}` ({}{kev_tag}: {detail}; upgrade to >= `{fixed_ver}`; {reach_note})",
+        "Vulnerable dependency `{}@{}` ({}{kev_tag}: {detail}; {fix_clause}; {reach_note})",
         dep.name, dep.version, adv.cve
     );
-    let remediation = Some(format!(
-        "Upgrade `{}` from `{}` to `{fixed_ver}` or newer to remediate {}.",
-        dep.name, dep.version, adv.cve
-    ));
     let token = format!("{}@{}@{}", dep.name, dep.version, adv.cve);
     let (_, _, purl) = build_purl(
         dep.ecosystem,
@@ -157,12 +177,13 @@ pub(crate) fn build_sca_finding_from_parts(
     finding.remediation = remediation;
     finding.end_line = Some(dep.pos.line);
     finding.snippet = snippet;
-    finding.reachable = Some(reachable);
+    finding.reachable = reachable_opt;
     finding.epss = Some(adv.epss);
     finding.epss_percentile = adv.epss_percentile;
     finding.kev = Some(adv.kev);
     finding.purl = Some(purl);
     finding.vuln_id = Some(adv.cve.clone());
+    finding.aliases.clone_from(&adv.aliases);
     finding
 }
 
@@ -170,11 +191,11 @@ fn build_sca_finding(
     file: &ScannedFile,
     dep: &ParsedDependency,
     adv: &AdvisoryEntry,
-    reachable: bool,
+    reachability: ReachabilityProvenance,
 ) -> Finding {
     let rel = file.rel_path_str();
     let snippet = file.line_index.sanitized_line(&file.content, dep.pos.line);
-    build_sca_finding_from_parts(&file.rel_path, &rel, snippet, dep, adv, reachable)
+    build_sca_finding_from_parts(&file.rel_path, &rel, snippet, dep, adv, reachability)
 }
 
 #[derive(Debug)]
@@ -191,9 +212,9 @@ struct PendingScaHit {
 /// source files, avoiding per-worker `BTreeSet` import collection and retained lockfile buffers.
 #[derive(Debug)]
 pub struct ScaWatchBuilder {
-    advisories: Vec<AdvisoryEntry>,
-    slot_by_pkg: HashMap<String, usize>,
-    watch_ident_to_slots: HashMap<String, Vec<usize>>,
+    advisory_index: AdvisoryIndex,
+    slot_by_pkg: HashMap<(u8, String), usize>,
+    watch_ident_to_slots: [HashMap<String, Vec<usize>>; 8],
     active_ecosystems_mask: u8,
     pending_hits: Vec<PendingScaHit>,
     sbom_components: Option<BTreeMap<String, SbomComponent>>,
@@ -212,9 +233,9 @@ impl ScaWatchBuilder {
         collect_inventory: bool,
     ) -> Result<Self, String> {
         Ok(Self {
-            advisories: load_advisories(advisory_db_path)?,
+            advisory_index: AdvisoryIndex::from_advisories(load_advisories(advisory_db_path)?),
             slot_by_pkg: HashMap::new(),
-            watch_ident_to_slots: HashMap::new(),
+            watch_ident_to_slots: Default::default(),
             active_ecosystems_mask: 0,
             pending_hits: Vec::new(),
             sbom_components: collect_inventory.then(BTreeMap::new),
@@ -227,31 +248,27 @@ impl ScaWatchBuilder {
         let mut advisories = extra;
         advisories.extend(builtin_advisories());
         Self {
-            advisories,
+            advisory_index: AdvisoryIndex::from_advisories(advisories),
             slot_by_pkg: HashMap::new(),
-            watch_ident_to_slots: HashMap::new(),
+            watch_ident_to_slots: Default::default(),
             active_ecosystems_mask: 0,
             pending_hits: Vec::new(),
             sbom_components: collect_inventory.then(BTreeMap::new),
         }
     }
 
-    fn ensure_watch_slot(&mut self, pkg_name: &str) -> usize {
-        let norm = normalize_pkg_ident(pkg_name);
-        if let Some(&slot) = self.slot_by_pkg.get(&norm) {
+    fn ensure_watch_slot(&mut self, dep: &ParsedDependency) -> usize {
+        let (bit, norm) = dependency_watch_key(dep);
+        if let Some(&slot) = self.slot_by_pkg.get(&(bit, norm.clone())) {
             return slot;
         }
         let slot_idx = self.slot_by_pkg.len();
-        self.slot_by_pkg.insert(norm.clone(), slot_idx);
-        let slots = self.watch_ident_to_slots.entry(norm).or_default();
-        if !slots.contains(&slot_idx) {
-            slots.push(slot_idx);
-        }
-        if let Some((_, unscoped)) = pkg_name.rsplit_once('/') {
-            let unscoped_norm = normalize_pkg_ident(unscoped);
-            let unscoped_slots = self.watch_ident_to_slots.entry(unscoped_norm).or_default();
-            if !unscoped_slots.contains(&slot_idx) {
-                unscoped_slots.push(slot_idx);
+        self.slot_by_pkg.insert((bit, norm.clone()), slot_idx);
+        let bucket_idx = bit.trailing_zeros() as usize;
+        if let Some(table) = self.watch_ident_to_slots.get_mut(bucket_idx) {
+            let slots = table.entry(norm).or_default();
+            if !slots.contains(&slot_idx) {
+                slots.push(slot_idx);
             }
         }
         slot_idx
@@ -273,23 +290,20 @@ impl ScaWatchBuilder {
                 record_component_entry(inventory, dep, &rel_str);
             }
         }
-        let advisories = &self.advisories;
         let mut matched: Vec<(ParsedDependency, AdvisoryEntry)> = Vec::new();
         for dep in deps {
-            for adv in advisories {
-                if matches_package(adv, dep.ecosystem, &dep.name)
-                    && adv.matches_version(
-                        adv.ecosystem.as_deref().unwrap_or(dep.ecosystem),
-                        &dep.version,
-                    )
-                {
+            for adv in self.advisory_index.matching_for_dep(&dep, None) {
+                if adv.matches_version(
+                    adv.ecosystem.as_deref().unwrap_or(dep.ecosystem),
+                    &dep.version,
+                ) {
                     matched.push((dep.clone(), adv.clone()));
                 }
             }
         }
         for (dep, adv) in matched {
             self.active_ecosystems_mask |= ecosystem_mask_bit(dep.ecosystem);
-            let slot_idx = self.ensure_watch_slot(&dep.name);
+            let slot_idx = self.ensure_watch_slot(&dep);
             let snippet = file.line_index.sanitized_line(&file.content, dep.pos.line);
             self.pending_hits.push(PendingScaHit {
                 rel_path: file.rel_path.clone(),
@@ -368,7 +382,7 @@ pub fn collect_lockfile_components(lockfiles: &[ScannedFile]) -> Vec<SbomCompone
 /// Thread-safe, zero-allocation reachability watch plan shared across streaming source workers.
 #[derive(Debug)]
 pub struct ScaWatchPlan {
-    watch_ident_to_slots: HashMap<String, Vec<usize>>,
+    watch_ident_to_slots: [HashMap<String, Vec<usize>>; 8],
     active_ecosystems_mask: u8,
     reachable_flags: Box<[AtomicBool]>,
     remaining_slots: AtomicUsize,
@@ -394,8 +408,11 @@ impl ScaWatchPlan {
         if !self.has_active_watches() {
             return;
         }
-        visit_file_imports(file, self.active_ecosystems_mask, &mut |ident| {
-            if let Some(slots) = self.watch_ident_to_slots.get(ident) {
+        visit_file_imports_scoped(file, self.active_ecosystems_mask, &mut |bit, ident| {
+            let bucket_idx = bit.trailing_zeros() as usize;
+            if let Some(table) = self.watch_ident_to_slots.get(bucket_idx)
+                && let Some(slots) = table.get(ident)
+            {
                 for &slot in slots {
                     if let Some(flag) = self.reachable_flags.get(slot)
                         && !flag.swap(true, Ordering::Relaxed)
@@ -429,13 +446,18 @@ impl ScaWatchPlan {
                 .reachable_flags
                 .get(hit.slot_idx)
                 .is_some_and(|flag| flag.load(Ordering::Relaxed));
+            let prov = if reachable {
+                ReachabilityProvenance::DirectImport
+            } else {
+                ReachabilityProvenance::NotImported
+            };
             let finding = build_sca_finding_from_parts(
                 &hit.rel_path,
                 &hit.rel_path_str,
                 hit.snippet.clone(),
                 &hit.dep,
                 &hit.adv,
-                reachable,
+                prov,
             );
             if seen.insert(finding.fingerprint.clone()) {
                 if collect_vulns {
@@ -454,6 +476,7 @@ impl ScaWatchPlan {
                         hit.dep.version.clone(),
                         hit.adv
                             .effective_fixed_version(effective_eco, &hit.dep.version)
+                            .unwrap_or("")
                             .to_string(),
                         hit.dep.ecosystem.to_string(),
                         hit.rel_path_str.clone(),
@@ -465,6 +488,7 @@ impl ScaWatchPlan {
                         finding.fingerprint.clone(),
                     );
                     vuln.cwe = hit.adv.cwe.or_else(|| CweId::new(1395));
+                    vuln.reachability_provenance = Some(prov);
                     vuln.epss_percentile = hit.adv.epss_percentile;
                     vulns.push(vuln);
                 }
@@ -483,27 +507,26 @@ pub fn load_advisory_entries(
     load_advisories(advisory_db_path)
 }
 
-fn scan_lockfile_into(
+fn scan_lockfile_into_with_reachability<F>(
     file: &ScannedFile,
-    advisories: &[AdvisoryEntry],
-    imported: &BTreeSet<String>,
+    advisory_index: &AdvisoryIndex,
+    is_reachable: F,
     seen: &mut HashSet<String>,
     findings: &mut Vec<Finding>,
-) {
+) where
+    F: Fn(&ParsedDependency) -> ReachabilityProvenance,
+{
     if !is_lockfile(file) {
         return;
     }
     let deps = parse_lockfile(file);
     for dep in &deps {
-        for adv in advisories {
-            if matches_package(adv, dep.ecosystem, &dep.name)
-                && adv.matches_version(
-                    adv.ecosystem.as_deref().unwrap_or(dep.ecosystem),
-                    &dep.version,
-                )
-            {
-                let reachable = is_package_reachable(&dep.name, imported);
-                let finding = build_sca_finding(file, dep, adv, reachable);
+        for adv in advisory_index.matching_for_dep(dep, None) {
+            if adv.matches_version(
+                adv.ecosystem.as_deref().unwrap_or(dep.ecosystem),
+                &dep.version,
+            ) {
+                let finding = build_sca_finding(file, dep, adv, is_reachable(dep));
                 if seen.insert(finding.fingerprint.clone()) {
                     findings.push(finding);
                 }
@@ -518,10 +541,16 @@ pub fn scan_lockfile_with_advisories(
     file: &ScannedFile,
     advisories: &[AdvisoryEntry],
 ) -> Vec<Finding> {
-    let imported = BTreeSet::new();
+    let index = AdvisoryIndex::from_advisories(advisories.to_vec());
     let mut seen = HashSet::new();
     let mut findings = Vec::new();
-    scan_lockfile_into(file, advisories, &imported, &mut seen, &mut findings);
+    scan_lockfile_into_with_reachability(
+        file,
+        &index,
+        |_| ReachabilityProvenance::NotImported,
+        &mut seen,
+        &mut findings,
+    );
     findings
 }
 
@@ -533,24 +562,54 @@ pub fn scan_lockfiles_with_imports(
     imported: &BTreeSet<String>,
     advisory_db_path: Option<&Path>,
 ) -> Result<Vec<Finding>, String> {
-    let advisories = load_advisories(advisory_db_path)?;
+    let index = AdvisoryIndex::from_advisories(load_advisories(advisory_db_path)?);
     let mut seen = HashSet::new();
     let mut findings = Vec::new();
 
     for file in lockfiles {
-        scan_lockfile_into(file, &advisories, imported, &mut seen, &mut findings);
+        scan_lockfile_into_with_reachability(
+            file,
+            &index,
+            |dep| {
+                if is_package_reachable(dep, imported) {
+                    ReachabilityProvenance::DirectImport
+                } else {
+                    ReachabilityProvenance::NotImported
+                }
+            },
+            &mut seen,
+            &mut findings,
+        );
     }
     Ok(findings)
 }
 
 /// Scans workspace lockfiles against built-in and optional custom JSON advisories,
-/// enriching findings with `EPSS`, `CISA` `KEV`, and source import reachability.
+/// enriching findings with `EPSS`, `CISA` `KEV`, and ecosystem-scoped source import reachability.
 pub fn scan_workspace(
     files: &[ScannedFile],
     advisory_db_path: Option<&Path>,
 ) -> Result<Vec<Finding>, String> {
-    let imported = collect_imported_packages(files);
-    scan_lockfiles_with_imports(files, &imported, advisory_db_path)
+    let imported = collect_scoped_imported_packages(files);
+    let index = AdvisoryIndex::from_advisories(load_advisories(advisory_db_path)?);
+    let mut seen = HashSet::new();
+    let mut findings = Vec::new();
+    for file in files {
+        scan_lockfile_into_with_reachability(
+            file,
+            &index,
+            |dep| {
+                if is_dependency_reachable(dep, &imported) {
+                    ReachabilityProvenance::DirectImport
+                } else {
+                    ReachabilityProvenance::NotImported
+                }
+            },
+            &mut seen,
+            &mut findings,
+        );
+    }
+    Ok(findings)
 }
 
 #[cfg(test)]
@@ -1484,5 +1543,44 @@ end
         let (f2, s2) = b2.build().finish_with_sbom();
         assert_eq!(f1, f2);
         assert_eq!(s1, s2);
+    }
+
+    #[test]
+    fn workspace_guards_against_go_and_maven_short_name_collisions() {
+        let files = vec![
+            mem_file(
+                "go.mod",
+                "module app\nrequire mycorp.internal/grpc v0.1.0\n",
+            ),
+            mem_file(
+                "pom.xml",
+                "<project><dependencies><dependency><groupId>com.other</groupId><artifactId>log4j-core</artifactId><version>2.14.1</version></dependency></dependencies></project>",
+            ),
+            mem_file(
+                "Cargo.lock",
+                "[[package]]\nname = \"serde-json\"\nversion = \"1.0.0\"\n",
+            ),
+        ];
+        let custom = r#"[{
+            "package": "serde_json",
+            "ecosystem": "cargo",
+            "fixed_version": "1.0.50",
+            "cve": "CVE-2099-5555",
+            "severity": "medium",
+            "epss": 0.0,
+            "kev": false,
+            "summary": "Cargo underscore match"
+        }]"#;
+        let Ok(tmp) = NamedTempFile::new() else {
+            return;
+        };
+        assert!(std::fs::write(tmp.path(), custom).is_ok());
+        let findings = scan_workspace(&files, Some(tmp.path())).unwrap_or_default();
+        assert_eq!(findings.len(), 1, "unexpected collisions: {findings:?}");
+        assert!(
+            findings
+                .first()
+                .is_some_and(|f| f.vuln_id.as_deref() == Some("CVE-2099-5555"))
+        );
     }
 }

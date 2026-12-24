@@ -14,7 +14,7 @@ fn build_multi_branch_entry(i1: u64, d1: u64, i2: u64, d2: u64) -> AdvisoryEntry
     AdvisoryEntry {
         package: "demo-pkg".to_string(),
         ecosystem: Some("npm".to_string()),
-        fixed_version: format!("0.{}.0", i2 + d2),
+        fixed_version: Some(format!("0.{}.0", i2 + d2)),
         ranges: vec![
             AdvisoryVersionRange {
                 introduced: Some(format!("0.{i1}.0")),
@@ -30,11 +30,17 @@ fn build_multi_branch_entry(i1: u64, d1: u64, i2: u64, d2: u64) -> AdvisoryEntry
             },
         ],
         cve: "CVE-2026-0078".to_string(),
+        aliases: Vec::new(),
         cwe: None,
         severity: Severity::High,
+        cvss_vector: None,
+        cvss_score: None,
         epss: 0.0,
         epss_percentile: None,
         kev: false,
+        kev_date_added: None,
+        kev_due_date: None,
+        kev_ransomware_use: None,
         summary: "Multi-branch property model".to_string(),
     }
 }
@@ -55,9 +61,11 @@ proptest! {
 
         prop_assert_eq!(entry.matches_version("npm", &ver), in_branch_1 || in_branch_2);
         if in_branch_1 {
-            prop_assert_eq!(entry.effective_fixed_version("npm", &ver), format!("0.{}.0", i1 + d1));
+            let expected = format!("0.{}.0", i1 + d1);
+            prop_assert_eq!(entry.effective_fixed_version("npm", &ver), Some(expected.as_str()));
         } else if in_branch_2 {
-            prop_assert_eq!(entry.effective_fixed_version("npm", &ver), format!("0.{}.0", i2 + d2));
+            let expected = format!("0.{}.0", i2 + d2);
+            prop_assert_eq!(entry.effective_fixed_version("npm", &ver), Some(expected.as_str()));
         }
     }
 

@@ -84,10 +84,12 @@ proptest! {
         };
         let imported = collect_ts_imports(&stmt);
         let expected_unscoped = pkg.replace('-', "_");
-        prop_assert!(imported.contains(&expected_unscoped));
         if let Some(s) = &scope {
             let expected_scoped = format!("@{}/{}", s.replace('-', "_"), expected_unscoped);
             prop_assert!(imported.contains(&expected_scoped));
+            prop_assert!(!imported.contains(&expected_unscoped));
+        } else {
+            prop_assert!(imported.contains(&expected_unscoped));
         }
     }
 

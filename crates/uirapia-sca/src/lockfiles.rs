@@ -4,13 +4,15 @@
 //! `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `requirements.txt`, `go.mod`, `pom.xml`, `build.gradle`,
 //! `composer.lock`, `conanfile.txt`, `vcpkg.json`, and `Gemfile.lock`.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::Path;
 
 use serde_json::{Map, Value};
 use uirapia_core::{ScannedFile, SourcePosition};
 
 use crate::js_lockfiles::{parse_bun_lock, parse_pnpm_lock_yaml, parse_yarn_lock};
+
+pub(crate) const MAX_LOCKFILE_DEPENDENCIES: usize = 100_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ParsedDependency {
@@ -106,12 +108,28 @@ pub(crate) fn parse_lockfile(file: &ScannedFile) -> Vec<ParsedDependency> {
     }
 }
 
+fn strip_toml_quotes(raw: &str) -> &str {
+    let trimmed = raw.trim();
+    if trimmed.len() >= 2
+        && ((trimmed.starts_with('"') && trimmed.ends_with('"'))
+            || (trimmed.starts_with('\'') && trimmed.ends_with('\'')))
+    {
+        return trimmed.get(1..trimmed.len() - 1).unwrap_or(trimmed);
+    }
+    trimmed
+}
+
 fn flush_toml_pkg(
     out: &mut Vec<ParsedDependency>,
     ecosystem: &'static str,
     pkg_name: &mut Option<String>,
     pkg_ver: &mut Option<(String, usize)>,
 ) {
+    if out.len() >= MAX_LOCKFILE_DEPENDENCIES {
+        *pkg_name = None;
+        *pkg_ver = None;
+        return;
+    }
     if let (Some(name), Some((version, line))) = (pkg_name.take(), pkg_ver.take()) {
         out.push(ParsedDependency {
             name,
@@ -133,6 +151,9 @@ fn parse_toml_pkg_lock(file: &ScannedFile, ecosystem: &'static str) -> Vec<Parse
     let mut pkg_ver: Option<(String, usize)> = None;
 
     for (idx, raw_line) in file.content.lines().enumerate() {
+        if out.len() >= MAX_LOCKFILE_DEPENDENCIES {
+            break;
+        }
         let line_no = idx + 1;
         let trimmed = raw_line.split('#').next().unwrap_or("").trim();
         if trimmed == "[[package]]" {
@@ -143,7 +164,7 @@ fn parse_toml_pkg_lock(file: &ScannedFile, ecosystem: &'static str) -> Vec<Parse
             in_pkg = false;
         } else if in_pkg && let Some((lhs, rhs)) = trimmed.split_once('=') {
             let key = lhs.trim();
-            let val = rhs.trim().trim_matches('"');
+            let val = strip_toml_quotes(rhs);
             if key == "name" && !val.is_empty() {
                 pkg_name = Some(val.to_string());
             } else if key == "version" && !val.is_empty() {
@@ -155,85 +176,154 @@ fn parse_toml_pkg_lock(file: &ScannedFile, ecosystem: &'static str) -> Vec<Parse
     out
 }
 
-fn find_version_offset_after_key(content: &str, key_offset: usize) -> usize {
-    let Some(tail) = content.get(key_offset..) else {
-        return key_offset;
-    };
-    let mut depth = 0usize;
-    let mut in_str = false;
-    let mut escaped = false;
-    for (rel_idx, ch) in tail.char_indices() {
-        if in_str {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_str = false;
-            }
-            continue;
-        }
-        match ch {
-            '"' => {
-                if depth == 1
-                    && tail
-                        .get(rel_idx..)
-                        .is_some_and(|rest| rest.starts_with("\"version\""))
-                {
-                    return key_offset + rel_idx;
-                }
-                in_str = true;
-            }
-            '{' => depth += 1,
-            '}' => {
-                if depth <= 1 {
-                    break;
-                }
-                depth -= 1;
-            }
-            _ => {}
-        }
-    }
-    key_offset
+struct JsonOffsetFrame {
+    key: Option<String>,
+    key_offset: usize,
+    pending_key: Option<(String, usize)>,
+    expect_value: bool,
+    direct_version: Option<(String, usize)>,
 }
 
-fn locate_json_entry_pos(file: &ScannedFile, json_key: &str, version: &str) -> SourcePosition {
-    let needle = format!("\"{json_key}\"");
-    let mut search_from = 0usize;
-    while let Some(slice) = file.content.get(search_from..) {
-        let Some(rel) = slice.find(&needle) else {
-            break;
-        };
-        let key_offset = search_from + rel;
-        let ver_offset = find_version_offset_after_key(&file.content, key_offset);
-        let ver_needle = format!("\"{version}\"");
-        if file
-            .content
-            .get(ver_offset..ver_offset.saturating_add(160).min(file.content.len()))
-            .is_some_and(|window| window.contains(&ver_needle))
-        {
-            return file.line_index.position_at_byte(&file.content, ver_offset);
-        }
-        search_from = key_offset + needle.len();
+fn read_json_string_token(bytes: &[u8], content: &str, start: usize) -> Option<(String, usize)> {
+    if bytes.get(start) != Some(&b'"') {
+        return None;
     }
-    if let Some(first_key) = file.content.find(&needle) {
-        let ver_offset = find_version_offset_after_key(&file.content, first_key);
-        return file.line_index.position_at_byte(&file.content, ver_offset);
+    let mut i = start + 1;
+    let mut has_escape = false;
+    while let Some(&b) = bytes.get(i) {
+        if b == b'\\' {
+            has_escape = true;
+            i += 2;
+            continue;
+        }
+        if b == b'"' {
+            let raw = content.get(start..=i)?;
+            let decoded = if has_escape {
+                serde_json::from_str::<String>(raw).ok()?
+            } else {
+                content.get(start + 1..i)?.to_string()
+            };
+            return Some((decoded, i + 1));
+        }
+        i += 1;
+    }
+    None
+}
+
+fn index_json_version_offsets(content: &str) -> HashMap<String, Vec<(Option<String>, usize)>> {
+    let mut map: HashMap<String, Vec<(Option<String>, usize)>> = HashMap::new();
+    let bytes = content.as_bytes();
+    let mut stack: Vec<JsonOffsetFrame> = Vec::new();
+    let mut i = 0usize;
+
+    while let Some(&b) = bytes.get(i) {
+        match b {
+            b'"' => {
+                let Some((val, next_i)) = read_json_string_token(bytes, content, i) else {
+                    break;
+                };
+                if let Some(top) = stack.last_mut() {
+                    if top.expect_value {
+                        if let Some((k, k_off)) = top.pending_key.take()
+                            && k == "version"
+                            && top.direct_version.is_none()
+                        {
+                            top.direct_version = Some((val, k_off));
+                        }
+                        top.expect_value = false;
+                    } else {
+                        top.pending_key = Some((val, i));
+                    }
+                }
+                i = next_i;
+            }
+            b':' => {
+                if let Some(top) = stack.last_mut()
+                    && top.pending_key.is_some()
+                {
+                    top.expect_value = true;
+                }
+                i += 1;
+            }
+            b',' => {
+                if let Some(top) = stack.last_mut() {
+                    top.pending_key = None;
+                    top.expect_value = false;
+                }
+                i += 1;
+            }
+            b'{' => {
+                let (key, key_offset) = if let Some(top) = stack.last_mut()
+                    && top.expect_value
+                {
+                    top.expect_value = false;
+                    match top.pending_key.take() {
+                        Some((k, off)) => (Some(k), off),
+                        None => (None, i),
+                    }
+                } else {
+                    (None, i)
+                };
+                stack.push(JsonOffsetFrame {
+                    key,
+                    key_offset,
+                    pending_key: None,
+                    expect_value: false,
+                    direct_version: None,
+                });
+                i += 1;
+            }
+            b'}' => {
+                if let Some(frame) = stack.pop()
+                    && let Some(key) = frame.key
+                    && !key.is_empty()
+                {
+                    let (ver_opt, off) = match frame.direct_version {
+                        Some((v, v_off)) => (Some(v), v_off),
+                        None => (None, frame.key_offset),
+                    };
+                    map.entry(key).or_default().push((ver_opt, off));
+                }
+                i += 1;
+            }
+            _ => i += 1,
+        }
+    }
+    map
+}
+
+fn lookup_indexed_pos(
+    file: &ScannedFile,
+    offsets: &HashMap<String, Vec<(Option<String>, usize)>>,
+    key: &str,
+    version: &str,
+) -> SourcePosition {
+    if let Some(entries) = offsets.get(key) {
+        if let Some(&(_, off)) = entries.iter().find(|(v, _)| v.as_deref() == Some(version)) {
+            return file.line_index.position_at_byte(&file.content, off);
+        }
+        if let Some(&(_, off)) = entries.first() {
+            return file.line_index.position_at_byte(&file.content, off);
+        }
     }
     SourcePosition::one()
 }
 
 fn collect_npm_deps_tree(
     file: &ScannedFile,
+    offsets: &HashMap<String, Vec<(Option<String>, usize)>>,
     deps_map: &Map<String, Value>,
     seen: &mut BTreeSet<(String, String)>,
     out: &mut Vec<ParsedDependency>,
     depth: usize,
 ) {
-    if depth > 16 {
+    if depth > 16 || out.len() >= MAX_LOCKFILE_DEPENDENCIES {
         return;
     }
     for (pkg_name, entry) in deps_map {
+        if out.len() >= MAX_LOCKFILE_DEPENDENCIES {
+            break;
+        }
         if let Some(ver) = entry.get("version").and_then(Value::as_str)
             && !pkg_name.is_empty()
             && !ver.is_empty()
@@ -244,11 +334,11 @@ fn collect_npm_deps_tree(
                 osv_package: None,
                 version: ver.to_string(),
                 ecosystem: "npm",
-                pos: locate_json_entry_pos(file, pkg_name, ver),
+                pos: lookup_indexed_pos(file, offsets, pkg_name, ver),
             });
         }
         if let Some(nested) = entry.get("dependencies").and_then(Value::as_object) {
-            collect_npm_deps_tree(file, nested, seen, out, depth + 1);
+            collect_npm_deps_tree(file, offsets, nested, seen, out, depth + 1);
         }
     }
 }
@@ -257,20 +347,24 @@ fn parse_package_lock_json(file: &ScannedFile) -> Vec<ParsedDependency> {
     let Ok(root) = serde_json::from_str::<Value>(&file.content) else {
         return Vec::new();
     };
+    let offsets = index_json_version_offsets(&file.content);
     let mut out = Vec::new();
     let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
 
     if let Some(packages) = root.get("packages").and_then(Value::as_object) {
         for (key, entry) in packages {
-            if key.is_empty() {
+            if out.len() >= MAX_LOCKFILE_DEPENDENCIES {
+                break;
+            }
+            if key.is_empty() || entry.get("link").and_then(Value::as_bool) == Some(true) {
                 continue;
             }
+            let Some((_, derived)) = key.rsplit_once("node_modules/") else {
+                continue;
+            };
             let Some(ver) = entry.get("version").and_then(Value::as_str) else {
                 continue;
             };
-            let derived = key
-                .rsplit_once("node_modules/")
-                .map_or(key.as_str(), |(_, tail)| tail);
             let pkg_name = entry
                 .get("name")
                 .and_then(Value::as_str)
@@ -285,13 +379,13 @@ fn parse_package_lock_json(file: &ScannedFile) -> Vec<ParsedDependency> {
                     osv_package: None,
                     version: ver.to_string(),
                     ecosystem: "npm",
-                    pos: locate_json_entry_pos(file, key, ver),
+                    pos: lookup_indexed_pos(file, &offsets, key, ver),
                 });
             }
         }
     }
     if let Some(deps) = root.get("dependencies").and_then(Value::as_object) {
-        collect_npm_deps_tree(file, deps, &mut seen, &mut out, 0);
+        collect_npm_deps_tree(file, &offsets, deps, &mut seen, &mut out, 0);
     }
     out
 }
@@ -299,6 +393,9 @@ fn parse_package_lock_json(file: &ScannedFile) -> Vec<ParsedDependency> {
 fn parse_requirements_txt(file: &ScannedFile) -> Vec<ParsedDependency> {
     let mut out = Vec::new();
     for (idx, raw_line) in file.content.lines().enumerate() {
+        if out.len() >= MAX_LOCKFILE_DEPENDENCIES {
+            break;
+        }
         let line_no = idx + 1;
         let without_comment = raw_line.split('#').next().unwrap_or("").trim();
         if without_comment.is_empty() || without_comment.starts_with('-') {
@@ -329,9 +426,79 @@ fn parse_requirements_txt(file: &ScannedFile) -> Vec<ParsedDependency> {
     out
 }
 
+fn go_short_name(mod_path: &str) -> String {
+    let mut segments = mod_path.rsplit('/');
+    let last_seg = segments.next().unwrap_or(mod_path);
+    let is_go_major_suffix = last_seg
+        .strip_prefix('v')
+        .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()));
+    if is_go_major_suffix {
+        segments.next().unwrap_or(last_seg).to_string()
+    } else {
+        last_seg.to_string()
+    }
+}
+
+fn clean_go_token(tok: &str) -> &str {
+    tok.trim_matches('"')
+}
+
+fn is_local_go_replace(target: &str) -> bool {
+    target.starts_with("./")
+        || target.starts_with("../")
+        || target.starts_with('/')
+        || target.contains('\\')
+}
+
+type GoReplaceTarget = Option<(String, String, SourcePosition)>;
+type GoExactReplaceMap = HashMap<(String, String), GoReplaceTarget>;
+
+fn record_go_replace_line(
+    body: &str,
+    line_no: usize,
+    exact_replaces: &mut GoExactReplaceMap,
+    mod_replaces: &mut HashMap<String, GoReplaceTarget>,
+) {
+    let Some((lhs, rhs)) = body.split_once("=>") else {
+        return;
+    };
+    let mut lcols = lhs.split_whitespace();
+    let Some(old_mod_raw) = lcols.next() else {
+        return;
+    };
+    let old_mod = clean_go_token(old_mod_raw).to_string();
+    let old_ver = lcols.next().map(|v| clean_go_token(v).to_string());
+    let mut rcols = rhs.split_whitespace();
+    let Some(new_target_raw) = rcols.next() else {
+        return;
+    };
+    let new_target = clean_go_token(new_target_raw);
+    let new_ver = rcols.next().map(clean_go_token);
+    let replacement = if is_local_go_replace(new_target) {
+        None
+    } else {
+        new_ver.map(|nv| {
+            (
+                new_target.to_string(),
+                nv.to_string(),
+                SourcePosition::from_1_based(line_no, 1),
+            )
+        })
+    };
+    if let Some(ov) = old_ver {
+        exact_replaces.insert((old_mod, ov), replacement);
+    } else {
+        mod_replaces.insert(old_mod, replacement);
+    }
+}
+
 fn parse_go_mod(file: &ScannedFile) -> Vec<ParsedDependency> {
-    let mut out = Vec::new();
+    let mut required: Vec<(String, String, SourcePosition)> = Vec::new();
+    let mut exact_replaces: GoExactReplaceMap = HashMap::new();
+    let mut mod_replaces: HashMap<String, GoReplaceTarget> = HashMap::new();
     let mut in_require = false;
+    let mut in_replace = false;
+
     for (idx, raw_line) in file.content.lines().enumerate() {
         let line_no = idx + 1;
         let trimmed = raw_line.split("//").next().unwrap_or("").trim();
@@ -343,10 +510,31 @@ fn parse_go_mod(file: &ScannedFile) -> Vec<ParsedDependency> {
             .is_some_and(|r| r.trim_start().starts_with('('))
         {
             in_require = true;
+            in_replace = false;
             continue;
         }
-        if in_require && trimmed == ")" {
+        if trimmed
+            .strip_prefix("replace")
+            .is_some_and(|r| r.trim_start().starts_with('('))
+        {
+            in_replace = true;
             in_require = false;
+            continue;
+        }
+        if (in_require || in_replace) && trimmed == ")" {
+            in_require = false;
+            in_replace = false;
+            continue;
+        }
+        if in_replace {
+            record_go_replace_line(trimmed, line_no, &mut exact_replaces, &mut mod_replaces);
+            continue;
+        }
+        if let Some(rest) = trimmed
+            .strip_prefix("replace")
+            .filter(|r| r.starts_with(char::is_whitespace))
+        {
+            record_go_replace_line(rest.trim(), line_no, &mut exact_replaces, &mut mod_replaces);
             continue;
         }
         let body = if let Some(rest) = trimmed
@@ -360,60 +548,166 @@ fn parse_go_mod(file: &ScannedFile) -> Vec<ParsedDependency> {
             continue;
         };
         let mut cols = body.split_whitespace();
-        let (Some(mod_path), Some(ver)) = (cols.next(), cols.next()) else {
+        let (Some(mod_raw), Some(ver_raw)) = (cols.next(), cols.next()) else {
             continue;
         };
-        let mut segments = mod_path.rsplit('/');
-        let last_seg = segments.next().unwrap_or(mod_path);
-        let is_go_major_suffix = last_seg
-            .strip_prefix('v')
-            .is_some_and(|digits| !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit()));
-        let short_name = if is_go_major_suffix {
-            segments.next().unwrap_or(last_seg)
-        } else {
-            last_seg
+        if required.len() >= MAX_LOCKFILE_DEPENDENCIES {
+            break;
+        }
+        required.push((
+            clean_go_token(mod_raw).to_string(),
+            clean_go_token(ver_raw).to_string(),
+            SourcePosition::from_1_based(line_no, 1),
+        ));
+    }
+
+    let mut out = Vec::with_capacity(required.len());
+    for (mod_path, ver, pos) in required {
+        let override_opt = exact_replaces
+            .get(&(mod_path.clone(), ver.clone()))
+            .or_else(|| mod_replaces.get(&mod_path));
+        let (final_mod, final_ver, final_pos) = match override_opt {
+            Some(None) => continue,
+            Some(Some((nm, nv, np))) => (nm.clone(), nv.clone(), *np),
+            None => (mod_path, ver, pos),
         };
         out.push(ParsedDependency {
-            name: short_name.to_string(),
-            osv_package: Some(mod_path.to_string()),
-            version: ver.to_string(),
+            name: go_short_name(&final_mod),
+            osv_package: Some(final_mod),
+            version: final_ver,
             ecosystem: "go",
-            pos: SourcePosition::from_1_based(line_no, 1),
+            pos: final_pos,
         });
     }
     out
 }
 
-fn extract_xml_tag_value<'a>(line: &'a str, tag: &str) -> Option<&'a str> {
-    let open = format!("<{tag}>");
-    let close = format!("</{tag}>");
-    let (_, after_open) = line.split_once(&open)?;
-    let (val, _) = after_open.split_once(&close)?;
-    Some(val.trim())
+enum XmlToken<'a> {
+    Open { name: &'a str, self_closing: bool },
+    Close { name: &'a str },
+    Text { text: &'a str, offset: usize },
 }
 
-fn collect_pom_properties(content: &str) -> BTreeMap<String, String> {
+fn scan_xml_tokens(content: &str) -> Vec<XmlToken<'_>> {
+    let mut tokens = Vec::new();
+    let bytes = content.as_bytes();
+    let mut i = 0usize;
+
+    while i < bytes.len() {
+        let Some(rest) = content.get(i..) else {
+            break;
+        };
+        if bytes.get(i) != Some(&b'<') {
+            let text_len = rest.find('<').unwrap_or(rest.len());
+            if let Some(text) = rest.get(..text_len)
+                && !text.trim().is_empty()
+            {
+                tokens.push(XmlToken::Text { text, offset: i });
+            }
+            i += text_len;
+            continue;
+        }
+        if rest.starts_with("<!--") {
+            let end_rel = rest
+                .get(4..)
+                .and_then(|s| s.find("-->"))
+                .map_or(rest.len(), |p| p + 7);
+            i += end_rel;
+            continue;
+        }
+        if rest.starts_with("<![CDATA[") {
+            let body_end = rest
+                .get(9..)
+                .and_then(|s| s.find("]]>"))
+                .map_or(rest.len(), |p| p + 9);
+            if let Some(text) = rest.get(9..body_end)
+                && !text.trim().is_empty()
+            {
+                tokens.push(XmlToken::Text {
+                    text,
+                    offset: i + 9,
+                });
+            }
+            i += (body_end + 3).min(rest.len());
+            continue;
+        }
+        if rest.starts_with("<?") {
+            let end_rel = rest
+                .get(2..)
+                .and_then(|s| s.find("?>"))
+                .map_or(rest.len(), |p| p + 4);
+            i += end_rel;
+            continue;
+        }
+        if rest.starts_with("<!") {
+            let end_rel = rest.find('>').map_or(rest.len(), |p| p + 1);
+            i += end_rel;
+            continue;
+        }
+        let Some(gt_rel) = rest.find('>') else {
+            break;
+        };
+        let inner = rest.get(1..gt_rel).unwrap_or("").trim();
+        if let Some(close_raw) = inner.strip_prefix('/') {
+            let name = close_raw.split_whitespace().next().unwrap_or("");
+            if !name.is_empty() {
+                tokens.push(XmlToken::Close { name });
+            }
+        } else {
+            let (tag_body, self_closing) = match inner.strip_suffix('/') {
+                Some(b) => (b.trim(), true),
+                None => (inner, false),
+            };
+            let name = tag_body.split_whitespace().next().unwrap_or("");
+            if !name.is_empty() {
+                tokens.push(XmlToken::Open { name, self_closing });
+            }
+        }
+        i += gt_rel + 1;
+    }
+    tokens
+}
+
+fn resolve_maven_prop(raw: &str, props: &BTreeMap<String, String>) -> String {
+    let trimmed = raw.trim();
+    trimmed
+        .strip_prefix("${")
+        .and_then(|s| s.strip_suffix('}'))
+        .and_then(|k| props.get(k))
+        .map_or_else(|| trimmed.to_string(), Clone::clone)
+}
+
+fn collect_pom_properties(tokens: &[XmlToken<'_>]) -> BTreeMap<String, String> {
     let mut props = BTreeMap::new();
-    let mut in_props = false;
-    for raw_line in content.lines() {
-        let trimmed = raw_line.trim();
-        if trimmed.starts_with("<properties>") {
-            in_props = true;
-            continue;
-        }
-        if trimmed.starts_with("</properties>") {
-            in_props = false;
-            continue;
-        }
-        if in_props
-            && let Some(after_lt) = trimmed.strip_prefix('<')
-            && !after_lt.starts_with('/')
-            && !after_lt.starts_with('!')
-            && let Some((tag, rest)) = after_lt.split_once('>')
-        {
-            let close = format!("</{tag}>");
-            if let Some((val, _)) = rest.split_once(&close) {
-                props.insert(tag.trim().to_string(), val.trim().to_string());
+    let mut in_props_depth = 0usize;
+    let mut active_prop: Option<String> = None;
+
+    for tok in tokens {
+        match tok {
+            XmlToken::Open { name, self_closing } => {
+                if *name == "properties" {
+                    if !*self_closing {
+                        in_props_depth += 1;
+                    }
+                } else if in_props_depth == 1 && !*self_closing {
+                    active_prop = Some((*name).to_string());
+                }
+            }
+            XmlToken::Close { name } => {
+                if *name == "properties" {
+                    in_props_depth = in_props_depth.saturating_sub(1);
+                    active_prop = None;
+                } else if active_prop.as_deref() == Some(*name) {
+                    active_prop = None;
+                }
+            }
+            XmlToken::Text { text, .. } => {
+                if let Some(key) = &active_prop {
+                    props
+                        .entry(key.clone())
+                        .and_modify(|v: &mut String| v.push_str(text.trim()))
+                        .or_insert_with(|| text.trim().to_string());
+                }
             }
         }
     }
@@ -421,55 +715,96 @@ fn collect_pom_properties(content: &str) -> BTreeMap<String, String> {
 }
 
 fn parse_maven_pom_xml(file: &ScannedFile) -> Vec<ParsedDependency> {
-    let props = collect_pom_properties(&file.content);
+    let tokens = scan_xml_tokens(&file.content);
+    let props = collect_pom_properties(&tokens);
     let mut out = Vec::new();
-    let mut in_dep_mgmt = false;
+    let mut dep_mgmt_depth = 0usize;
+    let mut exclusions_depth = 0usize;
     let mut in_dep = false;
+    let mut dep_field: Option<&str> = None;
+    let mut dep_child_depth = 0usize;
     let mut group: Option<String> = None;
     let mut artifact: Option<String> = None;
     let mut version: Option<(String, usize)> = None;
 
-    for (idx, raw_line) in file.content.lines().enumerate() {
-        let line_no = idx + 1;
-        let trimmed = raw_line.trim();
-        if trimmed.contains("<dependencyManagement>") {
-            in_dep_mgmt = true;
-        } else if trimmed.contains("</dependencyManagement>") {
-            in_dep_mgmt = false;
-        } else if !in_dep_mgmt && trimmed.starts_with("<dependency>") {
-            in_dep = true;
-            group = None;
-            artifact = None;
-            version = None;
-        } else if in_dep && trimmed.starts_with("</dependency>") {
-            if let (Some(art), Some((ver, ver_line))) = (artifact.take(), version.take()) {
-                let osv_package = group.take().map(|grp| format!("{grp}:{art}"));
-                out.push(ParsedDependency {
-                    name: art,
-                    osv_package,
-                    version: ver,
-                    ecosystem: "maven",
-                    pos: SourcePosition::from_1_based(ver_line, 1),
-                });
+    for tok in &tokens {
+        match tok {
+            XmlToken::Open { name, self_closing } => {
+                if *name == "dependencyManagement" {
+                    if !*self_closing {
+                        dep_mgmt_depth += 1;
+                    }
+                } else if !in_dep {
+                    if dep_mgmt_depth == 0 && *name == "dependency" && !*self_closing {
+                        in_dep = true;
+                        dep_field = None;
+                        dep_child_depth = 0;
+                        exclusions_depth = 0;
+                        group = None;
+                        artifact = None;
+                        version = None;
+                    }
+                } else if *name == "exclusions" || *name == "exclusion" {
+                    if !*self_closing {
+                        exclusions_depth += 1;
+                    }
+                } else if exclusions_depth == 0 && dep_child_depth == 0 && !*self_closing {
+                    dep_child_depth = 1;
+                    dep_field = match *name {
+                        "groupId" | "artifactId" | "version" => Some(*name),
+                        _ => None,
+                    };
+                } else if !*self_closing {
+                    dep_child_depth += 1;
+                }
             }
-            in_dep = false;
-        } else if in_dep {
-            if let Some(grp) = extract_xml_tag_value(trimmed, "groupId") {
-                let resolved = grp
-                    .strip_prefix("${")
-                    .and_then(|s| s.strip_suffix('}'))
-                    .and_then(|k| props.get(k))
-                    .map_or_else(|| grp.to_string(), Clone::clone);
-                group = Some(resolved);
-            } else if let Some(art) = extract_xml_tag_value(trimmed, "artifactId") {
-                artifact = Some(art.to_string());
-            } else if let Some(raw_ver) = extract_xml_tag_value(trimmed, "version") {
-                let resolved = raw_ver
-                    .strip_prefix("${")
-                    .and_then(|s| s.strip_suffix('}'))
-                    .and_then(|k| props.get(k))
-                    .map_or_else(|| raw_ver.to_string(), Clone::clone);
-                version = Some((resolved, line_no));
+            XmlToken::Close { name } => {
+                if *name == "dependencyManagement" {
+                    dep_mgmt_depth = dep_mgmt_depth.saturating_sub(1);
+                } else if in_dep && (*name == "exclusions" || *name == "exclusion") {
+                    exclusions_depth = exclusions_depth.saturating_sub(1);
+                } else if in_dep && *name == "dependency" && exclusions_depth == 0 {
+                    if out.len() < MAX_LOCKFILE_DEPENDENCIES
+                        && let (Some(art), Some((raw_ver, ver_off))) =
+                            (artifact.take(), version.take())
+                    {
+                        let resolved_grp = group.take().map(|g| resolve_maven_prop(&g, &props));
+                        let resolved_ver = resolve_maven_prop(&raw_ver, &props);
+                        let osv_package = resolved_grp.map(|grp| format!("{grp}:{art}"));
+                        out.push(ParsedDependency {
+                            name: art,
+                            osv_package,
+                            version: resolved_ver,
+                            ecosystem: "maven",
+                            pos: file.line_index.position_at_byte(&file.content, ver_off),
+                        });
+                    }
+                    in_dep = false;
+                    dep_field = None;
+                    dep_child_depth = 0;
+                } else if in_dep && dep_child_depth > 0 {
+                    dep_child_depth -= 1;
+                    if dep_child_depth == 0 {
+                        dep_field = None;
+                    }
+                }
+            }
+            XmlToken::Text { text, offset } => {
+                if in_dep && exclusions_depth == 0 && dep_child_depth == 1 {
+                    let val = text.trim();
+                    match dep_field {
+                        Some("groupId") => {
+                            group = Some(val.to_string());
+                        }
+                        Some("artifactId") => {
+                            artifact = Some(val.to_string());
+                        }
+                        Some("version") => {
+                            version = Some((val.to_string(), *offset));
+                        }
+                        _ => {}
+                    }
+                }
             }
         }
     }
@@ -522,6 +857,9 @@ fn parse_composer_lock(file: &ScannedFile) -> Vec<ParsedDependency> {
             continue;
         };
         for item in arr {
+            if out.len() >= MAX_LOCKFILE_DEPENDENCIES {
+                return out;
+            }
             let Some(obj) = item.as_object() else {
                 continue;
             };
@@ -532,17 +870,23 @@ fn parse_composer_lock(file: &ScannedFile) -> Vec<ParsedDependency> {
                 continue;
             };
             let needle = format!("\"{name}\"");
-            let name_off = file
+            let matched_name = file
                 .content
                 .get(cursor_byte..)
                 .and_then(|s| s.find(&needle))
-                .map_or(cursor_byte, |rel| cursor_byte + rel);
-            let ver_off = file
+                .map(|rel| cursor_byte + rel);
+            let name_off = matched_name.unwrap_or(cursor_byte);
+            let matched_ver = file
                 .content
                 .get(name_off..)
                 .and_then(|s| s.find("\"version\""))
-                .map_or(name_off, |rel| name_off + rel);
-            cursor_byte = ver_off.saturating_add(9).min(file.content.len());
+                .map(|rel| name_off + rel);
+            let ver_off = matched_ver.unwrap_or(name_off);
+            if let Some(vpos) = matched_ver {
+                cursor_byte = vpos.saturating_add(9).min(file.content.len());
+            } else if let Some(npos) = matched_name {
+                cursor_byte = npos.saturating_add(needle.len()).min(file.content.len());
+            }
             let pos = file.line_index.position_at_byte(&file.content, ver_off);
             out.push(ParsedDependency {
                 name: name.to_string(),
@@ -560,6 +904,9 @@ fn parse_conanfile_txt(file: &ScannedFile) -> Vec<ParsedDependency> {
     let mut out = Vec::new();
     let mut in_requires = false;
     for (idx, raw_line) in file.content.lines().enumerate() {
+        if out.len() >= MAX_LOCKFILE_DEPENDENCIES {
+            break;
+        }
         let line_no = idx + 1;
         let trimmed = raw_line.split('#').next().unwrap_or("").trim();
         if trimmed.is_empty() {
@@ -592,16 +939,35 @@ fn parse_conanfile_txt(file: &ScannedFile) -> Vec<ParsedDependency> {
     out
 }
 
+fn locate_vcpkg_entry_pos(
+    file: &ScannedFile,
+    cursor_byte: &mut usize,
+    name: &str,
+) -> SourcePosition {
+    let needle = format!("\"{name}\"");
+    if let Some(rel) = file
+        .content
+        .get(*cursor_byte..)
+        .and_then(|s| s.find(&needle))
+    {
+        let found = *cursor_byte + rel;
+        *cursor_byte = found.saturating_add(needle.len()).min(file.content.len());
+        return file.line_index.position_at_byte(&file.content, found);
+    }
+    if let Some(found) = file.content.find(&needle) {
+        return file.line_index.position_at_byte(&file.content, found);
+    }
+    file.line_index
+        .position_at_byte(&file.content, *cursor_byte)
+}
+
 fn parse_vcpkg_json(file: &ScannedFile) -> Vec<ParsedDependency> {
     let Ok(root) = serde_json::from_str::<Value>(&file.content) else {
         return Vec::new();
     };
-    let mut out = Vec::new();
-    let mut cursor_byte = 0usize;
-    for section in ["dependencies", "overrides"] {
-        let Some(arr) = root.get(section).and_then(Value::as_array) else {
-            continue;
-        };
+    let mut overrides: BTreeMap<String, (String, SourcePosition)> = BTreeMap::new();
+    let mut ovr_cursor = 0usize;
+    if let Some(arr) = root.get("overrides").and_then(Value::as_array) {
         for item in arr {
             let Some(obj) = item.as_object() else {
                 continue;
@@ -609,26 +975,79 @@ fn parse_vcpkg_json(file: &ScannedFile) -> Vec<ParsedDependency> {
             let Some(name) = obj.get("name").and_then(Value::as_str) else {
                 continue;
             };
-            let ver_opt = ["version", "version>=", "version-semver", "version-string"]
-                .iter()
-                .find_map(|k| obj.get(*k).and_then(Value::as_str));
-            let Some(ver) = ver_opt else {
+            let Some(ver) = [
+                "version",
+                "version-semver",
+                "version-string",
+                "version-date",
+            ]
+            .iter()
+            .find_map(|k| obj.get(*k).and_then(Value::as_str)) else {
                 continue;
             };
-            let needle = format!("\"{name}\"");
-            let name_off = file
-                .content
-                .get(cursor_byte..)
-                .and_then(|s| s.find(&needle))
-                .map_or(cursor_byte, |rel| cursor_byte + rel);
-            cursor_byte = name_off
-                .saturating_add(needle.len())
-                .min(file.content.len());
-            let pos = file.line_index.position_at_byte(&file.content, name_off);
+            let pos = locate_vcpkg_entry_pos(file, &mut ovr_cursor, name);
+            overrides.insert(name.to_string(), (ver.to_string(), pos));
+        }
+    }
+
+    let mut out = Vec::new();
+    let mut emitted = BTreeSet::new();
+    let mut cursor_byte = 0usize;
+    if let Some(arr) = root.get("dependencies").and_then(Value::as_array) {
+        for item in arr {
+            if out.len() >= MAX_LOCKFILE_DEPENDENCIES {
+                return out;
+            }
+            let (name, declared_ver) = if let Some(dep_name) = item.as_str() {
+                (dep_name, None)
+            } else if let Some(obj) = item.as_object() {
+                let Some(dep_name) = obj.get("name").and_then(Value::as_str) else {
+                    continue;
+                };
+                let ver_opt = [
+                    "version",
+                    "version>=",
+                    "version-semver",
+                    "version-string",
+                    "version-date",
+                ]
+                .iter()
+                .find_map(|k| obj.get(*k).and_then(Value::as_str));
+                (dep_name, ver_opt)
+            } else {
+                continue;
+            };
+            let pos = locate_vcpkg_entry_pos(file, &mut cursor_byte, name);
+            if let Some((ovr_ver, ovr_pos)) = overrides.get(name) {
+                emitted.insert(name.to_string());
+                out.push(ParsedDependency {
+                    name: name.to_string(),
+                    osv_package: None,
+                    version: ovr_ver.clone(),
+                    ecosystem: "cpp",
+                    pos: *ovr_pos,
+                });
+            } else if let Some(ver) = declared_ver {
+                emitted.insert(name.to_string());
+                out.push(ParsedDependency {
+                    name: name.to_string(),
+                    osv_package: None,
+                    version: ver.to_string(),
+                    ecosystem: "cpp",
+                    pos,
+                });
+            }
+        }
+    }
+    for (name, (ver, pos)) in overrides {
+        if out.len() >= MAX_LOCKFILE_DEPENDENCIES {
+            break;
+        }
+        if emitted.insert(name.clone()) {
             out.push(ParsedDependency {
-                name: name.to_string(),
+                name,
                 osv_package: None,
-                version: ver.to_string(),
+                version: ver,
                 ecosystem: "cpp",
                 pos,
             });
@@ -686,4 +1105,256 @@ fn parse_gemfile_lock(file: &ScannedFile) -> Vec<ParsedDependency> {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use uirapia_core::LineIndex;
+
+    use super::*;
+
+    fn mem_file(rel: &str, content: &str) -> ScannedFile {
+        ScannedFile {
+            abs_path: std::path::PathBuf::from(rel),
+            rel_path: std::path::PathBuf::from(rel),
+            content: content.to_string(),
+            line_index: LineIndex::new(content),
+        }
+    }
+
+    #[test]
+    fn pom_xml_ignores_exclusions_and_comments_and_parses_single_line_dependency() {
+        let pom = "\
+<project>
+  <dependencies>
+    <!-- <dependency><groupId>org.apache.logging.log4j</groupId><artifactId>log4j-core</artifactId><version>2.14.1</version></dependency> -->
+    <!--
+    <dependency>
+      <groupId>org.yaml</groupId>
+      <artifactId>snakeyaml</artifactId>
+      <version>1.33</version>
+    </dependency>
+    -->
+    <dependency>
+      <groupId>com.example</groupId>
+      <artifactId>safe-app</artifactId>
+      <version>1.0.0</version>
+      <exclusions>
+        <exclusion>
+          <groupId>org.apache.logging.log4j</groupId>
+          <artifactId>log4j-core</artifactId>
+        </exclusion>
+      </exclusions>
+    </dependency>
+    <dependency><groupId>org.apache.commons</groupId><artifactId>commons-text</artifactId><version>1.9</version></dependency>
+  </dependencies>
+</project>
+";
+        let deps = parse_maven_pom_xml(&mem_file("pom.xml", pom));
+        assert_eq!(deps.len(), 2, "got deps: {deps:?}");
+        assert!(
+            deps.iter()
+                .any(|d| d.osv_package.as_deref() == Some("com.example:safe-app")
+                    && d.version == "1.0.0")
+        );
+        assert!(deps.iter().any(|d| d.osv_package.as_deref()
+            == Some("org.apache.commons:commons-text")
+            && d.version == "1.9"
+            && d.pos.line.get() == 22));
+        assert!(!deps.iter().any(|d| d.name == "log4j-core"));
+        assert!(!deps.iter().any(|d| d.name == "snakeyaml"));
+    }
+
+    #[test]
+    fn package_lock_skips_workspace_entries_and_handles_utf8_offsets() {
+        let lock = "{\n\
+  \"packages\": {\n\
+    \"\": { \"name\": \"root\", \"version\": \"1.0.0\" },\n\
+    \"packages/web\": { \"name\": \"lodash\", \"version\": \"4.17.20\" },\n\
+    \"node_modules/linked\": { \"link\": true, \"resolved\": \"packages/web\" },\n\
+    \"node_modules/utf8pkg\": {\n\
+      \"note\": \"éééééééééééééééééééééééééééééé\",\n\
+      \"version\": \"1.2.3\"\n\
+    },\n\
+    \"node_modules/lodash\": {\n\
+      \"version\": \"4.17.20\"\n\
+    }\n\
+  }\n\
+}\n";
+        let deps = parse_package_lock_json(&mem_file("package-lock.json", lock));
+        assert_eq!(deps.len(), 2, "got deps: {deps:?}");
+        let lodash = deps.iter().find(|d| d.name == "lodash");
+        assert_eq!(lodash.map(|d| d.pos.line.get()), Some(11));
+        let utf8 = deps.iter().find(|d| d.name == "utf8pkg");
+        assert_eq!(utf8.map(|d| d.pos.line.get()), Some(8));
+    }
+
+    #[test]
+    fn composer_and_vcpkg_handle_failed_needle_and_overrides() {
+        let composer = "{\n\
+  \"packages\": [\n\
+    { \"name\": \"vendor/pkg-a\", \"version\": \"1.0.0\", \"description\": \"café\" },\n\
+    { \"name\": \"vendor/pkg-b\", \"version\": \"2.0.0\" }\n\
+  ]\n\
+}\n";
+        let comp_deps = parse_composer_lock(&mem_file("composer.lock", composer));
+        assert_eq!(comp_deps.len(), 2);
+        assert_eq!(comp_deps.get(1).map(|d| d.pos.line.get()), Some(4));
+
+        let vcpkg = "{\n\
+  \"dependencies\": [\n\
+    { \"name\": \"zlib\", \"version>=\": \"1.2.11\" }\n\
+  ],\n\
+  \"overrides\": [\n\
+    { \"name\": \"zlib\", \"version\": \"1.2.13\" },\n\
+    { \"name\": \"curl\", \"version\": \"8.4.0\" }\n\
+  ]\n\
+}\n";
+        let vcpkg_deps = parse_vcpkg_json(&mem_file("vcpkg.json", vcpkg));
+        assert_eq!(vcpkg_deps.len(), 2, "got vcpkg deps: {vcpkg_deps:?}");
+        assert!(
+            vcpkg_deps
+                .iter()
+                .any(|d| d.name == "zlib" && d.version == "1.2.13")
+        );
+        assert!(
+            !vcpkg_deps
+                .iter()
+                .any(|d| d.name == "zlib" && d.version == "1.2.11")
+        );
+        assert!(
+            vcpkg_deps
+                .iter()
+                .any(|d| d.name == "curl" && d.version == "8.4.0")
+        );
+    }
+
+    #[test]
+    fn go_mod_honors_replace_directives_and_toml_single_quotes() {
+        let go_mod = "\
+module example.com/app
+
+require (
+    google.golang.org/grpc v1.76.0
+    github.com/old/pkg v1.0.0
+    example.com/local v0.0.0
+)
+
+replace google.golang.org/grpc v1.76.0 => google.golang.org/grpc v1.79.3
+replace (
+    github.com/old/pkg => github.com/new/fork v2.1.0
+    example.com/local => ./vendor/local
+)
+";
+        let go_deps = parse_go_mod(&mem_file("go.mod", go_mod));
+        assert_eq!(go_deps.len(), 2, "got go deps: {go_deps:?}");
+        assert!(
+            go_deps.iter().any(
+                |d| d.osv_package.as_deref() == Some("google.golang.org/grpc")
+                    && d.version == "v1.79.3"
+                    && d.pos.line.get() == 9
+            ),
+            "got go_deps: {go_deps:?}"
+        );
+        assert!(
+            go_deps
+                .iter()
+                .any(|d| d.osv_package.as_deref() == Some("github.com/new/fork")
+                    && d.name == "fork"
+                    && d.version == "v2.1.0")
+        );
+        assert!(
+            !go_deps
+                .iter()
+                .any(|d| d.osv_package.as_deref() == Some("example.com/local"))
+        );
+
+        let cargo_single = "[[package]]\nname = 'openssl'\nversion = '0.10.50'\n";
+        let cargo_deps = parse_toml_pkg_lock(&mem_file("Cargo.lock", cargo_single), "cargo");
+        assert_eq!(cargo_deps.len(), 1);
+        assert_eq!(cargo_deps.first().map(|d| d.name.as_str()), Some("openssl"));
+        assert_eq!(
+            cargo_deps.first().map(|d| d.version.as_str()),
+            Some("0.10.50")
+        );
+    }
+
+    #[test]
+    fn covers_v1_npm_tree_xml_directives_vcpkg_string_dep_and_quoted_go_mod() {
+        let npm_v1 = "{\n\
+  \"lockfileVersion\": 1,\n\
+  \"dependencies\": {\n\
+    \"outer\": {\n\
+      \"version\": \"1.0.0\",\n\
+      \"note\": \"escaped \\\"quote\\\"\",\n\
+      \"dependencies\": {\n\
+        \"lodash\": { \"version\": \"4.17.20\" }\n\
+      }\n\
+    }\n\
+  }\n\
+}\n";
+        let npm_deps = parse_package_lock_json(&mem_file("package-lock.json", npm_v1));
+        assert!(
+            npm_deps
+                .iter()
+                .any(|d| d.name == "outer" && d.version == "1.0.0")
+        );
+        assert!(
+            npm_deps
+                .iter()
+                .any(|d| d.name == "lodash" && d.version == "4.17.20" && d.pos.line.get() == 8)
+        );
+
+        let pom = "\
+<?xml version=\"1.0\" encoding=\"UTF-8\"?>
+<!DOCTYPE project>
+<project>
+  <properties><sv>1.33</sv></properties>
+  <dependencyManagement>
+    <dependencies>
+      <dependency><groupId>org.yaml</groupId><artifactId>snakeyaml</artifactId><version>${sv}</version></dependency>
+    </dependencies>
+  </dependencyManagement>
+  <dependencies>
+    <dependency>
+      <groupId><![CDATA[org.apache.commons]]></groupId>
+      <artifactId>commons-text</artifactId>
+      <version>1.9</version>
+      <optional/>
+    </dependency>
+  </dependencies>
+</project>
+";
+        let pom_deps = parse_maven_pom_xml(&mem_file("pom.xml", pom));
+        assert_eq!(pom_deps.len(), 1, "got pom_deps: {pom_deps:?}");
+        assert_eq!(
+            pom_deps.first().and_then(|d| d.osv_package.as_deref()),
+            Some("org.apache.commons:commons-text")
+        );
+
+        let vcpkg = r#"{
+            "dependencies": ["zlib", { "name": "expat", "version-date": "2022-01-01" }],
+            "overrides": [{ "name": "zlib", "version": "1.2.13" }]
+        }"#;
+        let vcpkg_deps = parse_vcpkg_json(&mem_file("vcpkg.json", vcpkg));
+        assert_eq!(vcpkg_deps.len(), 2);
+        assert!(
+            vcpkg_deps
+                .iter()
+                .any(|d| d.name == "zlib" && d.version == "1.2.13")
+        );
+        assert!(
+            vcpkg_deps
+                .iter()
+                .any(|d| d.name == "expat" && d.version == "2022-01-01")
+        );
+
+        let go_mod = "module demo\nrequire \"golang.org/x/crypto\" v0.10.0\n";
+        let go_deps = parse_go_mod(&mem_file("go.mod", go_mod));
+        assert_eq!(go_deps.len(), 1);
+        assert_eq!(
+            go_deps.first().and_then(|d| d.osv_package.as_deref()),
+            Some("golang.org/x/crypto")
+        );
+    }
 }

@@ -38,7 +38,7 @@ pub struct AdvisorySyncOptions<'a> {
 #[derive(Debug, Clone, Copy)]
 struct EpssScores {
     probability: f64,
-    percentile: f64,
+    percentile: Option<f64>,
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -51,6 +51,19 @@ struct KevCatalog {
 struct KevEntry {
     #[serde(rename = "cveID", default)]
     cve_id: String,
+    #[serde(rename = "dateAdded", default)]
+    date_added: String,
+    #[serde(rename = "dueDate", default)]
+    due_date: String,
+    #[serde(rename = "knownRansomwareCampaignUse", default)]
+    known_ransomware_campaign_use: String,
+}
+
+#[derive(Debug, Clone, Default)]
+struct KevMetadata {
+    date_added: Option<String>,
+    due_date: Option<String>,
+    ransomware_use: Option<String>,
 }
 
 pub(crate) fn is_loopback_http(raw_url: &str) -> bool {
@@ -210,10 +223,7 @@ fn parse_epss_response(body: &str, out: &mut BTreeMap<String, EpssScores>) -> Re
         let Some(probability) = row.get("epss").and_then(parse_unit_prob) else {
             continue;
         };
-        let percentile = row
-            .get("percentile")
-            .and_then(parse_unit_prob)
-            .unwrap_or(0.0);
+        let percentile = row.get("percentile").and_then(parse_unit_prob);
         out.insert(
             cve,
             EpssScores {
@@ -244,20 +254,45 @@ fn fetch_epss_scores(
     Ok(scores)
 }
 
-fn fetch_kev_cves(agent: &Agent, kev_url: &str) -> Result<BTreeSet<String>, String> {
+fn non_empty_trimmed(raw: &str) -> Option<String> {
+    let trimmed = raw.trim();
+    (!trimmed.is_empty()).then(|| trimmed.to_string())
+}
+
+fn fetch_kev_cves(agent: &Agent, kev_url: &str) -> Result<BTreeMap<String, KevMetadata>, String> {
     let mut resp = send_get(agent, kev_url, "CISA KEV")?;
     ensure_http_success(&resp, "CISA KEV")?;
     let body = read_bounded_body(&mut resp, MAX_KEV_RESPONSE_BYTES, "CISA KEV")?;
     let catalog: KevCatalog =
         serde_json::from_str(&body).map_err(|e| format!("invalid CISA KEV JSON: {e}"))?;
 
-    let mut set = BTreeSet::new();
+    let mut map = BTreeMap::new();
     for item in catalog.vulnerabilities {
         if let Some(cve) = normalize_valid_cve(&item.cve_id) {
+            map.insert(
+                cve,
+                KevMetadata {
+                    date_added: non_empty_trimmed(&item.date_added),
+                    due_date: non_empty_trimmed(&item.due_date),
+                    ransomware_use: non_empty_trimmed(&item.known_ransomware_campaign_use),
+                },
+            );
+        }
+    }
+    Ok(map)
+}
+
+fn entry_cves(entry: &AdvisoryEntry) -> Vec<String> {
+    let mut set = BTreeSet::new();
+    if let Some(cve) = normalize_valid_cve(&entry.cve) {
+        set.insert(cve);
+    }
+    for alias in &entry.aliases {
+        if let Some(cve) = normalize_valid_cve(alias) {
             set.insert(cve);
         }
     }
-    Ok(set)
+    set.into_iter().collect()
 }
 
 /// Enriches synced `OSV` [`AdvisoryEntry`] records with `FIRST.org` `EPSS` scores/percentiles and
@@ -274,7 +309,7 @@ pub(crate) fn enrich_advisories_with_epss_and_kev(
 
     let cves: Vec<String> = advisories
         .iter()
-        .filter_map(|entry| normalize_valid_cve(&entry.cve))
+        .flat_map(entry_cves)
         .collect::<BTreeSet<String>>()
         .into_iter()
         .collect();
@@ -286,24 +321,34 @@ pub(crate) fn enrich_advisories_with_epss_and_kev(
         Some(url) => fetch_epss_scores(agent, url, &cves)?,
         None => BTreeMap::new(),
     };
-    let kev_set = match kev_url {
+    let kev_map = match kev_url {
         Some(url) => fetch_kev_cves(agent, url)?,
-        None => BTreeSet::new(),
+        None => BTreeMap::new(),
     };
 
     let mut epss_enriched = 0usize;
     let mut kev_enriched = 0usize;
     for entry in advisories {
-        let Some(cve) = normalize_valid_cve(&entry.cve) else {
+        let candidates = entry_cves(entry);
+        if candidates.is_empty() {
             continue;
-        };
-        if let Some(scores) = epss_map.get(&cve) {
-            entry.epss = scores.probability;
-            entry.epss_percentile = Some(scores.percentile);
+        }
+        if let Some(best_scores) = candidates
+            .iter()
+            .filter_map(|cve| epss_map.get(cve).copied())
+            .max_by(|a, b| a.probability.total_cmp(&b.probability))
+        {
+            entry.epss = best_scores.probability;
+            entry.epss_percentile = best_scores.percentile;
             epss_enriched += 1;
         }
-        if kev_set.contains(&cve) {
+        if let Some(kev_meta) = candidates.iter().find_map(|cve| kev_map.get(cve)) {
             entry.kev = true;
+            entry.kev_date_added.clone_from(&kev_meta.date_added);
+            entry.kev_due_date.clone_from(&kev_meta.due_date);
+            entry
+                .kev_ransomware_use
+                .clone_from(&kev_meta.ransomware_use);
             kev_enriched += 1;
         }
     }
@@ -359,7 +404,7 @@ mod tests {
                     r#"{"status":"OK","data":[{"cve":"CVE-2021-23337","epss":"0.4215","percentile":"0.9735"},{"cve":"CVE-2023-4863","epss":0.9412,"percentile":0.9998}]}"#
                         .to_string()
                 } else if first_line.contains("GET /kev.json") {
-                    r#"{"catalogVersion":"2026.12","vulnerabilities":[{"cveID":"CVE-2023-4863"}]}"#
+                    r#"{"catalogVersion":"2026.12","vulnerabilities":[{"cveID":"CVE-2023-4863","dateAdded":"2023-09-14","dueDate":"2023-10-05","knownRansomwareCampaignUse":"Known"}]}"#
                         .to_string()
                 } else {
                     "{}".to_string()
@@ -471,6 +516,18 @@ mod tests {
         assert_eq!(pillow.map(|a| a.epss), Some(0.9412));
         assert_eq!(pillow.and_then(|a| a.epss_percentile), Some(0.9998));
         assert_eq!(pillow.map(|a| a.kev), Some(true));
+        assert_eq!(
+            pillow.and_then(|a| a.kev_date_added.as_deref()),
+            Some("2023-09-14")
+        );
+        assert_eq!(
+            pillow.and_then(|a| a.kev_due_date.as_deref()),
+            Some("2023-10-05")
+        );
+        assert_eq!(
+            pillow.and_then(|a| a.kev_ransomware_use.as_deref()),
+            Some("Known")
+        );
     }
 
     #[test]
@@ -695,5 +752,15 @@ mod tests {
             trap_listener.accept().is_err(),
             "trap listener must receive 0 connections"
         );
+    }
+
+    #[test]
+    fn missing_epss_percentile_remains_none() {
+        let mut map = BTreeMap::new();
+        let body = r#"{"status":"OK","data":[{"cve":"CVE-2024-1111","epss":"0.25"}]}"#;
+        assert!(parse_epss_response(body, &mut map).is_ok());
+        let entry = map.get("CVE-2024-1111");
+        assert!(entry.is_some());
+        assert_eq!(entry.and_then(|e| e.percentile), None);
     }
 }

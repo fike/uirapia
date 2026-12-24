@@ -6,39 +6,116 @@
   const html = document.documentElement;
   const themeClasses = ["light", "rust", "coal", "navy", "ayu"];
   const darkThemes = new Set(["coal", "navy", "ayu"]);
+  const redundantIds = [
+    "mdbook-theme-rust",
+    "mdbook-theme-navy",
+    "mdbook-theme-ayu",
+    "rust",
+    "navy",
+    "ayu",
+  ];
+  let syncingFromStorage = false;
 
-  function setHtmlThemeClass(theme) {
-    for (const cls of themeClasses) {
-      html.classList.remove(cls);
+  const themeList =
+    document.getElementById("mdbook-theme-list") || document.getElementById("theme-list");
+
+  // Remove redundant theme options from DOM so arrow/Home/End keyboard navigation works cleanly.
+  if (themeList) {
+    for (const id of redundantIds) {
+      const btn = document.getElementById(id);
+      if (btn) {
+        const item = btn.closest("li");
+        if (item && themeList.contains(item)) {
+          item.remove();
+        } else {
+          btn.remove();
+        }
+      }
     }
-    html.classList.add(theme);
   }
 
-  function applyMdbookTheme(theme) {
-    setHtmlThemeClass(theme);
-    try {
-      localStorage.setItem("mdbook-theme", theme);
-    } catch {
-      // Ignore restricted storage contexts.
+  function findHighlightSheet(names) {
+    for (const name of names) {
+      const el = document.getElementById(name);
+      if (el instanceof HTMLLinkElement) return el;
     }
+    return null;
+  }
+
+  function resolveCurrentTheme() {
+    for (const cls of themeClasses) {
+      if (html.classList.contains(cls)) {
+        return darkThemes.has(cls) ? "coal" : "light";
+      }
+    }
+    return window.matchMedia("(prefers-color-scheme: dark)").matches ? "coal" : "light";
+  }
+
+  function syncHighlightAndClasses(theme) {
+    const normalized = darkThemes.has(theme) ? "coal" : "light";
+    for (const cls of themeClasses) {
+      if (cls !== normalized) {
+        html.classList.remove(cls);
+      }
+    }
+    if (!html.classList.contains(normalized)) {
+      html.classList.add(normalized);
+    }
+
+    const lightSheet = findHighlightSheet(["mdbook-highlight-css", "highlight-css"]);
+    const darkSheet = findHighlightSheet(["mdbook-tomorrow-night-css", "tomorrow-night-css"]);
+    const ayuSheet = findHighlightSheet(["mdbook-ayu-highlight-css", "ayu-highlight-css"]);
+    if (ayuSheet) ayuSheet.disabled = true;
+    if (darkSheet) darkSheet.disabled = normalized !== "coal";
+    if (lightSheet) lightSheet.disabled = normalized === "coal";
+  }
+
+  function findThemeButton(target) {
+    return (
+      document.getElementById(`mdbook-theme-${target}`) || document.getElementById(target)
+    );
+  }
+
+  function activateBookTheme(target) {
+    const resolved =
+      target === "default_theme"
+        ? window.matchMedia("(prefers-color-scheme: dark)").matches
+          ? "coal"
+          : "light"
+        : darkThemes.has(target)
+          ? "coal"
+          : "light";
+    const btn = themeList ? findThemeButton(target) : null;
+    if (btn) {
+      syncingFromStorage = true;
+      try {
+        btn.click();
+      } finally {
+        syncingFromStorage = false;
+      }
+    }
+    syncHighlightAndClasses(resolved);
   }
 
   try {
     const landingScheme = localStorage.getItem("color-scheme");
     if (landingScheme === "light" || landingScheme === "dark") {
       const target = landingScheme === "dark" ? "coal" : "light";
-      if (!html.classList.contains(target)) {
-        applyMdbookTheme(target);
+      if (!html.classList.contains(target) || html.classList.contains(target === "coal" ? "light" : "coal")) {
+        activateBookTheme(target);
+      } else {
+        syncHighlightAndClasses(target);
       }
+    } else {
+      syncHighlightAndClasses(resolveCurrentTheme());
     }
   } catch {
-    // Ignore restricted storage contexts.
+    syncHighlightAndClasses(resolveCurrentTheme());
   }
 
-  const themeList =
-    document.getElementById("mdbook-theme-list") || document.getElementById("theme-list");
   if (themeList) {
     themeList.addEventListener("click", (event) => {
+      if (syncingFromStorage) return;
       const btn = event.target instanceof Element ? event.target.closest("button.theme") : null;
       if (!btn || !btn.id) return;
       const rawTheme = btn.id.replace(/^mdbook-theme-/, "");
@@ -48,14 +125,19 @@
         } catch {
           // Ignore restricted storage contexts.
         }
+        const sysTheme = window.matchMedia("(prefers-color-scheme: dark)").matches
+          ? "coal"
+          : "light";
+        queueMicrotask(() => syncHighlightAndClasses(sysTheme));
         return;
       }
-      const scheme = darkThemes.has(rawTheme) ? "dark" : "light";
+      const normalized = darkThemes.has(rawTheme) ? "coal" : "light";
       try {
-        localStorage.setItem("color-scheme", scheme);
+        localStorage.setItem("color-scheme", normalized === "coal" ? "dark" : "light");
       } catch {
         // Ignore restricted storage contexts.
       }
+      queueMicrotask(() => syncHighlightAndClasses(normalized));
     });
   }
 
@@ -63,28 +145,23 @@
     if (event.key === "color-scheme") {
       const val = event.newValue;
       if (val === "light" || val === "dark") {
-        setHtmlThemeClass(val === "dark" ? "coal" : "light");
+        activateBookTheme(val === "dark" ? "coal" : "light");
       } else {
-        const sysTheme = window.matchMedia("(prefers-color-scheme: dark)").matches
-          ? "coal"
-          : "light";
-        setHtmlThemeClass(sysTheme);
+        activateBookTheme("default_theme");
       }
     } else if (event.key === "mdbook-theme") {
       const val = event.newValue;
       if (val && themeClasses.includes(val)) {
-        setHtmlThemeClass(val);
+        activateBookTheme(darkThemes.has(val) ? "coal" : "light");
       } else if (!val) {
-        const sysTheme = window.matchMedia("(prefers-color-scheme: dark)").matches
-          ? "coal"
-          : "light";
-        setHtmlThemeClass(sysTheme);
+        activateBookTheme("default_theme");
       }
     }
   });
 })();
 
 (function attachUirapiaHomeLink() {
+  if (document.querySelector(".uirapia-home-link")) return;
   const rightButtons = document.querySelector(".right-buttons");
   if (!rightButtons) return;
 
@@ -92,14 +169,16 @@
   const link = document.createElement("a");
   link.className = "uirapia-home-link";
   link.href = `${rootPrefix}../`;
-  link.setAttribute("aria-label", "Return to Uirapia landing page");
-  link.setAttribute("title", "Return to Uirapia landing page");
+  link.setAttribute("title", "Uirapia Home");
 
-  const arrow = document.createTextNode("\u2190");
+  const arrow = document.createElement("span");
+  arrow.setAttribute("aria-hidden", "true");
+  arrow.textContent = "\u2190";
   const full = document.createElement("span");
   full.className = "uirapia-home-full";
   full.textContent = "Uirapia";
-  const tail = document.createTextNode("Home");
+  const tail = document.createElement("span");
+  tail.textContent = "Home";
   link.append(arrow, full, tail);
   rightButtons.prepend(link);
 })();
@@ -122,7 +201,7 @@
   const titleEl = document.createElement("h2");
   titleEl.id = "uirapia-zoom-title";
   titleEl.className = "uirapia-zoom-title";
-  titleEl.textContent = "Benchmark Chart";
+  titleEl.textContent = "Diagram";
 
   const actions = document.createElement("div");
   actions.className = "uirapia-zoom-actions";
@@ -136,7 +215,7 @@
   const rawLink = document.createElement("a");
   rawLink.className = "uirapia-zoom-btn";
   rawLink.target = "_blank";
-  rawLink.rel = "noopener";
+  rawLink.rel = "noopener noreferrer";
   rawLink.textContent = "Open SVG";
 
   const closeForm = document.createElement("form");
@@ -183,12 +262,68 @@
     }
   }
 
-  function openImage(img, invoker) {
-    const label = (img.getAttribute("alt") || "Benchmark Chart").trim();
+  function cloneSvgWithPrefixedIds(sourceSvg, prefix) {
+    const clone = sourceSvg.cloneNode(true);
+    const idMap = new Map();
+    for (const el of clone.querySelectorAll("[id]")) {
+      const oldId = el.getAttribute("id");
+      if (!oldId) continue;
+      const newId = `${prefix}${oldId}`;
+      idMap.set(oldId, newId);
+      el.setAttribute("id", newId);
+    }
+    if (idMap.size > 0) {
+      const all = [clone, ...clone.querySelectorAll("*")];
+      for (const el of all) {
+        const labelled = el.getAttribute("aria-labelledby");
+        if (labelled) {
+          el.setAttribute(
+            "aria-labelledby",
+            labelled
+              .split(/\s+/)
+              .map((tok) => idMap.get(tok) || tok)
+              .join(" "),
+          );
+        }
+        const fill = el.getAttribute("fill");
+        if (fill && fill.startsWith("url(#") && fill.endsWith(")")) {
+          const refId = fill.slice(5, -1);
+          if (idMap.has(refId)) {
+            el.setAttribute("fill", `url(#${idMap.get(refId)})`);
+          }
+        }
+        const markerEnd = el.getAttribute("marker-end");
+        if (markerEnd && markerEnd.startsWith("url(#") && markerEnd.endsWith(")")) {
+          const refId = markerEnd.slice(5, -1);
+          if (idMap.has(refId)) {
+            el.setAttribute("marker-end", `url(#${idMap.get(refId)})`);
+          }
+        }
+        const markerStart = el.getAttribute("marker-start");
+        if (markerStart && markerStart.startsWith("url(#") && markerStart.endsWith(")")) {
+          const refId = markerStart.slice(5, -1);
+          if (idMap.has(refId)) {
+            el.setAttribute("marker-start", `url(#${idMap.get(refId)})`);
+          }
+        }
+      }
+    }
+    return clone;
+  }
+
+  function openChart(figure, rawSrc, label, invoker) {
     titleEl.textContent = label;
-    zoomImg.src = img.currentSrc || img.src;
-    zoomImg.alt = label;
-    rawLink.href = img.getAttribute("src") || img.src;
+    rawLink.href = rawSrc;
+    const inlineSvg = figure.querySelector(".uirapia-chart-trigger svg");
+    if (inlineSvg) {
+      const cloned = cloneSvgWithPrefixedIds(inlineSvg, "zoom-");
+      stage.replaceChildren(cloned);
+    } else {
+      const img = figure.querySelector(".uirapia-chart-trigger img");
+      zoomImg.src = img ? img.currentSrc || img.src : rawSrc;
+      zoomImg.alt = label;
+      stage.replaceChildren(zoomImg);
+    }
     setMagnified(false);
 
     if (invoker instanceof HTMLElement) {
@@ -197,17 +332,42 @@
     dialog.showModal();
   }
 
-  for (const img of images) {
-    if (img.closest("a, button, .uirapia-chart-figure")) continue;
+  async function tryInlineSvg(trigger, img, rawSrc, label, idx) {
+    if (window.location.protocol === "file:") return;
+    try {
+      const res = await fetch(rawSrc);
+      if (!res.ok) return;
+      const text = await res.text();
+      const parsed = new DOMParser().parseFromString(text, "image/svg+xml");
+      const svgRoot = parsed.documentElement;
+      if (!svgRoot || svgRoot.localName !== "svg") return;
+      if (svgRoot.querySelector("parsererror")) return;
+      const imported = document.importNode(svgRoot, true);
+      const unique = cloneSvgWithPrefixedIds(imported, `inline-${idx}-`);
+      if (!unique.getAttribute("aria-labelledby") && !unique.getAttribute("aria-label")) {
+        unique.setAttribute("aria-label", label);
+      }
+      if (!unique.classList.contains("uirapia-svg-bench")) {
+        unique.classList.add("uirapia-svg-bench");
+      }
+      img.replaceWith(unique);
+    } catch {
+      // Keep the fallback <img> when inline fetch fails.
+    }
+  }
 
-    const label = (img.getAttribute("alt") || "Benchmark Chart").trim();
+  images.forEach((img, idx) => {
+    if (img.closest("a, button, .uirapia-chart-figure")) return;
+
+    const rawSrc = img.getAttribute("src") || img.src;
+    const label = (img.getAttribute("alt") || "Diagram").trim();
     const figure = document.createElement("figure");
     figure.className = "uirapia-chart-figure";
 
     const trigger = document.createElement("button");
     trigger.type = "button";
     trigger.className = "uirapia-chart-trigger";
-    trigger.setAttribute("aria-label", `Zoom chart: ${label}`);
+    trigger.setAttribute("aria-label", `Zoom diagram: ${label}`);
 
     const caption = document.createElement("figcaption");
     caption.className = "uirapia-chart-bar";
@@ -221,21 +381,34 @@
 
     caption.append(capText, hint);
 
-    // Replace mdBook 0.5's <label class="checkbox-label"> wrapper cleanly to avoid nested interactive controls
+    // Replace mdBook's <label class="checkbox-label"> wrapper and avoid placing <figure> inside <p>.
     const checkboxWrapper = img.closest("label.checkbox-label");
     const anchorNode = checkboxWrapper || img;
     const parent = anchorNode.parentNode;
-    if (!parent) continue;
+    if (!parent) return;
 
-    parent.insertBefore(figure, anchorNode);
     trigger.append(img);
     figure.append(trigger, caption);
-    if (checkboxWrapper) {
-      checkboxWrapper.remove();
+
+    if (parent instanceof HTMLElement && parent.tagName === "P") {
+      if (checkboxWrapper) {
+        checkboxWrapper.remove();
+      }
+      if (parent.textContent.trim() === "" && parent.children.length === 0) {
+        parent.replaceWith(figure);
+      } else {
+        parent.after(figure);
+      }
+    } else {
+      parent.insertBefore(figure, anchorNode);
+      if (checkboxWrapper) {
+        checkboxWrapper.remove();
+      }
     }
 
-    trigger.addEventListener("click", () => openImage(img, trigger));
-  }
+    trigger.addEventListener("click", () => openChart(figure, rawSrc, label, trigger));
+    void tryInlineSvg(trigger, img, rawSrc, label, idx);
+  });
 
   scaleBtn.addEventListener("click", () => {
     setMagnified(stage.getAttribute("data-magnified") !== "true");

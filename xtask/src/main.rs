@@ -1019,6 +1019,121 @@ fn stamp_html_asset_hashes(dir: &Path, replacements: &[(&str, &str)]) -> Result<
     Ok(())
 }
 
+fn postprocess_mdbook_html(html: &str, rel_to_site_root: &str, is_toc: bool) -> String {
+    const EDIT_BAD: &str = "https://github.com/fike/uirapia/edit/main/site/mdbook/../../docs/";
+    const EDIT_GOOD: &str = "https://github.com/fike/uirapia/edit/main/docs/";
+    const REDUNDANT_THEME_IDS: &[&str] = &[
+        "id=\"mdbook-theme-rust\"",
+        "id=\"mdbook-theme-navy\"",
+        "id=\"mdbook-theme-ayu\"",
+        "id=\"rust\"",
+        "id=\"navy\"",
+        "id=\"ayu\"",
+    ];
+
+    let normalized = html.replace(EDIT_BAD, EDIT_GOOD);
+    let mut lines_out = Vec::new();
+    let mut in_menu_title = false;
+    for line in normalized.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("<li") && REDUNDANT_THEME_IDS.iter().any(|pat| line.contains(pat)) {
+            continue;
+        }
+        if trimmed.starts_with("<link rel=\"stylesheet\"")
+            && (trimmed.contains("\"fonts/fonts") || trimmed.contains("/fonts/fonts"))
+        {
+            continue;
+        }
+        if !is_toc && trimmed.starts_with("<link rel=\"shortcut icon\"") {
+            continue;
+        }
+        let mut updated = line.to_string();
+        if updated.contains("<h1 class=\"menu-title\">") {
+            updated = updated.replace("<h1 class=\"menu-title\">", "<div class=\"menu-title\">");
+            if updated.contains("</h1>") {
+                updated = updated.replacen("</h1>", "</div>", 1);
+            } else {
+                in_menu_title = true;
+            }
+        } else if in_menu_title && updated.contains("</h1>") {
+            updated = updated.replacen("</h1>", "</div>", 1);
+            in_menu_title = false;
+        }
+        if !is_toc && updated.contains("<main>") {
+            updated = updated.replace("<main>", "<main id=\"main-content\" tabindex=\"-1\">");
+        }
+        lines_out.push(updated);
+    }
+    let mut out = lines_out.join("\n");
+    if normalized.ends_with('\n') {
+        out.push('\n');
+    }
+    if !is_toc {
+        if !out.contains("class=\"uirapia-skip-link\"")
+            && let Some(pos) = out.find("<body>")
+        {
+            let insert_at = pos + "<body>".len();
+            out.insert_str(
+                insert_at,
+                "\n    <a class=\"uirapia-skip-link\" href=\"#main-content\">Skip to main content</a>",
+            );
+        }
+        if !out.contains("class=\"uirapia-home-link\"")
+            && let Some(pos) = out.find("<div class=\"right-buttons\">")
+        {
+            let insert_at = pos + "<div class=\"right-buttons\">".len();
+            let home_html = format!(
+                "\n                        <a class=\"uirapia-home-link\" href=\"{rel_to_site_root}\"><span aria-hidden=\"true\">&#8592;</span><span class=\"uirapia-home-full\">Uirapia</span><span>Home</span></a>"
+            );
+            out.insert_str(insert_at, &home_html);
+        }
+    }
+    out
+}
+
+fn postprocess_mdbook_dir(docs_root: &Path, dir: &Path) -> Result<(), String> {
+    let entries = fs::read_dir(dir)
+        .map_err(|err| format!("failed reading directory {}: {err}", dir.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|err| err.to_string())?;
+        let path = entry.path();
+        if path.is_dir() {
+            if path == docs_root.join("fonts") {
+                fs::remove_dir_all(&path)
+                    .map_err(|err| format!("failed removing {}: {err}", path.display()))?;
+                continue;
+            }
+            postprocess_mdbook_dir(docs_root, &path)?;
+        } else if path.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+            n.starts_with("favicon")
+                && Path::new(n)
+                    .extension()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("png"))
+        }) {
+            fs::remove_file(&path)
+                .map_err(|err| format!("failed removing {}: {err}", path.display()))?;
+        } else if path.extension().is_some_and(|ext| ext == "html") {
+            let rel = path
+                .strip_prefix(docs_root)
+                .map_err(|err| err.to_string())?;
+            let depth = rel.components().count().saturating_sub(1);
+            let rel_to_site_root = "../".repeat(depth + 1);
+            let is_toc = rel
+                .file_name()
+                .and_then(|n| n.to_str())
+                .is_some_and(|n| n == "toc.html");
+            let raw = fs::read_to_string(&path)
+                .map_err(|err| format!("failed reading {}: {err}", path.display()))?;
+            let updated = postprocess_mdbook_html(&raw, &rel_to_site_root, is_toc);
+            if updated != raw {
+                fs::write(&path, updated)
+                    .map_err(|err| format!("failed writing {}: {err}", path.display()))?;
+            }
+        }
+    }
+    Ok(())
+}
+
 fn build_site(root: &Path, out_dir: &Path) -> Result<(), String> {
     let site_dir = root.join("site");
     let mdbook_dir = site_dir.join("mdbook");
@@ -1093,6 +1208,7 @@ fn build_site(root: &Path, out_dir: &Path) -> Result<(), String> {
     }
 
     run_cmd(root, "mdbook", &["build", mdbook_arg, "-d", docs_out_arg])?;
+    postprocess_mdbook_dir(&docs_out, &docs_out)?;
 
     let book_css_hash = hash_asset_file(&mdbook_dir.join("theme/uirapia-book.css"))?;
     let book_js_hash = hash_asset_file(&mdbook_dir.join("theme/uirapia-book.js"))?;
@@ -1181,8 +1297,8 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::{
-        check_spdx_headers, load_subagents_from, prune_orphaned_entries, validate_init_cmd_parity,
-        validate_pack_subagents, validate_skills_dir,
+        check_spdx_headers, load_subagents_from, postprocess_mdbook_html, prune_orphaned_entries,
+        validate_init_cmd_parity, validate_pack_subagents, validate_skills_dir,
     };
     use std::collections::BTreeSet;
     use std::fs;
@@ -1409,5 +1525,72 @@ mod tests {
         .map_err(|e| e.to_string())?;
         check_spdx_headers(&root)?;
         Ok(())
+    }
+
+    #[test]
+    fn postprocess_mdbook_html_supports_v04_and_v05_markup() {
+        let v05 = "\
+<link rel=\"icon\" href=\"favicon.svg\">\n\
+<link rel=\"shortcut icon\" href=\"favicon.png\">\n\
+<link rel=\"preload\" href=\"../assets/fonts/work-sans-latin.woff2\" as=\"font\" type=\"font/woff2\" crossorigin>\n\
+<link rel=\"stylesheet\" href=\"../fonts/fonts-9644e21d.css\">\n\
+<body>\n\
+<ul id=\"mdbook-theme-list\">\n\
+  <li role=\"none\"><button role=\"menuitem\" class=\"theme\" id=\"mdbook-theme-light\">Light</button></li>\n\
+  <li role=\"none\"><button role=\"menuitem\" class=\"theme\" id=\"mdbook-theme-rust\">Rust</button></li>\n\
+  <li role=\"none\"><button role=\"menuitem\" class=\"theme\" id=\"mdbook-theme-coal\">Coal</button></li>\n\
+  <li role=\"none\"><button role=\"menuitem\" class=\"theme\" id=\"mdbook-theme-navy\">Navy</button></li>\n\
+  <li role=\"none\"><button role=\"menuitem\" class=\"theme\" id=\"mdbook-theme-ayu\">Ayu</button></li>\n\
+</ul>\n\
+<h1 class=\"menu-title\">Uirapia Documentation</h1>\n\
+<div class=\"right-buttons\">\n\
+  <a href=\"https://github.com/fike/uirapia/edit/main/site/mdbook/../../docs/README.md\" rel=\"edit\">Edit</a>\n\
+</div>\n\
+<main>\n\
+<h1>Hub</h1>\n\
+</main>\n";
+        let out_v05 = postprocess_mdbook_html(v05, "../", false);
+        assert!(!out_v05.contains("shortcut icon"));
+        assert!(!out_v05.contains("fonts/fonts-9644e21d.css"));
+        assert!(out_v05.contains("../assets/fonts/work-sans-latin.woff2"));
+        assert!(!out_v05.contains("mdbook-theme-rust"));
+        assert!(!out_v05.contains("mdbook-theme-navy"));
+        assert!(!out_v05.contains("mdbook-theme-ayu"));
+        assert!(out_v05.contains("mdbook-theme-light"));
+        assert!(out_v05.contains("mdbook-theme-coal"));
+        assert!(out_v05.contains("<div class=\"menu-title\">Uirapia Documentation</div>"));
+        assert_eq!(out_v05.matches("<h1").count(), 1);
+        assert!(out_v05.contains("class=\"uirapia-skip-link\" href=\"#main-content\""));
+        assert!(out_v05.contains("<main id=\"main-content\" tabindex=\"-1\">"));
+        assert!(out_v05.contains("class=\"uirapia-home-link\" href=\"../\""));
+        assert!(out_v05.contains("https://github.com/fike/uirapia/edit/main/docs/README.md"));
+
+        let v04 = "\
+<link rel=\"stylesheet\" href=\"fonts/fonts.css\">\n\
+<body>\n\
+<ul id=\"theme-list\">\n\
+  <li role=\"none\"><button role=\"menuitem\" class=\"theme\" id=\"rust\">Rust</button></li>\n\
+  <li role=\"none\"><button role=\"menuitem\" class=\"theme\" id=\"navy\">Navy</button></li>\n\
+  <li role=\"none\"><button role=\"menuitem\" class=\"theme\" id=\"ayu\">Ayu</button></li>\n\
+  <li role=\"none\"><button role=\"menuitem\" class=\"theme\" id=\"coal\">Coal</button></li>\n\
+</ul>\n\
+<h1 class=\"menu-title\">Uirapia Documentation</h1>\n\
+<div class=\"right-buttons\"></div>\n\
+<main><h1>Page</h1></main>\n";
+        let out_v04 = postprocess_mdbook_html(v04, "../../", false);
+        assert!(!out_v04.contains("fonts/fonts.css"));
+        assert!(!out_v04.contains("id=\"rust\""));
+        assert!(!out_v04.contains("id=\"navy\""));
+        assert!(!out_v04.contains("id=\"ayu\""));
+        assert!(out_v04.contains("id=\"coal\""));
+        assert!(out_v04.contains("class=\"uirapia-home-link\" href=\"../../\""));
+        assert_eq!(out_v04.matches("<h1").count(), 1);
+
+        let toc_out = postprocess_mdbook_html(
+            "<link rel=\"stylesheet\" href=\"fonts/fonts.css\">\n<body></body>\n",
+            "../",
+            true,
+        );
+        assert!(!toc_out.contains("fonts/fonts.css"));
     }
 }

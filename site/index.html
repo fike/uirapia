@@ -20,7 +20,11 @@
   <meta property="og:title" content="Uirapia — Single-Binary Rust AppSec Engine">
   <meta property="og:description" content="Zero-Docker Application Security in one static Rust binary: Tree-sitter SAST, SIMD Secrets, Reachable SCA (EPSS/KEV), Cloud IaC, OCI images, and offline MCP/LSP.">
   <meta property="og:type" content="website">
+  <meta property="og:url" content="https://fike.github.io/uirapia/">
   <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
+  <link rel="preload" href="./assets/fonts/bricolage-grotesque-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="./assets/fonts/work-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="./assets/fonts/jetbrains-mono-latin.woff2" as="font" type="font/woff2" crossorigin>
   <link rel="stylesheet" href="./styles/main.css">
   <script type="module" src="./scripts/main.js"></script>
 </head>
@@ -155,32 +159,32 @@
           </div>
 
           <div class="plate-schematic">
-            <svg viewBox="0 0 520 160" role="img" aria-label="Diagram of single-pass parallel file reading fanning into SAST, Secrets, Reachable SCA, and IaC/MCP engines, then converging into SARIF, CycloneDX, OpenVEX, MCP, and LSP outputs">
-              <rect x="6" y="42" width="124" height="76" fill="none" stroke="currentColor" stroke-width="1.5"/>
-              <text x="68" y="73" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="12" font-weight="600" fill="currentColor">1× FILE READ</text>
-              <text x="68" y="94" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" fill="var(--ink-muted)">ignore + rayon</text>
+            <svg viewBox="0 0 560 164" role="img" aria-label="Diagram of single-pass parallel file reading fanning into SAST, Secrets, Reachable SCA, and IaC/MCP engines, then converging into SARIF, CycloneDX, OpenVEX, MCP, and LSP outputs">
+              <rect x="6" y="44" width="124" height="76" fill="none" stroke="currentColor" stroke-width="1.5"/>
+              <text x="68" y="75" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="12" font-weight="600" fill="currentColor">1× FILE READ</text>
+              <text x="68" y="96" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" fill="var(--ink-muted)">ignore + rayon</text>
 
-              <path d="M130 80h32M162 24v112M162 24h26M162 61h26M162 99h26M162 136h26" stroke="currentColor" stroke-width="1.4" fill="none"/>
+              <path d="M130 82h28M158 24v116M158 24h24M158 62h24M158 101h24M158 140h24" stroke="currentColor" stroke-width="1.4" fill="none"/>
 
-              <rect x="188" y="9" width="150" height="30" fill="none" stroke="currentColor" stroke-width="1.4"/>
-              <text x="263" y="28" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" fill="currentColor">Tree-sitter SAST (29)</text>
+              <rect x="182" y="9" width="184" height="30" fill="none" stroke="currentColor" stroke-width="1.4"/>
+              <text x="274" y="28" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" fill="currentColor">Tree-sitter SAST (29)</text>
 
-              <rect x="188" y="46" width="150" height="30" fill="none" stroke="currentColor" stroke-width="1.4"/>
-              <text x="263" y="65" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" fill="currentColor">SIMD Secrets (4)</text>
+              <rect x="182" y="47" width="184" height="30" fill="none" stroke="currentColor" stroke-width="1.4"/>
+              <text x="274" y="66" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" fill="currentColor">SIMD Secrets (4)</text>
 
-              <rect x="188" y="84" width="150" height="30" fill="none" stroke="currentColor" stroke-width="1.4"/>
-              <text x="263" y="103" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" fill="currentColor">Reachable SCA (1)</text>
+              <rect x="182" y="86" width="184" height="30" fill="none" stroke="currentColor" stroke-width="1.4"/>
+              <text x="274" y="105" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" fill="currentColor">Reachable SCA (1)</text>
 
-              <rect x="188" y="121" width="150" height="30" fill="none" stroke="currentColor" stroke-width="1.4"/>
-              <text x="263" y="140" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" fill="currentColor">IaC &amp; MCP Audit (24)</text>
+              <rect x="182" y="125" width="184" height="30" fill="none" stroke="currentColor" stroke-width="1.4"/>
+              <text x="274" y="144" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" fill="currentColor">IaC &amp; MCP Audit (24)</text>
 
-              <path d="M338 24h24M338 61h24M338 99h24M338 136h24M362 24v112M362 80h24" stroke="currentColor" stroke-width="1.4" fill="none"/>
+              <path d="M366 24h20M366 62h20M366 101h20M366 140h20M386 24v116M386 82h20" stroke="currentColor" stroke-width="1.4" fill="none"/>
 
-              <rect x="386" y="26" width="128" height="108" fill="none" stroke="var(--emerald)" stroke-width="1.8"/>
-              <text x="450" y="54" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" font-weight="600" fill="var(--emerald)">SARIF · CycloneDX</text>
-              <text x="450" y="76" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" fill="currentColor">MCP · LSP · CLI</text>
-              <text x="450" y="98" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" fill="var(--ink-muted)">OpenVEX v0.2.0</text>
-              <text x="450" y="118" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" fill="var(--signal)">0/1/2/3 exits</text>
+              <rect x="406" y="26" width="148" height="112" fill="none" stroke="var(--emerald)" stroke-width="1.8"/>
+              <text x="480" y="55" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" font-weight="600" fill="var(--emerald)">SARIF · CycloneDX</text>
+              <text x="480" y="78" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" fill="currentColor">MCP · LSP · CLI</text>
+              <text x="480" y="100" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" fill="var(--ink-muted)">OpenVEX v0.2.0</text>
+              <text x="480" y="121" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" fill="var(--signal)">0/1/2/3 exits</text>
             </svg>
           </div>
 
@@ -265,7 +269,7 @@ uirapia scan .
 
 <span class="code-comment"># Incremental PR gate on files modified relative to main + history commits</span>
 uirapia scan . --diff origin/main --git-history --fail-on high</code></pre>
-                <pre class="panel-code-output" role="group" aria-label="Sample terminal output"><code><span class="code-ok">uirapia: scanned 4,149 file(s) -&gt; 0 finding(s) (0 &gt;= high, 0 suppressed) [73 ms]</span></code></pre>
+                <pre class="panel-code-output" role="group" aria-label="Sample terminal output"><code><span class="code-ok">uirapia: scanned 4149 file(s) -&gt; 0 finding(s) (0 &gt;= high, 0 suppressed)</span></code></pre>
               </div>
             </div>
           </div>

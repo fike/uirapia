@@ -24,8 +24,16 @@ colors:
   sage-ash-muted: "#a2b3aa"
   calibration-hairline-light: "#c5cbbd"
   calibration-hairline-dark: "#25332e"
+  control-border-light: "#6a7870"
+  control-border-dark: "#687971"
   instrument-bezel-light: "#16231d"
   instrument-bezel-dark: "#cfd6c8"
+  scroll-track-light: "#e3e6dc"
+  scroll-track-dark: "#141c19"
+  scroll-thumb-light: "#6a7870"
+  scroll-thumb-dark: "#5f756b"
+  backdrop-light: "rgb(16 25 21 / 0.74)"
+  backdrop-dark: "rgb(6 10 9 / 0.82)"
 typography:
   display:
     fontFamily: "Bricolage Grotesque, ui-sans-serif, system-ui, sans-serif"
@@ -181,7 +189,7 @@ The palette pairs warm mineral neutrals and cool deep-slate dark neutrals with h
 
 The page uses a single centered calibration column (`min(76rem, 100% - 2.5rem)`) divided vertically by full-bleed `1px` bottom borders (`--rule`). Each `.dossier-section` applies generous vertical breathing room (`clamp(3rem, 6vw, 4.75rem)`), keeping more vertical space above section headings than between headings and their `.section-header` lead (`2rem` bottom margin).
 
-- **Sticky Header:** `4rem` minimum height with single-row flexbox alignment (`1.5rem` gap) and `nowrap` children. A `ResizeObserver` switches `.site-header` between inline navigation (`.is-wide`) and a native `[popover="auto"]` menu anchored below `.menu-button`.
+- **Sticky Header:** `4rem` minimum height with single-row flexbox alignment (`1.5rem` gap) and `nowrap` children. A `ResizeObserver` switches `.site-header` between inline navigation (`.is-wide`) and a native `[popover="auto"]` menu anchored below `.menu-button` (with CSS `@media (width >= 60rem)` pre-hydration avoiding desktop `[Menu]` flashes). Below `30rem`, outer gutters and control gaps tighten (`1.5rem` total gutter, `0.5rem` gap); below `25rem`, `.logo-version` hides so `320px` viewports keep zero horizontal overflow with `44×44px` touch targets.
 - **Asymmetric Hero Grid:** Two-column grid (`minmax(0, 1.25fr) minmax(0, 0.9fr)` with `clamp(1.5rem, 3.5vw, 2.75rem)` gap) placing thesis, tolerance pills, install console, and CTAs opposite the single-pass calibration plate; collapses to one column below `58rem`.
 - **Workflow Bench Split:** Inside `.panel-inner`, prose/facts (`0.9fr`) sit beside terminal code (`1.1fr`) with `1.75rem` gap and `1.5rem` padding; collapses to one column below `52rem` (`1.15rem` padding).
 - **Collapsed-Hairline Cell Grids & Benchmark Charts:** `.crate-grid` (`minmax(min(19.5rem, 100%), 1fr)`) forms a zero-gap `auto-fit` matrix with `--rule-strong` borders; `.bench-charts-grid` pairs interactive `.chart-plate` figures collapsing below `68rem`, each opening a native `<dialog closedby="any">` lightbox (`.chart-zoom-dialog`).
@@ -226,7 +234,7 @@ Components behave like physical calibration hardware: flat matte plates, mechani
 - **Style & Behavior:** Full-width `--surface` enclosure framed by `1px solid --rule-strong` with a `--surface-alt` `.tablist` rail. Tabs (`0.9rem 1.25rem`, `600` weight, `1px solid --rule` right dividers) support `ArrowLeft`/`ArrowRight`/Home/End keyboard navigation (`focusgroup="tablist nomemory"`) and horizontal scroll-linked fade masks (`scroll(self inline)`), tightening to `0.85rem 1rem` padding with `2.75rem` min height while remaining a scrollable horizontal rail below `44rem`. Active `[aria-selected="true"]` tabs switch background to `--surface` with a `3px solid var(--emerald)` flush-bottom bar (`Highlight` in `forced-colors`). Inactive `[role="tabpanel"]` elements use `hidden="until-found"` and auto-activate on browser find-in-page (`beforematch`), keeping layout padding strictly on `.panel-inner`.
 
 ### Calibration Data Tables (`.table-wrapper` / `.data-table`)
-- **Style & Behavior:** Scrollable `--surface` frame (`0.75rem` padding, `1px solid --rule-strong`) with a `--surface-alt` `.table-caption`. Sticky `thead th` cells use uppercase `0.76rem` `JetBrains Mono` (`0.04em` tracking); sticky `tbody th` cells lock row labels on horizontal scroll. Baseline rows (`.row-baseline`) wash with `--emerald-tint`; numeric columns (`.num`) right-align in `tabular-nums`. Below `42rem` container width, rows stack vertically with sticky row headers and generated `data-label` headings.
+- **Style & Behavior:** Scrollable `--surface` frame (`0.75rem` padding, `1px solid --rule-strong`) with a `--surface-alt` `.table-caption`. Sticky `thead th` cells use uppercase `0.76rem` `JetBrains Mono` (`0.04em` tracking); `thead th:first-child` pins at `inset-inline-start: 0` (`z-index: 3`) while sticky `tbody th` cells lock row labels on horizontal scroll. Baseline rows (`.row-baseline`) wash with `--emerald-tint`; numeric columns (`.num`) right-align in `tabular-nums`. Below `42rem` container width, rows stack vertically with sticky row headers and generated `data-label` headings.
 
 ## Do's and Don'ts
 

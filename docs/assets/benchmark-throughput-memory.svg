@@ -1,53 +1,80 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 470" role="img" aria-labelledby="bench-tm-title bench-tm-desc">
+<svg class="uirapia-svg-bench" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 470" role="img" aria-labelledby="bench-tm-title bench-tm-desc">
   <!-- SPDX-License-Identifier: Apache-2.0 -->
   <title id="bench-tm-title">Uirapia Empirical Throughput and Peak Memory Benchmark</title>
   <desc id="bench-tm-desc">Head-to-head comparison across 8 open-source 2025 repositories (37,683 files). Uirapia v0.1.0 scans all 8 repos in 1.29 seconds offline (1.49 seconds with live OSV DB) using 164.0 MB peak RSS (45.0 MB median across the 8 repos), compared to Gitleaks (9.21 s), Trivy (10.22 s), Horusec (34.02 s), OpenGrep (37.18 s, 1,206.5 MB RSS), and OSV-Scanner (66.32 s).</desc>
   <style>
-    :root {
-      --bg: #f2f3ed;
-      --surface: #fafbf7;
-      --surface-alt: #e6e8df;
-      --ink: #101915;
-      --ink-muted: #394841;
-      --rule: #c5cbbd;
-      --rule-strong: #16231d;
-      --emerald: #086646;
-      --emerald-tint: #ddeee7;
-      --signal: #b4360a;
-      --bar-muted: #7a8880;
+    .uirapia-svg-bench {
+      --s-bg: #f2f3ed;
+      --s-surface: #fafbf7;
+      --s-surface-alt: #e6e8df;
+      --s-ink: #101915;
+      --s-ink-muted: #394841;
+      --s-rule: #c5cbbd;
+      --s-rule-strong: #16231d;
+      --s-emerald: #086646;
+      --s-emerald-tint: #ddeee7;
+      --s-signal: #b4360a;
+      --s-bar-muted: #6c7a72;
     }
     @media (prefers-color-scheme: dark) {
-      :root {
-        --bg: #0b0f0e;
-        --surface: #131a18;
-        --surface-alt: #1a2421;
-        --ink: #eef1ea;
-        --ink-muted: #a2b3aa;
-        --rule: #25332e;
-        --rule-strong: #cfd6c8;
-        --emerald: #3cd89f;
-        --emerald-tint: #112b21;
-        --signal: #ff8f5c;
-        --bar-muted: #697b72;
+      :root:not(.light) .uirapia-svg-bench,
+      svg.uirapia-svg-bench:root {
+        --s-bg: #0b0f0e;
+        --s-surface: #131a18;
+        --s-surface-alt: #1a2421;
+        --s-ink: #eef1ea;
+        --s-ink-muted: #a2b3aa;
+        --s-rule: #25332e;
+        --s-rule-strong: #cfd6c8;
+        --s-emerald: #3cd89f;
+        --s-emerald-tint: #112b21;
+        --s-signal: #ff8f5c;
+        --s-bar-muted: #697b72;
       }
     }
-    .canvas { fill: var(--surface); stroke: var(--rule-strong); stroke-width: 1; }
-    .band { fill: var(--surface-alt); }
-    .rule { stroke: var(--rule); stroke-width: 1; }
-    .rule-strong { stroke: var(--rule-strong); stroke-width: 1; }
-    .track { fill: var(--bg); stroke: var(--rule); stroke-width: 1; }
-    .bar-emerald { fill: var(--emerald); }
-    .bar-muted { fill: var(--bar-muted); }
-    .bar-signal { fill: var(--signal); }
-    .badge-bg { fill: var(--emerald-tint); stroke: var(--emerald); stroke-width: 1; }
-    .heading { font: 700 14px "Work Sans", ui-sans-serif, system-ui, sans-serif; fill: var(--ink); }
-    .mono { font: 600 11px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--ink); font-variant-numeric: tabular-nums; }
-    .mono-muted { font: 500 10.5px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--ink-muted); font-variant-numeric: tabular-nums; }
-    .mono-emerald { font: 700 11px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--emerald); font-variant-numeric: tabular-nums; }
-    .mono-signal { font: 700 11px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--signal); font-variant-numeric: tabular-nums; }
-    .label { font: 600 12px "Work Sans", ui-sans-serif, system-ui, sans-serif; fill: var(--ink); }
-    .sublabel { font: 400 10.5px "Work Sans", ui-sans-serif, system-ui, sans-serif; fill: var(--ink-muted); }
-    .threshold { stroke: var(--signal); stroke-width: 1.2; stroke-dasharray: 4 3; }
+    :root.coal .uirapia-svg-bench {
+      --s-bg: #0b0f0e;
+      --s-surface: #131a18;
+      --s-surface-alt: #1a2421;
+      --s-ink: #eef1ea;
+      --s-ink-muted: #a2b3aa;
+      --s-rule: #25332e;
+      --s-rule-strong: #cfd6c8;
+      --s-emerald: #3cd89f;
+      --s-emerald-tint: #112b21;
+      --s-signal: #ff8f5c;
+      --s-bar-muted: #697b72;
+    }
+    :root.light .uirapia-svg-bench {
+      --s-bg: #f2f3ed;
+      --s-surface: #fafbf7;
+      --s-surface-alt: #e6e8df;
+      --s-ink: #101915;
+      --s-ink-muted: #394841;
+      --s-rule: #c5cbbd;
+      --s-rule-strong: #16231d;
+      --s-emerald: #086646;
+      --s-emerald-tint: #ddeee7;
+      --s-signal: #b4360a;
+      --s-bar-muted: #6c7a72;
+    }
+    .canvas { fill: var(--s-surface); stroke: var(--s-rule-strong); stroke-width: 1; }
+    .band { fill: var(--s-surface-alt); }
+    .rule { stroke: var(--s-rule); stroke-width: 1; }
+    .rule-strong { stroke: var(--s-rule-strong); stroke-width: 1; }
+    .track { fill: var(--s-bg); stroke: var(--s-rule); stroke-width: 1; }
+    .bar-emerald { fill: var(--s-emerald); }
+    .bar-muted { fill: var(--s-bar-muted); }
+    .bar-signal { fill: var(--s-signal); }
+    .badge-bg { fill: var(--s-emerald-tint); stroke: var(--s-emerald); stroke-width: 1; }
+    .heading { font: 700 14px "Work Sans", ui-sans-serif, system-ui, sans-serif; fill: var(--s-ink); }
+    .mono { font: 600 11px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-ink); font-variant-numeric: tabular-nums; }
+    .mono-muted { font: 500 10.5px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-ink-muted); font-variant-numeric: tabular-nums; }
+    .mono-emerald { font: 700 11px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-emerald); font-variant-numeric: tabular-nums; }
+    .mono-signal { font: 700 11px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-signal); font-variant-numeric: tabular-nums; }
+    .label { font: 600 12px "Work Sans", ui-sans-serif, system-ui, sans-serif; fill: var(--s-ink); }
+    .sublabel { font: 400 10.5px "Work Sans", ui-sans-serif, system-ui, sans-serif; fill: var(--s-ink-muted); }
+    .threshold { stroke: var(--s-signal); stroke-width: 1.2; stroke-dasharray: 4 3; }
   </style>
 
   <rect class="canvas" x="0.5" y="0.5" width="959" height="469"/>
@@ -123,7 +150,8 @@
   <line class="rule" x1="500" y1="78" x2="940" y2="78"/>
 
   <!-- 1,000 MB threshold line: 644 + 1000 * 0.168 = 812 -->
-  <line class="threshold" x1="812" y1="88" x2="812" y2="398"/>
+  <line class="threshold" x1="812" y1="84" x2="812" y2="398"/>
+  <text class="mono-signal" x="806" y="93" text-anchor="end">1 GB</text>
 
   <!-- Row 1: OSV-Scanner -->
   <text class="label" x="500" y="109">OSV-Scanner v2.7.1</text>
@@ -168,7 +196,7 @@
   <text class="mono-signal" x="862" y="374">1,206.5 MB</text>
 
   <text class="mono-muted" x="644" y="416">0 MB</text>
-  <text class="mono-signal" x="812" y="416" text-anchor="middle">1 GB</text>
+  <text class="mono-muted" x="728" y="416" text-anchor="middle">500 MB</text>
   <text class="mono-muted" x="854" y="416" text-anchor="end">1.25 GB</text>
 
   <!-- Footer -->

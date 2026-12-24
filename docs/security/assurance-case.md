@@ -19,15 +19,7 @@ This document presents Uirapia's formal **Security Assurance Case**, defining wh
 
 ## 2. Trust Boundaries & Data Flow
 
-```mermaid
-flowchart LR
-  B1["Untrusted Workspace Files, Git History & OCI Tarballs"] -->|"Boundary 1: Path Confinement & Byte Caps"| Core["uirapia-core & Parallel Engines"]
-  B2["Remote HTTPS Advisory Feeds (OSV, EPSS, KEV)"] -->|"Boundary 2: TLS 1.2/1.3 & Response Caps"| Sca["uirapia-sca Sync"]
-  Sca -->|"Local Cache JSON"| Core
-  B3["Untrusted Editor/LLM Stdio Client (MCP/LSP)"] -->|"Boundary 3: Workspace Confinement & No Network"| Proto["uirapia-mcp / uirapia-lsp"]
-  Core -->|"Boundary 4: Snippet Scrubbing & XML Escaping"| Proto
-  Core -->|"Boundary 5: SHA-256 Pinning & Stdio Caps"| Plug["Trusted External Subprocess Plugins"]
-```
+![Uirapia Trust Boundaries and Data Flow](../assets/trust-boundaries.svg)
 
 | Boundary | Untrusted Crossing | Enforced Controls |
 | :--- | :--- | :--- |

@@ -87,6 +87,7 @@ function initSiteNav() {
     observer.observe(menu);
   }
   syncLayout();
+  header.classList.add("nav-ready");
 
   /* Auto-close mobile popover after clicking an in-page #section link */
   menu.addEventListener("click", (event) => {

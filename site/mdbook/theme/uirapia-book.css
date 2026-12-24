@@ -97,6 +97,14 @@ html.rust {
   --searchresults-border-color: #c5cbbd;
   --searchresults-li-bg: #fafbf7;
   --search-mark-bg: #ddeee7;
+  --sidebar-header-border-color: #086646;
+  --footnote-highlight: #086646;
+  --blockquote-note-color: #086646;
+  --blockquote-tip-color: #086646;
+  --blockquote-warning-color: #9a3412;
+  --blockquote-caution-color: #b4360a;
+  --copy-button-filter: invert(26%) sepia(10%) saturate(500%) hue-rotate(100deg) brightness(92%) contrast(92%);
+  --copy-button-filter-hover: invert(25%) sepia(72%) saturate(850%) hue-rotate(128deg) brightness(92%) contrast(96%);
 }
 
 html.coal,
@@ -135,6 +143,14 @@ html.ayu {
   --searchresults-border-color: #25332e;
   --searchresults-li-bg: #131a18;
   --search-mark-bg: #112b21;
+  --sidebar-header-border-color: #3cd89f;
+  --footnote-highlight: #3cd89f;
+  --blockquote-note-color: #3cd89f;
+  --blockquote-tip-color: #3cd89f;
+  --blockquote-warning-color: #f4a872;
+  --blockquote-caution-color: #ff8f5c;
+  --copy-button-filter: invert(80%) sepia(8%) saturate(260%) hue-rotate(95deg) brightness(95%) contrast(90%);
+  --copy-button-filter-hover: invert(75%) sepia(42%) saturate(650%) hue-rotate(106deg) brightness(96%) contrast(92%);
 }
 
 /* Hide redundant mdBook themes aliased identically to Light / Coal */
@@ -254,7 +270,128 @@ th code {
   text-align: start;
 }
 
-.uirapia-chart-trigger img {
+/* Accessible skip link for keyboard navigation */
+.uirapia-skip-link {
+  position: fixed;
+  inset-block-start: -10rem;
+  inset-inline-start: 1.2rem;
+  z-index: 2000;
+  padding: 0.8rem 1.4rem;
+  background: var(--links);
+  color: var(--bg);
+  font-family: var(--uirapia-font-body);
+  font-size: 1.4rem;
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.uirapia-skip-link:focus,
+.uirapia-skip-link:focus-visible {
+  inset-block-start: 1rem;
+  outline: 2px solid var(--uirapia-rule-strong);
+  outline-offset: 2px;
+}
+
+#main-content:focus {
+  outline: none;
+}
+
+/* Reveal copy buttons on keyboard focus as well as hover, with accessible borders */
+pre:hover > .buttons,
+pre:focus-within > .buttons {
+  visibility: visible;
+  opacity: 1;
+}
+
+pre > .buttons button {
+  border-color: var(--uirapia-control-border);
+}
+
+/* High-contrast syntax highlighting aligned with Uirapia Light / Coal surfaces (WCAG AA/AAA) */
+html.light pre > code.hljs {
+  background: #fafbf7;
+  color: #101915;
+  border: 1px solid var(--table-border-color);
+}
+
+html.light .hljs-string,
+html.light .hljs-symbol,
+html.light .hljs-bullet {
+  color: #007000;
+}
+
+html.light .hljs-addition {
+  color: #176b2c;
+}
+
+html.coal pre > code.hljs {
+  background: #131a18;
+  color: #eef1ea;
+  border: 1px solid var(--table-border-color);
+}
+
+html.coal .hljs-comment,
+html.coal .hljs-quote {
+  color: #a8b8b0;
+}
+
+html.coal .hljs-variable,
+html.coal .hljs-attribute,
+html.coal .hljs-attr,
+html.coal .hljs-tag,
+html.coal .hljs-regexp,
+html.coal .hljs-name,
+html.coal .hljs-selector-id,
+html.coal .hljs-selector-class {
+  color: #f29089;
+}
+
+html.coal .hljs-number,
+html.coal .hljs-preprocessor,
+html.coal .hljs-pragma,
+html.coal .hljs-built_in,
+html.coal .hljs-literal,
+html.coal .hljs-params,
+html.coal .hljs-constant,
+html.coal .hljs-meta,
+html.coal .hljs-type {
+  color: #f4a872;
+}
+
+html.coal .hljs-string,
+html.coal .hljs-value,
+html.coal .hljs-inheritance,
+html.coal .hljs-header,
+html.coal .hljs-symbol,
+html.coal .hljs-bullet {
+  color: #c8d67a;
+}
+
+html.coal .hljs-title,
+html.coal .hljs-section,
+html.coal .hljs-hexcolor {
+  color: #9cd6ce;
+}
+
+html.coal .hljs-function {
+  color: #9ec5e6;
+}
+
+html.coal .hljs-keyword,
+html.coal .hljs-selector-tag {
+  color: #d6b8e0;
+}
+
+html.coal .hljs-addition {
+  color: #9be07a;
+}
+
+html.coal .hljs-deletion {
+  color: #ff8f8f;
+}
+
+.uirapia-chart-trigger img,
+.uirapia-chart-trigger svg {
   display: block;
   inline-size: 100%;
   block-size: auto;
@@ -387,14 +524,16 @@ th code {
   cursor: zoom-out;
 }
 
-.uirapia-zoom-img {
+.uirapia-zoom-img,
+.uirapia-zoom-stage svg {
   display: block;
   inline-size: 100%;
   block-size: auto;
   margin: 0 auto;
 }
 
-.uirapia-zoom-stage[data-magnified="true"] .uirapia-zoom-img {
+.uirapia-zoom-stage[data-magnified="true"] .uirapia-zoom-img,
+.uirapia-zoom-stage[data-magnified="true"] svg {
   inline-size: 150%;
   max-inline-size: none;
 }
@@ -403,7 +542,8 @@ th code {
   .uirapia-chart-figure,
   .uirapia-zoom-dialog,
   .uirapia-zoom-btn,
-  .uirapia-home-link {
+  .uirapia-home-link,
+  .uirapia-skip-link {
     border-color: ButtonText;
   }
 }

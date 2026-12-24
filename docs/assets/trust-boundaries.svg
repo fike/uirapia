@@ -1,0 +1,179 @@
+<svg class="uirapia-svg-bench" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 330" role="img" aria-labelledby="tb-title tb-desc">
+  <!-- SPDX-License-Identifier: Apache-2.0 -->
+  <title id="tb-title">Uirapia Trust Boundaries and Data Flow</title>
+  <desc id="tb-desc">Data flow across five security trust boundaries: B2 remote HTTPS advisory feeds enter uirapia-sca Sync over TLS 1.2/1.3 and write local cache JSON; B1 untrusted workspace files, Git history, and OCI tarballs enter uirapia-core and parallel engines under path confinement and byte caps; B5 uirapia-core invokes only SHA-256-pinned external subprocess plugins with stdio caps; B3 and B4 uirapia-mcp and uirapia-lsp enforce workspace confinement, no network access, secret scrubbing, and XML snippet escaping between uirapia-core and untrusted editor or LLM stdio clients, emitting sanitized SARIF, CycloneDX, and OpenVEX outputs.</desc>
+  <style>
+    .uirapia-svg-bench {
+      --s-bg: #f2f3ed;
+      --s-surface: #fafbf7;
+      --s-surface-alt: #e6e8df;
+      --s-ink: #101915;
+      --s-ink-muted: #394841;
+      --s-rule: #c5cbbd;
+      --s-rule-strong: #16231d;
+      --s-emerald: #086646;
+      --s-emerald-tint: #ddeee7;
+      --s-signal: #b4360a;
+      --s-signal-tint: #f8e6df;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root:not(.light) .uirapia-svg-bench,
+      svg.uirapia-svg-bench:root {
+        --s-bg: #0b0f0e;
+        --s-surface: #131a18;
+        --s-surface-alt: #1a2421;
+        --s-ink: #eef1ea;
+        --s-ink-muted: #a2b3aa;
+        --s-rule: #25332e;
+        --s-rule-strong: #cfd6c8;
+        --s-emerald: #3cd89f;
+        --s-emerald-tint: #112b21;
+        --s-signal: #ff8f5c;
+        --s-signal-tint: #2b1812;
+      }
+    }
+    :root.coal .uirapia-svg-bench {
+      --s-bg: #0b0f0e;
+      --s-surface: #131a18;
+      --s-surface-alt: #1a2421;
+      --s-ink: #eef1ea;
+      --s-ink-muted: #a2b3aa;
+      --s-rule: #25332e;
+      --s-rule-strong: #cfd6c8;
+      --s-emerald: #3cd89f;
+      --s-emerald-tint: #112b21;
+      --s-signal: #ff8f5c;
+      --s-signal-tint: #2b1812;
+    }
+    :root.light .uirapia-svg-bench {
+      --s-bg: #f2f3ed;
+      --s-surface: #fafbf7;
+      --s-surface-alt: #e6e8df;
+      --s-ink: #101915;
+      --s-ink-muted: #394841;
+      --s-rule: #c5cbbd;
+      --s-rule-strong: #16231d;
+      --s-emerald: #086646;
+      --s-emerald-tint: #ddeee7;
+      --s-signal: #b4360a;
+      --s-signal-tint: #f8e6df;
+    }
+    .canvas { fill: var(--s-surface); stroke: var(--s-rule-strong); stroke-width: 1; }
+    .band { fill: var(--s-surface-alt); }
+    .rule { stroke: var(--s-rule); stroke-width: 1; }
+    .box-ext { fill: var(--s-signal-tint); stroke: var(--s-signal); stroke-width: 1.4; }
+    .box-core { fill: var(--s-emerald-tint); stroke: var(--s-emerald); stroke-width: 1.6; }
+    .box-out { fill: var(--s-bg); stroke: var(--s-rule-strong); stroke-width: 1.3; }
+    .flow { stroke: var(--s-rule-strong); stroke-width: 1.4; fill: none; }
+    .flow-emerald { stroke: var(--s-emerald); stroke-width: 1.5; fill: none; }
+    .arrow-head { fill: var(--s-rule-strong); }
+    .arrow-head-emerald { fill: var(--s-emerald); }
+    .mono { font: 600 11px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-ink); font-variant-numeric: tabular-nums; }
+    .mono-muted { font: 500 10px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-ink-muted); font-variant-numeric: tabular-nums; }
+    .mono-emerald { font: 700 10.5px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-emerald); }
+    .mono-signal { font: 700 10px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-signal); }
+    .label { font: 700 12px "Work Sans", ui-sans-serif, system-ui, sans-serif; fill: var(--s-ink); }
+    .sublabel { font: 400 10.5px "Work Sans", ui-sans-serif, system-ui, sans-serif; fill: var(--s-ink-muted); }
+  </style>
+
+  <defs>
+    <marker id="tb-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path class="arrow-head" d="M 0 1 L 10 5 L 0 9 z"/>
+    </marker>
+    <marker id="tb-arrow-em" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path class="arrow-head-emerald" d="M 0 1 L 10 5 L 0 9 z"/>
+    </marker>
+  </defs>
+
+  <rect class="canvas" x="0.5" y="0.5" width="959" height="329"/>
+  <rect class="band" x="1" y="1" width="958" height="39"/>
+  <line class="rule" x1="1" y1="40" x2="959" y2="40"/>
+  <text class="mono" x="20" y="25">TRUST BOUNDARIES &amp; DATA FLOW · BOUNDARIES B1 – B5</text>
+  <text class="mono-emerald" x="940" y="25" text-anchor="end">OFFLINE BY DEFAULT · ZERO UNSAFE</text>
+
+  <!-- Row 1: Remote HTTPS Advisory Feeds (B2) -->
+  <rect class="box-ext" x="20" y="56" width="225" height="56"/>
+  <text class="mono-signal" x="34" y="75">B2 · UNTRUSTED NETWORK</text>
+  <text class="label" x="34" y="92">OSV.dev · EPSS · CISA KEV</text>
+  <text class="sublabel" x="34" y="106">Opt-in HTTPS feeds only</text>
+
+  <line class="flow" x1="245" y1="84" x2="353" y2="84" marker-end="url(#tb-arrow)"/>
+  <text class="mono-muted" x="299" y="77" text-anchor="middle">TLS 1.2/1.3</text>
+  <text class="mono-muted" x="299" y="97" text-anchor="middle">body caps</text>
+
+  <rect class="box-core" x="355" y="56" width="240" height="56"/>
+  <text class="mono-emerald" x="369" y="75">EXPLICIT SYNC PLANE</text>
+  <text class="label" x="369" y="92">uirapia-sca Sync</text>
+  <text class="sublabel" x="369" y="106">No redirects · rustls WebPKI</text>
+
+  <line class="flow-emerald" x1="595" y1="84" x2="708" y2="84" marker-end="url(#tb-arrow-em)"/>
+  <text class="mono-muted" x="651" y="77" text-anchor="middle">atomic write</text>
+  <text class="mono-muted" x="651" y="97" text-anchor="middle">no symlinks</text>
+
+  <rect class="box-out" x="710" y="56" width="230" height="56"/>
+  <text class="mono-muted" x="724" y="75">LOCAL CACHE</text>
+  <text class="label" x="724" y="92">.uirapia-advisories.json</text>
+  <text class="sublabel" x="724" y="106">32 MiB cap · mtime guard</text>
+
+  <!-- Vertical connector: Sync Cache -> Core -->
+  <line class="flow-emerald" x1="475" y1="112" x2="475" y2="140" marker-end="url(#tb-arrow-em)"/>
+  <text class="mono-muted" x="485" y="130">offline cache JSON</text>
+
+  <!-- Row 2: Workspace / Git / OCI (B1) -> Core -> Plugins (B5) -->
+  <rect class="box-ext" x="20" y="142" width="225" height="58"/>
+  <text class="mono-signal" x="34" y="161">B1 · HOSTILE INPUTS</text>
+  <text class="label" x="34" y="178">Workspace, Git &amp; OCI</text>
+  <text class="sublabel" x="34" y="193">Files, lockfiles, .tar/.gz/.zst</text>
+
+  <line class="flow" x1="245" y1="171" x2="353" y2="171" marker-end="url(#tb-arrow)"/>
+  <text class="mono-muted" x="299" y="164" text-anchor="middle">path checks</text>
+  <text class="mono-muted" x="299" y="184" text-anchor="middle">8 GiB / AST caps</text>
+
+  <rect class="box-core" x="355" y="142" width="240" height="58"/>
+  <text class="mono-emerald" x="369" y="161">CORE SINGLE-PASS ENGINE</text>
+  <text class="label" x="369" y="178">uirapia-core &amp; Engines</text>
+  <text class="sublabel" x="369" y="193">SAST · Secrets · SCA · IaC</text>
+
+  <line class="flow" x1="595" y1="171" x2="708" y2="171" marker-end="url(#tb-arrow)"/>
+  <text class="mono-muted" x="651" y="164" text-anchor="middle">B5: SHA-256</text>
+  <text class="mono-muted" x="651" y="184" text-anchor="middle">stdio caps</text>
+
+  <rect class="box-out" x="710" y="142" width="230" height="58"/>
+  <text class="mono-muted" x="724" y="161">B5 · OPERATOR-TRUSTED</text>
+  <text class="label" x="724" y="178">External Plugins</text>
+  <text class="sublabel" x="724" y="193">~/.uirapia/plugins/uirapia-*</text>
+
+  <!-- Vertical connector: Core -> Protocol Layer (B4) -->
+  <line class="flow-emerald" x1="475" y1="200" x2="475" y2="226" marker-end="url(#tb-arrow-em)"/>
+  <text class="mono-muted" x="485" y="217">B4: scrub secrets &amp; XML escape</text>
+
+  <!-- Row 3: Editor / LLM Stdio (B3) <-> MCP / LSP -> Sanitized Outputs -->
+  <rect class="box-ext" x="20" y="228" width="225" height="54"/>
+  <text class="mono-signal" x="34" y="247">B3 · UNTRUSTED CLIENT</text>
+  <text class="label" x="34" y="264">Editor / LLM Stdio</text>
+  <text class="sublabel" x="34" y="276">JSON-RPC 2.0 requests</text>
+
+  <line class="flow" x1="247" y1="255" x2="353" y2="255" marker-start="url(#tb-arrow)" marker-end="url(#tb-arrow)"/>
+  <text class="mono-muted" x="299" y="248" text-anchor="middle">confined root</text>
+  <text class="mono-muted" x="299" y="268" text-anchor="middle">no network</text>
+
+  <rect class="box-core" x="355" y="228" width="240" height="54"/>
+  <text class="mono-emerald" x="369" y="247">PROTOCOL BOUNDARY</text>
+  <text class="label" x="369" y="264">uirapia-mcp / uirapia-lsp</text>
+  <text class="sublabel" x="369" y="276">Read/triage only · no trust/rm</text>
+
+  <line class="flow-emerald" x1="595" y1="255" x2="708" y2="255" marker-end="url(#tb-arrow-em)"/>
+  <text class="mono-muted" x="651" y="248" text-anchor="middle">fenced data</text>
+  <text class="mono-muted" x="651" y="268" text-anchor="middle">redacted</text>
+
+  <rect class="box-out" x="710" y="228" width="230" height="54"/>
+  <text class="mono-muted" x="724" y="247">SANITIZED ARTIFACTS</text>
+  <text class="label" x="724" y="264">SARIF · CycloneDX · VEX</text>
+  <text class="sublabel" x="724" y="276">&lt;untrusted_code_snippet&gt;</text>
+
+  <!-- Footer -->
+  <rect class="band" x="1" y="294" width="958" height="35"/>
+  <line class="rule" x1="1" y1="294" x2="959" y2="294"/>
+  <text class="mono-muted" x="20" y="315">ALL UNTRUSTED INPUTS FAIL CLOSED (EXIT 2) · NO SHELL INTERPOLATION (NO sh -c)</text>
+  <text class="mono-muted" x="940" y="315" text-anchor="end">APACHE-2.0</text>
+</svg>

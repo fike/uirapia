@@ -113,10 +113,14 @@ mod tests {
     #[derive(Debug, Deserialize)]
     struct ExpectedItem {
         file: String,
+        rule_id: String,
         line: usize,
+        column: usize,
         cwe: String,
         severity: String,
     }
+
+    type ExpectedTuple<'a> = (&'a str, usize, usize, &'a str, &'a str);
 
     fn verify_corpus_dir(rel_dir: &str) {
         let base = Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -137,19 +141,51 @@ mod tests {
             let clean_src = fs::read_to_string(base.join(clean_name)).unwrap_or_default();
             assert_ne!(clean_src.len(), 0);
             let scanned = mem_file(clean_name, &clean_src);
-            assert_eq!(scan_file(&scanned).len(), 0);
+            assert_eq!(scan_file(&scanned).len(), 0, "FP in {rel_dir}/{clean_name}");
         }
 
+        let mut expected_by_file: std::collections::BTreeMap<&str, Vec<ExpectedTuple<'_>>> =
+            std::collections::BTreeMap::new();
         for exp in &manifest.expected_findings {
-            let unsafe_src = fs::read_to_string(base.join(&exp.file)).unwrap_or_default();
-            let scanned = mem_file(&exp.file, &unsafe_src);
-            let findings = scan_file(&scanned);
-            let hit = findings.iter().any(|f| {
-                f.start.line.get() == exp.line
-                    && f.cwe.map(|c| c.to_string()).as_deref() == Some(exp.cwe.as_str())
-                    && f.severity.as_str() == exp.severity
-            });
-            assert!(hit);
+            if exp.rule_id.starts_with("UIRAPIA-")
+                && !exp.rule_id.starts_with("UIRAPIA-SEC-")
+                && !exp.rule_id.starts_with("UIRAPIA-SCA-")
+            {
+                expected_by_file
+                    .entry(exp.file.as_str())
+                    .or_default()
+                    .push((
+                        exp.rule_id.as_str(),
+                        exp.line,
+                        exp.column,
+                        exp.cwe.as_str(),
+                        exp.severity.as_str(),
+                    ));
+            }
+        }
+        for (file_rel, mut want) in expected_by_file {
+            let unsafe_src = fs::read_to_string(base.join(file_rel)).unwrap_or_default();
+            assert_ne!(unsafe_src.len(), 0, "missing {rel_dir}/{file_rel}");
+            let findings = scan_file(&mem_file(file_rel, &unsafe_src));
+            let mut got: Vec<(String, usize, usize, String, String)> = findings
+                .into_iter()
+                .map(|f| {
+                    (
+                        f.rule_id,
+                        f.start.line.get(),
+                        f.start.column.get(),
+                        f.cwe.map(|c| c.to_string()).unwrap_or_default(),
+                        f.severity.as_str().to_string(),
+                    )
+                })
+                .collect();
+            got.sort();
+            want.sort_unstable();
+            let want_owned: Vec<(String, usize, usize, String, String)> = want
+                .into_iter()
+                .map(|(r, l, c, cw, s)| (r.to_string(), l, c, cw.to_string(), s.to_string()))
+                .collect();
+            assert_eq!(got, want_owned, "manifest mismatch in {rel_dir}/{file_rel}");
         }
     }
 
@@ -287,6 +323,7 @@ fn safe(host: &str) {
     #[test]
     fn corpus_fixtures_match_ground_truth_manifests() {
         verify_corpus_dir("testdata/corpus/python/cmd-injection");
+        verify_corpus_dir("testdata/corpus/python/sqli-and-deser");
         verify_corpus_dir("testdata/corpus/go/tls-and-cmd");
         verify_corpus_dir("testdata/corpus/javascript/dom-xss-and-exec");
         verify_corpus_dir("testdata/corpus/java/sqli-crypto-deser");

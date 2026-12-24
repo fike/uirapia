@@ -106,8 +106,16 @@ fn repo_sumex_pipeline_and_corpus_fixtures_pass_with_zero_false_positives() {
         findings.len()
     );
     for item in &expected {
+        let rule_id = item
+            .get("rule_id")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
         let line = item
             .get("line")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0);
+        let col = item
+            .get("column")
             .and_then(serde_json::Value::as_u64)
             .unwrap_or(0);
         let cwe = item
@@ -120,11 +128,13 @@ fn repo_sumex_pipeline_and_corpus_fixtures_pass_with_zero_false_positives() {
             .unwrap_or("");
         assert!(
             findings.iter().any(|f| {
-                u64::try_from(f.start.line.get()).unwrap_or(0) == line
+                f.rule_id == rule_id
+                    && u64::try_from(f.start.line.get()).unwrap_or(0) == line
+                    && u64::try_from(f.start.column.get()).unwrap_or(0) == col
                     && f.cwe == CweId::parse(cwe)
                     && f.severity.to_string().eq_ignore_ascii_case(sev)
             }),
-            "missing expected finding at line {line} ({cwe}/{sev}); got {findings:#?}"
+            "missing expected finding {rule_id} at {line}:{col} ({cwe}/{sev}); got {findings:#?}"
         );
     }
 }

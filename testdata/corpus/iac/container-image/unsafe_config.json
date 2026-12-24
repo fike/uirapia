@@ -1,0 +1,19 @@
+{
+  "config": {
+    "User": "root",
+    "Cmd": ["/app/server"],
+    "Env": [
+      "DB_PASSWORD=OciCorpusSyntheticPasswd99",
+      "LD_PRELOAD=/tmp/hook.so",
+      "NODE_TLS_REJECT_UNAUTHORIZED=0"
+    ],
+    "ExposedPorts": {
+      "22/tcp": {}
+    }
+  },
+  "history": [
+    {
+      "created_by": "RUN curl -sSfL https://example.com/install.sh | sh"
+    }
+  ]
+}

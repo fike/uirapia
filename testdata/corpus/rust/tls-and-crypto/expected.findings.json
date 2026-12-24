@@ -4,85 +4,113 @@
   "expected_findings": [
     {
       "file": "unsafe.rs",
+      "rule_id": "UIRAPIA-RS-001",
       "line": 13,
+      "column": 13,
       "cwe": "CWE-78",
       "severity": "high"
     },
     {
       "file": "unsafe.rs",
+      "rule_id": "UIRAPIA-RS-002",
       "line": 18,
+      "column": 10,
       "cwe": "CWE-295",
       "severity": "high"
     },
     {
       "file": "unsafe.rs",
+      "rule_id": "UIRAPIA-RS-002",
       "line": 22,
+      "column": 10,
       "cwe": "CWE-295",
       "severity": "high"
     },
     {
       "file": "unsafe.rs",
+      "rule_id": "UIRAPIA-RS-002",
       "line": 26,
+      "column": 9,
       "cwe": "CWE-295",
       "severity": "high"
     },
     {
       "file": "unsafe.rs",
+      "rule_id": "UIRAPIA-RS-002",
       "line": 29,
+      "column": 10,
       "cwe": "CWE-295",
       "severity": "high"
     },
     {
       "file": "unsafe.rs",
+      "rule_id": "UIRAPIA-RS-002",
       "line": 30,
+      "column": 10,
       "cwe": "CWE-295",
       "severity": "high"
     },
     {
       "file": "unsafe.rs",
+      "rule_id": "UIRAPIA-RS-003",
       "line": 37,
+      "column": 20,
       "cwe": "CWE-321",
       "severity": "high"
     },
     {
       "file": "unsafe.rs",
+      "rule_id": "UIRAPIA-RS-003",
       "line": 38,
+      "column": 20,
       "cwe": "CWE-321",
       "severity": "high"
     },
     {
       "file": "unsafe.rs",
+      "rule_id": "UIRAPIA-RS-003",
       "line": 39,
+      "column": 19,
       "cwe": "CWE-1204",
       "severity": "high"
     },
     {
       "file": "unsafe.rs",
+      "rule_id": "UIRAPIA-RS-003",
       "line": 40,
+      "column": 21,
       "cwe": "CWE-321",
       "severity": "high"
     },
     {
       "file": "unsafe.rs",
+      "rule_id": "UIRAPIA-RS-003",
       "line": 41,
+      "column": 23,
       "cwe": "CWE-1204",
       "severity": "high"
     },
     {
       "file": "unsafe.rs",
+      "rule_id": "UIRAPIA-RS-003",
       "line": 42,
+      "column": 16,
       "cwe": "CWE-321",
       "severity": "high"
     },
     {
       "file": "unsafe.rs",
+      "rule_id": "UIRAPIA-RS-003",
       "line": 44,
+      "column": 9,
       "cwe": "CWE-321",
       "severity": "high"
     },
     {
       "file": "unsafe.rs",
+      "rule_id": "UIRAPIA-RS-003",
       "line": 45,
+      "column": 9,
       "cwe": "CWE-1204",
       "severity": "high"
     }

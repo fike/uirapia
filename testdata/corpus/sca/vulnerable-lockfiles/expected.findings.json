@@ -1,0 +1,18 @@
+{
+  "license": "Apache-2.0",
+  "case": "sca-vulnerable-lockfiles",
+  "expected_findings": [
+    {
+      "file": "unsafe/Cargo.lock",
+      "rule_id": "UIRAPIA-SCA-001",
+      "line": 6,
+      "column": 1,
+      "cwe": "CWE-400",
+      "severity": "high"
+    }
+  ],
+  "must_be_clean_files": [
+    "safe/Cargo.lock",
+    "safe/src/lib.rs"
+  ]
+}

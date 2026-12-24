@@ -835,9 +835,9 @@ fn push_tf_finding(
     let legacy_v1 = compute_fingerprint(rule_id, &rel, &v1_token);
     let fp_v2 = compute_fingerprint_v2(rule_id, &rel, ctx.scope, fp_detail, 0);
     let owasp = match cwe_num {
-        732 | 269 => "A01:2021-Broken Access Control",
-        311 | 319 | 295 => "A02:2021-Cryptographic Failures",
-        _ => "A05:2021-Security Misconfiguration",
+        732 | 269 => "A01:2021",
+        311 | 319 | 295 => "A02:2021",
+        _ => "A05:2021",
     };
     let mut finding = Finding::new(
         rule_id.to_string(),
@@ -1410,9 +1410,9 @@ fn eval_tf_003_encryption(
                     if let Some((false, off)) = ip_cfg.attr_bool("require_ssl") {
                         push_tf_finding(
                             ctx,
-                            RULE_TF_UNENCRYPTED_AT_REST,
+                            RULE_TF_INSECURE_TLS_OR_HTTP,
                             Severity::High,
-                            311,
+                            319,
                             off,
                             "gcp-sql-no-ssl",
                             format!("Cloud SQL `{res_name}` disables `require_ssl = false`."),
@@ -2447,13 +2447,13 @@ resource "google_sql_database_instance" "sql" {
             hits.iter()
                 .filter(|f| f.rule_id == RULE_TF_UNENCRYPTED_AT_REST)
                 .count(),
-            4
+            3
         );
         assert_eq!(
             hits.iter()
                 .filter(|f| f.rule_id == RULE_TF_INSECURE_TLS_OR_HTTP)
                 .count(),
-            1
+            2
         );
     }
 

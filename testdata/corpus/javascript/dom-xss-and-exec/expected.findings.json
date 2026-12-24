@@ -4,19 +4,25 @@
   "expected_findings": [
     {
       "file": "unsafe.js",
+      "rule_id": "UIRAPIA-JS-001",
       "line": 6,
+      "column": 20,
       "cwe": "CWE-95",
       "severity": "high"
     },
     {
       "file": "unsafe.js",
+      "rule_id": "UIRAPIA-JS-002",
       "line": 8,
+      "column": 3,
       "cwe": "CWE-79",
       "severity": "high"
     },
     {
       "file": "unsafe.js",
+      "rule_id": "UIRAPIA-JS-003",
       "line": 10,
+      "column": 18,
       "cwe": "CWE-78",
       "severity": "high"
     }

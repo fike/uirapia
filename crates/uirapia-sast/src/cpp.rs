@@ -107,7 +107,7 @@ const CPP_001: RuleSpec = RuleSpec {
     cwe: 120,
     owasp: "A03:2021",
     message: "Unbounded buffer copy or formatted write (`gets`, `strcpy`, `strcat`, `sprintf`, unbounded `scanf %s`).",
-    remediation: "Replace with bounded alternatives (`fgets`, `snprintf`, `strncpy`/safe C++ `std::string`, width-bounded `scanf`).",
+    remediation: "Replace with bounded alternatives (`fgets`, `snprintf`, safe C++ `std::string`, width-bounded `scanf`).",
 };
 
 const CPP_002: RuleSpec = RuleSpec {
@@ -135,7 +135,7 @@ const CPP_004: RuleSpec = RuleSpec {
     severity: Severity::High,
     confidence: Confidence::High,
     cwe: 416,
-    owasp: "A06:2021",
+    owasp: "A04:2021",
     message: "Use-after-free, double-free (`CWE-415`), or insecure temporary file creation (`mktemp`/`tmpnam`).",
     remediation: "Use RAII smart pointers (`std::unique_ptr`), null out freed C pointers, and replace `mktemp`/`tmpnam` with `mkstemp`.",
 };

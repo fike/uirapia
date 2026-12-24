@@ -4,49 +4,65 @@
   "expected_findings": [
     {
       "file": "unsafe_workloads_and_rbac.yaml",
+      "rule_id": "UIRAPIA-K8S-002",
       "line": 9,
+      "column": 1,
       "cwe": "CWE-250",
       "severity": "high"
     },
     {
       "file": "unsafe_workloads_and_rbac.yaml",
+      "rule_id": "UIRAPIA-K8S-005",
       "line": 12,
+      "column": 1,
       "cwe": "CWE-829",
       "severity": "medium"
     },
     {
       "file": "unsafe_workloads_and_rbac.yaml",
+      "rule_id": "UIRAPIA-K8S-001",
       "line": 14,
+      "column": 1,
       "cwe": "CWE-250",
       "severity": "critical"
     },
     {
       "file": "unsafe_workloads_and_rbac.yaml",
+      "rule_id": "UIRAPIA-K8S-003",
       "line": 15,
+      "column": 1,
       "cwe": "CWE-250",
       "severity": "high"
     },
     {
       "file": "unsafe_workloads_and_rbac.yaml",
+      "rule_id": "UIRAPIA-K8S-003",
       "line": 16,
+      "column": 1,
       "cwe": "CWE-250",
       "severity": "medium"
     },
     {
       "file": "unsafe_workloads_and_rbac.yaml",
+      "rule_id": "UIRAPIA-K8S-001",
       "line": 19,
+      "column": 1,
       "cwe": "CWE-250",
       "severity": "critical"
     },
     {
       "file": "unsafe_workloads_and_rbac.yaml",
+      "rule_id": "UIRAPIA-K8S-002",
       "line": 26,
+      "column": 1,
       "cwe": "CWE-250",
       "severity": "critical"
     },
     {
       "file": "unsafe_workloads_and_rbac.yaml",
+      "rule_id": "UIRAPIA-K8S-004",
       "line": 33,
+      "column": 1,
       "cwe": "CWE-269",
       "severity": "high"
     }

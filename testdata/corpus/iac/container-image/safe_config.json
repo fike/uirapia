@@ -1,0 +1,17 @@
+{
+  "config": {
+    "User": "65532:65532",
+    "Cmd": ["/app/server"],
+    "Env": [
+      "RUST_LOG=info"
+    ],
+    "ExposedPorts": {
+      "8080/tcp": {}
+    }
+  },
+  "history": [
+    {
+      "created_by": "ADD app-rootfs.tar.xz / # buildkit"
+    }
+  ]
+}

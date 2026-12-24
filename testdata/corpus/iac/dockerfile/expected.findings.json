@@ -1,0 +1,25 @@
+{
+  "license": "Apache-2.0",
+  "case": "iac-dockerfile",
+  "expected_findings": [
+    {
+      "file": "unsafe/Dockerfile",
+      "rule_id": "UIRAPIA-DOCKER-001",
+      "line": 3,
+      "column": 1,
+      "cwe": "CWE-295",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe/Dockerfile",
+      "rule_id": "UIRAPIA-DOCKER-002",
+      "line": 4,
+      "column": 1,
+      "cwe": "CWE-250",
+      "severity": "medium"
+    }
+  ],
+  "must_be_clean_files": [
+    "safe/Dockerfile"
+  ]
+}

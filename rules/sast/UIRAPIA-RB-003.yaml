@@ -12,3 +12,4 @@ message: "Dynamic code evaluation (`eval`/`send`/`constantize`) or unsafe deseri
 remediation: "Avoid `eval` and `Marshal.load` on untrusted data; use `YAML.safe_load` or `JSON.parse`."
 references:
   - "https://cwe.mitre.org/data/definitions/94.html"
+  - "https://cwe.mitre.org/data/definitions/502.html"

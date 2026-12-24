@@ -4,12 +4,12 @@ license: Apache-2.0
 engine: iac
 languages:
   - hcl
-  - terraform
+  - json
 severity: high
 confidence: high
 cwe: CWE-284
-owasp: "A05:2021-Security Misconfiguration"
-message: "Cloud security group or firewall allows unrestricted `0.0.0.0/0` or `::/0` ingress to all ports or sensitive admin/database ports."
-remediation: "Restrict inbound CIDR ranges to trusted private subnets or bastion hosts and avoid exposing SSH/RDP/database ports publicly."
+owasp: "A05:2021"
+message: "Terraform security group or firewall opens all ports or admin/database ports to `0.0.0.0/0` or `::/0`."
+remediation: "Restrict inbound CIDR blocks to private subnets or trusted ranges and avoid public admin/database ingress."
 references:
   - "https://cwe.mitre.org/data/definitions/284.html"

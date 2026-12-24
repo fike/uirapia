@@ -4,12 +4,12 @@ license: Apache-2.0
 engine: iac
 languages:
   - hcl
-  - terraform
+  - json
 severity: high
 confidence: high
 cwe: CWE-311
-owasp: "A02:2021-Cryptographic Failures"
-message: "Cloud block volume, storage account, or managed database disables or omits encryption at rest."
-remediation: "Explicitly enable encryption at rest (`encrypted = true` / `storage_encrypted = true`) using managed or customer-managed KMS keys."
+owasp: "A02:2021"
+message: "Terraform storage volume, storage account, or database disables or omits encryption at rest."
+remediation: "Explicitly configure encryption at rest (`encrypted = true` / `storage_encrypted = true`) with KMS."
 references:
   - "https://cwe.mitre.org/data/definitions/311.html"

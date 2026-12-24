@@ -33,6 +33,19 @@
       "type": "object",
       "description": "Metadata descriptor for built-in rules under rules/sast/ only; rejected as an unknown key by the declarative custom YAML parser."
     },
+    "pattern": {
+      "type": "string",
+      "description": "Linear-time DFA regex pattern descriptor for built-in rules under rules/secrets/ only."
+    },
+    "min_shannon_entropy": {
+      "type": "number",
+      "minimum": 0,
+      "description": "Minimum Shannon entropy threshold descriptor for built-in rules under rules/secrets/ only."
+    },
+    "redact_output": {
+      "type": "boolean",
+      "description": "Whether matched values must be redacted in findings/snippets (rules/secrets/ metadata)."
+    },
     "references": { "type": "array", "items": { "type": "string", "format": "uri" } }
   },
   "additionalProperties": false

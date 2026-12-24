@@ -8,7 +8,7 @@ languages:
 severity: high
 confidence: high
 cwe: CWE-79
-owasp: A03:2021
+owasp: "A03:2021"
 message: "Dynamic value assigned to `.innerHTML` or `dangerouslySetInnerHTML`, enabling DOM XSS."
 remediation: "Use `.textContent` for plain text or sanitize untrusted HTML with `DOMPurify`."
 ast_matcher:
@@ -22,5 +22,5 @@ ast_matcher:
     - dangerouslySetInnerHTML
   require_non_literal_value: true
 references:
-  - https://cwe.mitre.org/data/definitions/79.html
-  - https://cheatsheetseries.owasp.org/cheatsheets/DOM_based_XSS_Prevention_Cheat_Sheet.html
+  - "https://cwe.mitre.org/data/definitions/79.html"
+  - "https://cheatsheetseries.owasp.org/cheatsheets/DOM_based_XSS_Prevention_Cheat_Sheet.html"

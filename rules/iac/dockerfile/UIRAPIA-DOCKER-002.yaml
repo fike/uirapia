@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-DOCKER-002
+license: Apache-2.0
+engine: iac
+languages:
+  - dockerfile
+severity: medium
+confidence: high
+cwe: CWE-250
+owasp: "A05:2021"
+message: "Dockerfile explicitly sets `USER root` or `USER 0` as the final runtime user."
+remediation: "Switch to a dedicated non-root user (`USER nonroot` or `USER 65532:65532`) in the final stage."
+references:
+  - "https://cwe.mitre.org/data/definitions/250.html"

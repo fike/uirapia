@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-GHA-001
+license: Apache-2.0
+engine: iac
+languages:
+  - yaml
+severity: medium
+confidence: high
+cwe: CWE-829
+owasp: "A08:2021"
+message: "GitHub Actions workflow references a mutable branch ref (`@main`, `@master`, `@latest`)."
+remediation: "Pin third-party GitHub Actions to a full 40-character commit SHA (with an optional version comment, e.g., `@<40-char-sha> # v4`)."
+references:
+  - "https://cwe.mitre.org/data/definitions/829.html"

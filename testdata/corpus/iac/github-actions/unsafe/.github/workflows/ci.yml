@@ -1,0 +1,10 @@
+# SPDX-License-Identifier: Apache-2.0
+name: Unsafe CI
+on: [issues]
+jobs:
+  triage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@main
+      - name: Print title
+        run: echo "${{ github.event.issue.title }}"

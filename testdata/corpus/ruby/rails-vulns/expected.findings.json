@@ -4,31 +4,41 @@
   "expected_findings": [
     {
       "file": "unsafe.rb",
+      "rule_id": "UIRAPIA-RB-004",
       "line": 4,
+      "column": 3,
       "cwe": "CWE-352",
       "severity": "medium"
     },
     {
       "file": "unsafe.rb",
+      "rule_id": "UIRAPIA-RB-001",
       "line": 7,
+      "column": 5,
       "cwe": "CWE-78",
       "severity": "high"
     },
     {
       "file": "unsafe.rb",
+      "rule_id": "UIRAPIA-RB-002",
       "line": 8,
+      "column": 5,
       "cwe": "CWE-89",
       "severity": "high"
     },
     {
       "file": "unsafe.rb",
+      "rule_id": "UIRAPIA-RB-003",
       "line": 9,
+      "column": 5,
       "cwe": "CWE-502",
       "severity": "high"
     },
     {
       "file": "unsafe.rb",
+      "rule_id": "UIRAPIA-RB-004",
       "line": 10,
+      "column": 18,
       "cwe": "CWE-79",
       "severity": "high"
     }

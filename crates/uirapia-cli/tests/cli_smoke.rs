@@ -5,7 +5,7 @@
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpListener;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::thread;
 
@@ -1882,6 +1882,544 @@ fn cli_docs_rules_catalog_and_site_pill_match_live_rules() {
     assert!(
         site_html.contains(&expected_pill),
         "site/index.html missing `{expected_pill}` matching live rule count"
+    );
+}
+
+fn is_safe_corpus_path(path: &Path) -> bool {
+    if path.file_name().and_then(|n| n.to_str()).is_some_and(|n| {
+        n.get(..4)
+            .is_some_and(|head| head.eq_ignore_ascii_case("safe"))
+    }) {
+        return true;
+    }
+    path.components().any(|comp| {
+        matches!(comp, std::path::Component::Normal(seg) if seg.to_str().is_some_and(|s| s.eq_ignore_ascii_case("safe")))
+    })
+}
+
+fn collect_ext_files(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_ext_files(&path, ext, out);
+        } else if path
+            .extension()
+            .and_then(|e| e.to_str())
+            .is_some_and(|e| e.eq_ignore_ascii_case(ext))
+        {
+            out.push(path);
+        }
+    }
+}
+
+fn parse_yaml_quoted_strict(raw: &str, path: &Path, line_no: usize) -> String {
+    if let Some(inner) = raw.strip_prefix('"') {
+        let mut out = String::new();
+        let mut chars = inner.chars();
+        let mut closed = false;
+        while let Some(ch) = chars.next() {
+            if ch == '\\' {
+                if let Some(esc) = chars.next() {
+                    match esc {
+                        '"' => out.push('"'),
+                        '\\' => out.push('\\'),
+                        'n' => out.push('\n'),
+                        'r' => out.push('\r'),
+                        't' => out.push('\t'),
+                        _ => {
+                            assert!(
+                                matches!(esc, '"' | '\\' | 'n' | 'r' | 't'),
+                                "{}:{line_no}: unsupported escape `\\{esc}`",
+                                path.display()
+                            );
+                        }
+                    }
+                }
+            } else if ch == '"' {
+                let tail: String = chars.collect();
+                assert!(
+                    tail.is_empty() || tail.trim_start().starts_with('#'),
+                    "{}:{line_no}: unexpected trailing content after quote: `{tail}`",
+                    path.display()
+                );
+                closed = true;
+                break;
+            } else {
+                out.push(ch);
+            }
+        }
+        assert!(closed, "{}:{line_no}: unterminated `\"`", path.display());
+        return out;
+    }
+    if let Some(inner) = raw.strip_prefix('\'') {
+        let mut out = String::new();
+        let mut chars = inner.chars().peekable();
+        while let Some(ch) = chars.next() {
+            if ch == '\'' {
+                if chars.peek() == Some(&'\'') {
+                    let _ = chars.next();
+                    out.push('\'');
+                } else {
+                    let tail: String = chars.collect();
+                    assert!(
+                        tail.is_empty() || tail.trim_start().starts_with('#'),
+                        "{}:{line_no}: unexpected trailing content after single quote",
+                        path.display()
+                    );
+                    return out;
+                }
+            } else {
+                out.push(ch);
+            }
+        }
+        assert!(
+            !raw.starts_with('\''),
+            "{}:{line_no}: unterminated `'`",
+            path.display()
+        );
+    }
+    raw.to_string()
+}
+
+type ParsedRuleYaml = (
+    std::collections::BTreeMap<String, String>,
+    std::collections::BTreeMap<String, Vec<String>>,
+);
+
+type FindingTuple = (String, String, u64, u64, String, String);
+
+fn parse_rule_yaml_fields(raw: &str, path: &Path) -> ParsedRuleYaml {
+    assert!(
+        raw.starts_with("# SPDX-License-Identifier: Apache-2.0\n"),
+        "missing SPDX header in {}",
+        path.display()
+    );
+    let mut scalars = std::collections::BTreeMap::new();
+    let mut lists: std::collections::BTreeMap<String, Vec<String>> =
+        std::collections::BTreeMap::new();
+    let mut active_list: Option<String> = None;
+    let mut in_ast_matcher = false;
+    for (idx, line) in raw.lines().enumerate() {
+        let line_no = idx + 1;
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if line.starts_with(' ') {
+            if in_ast_matcher {
+                continue;
+            }
+            if let Some(k) = active_list.as_deref()
+                && let Some(item) = trimmed.strip_prefix("- ")
+            {
+                lists
+                    .entry(k.to_string())
+                    .or_default()
+                    .push(parse_yaml_quoted_strict(item, path, line_no));
+            }
+            continue;
+        }
+        in_ast_matcher = false;
+        active_list = None;
+        let Some((k_raw, v_raw)) = trimmed.split_once(':') else {
+            continue;
+        };
+        let k = k_raw.trim();
+        let v = v_raw.trim();
+        match k {
+            "ast_matcher" => in_ast_matcher = true,
+            "languages" | "prefilters" | "references" => {
+                active_list = Some(k.to_string());
+                lists.entry(k.to_string()).or_default();
+            }
+            _ => {
+                scalars.insert(k.to_string(), parse_yaml_quoted_strict(v, path, line_no));
+            }
+        }
+    }
+    (scalars, lists)
+}
+
+#[test]
+fn cli_builtin_yaml_descriptors_match_live_rules_100_percent() {
+    let root = repo_root();
+    let schema_raw =
+        fs::read_to_string(root.join(".agents/skills/author-ast-rule/assets/rule.schema.json"))
+            .unwrap_or_default();
+    let schema: serde_json::Value = serde_json::from_str(&schema_raw).unwrap_or_default();
+    let allowed: std::collections::BTreeSet<String> = schema
+        .get("properties")
+        .and_then(serde_json::Value::as_object)
+        .map(|m| m.keys().cloned().collect())
+        .unwrap_or_default();
+
+    let mut yaml_files = Vec::new();
+    collect_ext_files(&root.join("rules"), "yaml", &mut yaml_files);
+    yaml_files.sort();
+    assert_ne!(yaml_files, [] as [PathBuf; 0]);
+
+    let mut yaml_by_id = std::collections::BTreeMap::new();
+    for yf in yaml_files {
+        let raw = fs::read_to_string(&yf).unwrap_or_default();
+        let (scalars, lists) = parse_rule_yaml_fields(&raw, &yf);
+        for key in scalars.keys().chain(lists.keys()) {
+            assert!(
+                allowed.contains(key),
+                "{} has key `{key}` disallowed by rule.schema.json",
+                yf.display()
+            );
+        }
+        assert_eq!(
+            scalars.get("license").map(String::as_str),
+            Some("Apache-2.0")
+        );
+        let id = scalars.get("id").cloned().unwrap_or_default();
+        assert_ne!(id, "");
+        assert!(
+            yaml_by_id.insert(id, (scalars, lists)).is_none(),
+            "duplicate YAML id in {}",
+            yf.display()
+        );
+    }
+
+    let out = Command::new(uirapia_bin())
+        .args(["rules", "--format", "json"])
+        .output();
+    assert!(out.is_ok());
+    let Ok(res) = out else { return };
+    assert!(res.status.success());
+    let live: Vec<serde_json::Value> = serde_json::from_slice(&res.stdout).unwrap_or_default();
+    assert_eq!(live.len(), yaml_by_id.len());
+    for item in &live {
+        let id = item
+            .get("id")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        let Some((scalars, lists)) = yaml_by_id.get(id) else {
+            assert!(yaml_by_id.contains_key(id), "missing YAML for `{id}`");
+            return;
+        };
+        for k in [
+            "engine",
+            "severity",
+            "confidence",
+            "cwe",
+            "owasp",
+            "message",
+            "remediation",
+        ] {
+            assert_eq!(
+                item.get(k).and_then(serde_json::Value::as_str),
+                scalars.get(k).map(String::as_str),
+                "mismatch `{id}.{k}`"
+            );
+        }
+        for lk in ["languages", "references"] {
+            let live_vec: Vec<String> = item
+                .get(lk)
+                .and_then(serde_json::Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect();
+            let yaml_vec = lists.get(lk).cloned().unwrap_or_default();
+            assert_eq!(live_vec, yaml_vec, "mismatch `{id}.{lk}`");
+        }
+    }
+}
+
+fn manifest_tuples(val: &serde_json::Value) -> Vec<FindingTuple> {
+    let mut out: Vec<_> = val
+        .get("expected_findings")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .map(|item| {
+            (
+                item.get("file")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                item.get("rule_id")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                item.get("line")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0),
+                item.get("column")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0),
+                item.get("cwe")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                item.get("severity")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("")
+                    .to_ascii_lowercase(),
+            )
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+fn collect_manifest_paths(dir: &Path, out: &mut Vec<PathBuf>) {
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path.is_dir() {
+            collect_manifest_paths(&path, out);
+        } else if path.file_name().and_then(|n| n.to_str()) == Some("expected.findings.json") {
+            out.push(path);
+        }
+    }
+}
+
+fn write_synthetic_oci_tar(tar_path: &Path, cfg_name: &str, cfg_bytes: &[u8]) {
+    let manifest_json =
+        format!(r#"[{{"Config":"{cfg_name}","RepoTags":["corpus:test"],"Layers":[]}}]"#);
+    let mut tar = Vec::new();
+    for (name, data) in [
+        ("manifest.json", manifest_json.as_bytes()),
+        (cfg_name, cfg_bytes),
+    ] {
+        let mut hdr = [0u8; 512];
+        if let Some(dst) = hdr.get_mut(..name.len()) {
+            dst.copy_from_slice(name.as_bytes());
+        }
+        if let Some(dst) = hdr.get_mut(100..108) {
+            dst.copy_from_slice(b"0000644\0");
+        }
+        if let Some(dst) = hdr.get_mut(108..116) {
+            dst.copy_from_slice(b"0000000\0");
+        }
+        if let Some(dst) = hdr.get_mut(116..124) {
+            dst.copy_from_slice(b"0000000\0");
+        }
+        let sz = format!("{:011o}\0", data.len());
+        if let Some(dst) = hdr.get_mut(124..136) {
+            dst.copy_from_slice(sz.as_bytes());
+        }
+        if let Some(dst) = hdr.get_mut(136..148) {
+            dst.copy_from_slice(b"00000000000\0");
+        }
+        if let Some(dst) = hdr.get_mut(148..156) {
+            dst.copy_from_slice(b"        ");
+        }
+        if let Some(dst) = hdr.get_mut(156..157) {
+            dst.copy_from_slice(b"0");
+        }
+        if let Some(dst) = hdr.get_mut(257..263) {
+            dst.copy_from_slice(b"ustar\0");
+        }
+        if let Some(dst) = hdr.get_mut(263..265) {
+            dst.copy_from_slice(b"00");
+        }
+        let ck: u32 = hdr.iter().map(|&b| u32::from(b)).sum();
+        if let Some(dst) = hdr.get_mut(148..156) {
+            dst.copy_from_slice(format!("{ck:06o}\0 ").as_bytes());
+        }
+        tar.extend_from_slice(&hdr);
+        tar.extend_from_slice(data);
+        let rem = data.len() % 512;
+        if rem != 0 {
+            tar.resize(tar.len() + (512 - rem), 0);
+        }
+    }
+    tar.resize(tar.len() + 1024, 0);
+    assert!(fs::write(tar_path, &tar).is_ok());
+}
+
+fn verify_oci_manifest_via_cli(
+    parent: &Path,
+    manifest: &serde_json::Value,
+    covered: &mut std::collections::BTreeSet<String>,
+) {
+    let Ok(td) = tempfile::tempdir() else { return };
+    for cfg in ["safe_config.json", "unsafe_config.json"] {
+        let bytes = fs::read(parent.join(cfg)).unwrap_or_default();
+        let tar_path = td.path().join(format!("{cfg}.tar"));
+        write_synthetic_oci_tar(&tar_path, cfg, &bytes);
+        let img_out = Command::new(uirapia_bin())
+            .args(["image", &tar_path.to_string_lossy(), "--format", "json"])
+            .output();
+        assert!(img_out.is_ok());
+        let Ok(i_res) = img_out else { return };
+        let got_vals: Vec<serde_json::Value> =
+            serde_json::from_slice(&i_res.stdout).unwrap_or_default();
+        if cfg.starts_with("safe") {
+            assert!(got_vals.is_empty(), "FP on safe OCI config: {got_vals:?}");
+        } else {
+            let mut got: Vec<_> = got_vals
+                .iter()
+                .map(|f| {
+                    let rid = f
+                        .get("rule_id")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    covered.insert(rid.clone());
+                    (
+                        f.get("path")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                        rid,
+                        f.pointer("/start/line")
+                            .and_then(serde_json::Value::as_u64)
+                            .unwrap_or(0),
+                        f.pointer("/start/column")
+                            .and_then(serde_json::Value::as_u64)
+                            .unwrap_or(0),
+                        f.get("cwe")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("")
+                            .to_string(),
+                        f.get("severity")
+                            .and_then(serde_json::Value::as_str)
+                            .unwrap_or("")
+                            .to_ascii_lowercase(),
+                    )
+                })
+                .collect();
+            got.sort();
+            assert_eq!(got, manifest_tuples(manifest), "OCI manifest mismatch");
+        }
+    }
+}
+
+fn verify_fs_manifest_against_findings(
+    corpus_dir: &Path,
+    mp: &Path,
+    parent: &Path,
+    val: &serde_json::Value,
+    fs_findings: &[serde_json::Value],
+) {
+    let rel_prefix = format!(
+        "{}/",
+        parent
+            .strip_prefix(corpus_dir)
+            .unwrap_or(parent)
+            .to_string_lossy()
+            .replace('\\', "/")
+    );
+    let mut got: Vec<FindingTuple> = fs_findings
+        .iter()
+        .filter(|f| {
+            f.get("path")
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|p| p.replace('\\', "/").starts_with(&rel_prefix))
+        })
+        .map(|f| {
+            let raw_p = f
+                .get("path")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .replace('\\', "/");
+            (
+                raw_p
+                    .strip_prefix(&rel_prefix)
+                    .unwrap_or(&raw_p)
+                    .to_string(),
+                f.get("rule_id")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                f.pointer("/start/line")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0),
+                f.pointer("/start/column")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0),
+                f.get("cwe")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                f.get("severity")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("")
+                    .to_ascii_lowercase(),
+            )
+        })
+        .collect();
+    got.sort();
+    assert_eq!(
+        got,
+        manifest_tuples(val),
+        "manifest mismatch in {}",
+        mp.display()
+    );
+}
+
+#[test]
+fn cli_corpus_manifests_match_live_scan_and_cover_all_builtin_rules() {
+    let root = repo_root();
+    let corpus_dir = root.join("testdata/corpus");
+    let rules_out = Command::new(uirapia_bin())
+        .args(["rules", "--format", "json"])
+        .output();
+    assert!(rules_out.is_ok());
+    let Ok(r_res) = rules_out else { return };
+    let live_rules: std::collections::BTreeSet<String> =
+        serde_json::from_slice::<Vec<serde_json::Value>>(&r_res.stdout)
+            .unwrap_or_default()
+            .into_iter()
+            .filter_map(|v| {
+                v.get("id")
+                    .and_then(serde_json::Value::as_str)
+                    .map(str::to_string)
+            })
+            .collect();
+
+    let scan_out = Command::new(uirapia_bin())
+        .args(["scan", "testdata/corpus", "--format", "json"])
+        .current_dir(&root)
+        .output();
+    assert!(scan_out.is_ok());
+    let Ok(s_res) = scan_out else { return };
+    assert!(matches!(s_res.status.code(), Some(0 | 1)));
+    let fs_findings: Vec<serde_json::Value> =
+        serde_json::from_slice(&s_res.stdout).unwrap_or_default();
+
+    let mut covered = std::collections::BTreeSet::new();
+    for f in &fs_findings {
+        let p = f
+            .get("path")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        assert!(
+            !is_safe_corpus_path(Path::new(p)),
+            "FP on safe fixture `{p}`"
+        );
+        if let Some(rid) = f.get("rule_id").and_then(serde_json::Value::as_str) {
+            covered.insert(rid.to_string());
+        }
+    }
+
+    let mut manifests = Vec::new();
+    collect_manifest_paths(&corpus_dir, &mut manifests);
+    manifests.sort();
+    for mp in manifests {
+        let raw = fs::read_to_string(&mp).unwrap_or_default();
+        let val: serde_json::Value = serde_json::from_str(&raw).unwrap_or_default();
+        let Some(parent) = mp.parent() else { continue };
+        if val.get("scan_mode").and_then(serde_json::Value::as_str) == Some("oci_config") {
+            verify_oci_manifest_via_cli(parent, &val, &mut covered);
+        } else {
+            verify_fs_manifest_against_findings(&corpus_dir, &mp, parent, &val, &fs_findings);
+        }
+    }
+    let uncovered: Vec<&String> = live_rules.difference(&covered).collect();
+    assert!(
+        uncovered.is_empty(),
+        "uncovered built-in rules: {uncovered:?}"
     );
 }
 

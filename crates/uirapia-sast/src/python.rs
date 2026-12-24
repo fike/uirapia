@@ -69,11 +69,17 @@ pub(crate) fn rules() -> Vec<RuleMetadata> {
     vec![
         PY_001.to_metadata(
             &["python"],
-            &["https://cwe.mitre.org/data/definitions/78.html"],
+            &[
+                "https://cwe.mitre.org/data/definitions/78.html",
+                "https://docs.python.org/3/library/subprocess.html#security-considerations",
+            ],
         ),
         PY_002.to_metadata(
             &["python"],
-            &["https://cwe.mitre.org/data/definitions/89.html"],
+            &[
+                "https://cwe.mitre.org/data/definitions/89.html",
+                "https://cheatsheetseries.owasp.org/cheatsheets/Query_Parameterization_Cheat_Sheet.html",
+            ],
         ),
         PY_003.to_metadata(
             &["python"],

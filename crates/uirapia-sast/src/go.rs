@@ -43,7 +43,7 @@ const GO_002: RuleSpec = RuleSpec {
     severity: Severity::High,
     confidence: Confidence::High,
     cwe: 295,
-    owasp: "A07:2021",
+    owasp: "A02:2021",
     message: "`TLS` certificate verification disabled via `InsecureSkipVerify: true`.",
     remediation: "Remove `InsecureSkipVerify: true` and configure a trusted `RootCAs` `x509.CertPool`.",
 };
@@ -60,14 +60,26 @@ const GO_003: RuleSpec = RuleSpec {
 
 pub(crate) fn rules() -> Vec<RuleMetadata> {
     vec![
-        GO_001.to_metadata(&["go"], &["https://cwe.mitre.org/data/definitions/78.html"]),
+        GO_001.to_metadata(
+            &["go"],
+            &[
+                "https://cwe.mitre.org/data/definitions/78.html",
+                "https://pkg.go.dev/os/exec#Command",
+            ],
+        ),
         GO_002.to_metadata(
             &["go"],
-            &["https://cwe.mitre.org/data/definitions/295.html"],
+            &[
+                "https://cwe.mitre.org/data/definitions/295.html",
+                "https://pkg.go.dev/crypto/tls#Config",
+            ],
         ),
         GO_003.to_metadata(
             &["go"],
-            &["https://cwe.mitre.org/data/definitions/327.html"],
+            &[
+                "https://cwe.mitre.org/data/definitions/327.html",
+                "https://pkg.go.dev/crypto/sha256",
+            ],
         ),
     ]
 }

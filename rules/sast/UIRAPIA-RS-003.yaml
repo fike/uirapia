@@ -7,7 +7,7 @@ languages:
 severity: high
 confidence: high
 cwe: CWE-321
-owasp: A02:2021
+owasp: "A02:2021"
 message: "Hardcoded cryptographic key, nonce, or IV passed to a Rust cryptography primitive."
 remediation: "Generate keys and nonces/IVs dynamically with a CSPRNG (`OsRng`, `getrandom`, `ring::rand::SystemRandom`) or load key material from a secret manager/environment."
 ast_matcher:
@@ -25,5 +25,5 @@ ast_matcher:
     - KeyIvInit::new_from_slices
   exclude_test_contexts: true
 references:
-  - https://cwe.mitre.org/data/definitions/321.html
-  - https://cwe.mitre.org/data/definitions/1204.html
+  - "https://cwe.mitre.org/data/definitions/321.html"
+  - "https://cwe.mitre.org/data/definitions/1204.html"

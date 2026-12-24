@@ -98,7 +98,7 @@ const RS_002: RuleSpec = RuleSpec {
     severity: Severity::High,
     confidence: Confidence::High,
     cwe: 295,
-    owasp: "A07:2021",
+    owasp: "A02:2021",
     message: "`TLS` certificate or hostname verification disabled in Rust HTTP/TLS client.",
     remediation: "Remove `danger_accept_invalid_certs(true)`, `danger_accept_invalid_hostnames(true)`, `SslVerifyMode::NONE`, or `ssl_verify_peer(false)` / `ssl_verify_host(false)` and configure a trusted CA bundle instead.",
 };
@@ -117,7 +117,10 @@ pub(crate) fn rules() -> Vec<RuleMetadata> {
     vec![
         RS_001.to_metadata(
             &["rust"],
-            &["https://cwe.mitre.org/data/definitions/78.html"],
+            &[
+                "https://cwe.mitre.org/data/definitions/78.html",
+                "https://doc.rust-lang.org/std/process/struct.Command.html",
+            ],
         ),
         RS_002.to_metadata(
             &["rust"],

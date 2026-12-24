@@ -18,3 +18,4 @@ preg_replace('(hello)', 'hi', $name);
 exec("ping -c 1 " . escapeshellarg($name));
 $q->orderByRaw('created_at DESC');
 $data2 = unserialize($raw, ['allowed_classes' => [stdClass::class]]);
+define('DB_PASSWORD', getenv('DB_PASSWORD'));

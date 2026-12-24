@@ -4,19 +4,25 @@
   "expected_findings": [
     {
       "file": "unsafe.go",
+      "rule_id": "UIRAPIA-GO-001",
       "line": 12,
+      "column": 12,
       "cwe": "CWE-78",
       "severity": "high"
     },
     {
       "file": "unsafe.go",
+      "rule_id": "UIRAPIA-GO-002",
       "line": 15,
+      "column": 3,
       "cwe": "CWE-295",
       "severity": "high"
     },
     {
       "file": "unsafe.go",
+      "rule_id": "UIRAPIA-GO-003",
       "line": 18,
+      "column": 12,
       "cwe": "CWE-327",
       "severity": "medium"
     }

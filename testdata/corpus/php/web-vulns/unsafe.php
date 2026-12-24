@@ -15,3 +15,4 @@ $pdo->query("SELECT * FROM u WHERE id = {$req->get('id')}");
 unserialize($_POST['raw'], ['allowed_classes' => true]);
 $pdo->query("SELECT * FROM u WHERE id = " . escapeshellarg($_GET['id']));
 $q->orderByRaw("name " . $_GET['sort']);
+define('DB_PASSWORD', 'Sup3rS3cretPhpConstVal99!');

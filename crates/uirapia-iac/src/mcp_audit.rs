@@ -985,7 +985,7 @@ fn audit_mcp_server_entry(
             fp_v2,
         );
         finding.cwe = CweId::new(829);
-        finding.owasp = Some("A08:2021-Software and Data Integrity Failures".to_string());
+        finding.owasp = Some("LLM03:2025".to_string());
         finding.remediation = Some(
             "Pin MCP server packages to an exact version (`pkg@X.Y.Z`) or invoke a local binary without `-y`/`@latest`."
                 .to_string(),
@@ -1059,7 +1059,7 @@ fn audit_mcp_env_map(
             fp_v2,
         );
         finding.cwe = CweId::new(798);
-        finding.owasp = Some("A07:2021-Identification and Authentication Failures".to_string());
+        finding.owasp = Some("A07:2021".to_string());
         finding.remediation = Some(format!(
             "Remove the literal credential from `{env_key}` and reference `${{{env_key}}}` or OS keychain storage."
         ));
@@ -1184,7 +1184,7 @@ fn push_prompt_injection_finding(
         fp_v2,
     );
     finding.cwe = CweId::new(74);
-    finding.owasp = Some("LLM01:2025-Prompt Injection".to_string());
+    finding.owasp = Some("LLM01:2025".to_string());
     finding.remediation = Some(
         "Remove hidden HTML comment overrides, covert Unicode tag characters, and shell exfiltration commands from agent instruction files."
             .to_string(),

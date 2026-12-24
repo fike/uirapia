@@ -4,7 +4,9 @@
   "expected_findings": [
     {
       "file": "unsafe.py",
+      "rule_id": "UIRAPIA-PY-001",
       "line": 7,
+      "column": 12,
       "cwe": "CWE-78",
       "severity": "high"
     }

@@ -1,0 +1,58 @@
+{
+  "license": "Apache-2.0",
+  "case": "iac-container-image",
+  "scan_mode": "oci_config",
+  "expected_findings": [
+    {
+      "file": "unsafe_config.json",
+      "rule_id": "UIRAPIA-IMG-001",
+      "line": 3,
+      "column": 14,
+      "cwe": "CWE-250",
+      "severity": "medium"
+    },
+    {
+      "file": "unsafe_config.json",
+      "rule_id": "UIRAPIA-IMG-002",
+      "line": 6,
+      "column": 8,
+      "cwe": "CWE-798",
+      "severity": "critical"
+    },
+    {
+      "file": "unsafe_config.json",
+      "rule_id": "UIRAPIA-IMG-003",
+      "line": 7,
+      "column": 8,
+      "cwe": "CWE-829",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe_config.json",
+      "rule_id": "UIRAPIA-IMG-003",
+      "line": 8,
+      "column": 8,
+      "cwe": "CWE-295",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe_config.json",
+      "rule_id": "UIRAPIA-IMG-003",
+      "line": 11,
+      "column": 8,
+      "cwe": "CWE-284",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe_config.json",
+      "rule_id": "UIRAPIA-IMG-003",
+      "line": 14,
+      "column": 4,
+      "cwe": "CWE-829",
+      "severity": "high"
+    }
+  ],
+  "must_be_clean_files": [
+    "safe_config.json"
+  ]
+}

@@ -551,7 +551,7 @@ fn check_env_entry(entry: &str, ctx: &mut OciScanCtx<'_>) {
             rule_id: RULE_IMG_INSECURE_DIRECTIVE,
             severity: Severity::High,
             cwe_num: 829,
-            owasp: "A08:2021-Software and Data Integrity Failures",
+            owasp: "A08:2021",
             message: format!("OCI image `config.Env` injects `LD_PRELOAD={}`.", sanitize_snippet(val)),
             remediation: "Remove `LD_PRELOAD` overrides from production container image environments.",
             token_for_fp: "ld_preload",
@@ -566,8 +566,8 @@ fn check_env_entry(entry: &str, ctx: &mut OciScanCtx<'_>) {
         ctx.push(IssueSpec {
             rule_id: RULE_IMG_INSECURE_DIRECTIVE,
             severity: Severity::High,
-            cwe_num: 829,
-            owasp: "A08:2021-Software and Data Integrity Failures",
+            cwe_num: 295,
+            owasp: "A02:2021",
             message: format!("OCI image `config.Env` disables TLS certificate verification (`{key}=0`)."),
             remediation: "Remove TLS verification bypass environment variables from the container image.",
             token_for_fp: &fp,
@@ -587,7 +587,7 @@ fn check_env_entry(entry: &str, ctx: &mut OciScanCtx<'_>) {
                 rule_id: RULE_IMG_BAKED_SECRET,
                 severity: Severity::Critical,
                 cwe_num: 798,
-                owasp: "A07:2021-Identification and Authentication Failures",
+                owasp: "A07:2021",
                 message: format!("Hardcoded secret detected in OCI `config.Env` `{key}` ({masked})."),
                 remediation: "Remove hardcoded credentials from Dockerfile `ENV`/`ARG` instructions and inject secrets at runtime.",
                 token_for_fp: &fp,
@@ -607,7 +607,7 @@ fn check_env_entry(entry: &str, ctx: &mut OciScanCtx<'_>) {
             rule_id: RULE_IMG_BAKED_SECRET,
             severity: Severity::Critical,
             cwe_num: 798,
-            owasp: "A07:2021-Identification and Authentication Failures",
+            owasp: "A07:2021",
             message: format!("Hardcoded credential baked into OCI `config.Env` `{key}` ({masked})."),
             remediation: "Remove credentials from image `ENV` definitions and supply them via runtime secret mounts.",
             token_for_fp: &fp,
@@ -628,7 +628,7 @@ fn check_history_command(cmd: &str, ctx: &mut OciScanCtx<'_>) {
             rule_id: RULE_IMG_BAKED_SECRET,
             severity: Severity::Critical,
             cwe_num: 798,
-            owasp: "A07:2021-Identification and Authentication Failures",
+            owasp: "A07:2021",
             message: format!("Hardcoded secret baked into OCI image layer build history ({masked})."),
             remediation: "Scrub secrets from Dockerfile `ARG`/`ENV`/`RUN` history using BuildKit `--mount=type=secret` and rebuild without cache.",
             token_for_fp: &fp,
@@ -651,7 +651,7 @@ fn check_history_command(cmd: &str, ctx: &mut OciScanCtx<'_>) {
                 rule_id: RULE_IMG_BAKED_SECRET,
                 severity: Severity::Critical,
                 cwe_num: 798,
-                owasp: "A07:2021-Identification and Authentication Failures",
+                owasp: "A07:2021",
                 message: format!(
                     "Hardcoded credential `{k}` baked into OCI image build history ({masked})."
                 ),
@@ -683,11 +683,16 @@ fn check_history_command(cmd: &str, ctx: &mut OciScanCtx<'_>) {
         || lower.contains("http.sslverify false");
 
     if pipes_remote_to_shell || bypasses_tls {
+        let (cwe_num, owasp) = if pipes_remote_to_shell {
+            (829, "A08:2021")
+        } else {
+            (295, "A02:2021")
+        };
         ctx.push(IssueSpec {
             rule_id: RULE_IMG_INSECURE_DIRECTIVE,
             severity: Severity::High,
-            cwe_num: 829,
-            owasp: "A08:2021-Software and Data Integrity Failures",
+            cwe_num,
+            owasp,
             message: "OCI image build history executes unverified remote script (`curl|sh`) or disables TLS verification.".to_string(),
             remediation: "Verify TLS certificates and cryptographic SHA-256 checksums instead of piping unverified remote scripts into a shell.",
             token_for_fp: "history-insecure-exec",
@@ -737,7 +742,7 @@ pub fn scan_oci_image_config(virtual_path: &Path, config_json: &str) -> Vec<Find
                     rule_id: RULE_IMG_ROOT_USER,
                     severity: Severity::Medium,
                     cwe_num: 250,
-                    owasp: "A05:2021-Security Misconfiguration",
+                    owasp: "A05:2021",
                     message: "OCI container image runs as `root` (`User` omitted, `root`, or `0`)."
                         .to_string(),
                     remediation: "Add `USER nonroot` (or numeric non-zero UID such as `USER 65532:65532`) before the final `CMD`/`ENTRYPOINT`.",
@@ -760,8 +765,8 @@ pub fn scan_oci_image_config(virtual_path: &Path, config_json: &str) -> Vec<Find
                     ctx.push(IssueSpec {
                         rule_id: RULE_IMG_INSECURE_DIRECTIVE,
                         severity: Severity::High,
-                        cwe_num: 829,
-                        owasp: "A08:2021-Software and Data Integrity Failures",
+                        cwe_num: 284,
+                        owasp: "A05:2021",
                         message: format!("OCI container image exposes sensitive unencrypted/admin port `{port_key}`."),
                         remediation: "Remove `EXPOSE` directives for SSH (22), Telnet (23), and unencrypted Docker daemon (2375).",
                         token_for_fp: &fp,

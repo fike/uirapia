@@ -63,9 +63,27 @@ const JS_003: RuleSpec = RuleSpec {
 pub(crate) fn rules() -> Vec<RuleMetadata> {
     let langs = ["javascript", "typescript"];
     vec![
-        JS_001.to_metadata(&langs, &["https://cwe.mitre.org/data/definitions/95.html"]),
-        JS_002.to_metadata(&langs, &["https://cwe.mitre.org/data/definitions/79.html"]),
-        JS_003.to_metadata(&langs, &["https://cwe.mitre.org/data/definitions/78.html"]),
+        JS_001.to_metadata(
+            &langs,
+            &[
+                "https://cwe.mitre.org/data/definitions/95.html",
+                "https://developer.mozilla.org/en-US/docs/Web/JavaScript/Reference/Global_Objects/eval#never_use_direct_eval!",
+            ],
+        ),
+        JS_002.to_metadata(
+            &langs,
+            &[
+                "https://cwe.mitre.org/data/definitions/79.html",
+                "https://cheatsheetseries.owasp.org/cheatsheets/DOM_based_XSS_Prevention_Cheat_Sheet.html",
+            ],
+        ),
+        JS_003.to_metadata(
+            &langs,
+            &[
+                "https://cwe.mitre.org/data/definitions/78.html",
+                "https://nodejs.org/api/child_process.html",
+            ],
+        ),
     ]
 }
 

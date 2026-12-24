@@ -16,58 +16,45 @@ use uirapia_sarif::{
 };
 
 fn sca_finding(cve: &str, purl: &str, fp: &str) -> Finding {
-    Finding {
-        rule_id: "UIRAPIA-SCA-001".to_string(),
-        engine: EngineKind::Sca,
-        severity: Severity::High,
-        confidence: Confidence::High,
-        cwe: CweId::new(1395),
-        owasp: None,
-        message: format!("Vulnerable dependency `pkg@1.0.0` ({cve}: issue; reachable)"),
-        remediation: None,
-        path: PathBuf::from("package-lock.json"),
-        start: SourcePosition::one(),
-        end_line: None,
-        snippet: None,
-        fingerprint: fp.to_string(),
-        legacy_fingerprint: None,
-        reachable: Some(true),
-        epss: None,
-        epss_percentile: None,
-        kev: None,
-        purl: Some(purl.to_string()),
-        vex_status: None,
-    }
+    let mut finding = Finding::new(
+        "UIRAPIA-SCA-001".to_string(),
+        EngineKind::Sca,
+        Severity::High,
+        Confidence::High,
+        format!("Vulnerable dependency `pkg@1.0.0` ({cve}: issue; reachable)"),
+        PathBuf::from("package-lock.json"),
+        SourcePosition::one(),
+        fp.to_string(),
+    );
+    finding.cwe = CweId::new(1395);
+    finding.reachable = Some(true);
+    finding.purl = Some(purl.to_string());
+    finding
 }
 
 fn sbom_vuln(cve: &str, purl: &str, fp: &str) -> SbomVulnerability {
-    SbomVulnerability {
-        id: cve.to_string(),
-        purl: purl.to_string(),
-        package_name: "pkg".to_string(),
-        installed_version: "1.0.0".to_string(),
-        fixed_version: "1.0.1".to_string(),
-        ecosystem: "npm".to_string(),
-        manifest_path: "package-lock.json".to_string(),
-        severity: Severity::High,
-        cwe: None,
-        summary: "Test advisory".to_string(),
-        reachable: true,
-        epss: 0.2,
-        epss_percentile: None,
-        kev: false,
-        fingerprint: fp.to_string(),
-    }
+    SbomVulnerability::new(
+        cve.to_string(),
+        purl.to_string(),
+        "pkg".to_string(),
+        "1.0.0".to_string(),
+        "1.0.1".to_string(),
+        "npm".to_string(),
+        "package-lock.json".to_string(),
+        Severity::High,
+        "Test advisory".to_string(),
+        true,
+        0.2,
+        false,
+        fp.to_string(),
+    )
 }
 
 #[test]
 fn cross_tier_last_wins_precedence_holds_everywhere() {
     let fp = compute_fingerprint("UIRAPIA-SCA-001", "package-lock.json", "pkg-1");
     let purl = "pkg:npm/pkg@1.0.0";
-    let report = SbomReport {
-        components: Vec::new(),
-        vulnerabilities: vec![sbom_vuln("CVE-2024-12345", purl, &fp)],
-    };
+    let report = SbomReport::new(Vec::new(), vec![sbom_vuln("CVE-2024-12345", purl, &fp)]);
 
     // Case 1: Earlier fp not_affected overridden by later PURL affected.
     let fp_then_purl = serde_json::json!({
@@ -156,32 +143,27 @@ fn cross_tier_last_wins_precedence_holds_everywhere() {
 fn duplicate_upsert_and_long_note_fingerprint_marker_preserve_state() {
     let fp = compute_fingerprint("UIRAPIA-SCA-001", "package-lock.json", "pkg-1");
     let purl = "pkg:npm/pkg@1.0.0";
-    let report = SbomReport {
-        components: Vec::new(),
-        vulnerabilities: vec![sbom_vuln("CVE-2024-12345", purl, &fp)],
-    };
+    let report = SbomReport::new(Vec::new(), vec![sbom_vuln("CVE-2024-12345", purl, &fp)]);
 
     // Duplicate entries in Baseline deduplicate last-wins in upsert_entry and build_openvex_document.
     let fp_extra = "b".repeat(64);
-    let mut dup_bl = Baseline {
-        entries: vec![
-            BaselineEntry {
-                fingerprint: fp_extra.clone(),
-                rule_id: "UIRAPIA-PY-001".to_string(),
-                status: "under_investigation".to_string(),
-                justification: "First".to_string(),
-                statement_ordinal: None,
-            },
-            BaselineEntry {
-                fingerprint: fp_extra.clone(),
-                rule_id: "UIRAPIA-PY-001".to_string(),
-                status: "fixed".to_string(),
-                justification: "Second wins".to_string(),
-                statement_ordinal: None,
-            },
+    let mut dup_bl = Baseline::new(
+        vec![
+            BaselineEntry::new(
+                fp_extra.clone(),
+                "UIRAPIA-PY-001".to_string(),
+                "under_investigation".to_string(),
+                "First".to_string(),
+            ),
+            BaselineEntry::new(
+                fp_extra.clone(),
+                "UIRAPIA-PY-001".to_string(),
+                "fixed".to_string(),
+                "Second wins".to_string(),
+            ),
         ],
-        vex_rules: Vec::new(),
-    };
+        Vec::new(),
+    );
     let vex_dedup = build_openvex_document(
         "repo",
         &report,
@@ -201,13 +183,12 @@ fn duplicate_upsert_and_long_note_fingerprint_marker_preserve_state() {
     );
 
     assert_eq!(
-        dup_bl.upsert_entry(BaselineEntry {
-            fingerprint: fp_extra.clone(),
-            rule_id: "UIRAPIA-PY-001".to_string(),
-            status: "not_affected".to_string(),
-            justification: "Final upsert".to_string(),
-            statement_ordinal: None,
-        }),
+        dup_bl.upsert_entry(BaselineEntry::new(
+            fp_extra.clone(),
+            "UIRAPIA-PY-001".to_string(),
+            "not_affected".to_string(),
+            "Final upsert".to_string(),
+        )),
         "updated"
     );
     assert_eq!(dup_bl.entries.len(), 1);
@@ -221,10 +202,7 @@ fn duplicate_upsert_and_long_note_fingerprint_marker_preserve_state() {
 fn long_note_and_upsert_openvex_triage_dedup_and_preserve_marker() {
     let fp = compute_fingerprint("UIRAPIA-SCA-001", "package-lock.json", "pkg-1");
     let purl = "pkg:npm/pkg@1.0.0";
-    let report = SbomReport {
-        components: Vec::new(),
-        vulnerabilities: vec![sbom_vuln("CVE-2024-12345", purl, &fp)],
-    };
+    let report = SbomReport::new(Vec::new(), vec![sbom_vuln("CVE-2024-12345", purl, &fp)]);
     let long_prefix = "x".repeat(220);
     let marker_note = format!("{long_prefix} uirapia fingerprint: not_this_fp");
     let dup_raw = serde_json::json!({

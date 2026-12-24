@@ -6,8 +6,8 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 use uirapia_core::{
-    Baseline, BaselineEntry, SbomReport, SbomVulnerability, compute_fingerprint,
-    current_utc_rfc3339, parse_purl, sanitize_snippet,
+    Baseline, BaselineEntry, SbomReport, SbomVulnerability, VexJustification, VexStatus,
+    compute_fingerprint, current_utc_rfc3339, sanitize_snippet,
 };
 
 use crate::cyclonedx::clean_workspace_slug;
@@ -66,34 +66,6 @@ pub struct OpenVexIdentifiers {
     pub purl: String,
 }
 
-fn normalize_openvex_status(raw: &str) -> &'static str {
-    match raw.trim().to_ascii_lowercase().as_str() {
-        "not_affected" | "false_positive" | "suppressed" | "risk_accepted" => "not_affected",
-        "fixed" | "resolved" | "resolved_with_pedigree" => "fixed",
-        "under_investigation" | "in_triage" => "under_investigation",
-        _ => "affected",
-    }
-}
-
-fn normalize_openvex_justification(raw: &str) -> Option<&'static str> {
-    let lower = raw.trim().to_ascii_lowercase();
-    if lower.contains("component_not_present") {
-        Some("component_not_present")
-    } else if lower.contains("vulnerable_code_not_present") {
-        Some("vulnerable_code_not_present")
-    } else if lower.contains("vulnerable_code_not_in_execute_path")
-        || lower.contains("code_not_reachable")
-    {
-        Some("vulnerable_code_not_in_execute_path")
-    } else if lower.contains("vulnerable_code_cannot_be_controlled_by_adversary") {
-        Some("vulnerable_code_cannot_be_controlled_by_adversary")
-    } else if lower.contains("inline_mitigations_already_exist") {
-        Some("inline_mitigations_already_exist")
-    } else {
-        None
-    }
-}
-
 fn osv_vuln_iri(vuln_name: &str) -> Option<String> {
     let upper = vuln_name.to_ascii_uppercase();
     if upper.starts_with("CVE-")
@@ -105,40 +77,6 @@ fn osv_vuln_iri(vuln_name: &str) -> Option<String> {
         Some(format!("https://osv.dev/vulnerability/{vuln_name}"))
     } else {
         None
-    }
-}
-
-pub(crate) fn find_baseline_override<'a>(
-    vuln: &SbomVulnerability,
-    baseline: Option<&'a Baseline>,
-) -> Option<(&'a str, &'a str)> {
-    let bl = baseline?;
-    let matched_entry = bl
-        .entries
-        .iter()
-        .rev()
-        .find(|e| e.fingerprint == vuln.fingerprint);
-    let parsed_purl = parse_purl(&vuln.purl);
-    let matched_rule = bl.vex_rules.iter().rev().find(|rule| {
-        rule.vuln_id.eq_ignore_ascii_case(&vuln.id)
-            && rule.matches_parsed_purl(parsed_purl.as_ref())
-    });
-
-    match (matched_entry, matched_rule) {
-        (Some(entry), Some(rule)) => {
-            let prefer_entry = match (entry.statement_ordinal, rule.statement_ordinal) {
-                (Some(e), Some(r)) => e >= r,
-                _ => true,
-            };
-            if prefer_entry {
-                Some((entry.status.as_str(), entry.justification.as_str()))
-            } else {
-                Some((rule.status.as_str(), rule.justification.as_str()))
-            }
-        }
-        (Some(entry), None) => Some((entry.status.as_str(), entry.justification.as_str())),
-        (None, Some(rule)) => Some((rule.status.as_str(), rule.justification.as_str())),
-        (None, None) => None,
     }
 }
 
@@ -156,14 +94,13 @@ fn build_statement_for_vuln(
         }),
     };
 
-    let (status, status_notes, justification, impact_statement, action_statement) = if let Some((
-        raw_status,
-        ov_note,
-    )) =
-        find_baseline_override(vuln, baseline)
+    let (status, status_notes, justification, impact_statement, action_statement) = if let Some(
+        decision,
+    ) =
+        baseline.and_then(|bl| bl.resolve_sbom_vulnerability(vuln))
     {
-        let ov_status = normalize_openvex_status(raw_status);
-        let clean_note = sanitize_snippet(ov_note);
+        let ov_status = decision.status.as_openvex_str();
+        let clean_note = sanitize_snippet(&decision.note);
         let fp_marker = format!("uirapia fingerprint: {}", vuln.fingerprint);
         let with_fp = if clean_note.contains(&fp_marker) {
             clean_note
@@ -174,7 +111,10 @@ fn build_statement_for_vuln(
             "not_affected" => (
                 "not_affected".to_string(),
                 None,
-                normalize_openvex_justification(ov_note).map(str::to_owned),
+                decision
+                    .justification
+                    .and_then(VexJustification::as_openvex_str)
+                    .map(str::to_owned),
                 Some(with_fp),
                 None,
             ),
@@ -231,7 +171,7 @@ fn build_statement_for_extra_baseline(
     root_product_id: &str,
     timestamp: &str,
 ) -> OpenVexStatement {
-    let status = normalize_openvex_status(&entry.status);
+    let status = VexStatus::parse_or_affected(&entry.status).as_openvex_str();
     let clean_rule = sanitize_snippet(&entry.rule_id);
     let clean_just = sanitize_snippet(&entry.justification);
     let fp_marker = format!("uirapia fingerprint: {}", entry.fingerprint);
@@ -243,7 +183,9 @@ fn build_statement_for_extra_baseline(
     let (status_notes, justification, impact_statement, action_statement) = match status {
         "not_affected" => (
             None,
-            normalize_openvex_justification(&entry.justification).map(str::to_owned),
+            VexJustification::parse(&entry.justification)
+                .and_then(VexJustification::as_openvex_str)
+                .map(str::to_owned),
             Some(note_with_fp),
             None,
         ),
@@ -413,10 +355,11 @@ fn build_triage_statement(input: &VexTriageInput<'_>, timestamp: &str) -> OpenVe
     let (status_notes, justification, impact_statement, action_statement) = match input.status {
         "not_affected" => (
             None,
-            input
-                .vex_justification
-                .map(str::to_owned)
-                .or_else(|| normalize_openvex_justification(&note_with_fp).map(str::to_owned)),
+            input.vex_justification.map(str::to_owned).or_else(|| {
+                VexJustification::parse(&note_with_fp)
+                    .and_then(VexJustification::as_openvex_str)
+                    .map(str::to_owned)
+            }),
             Some(note_with_fp),
             None,
         ),
@@ -577,45 +520,41 @@ mod tests {
         assert!(parsed.is_ok());
         let Ok(bl) = parsed else { return };
 
-        let report = SbomReport {
-            components: Vec::new(),
-            vulnerabilities: vec![
-                SbomVulnerability {
-                    id: "CVE-2023-2650".to_string(),
-                    purl: "pkg:deb/debian/openssl@0.10.50".to_string(),
-                    package_name: "openssl".to_string(),
-                    installed_version: "0.10.50".to_string(),
-                    fixed_version: "0.10.55".to_string(),
-                    ecosystem: "deb".to_string(),
-                    manifest_path: "var/lib/dpkg/status".to_string(),
-                    severity: uirapia_core::Severity::High,
-                    cwe: None,
-                    summary: "Debian openssl".to_string(),
-                    reachable: true,
-                    epss: 0.1,
-                    epss_percentile: None,
-                    kev: false,
-                    fingerprint: "1".repeat(64),
-                },
-                SbomVulnerability {
-                    id: "CVE-2024-9999".to_string(),
-                    purl: "pkg:golang/org-b/auth@v1.0.0".to_string(),
-                    package_name: "org-b/auth".to_string(),
-                    installed_version: "v1.0.0".to_string(),
-                    fixed_version: "v1.2.0".to_string(),
-                    ecosystem: "go".to_string(),
-                    manifest_path: "go.mod".to_string(),
-                    severity: uirapia_core::Severity::High,
-                    cwe: None,
-                    summary: "Other namespace auth".to_string(),
-                    reachable: true,
-                    epss: 0.1,
-                    epss_percentile: None,
-                    kev: false,
-                    fingerprint: "2".repeat(64),
-                },
+        let report = SbomReport::new(
+            Vec::new(),
+            vec![
+                SbomVulnerability::new(
+                    "CVE-2023-2650".to_string(),
+                    "pkg:deb/debian/openssl@0.10.50".to_string(),
+                    "openssl".to_string(),
+                    "0.10.50".to_string(),
+                    "0.10.55".to_string(),
+                    "deb".to_string(),
+                    "var/lib/dpkg/status".to_string(),
+                    uirapia_core::Severity::High,
+                    "Debian openssl".to_string(),
+                    true,
+                    0.1,
+                    false,
+                    "1".repeat(64),
+                ),
+                SbomVulnerability::new(
+                    "CVE-2024-9999".to_string(),
+                    "pkg:golang/org-b/auth@v1.0.0".to_string(),
+                    "org-b/auth".to_string(),
+                    "v1.0.0".to_string(),
+                    "v1.2.0".to_string(),
+                    "go".to_string(),
+                    "go.mod".to_string(),
+                    uirapia_core::Severity::High,
+                    "Other namespace auth".to_string(),
+                    true,
+                    0.1,
+                    false,
+                    "2".repeat(64),
+                ),
             ],
-        };
+        );
 
         let doc = build_openvex_document(
             "repo",
@@ -634,45 +573,41 @@ mod tests {
 
     #[test]
     fn build_openvex_document_supports_false_positive_and_resolved_with_pedigree() {
-        let report = SbomReport {
-            components: Vec::new(),
-            vulnerabilities: vec![
-                SbomVulnerability {
-                    id: "CVE-2023-2650".to_string(),
-                    purl: "pkg:deb/debian/openssl@0.10.50".to_string(),
-                    package_name: "openssl".to_string(),
-                    installed_version: "0.10.50".to_string(),
-                    fixed_version: "0.10.55".to_string(),
-                    ecosystem: "deb".to_string(),
-                    manifest_path: "var/lib/dpkg/status".to_string(),
-                    severity: uirapia_core::Severity::High,
-                    cwe: None,
-                    summary: "Debian openssl".to_string(),
-                    reachable: true,
-                    epss: 0.1,
-                    epss_percentile: None,
-                    kev: false,
-                    fingerprint: "1".repeat(64),
-                },
-                SbomVulnerability {
-                    id: "CVE-2024-9999".to_string(),
-                    purl: "pkg:golang/org-b/auth@v1.0.0".to_string(),
-                    package_name: "org-b/auth".to_string(),
-                    installed_version: "v1.0.0".to_string(),
-                    fixed_version: "v1.2.0".to_string(),
-                    ecosystem: "go".to_string(),
-                    manifest_path: "go.mod".to_string(),
-                    severity: uirapia_core::Severity::High,
-                    cwe: None,
-                    summary: "Other namespace auth".to_string(),
-                    reachable: true,
-                    epss: 0.1,
-                    epss_percentile: None,
-                    kev: false,
-                    fingerprint: "2".repeat(64),
-                },
+        let report = SbomReport::new(
+            Vec::new(),
+            vec![
+                SbomVulnerability::new(
+                    "CVE-2023-2650".to_string(),
+                    "pkg:deb/debian/openssl@0.10.50".to_string(),
+                    "openssl".to_string(),
+                    "0.10.50".to_string(),
+                    "0.10.55".to_string(),
+                    "deb".to_string(),
+                    "var/lib/dpkg/status".to_string(),
+                    uirapia_core::Severity::High,
+                    "Debian openssl".to_string(),
+                    true,
+                    0.1,
+                    false,
+                    "1".repeat(64),
+                ),
+                SbomVulnerability::new(
+                    "CVE-2024-9999".to_string(),
+                    "pkg:golang/org-b/auth@v1.0.0".to_string(),
+                    "org-b/auth".to_string(),
+                    "v1.0.0".to_string(),
+                    "v1.2.0".to_string(),
+                    "go".to_string(),
+                    "go.mod".to_string(),
+                    uirapia_core::Severity::High,
+                    "Other namespace auth".to_string(),
+                    true,
+                    0.1,
+                    false,
+                    "2".repeat(64),
+                ),
             ],
-        };
+        );
         let extra_statuses = serde_json::json!({
             "@context": "https://openvex.dev/ns/v0.2.0",
             "statements": [
@@ -713,26 +648,24 @@ mod tests {
 
     #[test]
     fn find_baseline_override_obeys_last_wins_in_openvex_and_cyclonedx() {
-        let report = SbomReport {
-            components: Vec::new(),
-            vulnerabilities: vec![SbomVulnerability {
-                id: "CVE-2024-6666".to_string(),
-                purl: "pkg:npm/lodash@4.17.20".to_string(),
-                package_name: "lodash".to_string(),
-                installed_version: "4.17.20".to_string(),
-                fixed_version: "4.17.21".to_string(),
-                ecosystem: "npm".to_string(),
-                manifest_path: "package-lock.json".to_string(),
-                severity: uirapia_core::Severity::High,
-                cwe: None,
-                summary: "Prototype pollution".to_string(),
-                reachable: true,
-                epss: 0.4,
-                epss_percentile: None,
-                kev: false,
-                fingerprint: "a".repeat(64),
-            }],
-        };
+        let report = SbomReport::new(
+            Vec::new(),
+            vec![SbomVulnerability::new(
+                "CVE-2024-6666".to_string(),
+                "pkg:npm/lodash@4.17.20".to_string(),
+                "lodash".to_string(),
+                "4.17.20".to_string(),
+                "4.17.21".to_string(),
+                "npm".to_string(),
+                "package-lock.json".to_string(),
+                uirapia_core::Severity::High,
+                "Prototype pollution".to_string(),
+                true,
+                0.4,
+                false,
+                "a".repeat(64),
+            )],
+        );
 
         let cases = [
             (

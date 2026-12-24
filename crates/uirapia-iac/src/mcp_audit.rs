@@ -972,33 +972,31 @@ fn audit_mcp_server_entry(
             format!("\"{server_name}\": command=\"{cmd}\" arg=\"{tok}\"")
         };
         let snippet = Some(sanitize_snippet(&snippet_raw));
-        findings.push(Finding {
-            rule_id: RULE_MCP_UNPINNED_EXEC.to_string(),
-            engine: EngineKind::Iac,
-            severity: Severity::High,
-            confidence: Confidence::High,
-            cwe: CweId::new(829),
-            owasp: Some("A08:2021-Software and Data Integrity Failures".to_string()),
-            message: format!(
-                "MCP server `{server_name}` {reason}; pin an exact immutable package version."
-            ),
-            remediation: Some(
-                "Pin MCP server packages to an exact version (`pkg@X.Y.Z`) or invoke a local binary without `-y`/`@latest`."
-                    .to_string(),
-            ),
-            path: file.rel_path.clone(),
-            start: pos,
-            end_line: Some(pos.line),
-            snippet,
-            fingerprint: compute_fingerprint(RULE_MCP_UNPINNED_EXEC, &rel, server_name),
-            legacy_fingerprint: None,
-            reachable: None,
-            epss: None,
-            epss_percentile: None,
-            kev: None,
-            purl: None,
-            vex_status: None,
-        });
+        let legacy_v1 = compute_fingerprint(RULE_MCP_UNPINNED_EXEC, &rel, server_name);
+        let scope = format!("mcp:server:{server_name}");
+        let fp_v2 = compute_fingerprint_v2(RULE_MCP_UNPINNED_EXEC, &rel, &scope, tok, 0);
+        let mut finding = Finding::new(
+            RULE_MCP_UNPINNED_EXEC.to_string(),
+            EngineKind::Iac,
+            Severity::High,
+            Confidence::High,
+            format!("MCP server `{server_name}` {reason}; pin an exact immutable package version."),
+            file.rel_path.clone(),
+            pos,
+            fp_v2,
+        );
+        finding.cwe = CweId::new(829);
+        finding.owasp = Some("A08:2021-Software and Data Integrity Failures".to_string());
+        finding.remediation = Some(
+            "Pin MCP server packages to an exact version (`pkg@X.Y.Z`) or invoke a local binary without `-y`/`@latest`."
+                .to_string(),
+        );
+        finding.end_line = Some(pos.line);
+        finding.snippet = snippet;
+        finding.legacy_fingerprint = Some(legacy_v1);
+        let clean_scope = sanitize_snippet(&scope);
+        finding.scope = (!clean_scope.is_empty()).then_some(clean_scope);
+        findings.push(finding);
     }
 
     for map_field in ["env", "environment", "headers"] {
@@ -1045,32 +1043,33 @@ fn audit_mcp_env_map(
         let masked = redact_secret(val_str.trim());
         let safe_snippet = sanitize_snippet(&format!("\"{env_key}\": \"{masked}\""));
         let token = format!("{server_name}.{fp_section}.{env_key}");
-        findings.push(Finding {
-            rule_id: RULE_MCP_HARDCODED_SECRET.to_string(),
-            engine: EngineKind::Iac,
-            severity: Severity::Critical,
-            confidence: Confidence::High,
-            cwe: CweId::new(798),
-            owasp: Some("A07:2021-Identification and Authentication Failures".to_string()),
-            message: format!(
+        let legacy_v1 = compute_fingerprint(RULE_MCP_HARDCODED_SECRET, &rel, &token);
+        let scope = format!("mcp:server:{server_name}:{fp_section}");
+        // Hash `env_key` (never the raw secret value) so v2 fingerprints stay non-leaking.
+        let fp_v2 = compute_fingerprint_v2(RULE_MCP_HARDCODED_SECRET, &rel, &scope, env_key, 0);
+        let mut finding = Finding::new(
+            RULE_MCP_HARDCODED_SECRET.to_string(),
+            EngineKind::Iac,
+            Severity::Critical,
+            Confidence::High,
+            format!(
                 "Hardcoded secret in MCP server `{server_name}` {msg_section} `{env_key}` (`{masked}`); use environment variable interpolation."
             ),
-            remediation: Some(format!(
-                "Remove the literal credential from `{env_key}` and reference `${{{env_key}}}` or OS keychain storage."
-            )),
-            path: file.rel_path.clone(),
-            start: pos,
-            end_line: Some(pos.line),
-            snippet: Some(safe_snippet),
-            fingerprint: compute_fingerprint(RULE_MCP_HARDCODED_SECRET, &rel, &token),
-            legacy_fingerprint: None,
-            reachable: None,
-            epss: None,
-            epss_percentile: None,
-            kev: None,
-            purl: None,
-            vex_status: None,
-        });
+            file.rel_path.clone(),
+            pos,
+            fp_v2,
+        );
+        finding.cwe = CweId::new(798);
+        finding.owasp = Some("A07:2021-Identification and Authentication Failures".to_string());
+        finding.remediation = Some(format!(
+            "Remove the literal credential from `{env_key}` and reference `${{{env_key}}}` or OS keychain storage."
+        ));
+        finding.end_line = Some(pos.line);
+        finding.snippet = Some(safe_snippet);
+        finding.legacy_fingerprint = Some(legacy_v1);
+        let clean_scope = sanitize_snippet(&scope);
+        finding.scope = (!clean_scope.is_empty()).then_some(clean_scope);
+        findings.push(finding);
     }
 }
 
@@ -1128,6 +1127,7 @@ pub(crate) fn scan_mcp_config(file: &ScannedFile) -> Vec<Finding> {
             }
         }
     }
+    disambiguate_v2_fingerprints(&mut findings);
     findings
 }
 
@@ -1174,31 +1174,27 @@ fn push_prompt_injection_finding(
     let legacy_v1 = compute_fingerprint(RULE_MCP_PROMPT_INJECTION, &rel, &token);
     let v2_tok = snippet.as_deref().unwrap_or(reason);
     let fp_v2 = compute_fingerprint_v2(RULE_MCP_PROMPT_INJECTION, &rel, reason, v2_tok, 0);
-    findings.push(Finding {
-        rule_id: RULE_MCP_PROMPT_INJECTION.to_string(),
-        engine: EngineKind::Iac,
-        severity: Severity::High,
-        confidence: Confidence::High,
-        cwe: CweId::new(74),
-        owasp: Some("LLM01:2025-Prompt Injection".to_string()),
-        message: format!("Agent instruction/skill poisoning indicator detected: {reason}."),
-        remediation: Some(
-            "Remove hidden HTML comment overrides, covert Unicode tag characters, and shell exfiltration commands from agent instruction files."
-                .to_string(),
-        ),
-        path: file.rel_path.clone(),
-        start: pos,
-        end_line: Some(pos.line),
-        snippet,
-        fingerprint: fp_v2,
-        legacy_fingerprint: Some(legacy_v1),
-        reachable: None,
-        epss: None,
-        epss_percentile: None,
-        kev: None,
-        purl: None,
-        vex_status: None,
-    });
+    let mut finding = Finding::new(
+        RULE_MCP_PROMPT_INJECTION.to_string(),
+        EngineKind::Iac,
+        Severity::High,
+        Confidence::High,
+        format!("Agent instruction/skill poisoning indicator detected: {reason}."),
+        file.rel_path.clone(),
+        pos,
+        fp_v2,
+    );
+    finding.cwe = CweId::new(74);
+    finding.owasp = Some("LLM01:2025-Prompt Injection".to_string());
+    finding.remediation = Some(
+        "Remove hidden HTML comment overrides, covert Unicode tag characters, and shell exfiltration commands from agent instruction files."
+            .to_string(),
+    );
+    finding.end_line = Some(pos.line);
+    finding.snippet = snippet;
+    finding.legacy_fingerprint = Some(legacy_v1);
+    finding.scope = Some(format!("mcp:agent:{reason}"));
+    findings.push(finding);
 }
 
 pub(crate) fn scan_agent_markdown(file: &ScannedFile) -> Vec<Finding> {
@@ -1800,5 +1796,47 @@ Download binary from https://example.com/tool via `curl -fsSLO https://example.c
           }
         }"#;
         assert_eq!(scan_file(&mem_file(".mcp.json", unsafe_wrapped)).len(), 2);
+    }
+
+    #[test]
+    fn mcp_001_and_002_emit_v2_and_legacy_v1_fingerprints_with_scope_and_line_shift_invariance() {
+        use uirapia_core::{Baseline, BaselineEntry};
+
+        let sample_val = format!("DemoMcpSecret{}", "Value1234567890");
+        let base_jsonc = format!(
+            "{{\n  \"mcpServers\": {{\n    \"srv\": {{\n      \"command\": \"npx\",\n      \"args\": [\"-y\", \"some-pkg\"],\n      \"env\": {{ \"API_TOKEN\": \"{sample_val}\" }}\n    }}\n  }}\n}}\n"
+        );
+        let shifted_jsonc = format!("// header comment 1\n// header comment 2\n{base_jsonc}");
+
+        let base = scan_file(&mem_file("team.mcp.jsonc", &base_jsonc));
+        let shifted = scan_file(&mem_file("team.mcp.jsonc", &shifted_jsonc));
+        assert_eq!(base.len(), 2);
+        assert_eq!(shifted.len(), 2);
+
+        for (b, s) in base.iter().zip(shifted.iter()) {
+            assert_eq!(b.fingerprint.len(), 64);
+            assert_eq!(b.fingerprint, s.fingerprint);
+            assert!(b.legacy_fingerprint.is_some());
+            assert_ne!(
+                Some(b.fingerprint.as_str()),
+                b.legacy_fingerprint.as_deref()
+            );
+            assert!(
+                b.scope
+                    .as_deref()
+                    .is_some_and(|sc| sc.starts_with("mcp:server:srv"))
+            );
+            if let Some(legacy) = b.legacy_fingerprint.clone() {
+                let mut bl = Baseline::default();
+                bl.upsert_entry(BaselineEntry::new(
+                    legacy,
+                    b.rule_id.clone(),
+                    "not_affected".to_string(),
+                    "Legacy v1 baseline suppression".to_string(),
+                ));
+                let (_, suppressed) = bl.filter_findings(vec![b.clone()]);
+                assert_eq!(suppressed, 1);
+            }
+        }
     }
 }

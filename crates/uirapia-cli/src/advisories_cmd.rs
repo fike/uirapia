@@ -257,11 +257,9 @@ pub(crate) fn compute_workspace_advisory_status(
         .scan
         .max_file_bytes
         .unwrap_or(DEFAULT_MAX_FILE_BYTES);
-    let walk_cfg = WalkConfig {
-        max_file_bytes,
-        git_diff_ref: None,
-        exclude_prefixes: repo_cfg.scan.exclude,
-    };
+    let mut walk_cfg = WalkConfig::new();
+    walk_cfg.max_file_bytes = max_file_bytes;
+    walk_cfg.exclude_prefixes = repo_cfg.scan.exclude;
     let (_canonical_root, candidates) = discover_workspace_candidates(target, &walk_cfg)?;
     let mut lockfiles: Vec<String> = candidates
         .into_iter()
@@ -464,18 +462,17 @@ fn cmd_advisories_sync(args: &[String]) -> Result<ExitCode, CliError> {
             )));
         }
         let ws_root = discover_workspace_root(&parsed.target);
-        let repo_cfg = UirapiaConfig::load_from_root(&ws_root).map_err(CliError::Usage)?;
+        let repo_cfg =
+            UirapiaConfig::load_from_root(&ws_root).map_err(|e| CliError::Usage(e.to_string()))?;
         let max_file_bytes = repo_cfg
             .scan
             .max_file_bytes
             .unwrap_or(DEFAULT_MAX_FILE_BYTES);
-        let walk_cfg = WalkConfig {
-            max_file_bytes,
-            git_diff_ref: None,
-            exclude_prefixes: repo_cfg.scan.exclude,
-        };
-        let (canonical_root, candidates) =
-            discover_workspace_candidates(&parsed.target, &walk_cfg).map_err(CliError::Engine)?;
+        let mut walk_cfg = WalkConfig::new();
+        walk_cfg.max_file_bytes = max_file_bytes;
+        walk_cfg.exclude_prefixes = repo_cfg.scan.exclude;
+        let (canonical_root, candidates) = discover_workspace_candidates(&parsed.target, &walk_cfg)
+            .map_err(|e| CliError::Engine(e.to_string()))?;
         let files: Vec<ScannedFile> = candidates
             .into_par_iter()
             .filter(|(_, rel)| uirapia_sca::is_lockfile_path(rel))

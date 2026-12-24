@@ -948,28 +948,23 @@ fn build_redacted_findings(file: &ScannedFile, hits: &[RawSecretHit<'_>]) -> Vec
             let legacy_fingerprint = Some(compute_fingerprint(hit.spec.id, &rel_path, &redacted));
             let fingerprint =
                 compute_secret_fingerprint_v2(hit.spec.id, &rel_path, hit.secret_value);
-            Finding {
-                rule_id: hit.spec.id.to_string(),
-                engine: EngineKind::Secrets,
-                severity: hit.spec.severity,
-                confidence: hit.spec.confidence,
-                cwe: CweId::new(798),
-                owasp: Some(hit.spec.owasp.to_string()),
-                message: format!("{} ({redacted}).", hit.spec.description),
-                remediation: Some(hit.spec.remediation.to_string()),
-                path: file.rel_path.clone(),
+            let mut finding = Finding::new(
+                hit.spec.id.to_string(),
+                EngineKind::Secrets,
+                hit.spec.severity,
+                hit.spec.confidence,
+                format!("{} ({redacted}).", hit.spec.description),
+                file.rel_path.clone(),
                 start,
-                end_line: Some(start.line),
-                snippet,
                 fingerprint,
-                legacy_fingerprint,
-                reachable: None,
-                epss: None,
-                epss_percentile: None,
-                kev: None,
-                purl: None,
-                vex_status: None,
-            }
+            );
+            finding.cwe = CweId::new(798);
+            finding.owasp = Some(hit.spec.owasp.to_string());
+            finding.remediation = Some(hit.spec.remediation.to_string());
+            finding.end_line = Some(start.line);
+            finding.snippet = snippet;
+            finding.legacy_fingerprint = legacy_fingerprint;
+            finding
         })
         .collect();
 

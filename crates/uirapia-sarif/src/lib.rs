@@ -376,40 +376,40 @@ fn sarif_result_to_finding(
         None
     };
 
-    Finding {
-        rule_id: res.rule_id.clone(),
+    let mut finding = Finding::new(
+        res.rule_id.clone(),
         engine,
-        severity: severity_from_sarif_result(res),
-        confidence: confidence_from_sarif_result(res),
-        cwe: cwe_from_sarif_result(res, rule_cwe_map),
-        owasp: None,
-        message: clean_msg,
-        remediation,
-        path: PathBuf::from(clean_uri),
-        start: SourcePosition::from_1_based(start_line, start_col),
-        end_line,
-        snippet,
+        severity_from_sarif_result(res),
+        confidence_from_sarif_result(res),
+        clean_msg,
+        PathBuf::from(clean_uri),
+        SourcePosition::from_1_based(start_line, start_col),
         fingerprint,
-        legacy_fingerprint,
-        reachable: res
-            .properties
-            .get("reachable")
-            .and_then(serde_json::Value::as_bool),
-        epss: res
-            .properties
-            .get("epss")
-            .and_then(serde_json::Value::as_f64),
-        epss_percentile: res
-            .properties
-            .get("epss_percentile")
-            .and_then(serde_json::Value::as_f64),
-        kev: res
-            .properties
-            .get("kev")
-            .and_then(serde_json::Value::as_bool),
-        purl: sarif_prop_str(res, "purl"),
-        vex_status: sarif_prop_str(res, "vex_status"),
-    }
+    );
+    finding.cwe = cwe_from_sarif_result(res, rule_cwe_map);
+    finding.remediation = remediation;
+    finding.end_line = end_line;
+    finding.snippet = snippet;
+    finding.legacy_fingerprint = legacy_fingerprint;
+    finding.reachable = res
+        .properties
+        .get("reachable")
+        .and_then(serde_json::Value::as_bool);
+    finding.epss = res
+        .properties
+        .get("epss")
+        .and_then(serde_json::Value::as_f64);
+    finding.epss_percentile = res
+        .properties
+        .get("epss_percentile")
+        .and_then(serde_json::Value::as_f64);
+    finding.kev = res
+        .properties
+        .get("kev")
+        .and_then(serde_json::Value::as_bool);
+    finding.purl = sarif_prop_str(res, "purl");
+    finding.vex_status = sarif_prop_str(res, "vex_status");
+    finding
 }
 
 /// Converts a parsed OASIS [`SarifLog`] into normalized Uirapia [`Finding`] records.
@@ -583,28 +583,23 @@ mod tests {
 
     #[test]
     fn sarif_roundtrip_and_merge_deduplicates_identical_findings() {
-        let finding = Finding {
-            rule_id: "UIRAPIA-PY-001".to_string(),
-            engine: EngineKind::Sast,
-            severity: Severity::High,
-            confidence: Confidence::High,
-            cwe: CweId::new(78),
-            owasp: Some("A03:2021".to_string()),
-            message: "Subprocess invoked with shell=True".to_string(),
-            remediation: Some("Pass argument list with shell=False".to_string()),
-            path: PathBuf::from("app.py"),
-            start: SourcePosition::from_1_based(7, 12),
-            end_line: None,
-            snippet: Some("subprocess.check_output(cmd, shell=True)".to_string()),
-            fingerprint: compute_fingerprint("UIRAPIA-PY-001", "app.py", "line7"),
-            legacy_fingerprint: None,
-            reachable: Some(true),
-            epss: Some(0.12),
-            epss_percentile: Some(0.95),
-            kev: None,
-            purl: None,
-            vex_status: None,
-        };
+        let mut finding = Finding::new(
+            "UIRAPIA-PY-001".to_string(),
+            EngineKind::Sast,
+            Severity::High,
+            Confidence::High,
+            "Subprocess invoked with shell=True".to_string(),
+            PathBuf::from("app.py"),
+            SourcePosition::from_1_based(7, 12),
+            compute_fingerprint("UIRAPIA-PY-001", "app.py", "line7"),
+        );
+        finding.cwe = CweId::new(78);
+        finding.owasp = Some("A03:2021".to_string());
+        finding.remediation = Some("Pass argument list with shell=False".to_string());
+        finding.snippet = Some("subprocess.check_output(cmd, shell=True)".to_string());
+        finding.reachable = Some(true);
+        finding.epss = Some(0.12);
+        finding.epss_percentile = Some(0.95);
         let log1 = findings_to_sarif(std::slice::from_ref(&finding), &[], "0.1.0");
         let json = to_sarif_json_pretty(&log1).unwrap_or_default();
         let parsed = parse_sarif_json(&json);
@@ -620,28 +615,24 @@ mod tests {
 
     #[test]
     fn sarif_roundtrip_preserves_purl_and_vex_status() {
-        let finding = Finding {
-            rule_id: "UIRAPIA-SCA-001".to_string(),
-            engine: EngineKind::Sca,
-            severity: Severity::High,
-            confidence: Confidence::High,
-            cwe: CweId::new(1395),
-            owasp: Some("A06:2021".to_string()),
-            message: "Vulnerable dependency `openssl@0.10.50` (CVE-2023-2650)".to_string(),
-            remediation: Some("Upgrade openssl".to_string()),
-            path: PathBuf::from("Cargo.lock"),
-            start: SourcePosition::from_1_based(4, 1),
-            end_line: None,
-            snippet: None,
-            fingerprint: compute_fingerprint("UIRAPIA-SCA-001", "Cargo.lock", "openssl"),
-            legacy_fingerprint: None,
-            reachable: Some(true),
-            epss: Some(0.01),
-            epss_percentile: None,
-            kev: Some(false),
-            purl: Some("pkg:cargo/openssl@0.10.50".to_string()),
-            vex_status: Some("under_investigation".to_string()),
-        };
+        let mut finding = Finding::new(
+            "UIRAPIA-SCA-001".to_string(),
+            EngineKind::Sca,
+            Severity::High,
+            Confidence::High,
+            "Vulnerable dependency `openssl@0.10.50` (CVE-2023-2650)".to_string(),
+            PathBuf::from("Cargo.lock"),
+            SourcePosition::from_1_based(4, 1),
+            compute_fingerprint("UIRAPIA-SCA-001", "Cargo.lock", "openssl"),
+        );
+        finding.cwe = CweId::new(1395);
+        finding.owasp = Some("A06:2021".to_string());
+        finding.remediation = Some("Upgrade openssl".to_string());
+        finding.reachable = Some(true);
+        finding.epss = Some(0.01);
+        finding.kev = Some(false);
+        finding.purl = Some("pkg:cargo/openssl@0.10.50".to_string());
+        finding.vex_status = Some("under_investigation".to_string());
         let log = findings_to_sarif(std::slice::from_ref(&finding), &[], "0.3.0");
         let rt = sarif_to_findings(&log);
         assert_eq!(rt.len(), 1);
@@ -659,62 +650,58 @@ mod tests {
     fn cyclonedx_16_and_openvex_020_serialize_reachability_and_roundtrip_baseline() {
         use uirapia_core::{Baseline, SbomComponent, SbomReport, SbomVulnerability};
 
-        let report = SbomReport {
-            components: vec![
-                SbomComponent {
-                    name: "lodash".to_string(),
-                    group: None,
-                    version: "4.17.20".to_string(),
-                    ecosystem: "npm".to_string(),
-                    purl: "pkg:npm/lodash@4.17.20".to_string(),
-                    manifest_paths: vec!["package-lock.json".to_string()],
-                },
-                SbomComponent {
-                    name: "openssl".to_string(),
-                    group: None,
-                    version: "0.10.50".to_string(),
-                    ecosystem: "cargo".to_string(),
-                    purl: "pkg:cargo/openssl@0.10.50".to_string(),
-                    manifest_paths: vec!["Cargo.lock".to_string()],
-                },
+        let mut v_lodash = SbomVulnerability::new(
+            "CVE-2021-23337".to_string(),
+            "pkg:npm/lodash@4.17.20".to_string(),
+            "lodash".to_string(),
+            "4.17.20".to_string(),
+            "4.17.21".to_string(),
+            "npm".to_string(),
+            "package-lock.json".to_string(),
+            Severity::High,
+            "Command injection in lodash template".to_string(),
+            false,
+            0.052,
+            false,
+            compute_fingerprint("UIRAPIA-SCA-001", "package-lock.json", "l"),
+        );
+        v_lodash.cwe = CweId::new(94);
+        v_lodash.epss_percentile = Some(0.9125);
+        let mut v_openssl = SbomVulnerability::new(
+            "CVE-2023-2650".to_string(),
+            "pkg:cargo/openssl@0.10.50".to_string(),
+            "openssl".to_string(),
+            "0.10.50".to_string(),
+            "0.10.55".to_string(),
+            "cargo".to_string(),
+            "Cargo.lock".to_string(),
+            Severity::High,
+            "ASN.1 OBJ_obj2txt DoS".to_string(),
+            true,
+            0.011,
+            false,
+            compute_fingerprint("UIRAPIA-SCA-001", "Cargo.lock", "o"),
+        );
+        v_openssl.cwe = CweId::new(400);
+        let report = SbomReport::new(
+            vec![
+                SbomComponent::new(
+                    "lodash".to_string(),
+                    "4.17.20".to_string(),
+                    "npm".to_string(),
+                    "pkg:npm/lodash@4.17.20".to_string(),
+                    vec!["package-lock.json".to_string()],
+                ),
+                SbomComponent::new(
+                    "openssl".to_string(),
+                    "0.10.50".to_string(),
+                    "cargo".to_string(),
+                    "pkg:cargo/openssl@0.10.50".to_string(),
+                    vec!["Cargo.lock".to_string()],
+                ),
             ],
-            vulnerabilities: vec![
-                SbomVulnerability {
-                    id: "CVE-2021-23337".to_string(),
-                    purl: "pkg:npm/lodash@4.17.20".to_string(),
-                    package_name: "lodash".to_string(),
-                    installed_version: "4.17.20".to_string(),
-                    fixed_version: "4.17.21".to_string(),
-                    ecosystem: "npm".to_string(),
-                    manifest_path: "package-lock.json".to_string(),
-                    severity: Severity::High,
-                    cwe: CweId::new(94),
-                    summary: "Command injection in lodash template".to_string(),
-                    reachable: false,
-                    epss: 0.052,
-                    epss_percentile: Some(0.9125),
-                    kev: false,
-                    fingerprint: compute_fingerprint("UIRAPIA-SCA-001", "package-lock.json", "l"),
-                },
-                SbomVulnerability {
-                    id: "CVE-2023-2650".to_string(),
-                    purl: "pkg:cargo/openssl@0.10.50".to_string(),
-                    package_name: "openssl".to_string(),
-                    installed_version: "0.10.50".to_string(),
-                    fixed_version: "0.10.55".to_string(),
-                    ecosystem: "cargo".to_string(),
-                    manifest_path: "Cargo.lock".to_string(),
-                    severity: Severity::High,
-                    cwe: CweId::new(400),
-                    summary: "ASN.1 OBJ_obj2txt DoS".to_string(),
-                    reachable: true,
-                    epss: 0.011,
-                    epss_percentile: None,
-                    kev: false,
-                    fingerprint: compute_fingerprint("UIRAPIA-SCA-001", "Cargo.lock", "o"),
-                },
-            ],
-        };
+            vec![v_lodash, v_openssl],
+        );
 
         let bom = build_cyclonedx_bom(
             "demo-app",
@@ -822,28 +809,21 @@ mod tests {
             0,
         );
         let v1_fp = compute_fingerprint("UIRAPIA-PY-003", "app.py", "7:eval(x)");
-        let f_dual = Finding {
-            rule_id: "UIRAPIA-PY-003".to_string(),
-            engine: EngineKind::Sast,
-            severity: Severity::High,
-            confidence: Confidence::High,
-            cwe: CweId::new(95),
-            owasp: Some("A03:2021".to_string()),
-            message: "Dynamic eval".to_string(),
-            remediation: None,
-            path: PathBuf::from("app.py"),
-            start: SourcePosition::from_1_based(7, 5),
-            end_line: None,
-            snippet: Some("eval(x)".to_string()),
-            fingerprint: v2_fp.clone(),
-            legacy_fingerprint: Some(v1_fp.clone()),
-            reachable: Some(true),
-            epss: None,
-            epss_percentile: None,
-            kev: None,
-            purl: None,
-            vex_status: None,
-        };
+        let mut f_dual = Finding::new(
+            "UIRAPIA-PY-003".to_string(),
+            EngineKind::Sast,
+            Severity::High,
+            Confidence::High,
+            "Dynamic eval".to_string(),
+            PathBuf::from("app.py"),
+            SourcePosition::from_1_based(7, 5),
+            v2_fp.clone(),
+        );
+        f_dual.cwe = CweId::new(95);
+        f_dual.owasp = Some("A03:2021".to_string());
+        f_dual.snippet = Some("eval(x)".to_string());
+        f_dual.legacy_fingerprint = Some(v1_fp.clone());
+        f_dual.reachable = Some(true);
         let log_a = findings_to_sarif(std::slice::from_ref(&f_dual), &[], "0.3.0");
         let fps = log_a
             .runs
@@ -1290,23 +1270,24 @@ mod tests {
         reachable: bool,
         fp: &str,
     ) -> uirapia_core::SbomVulnerability {
-        uirapia_core::SbomVulnerability {
-            id: id.to_string(),
-            purl: purl.to_string(),
-            package_name: pkg.to_string(),
-            installed_version: "1.0.0".to_string(),
-            fixed_version: "1.2.0".to_string(),
-            ecosystem: eco.to_string(),
-            manifest_path: manifest.to_string(),
-            severity: Severity::High,
-            cwe: CweId::new(1395),
-            summary: format!("Advisory {id}"),
+        let mut vuln = uirapia_core::SbomVulnerability::new(
+            id.to_string(),
+            purl.to_string(),
+            pkg.to_string(),
+            "1.0.0".to_string(),
+            "1.2.0".to_string(),
+            eco.to_string(),
+            manifest.to_string(),
+            Severity::High,
+            format!("Advisory {id}"),
             reachable,
-            epss: 0.05,
-            epss_percentile: Some(0.8),
-            kev: false,
-            fingerprint: fp.to_string(),
-        }
+            0.05,
+            false,
+            fp.to_string(),
+        );
+        vuln.cwe = CweId::new(1395);
+        vuln.epss_percentile = Some(0.8);
+        vuln
     }
 
     #[test]
@@ -1330,9 +1311,9 @@ mod tests {
 
         for (raw_status, expected_state) in status_cases {
             let fp = "a".repeat(64);
-            let report = SbomReport {
-                components: Vec::new(),
-                vulnerabilities: vec![sample_sbom_vuln(
+            let report = SbomReport::new(
+                Vec::new(),
+                vec![sample_sbom_vuln(
                     "CVE-2024-0001",
                     "pkg:cargo/demo@1.0.0",
                     "demo",
@@ -1341,18 +1322,16 @@ mod tests {
                     true,
                     &fp,
                 )],
-            };
-            let bl = Baseline {
-                entries: vec![BaselineEntry {
-                    fingerprint: fp,
-                    rule_id: "UIRAPIA-SCA-001".to_string(),
-                    status: raw_status.to_string(),
-                    justification: "vulnerable_code_not_in_execute_path: Reachability checked"
-                        .to_string(),
-                    statement_ordinal: None,
-                }],
-                vex_rules: Vec::new(),
-            };
+            );
+            let bl = Baseline::new(
+                vec![BaselineEntry::new(
+                    fp,
+                    "UIRAPIA-SCA-001".to_string(),
+                    raw_status.to_string(),
+                    "vulnerable_code_not_in_execute_path: Reachability checked".to_string(),
+                )],
+                Vec::new(),
+            );
             let bom = build_cyclonedx_bom_with_baseline(
                 "repo",
                 &report,
@@ -1424,9 +1403,9 @@ mod tests {
 
         for (raw_just, expected_just) in justification_cases {
             let fp = "b".repeat(64);
-            let report = SbomReport {
-                components: Vec::new(),
-                vulnerabilities: vec![sample_sbom_vuln(
+            let report = SbomReport::new(
+                Vec::new(),
+                vec![sample_sbom_vuln(
                     "CVE-2024-0002",
                     "pkg:npm/lodash@4.17.20",
                     "lodash",
@@ -1435,17 +1414,16 @@ mod tests {
                     true,
                     &fp,
                 )],
-            };
-            let bl = Baseline {
-                entries: vec![BaselineEntry {
-                    fingerprint: fp,
-                    rule_id: "UIRAPIA-SCA-001".to_string(),
-                    status: "not_affected".to_string(),
-                    justification: raw_just.to_string(),
-                    statement_ordinal: None,
-                }],
-                vex_rules: Vec::new(),
-            };
+            );
+            let bl = Baseline::new(
+                vec![BaselineEntry::new(
+                    fp,
+                    "UIRAPIA-SCA-001".to_string(),
+                    "not_affected".to_string(),
+                    raw_just.to_string(),
+                )],
+                Vec::new(),
+            );
             let bom = build_cyclonedx_bom_with_baseline(
                 "repo",
                 &report,
@@ -1474,9 +1452,9 @@ mod tests {
 
         let fp_ansi = "c".repeat(64);
         let fp_empty = "d".repeat(64);
-        let report_detail = SbomReport {
-            components: Vec::new(),
-            vulnerabilities: vec![
+        let report_detail = SbomReport::new(
+            Vec::new(),
+            vec![
                 sample_sbom_vuln(
                     "CVE-2024-0003",
                     "pkg:pypi/requests@2.30.0",
@@ -1496,26 +1474,24 @@ mod tests {
                     &fp_empty,
                 ),
             ],
-        };
-        let bl_detail = Baseline {
-            entries: vec![
-                BaselineEntry {
-                    fingerprint: fp_ansi,
-                    rule_id: "UIRAPIA-SCA-001".to_string(),
-                    status: "fixed".to_string(),
-                    justification: "\x1b[31mPatched\u{202E}\x1b[0m downstream".to_string(),
-                    statement_ordinal: None,
-                },
-                BaselineEntry {
-                    fingerprint: fp_empty,
-                    rule_id: "UIRAPIA-SCA-001".to_string(),
-                    status: "false_positive".to_string(),
-                    justification: "\x1b[31m\x1b[0m   \t".to_string(),
-                    statement_ordinal: None,
-                },
+        );
+        let bl_detail = Baseline::new(
+            vec![
+                BaselineEntry::new(
+                    fp_ansi,
+                    "UIRAPIA-SCA-001".to_string(),
+                    "fixed".to_string(),
+                    "\x1b[31mPatched\u{202E}\x1b[0m downstream".to_string(),
+                ),
+                BaselineEntry::new(
+                    fp_empty,
+                    "UIRAPIA-SCA-001".to_string(),
+                    "false_positive".to_string(),
+                    "\x1b[31m\x1b[0m   \t".to_string(),
+                ),
             ],
-            vex_rules: Vec::new(),
-        };
+            Vec::new(),
+        );
         let bom_detail = build_cyclonedx_bom_with_baseline(
             "repo",
             &report_detail,
@@ -1580,13 +1556,12 @@ mod tests {
         );
 
         let mut bl = Baseline::from_json_str(&openvex_json).unwrap_or_default();
-        bl.entries.push(BaselineEntry {
-            fingerprint: fp_unreachable_override,
-            rule_id: "UIRAPIA-SCA-001".to_string(),
-            status: "affected".to_string(),
-            justification: "Loaded dynamically via reflection".to_string(),
-            statement_ordinal: None,
-        });
+        bl.entries.push(BaselineEntry::new(
+            fp_unreachable_override,
+            "UIRAPIA-SCA-001".to_string(),
+            "affected".to_string(),
+            "Loaded dynamically via reflection".to_string(),
+        ));
         bl
     }
 
@@ -1659,15 +1634,15 @@ mod tests {
             ),
         ];
 
-        SbomReport {
-            components: Vec::new(),
-            vulnerabilities: specs
+        SbomReport::new(
+            Vec::new(),
+            specs
                 .into_iter()
                 .map(|(id, purl, pkg, eco, manifest, reachable, fp)| {
                     sample_sbom_vuln(id, purl, pkg, eco, manifest, reachable, &fp)
                 })
                 .collect(),
-        }
+        )
     }
 
     fn build_precedence_fixture() -> (uirapia_core::Baseline, uirapia_core::SbomReport) {

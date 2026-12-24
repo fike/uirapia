@@ -461,28 +461,25 @@ fn push_k8s_finding(file: &ScannedFile, spec: K8sFindingSpec<'_>, findings: &mut
         829 => "A08:2021-Software and Data Integrity Failures",
         _ => "A05:2021-Security Misconfiguration",
     };
-    findings.push(Finding {
-        rule_id: spec.rule_id.to_string(),
-        engine: EngineKind::Iac,
-        severity: spec.severity,
-        confidence: Confidence::High,
-        cwe: CweId::new(spec.cwe_num),
-        owasp: Some(owasp.to_string()),
-        message: spec.message,
-        remediation: Some(spec.remediation.to_string()),
-        path: file.rel_path.clone(),
-        start: pos,
-        end_line: Some(pos.line),
-        snippet,
-        fingerprint: fp_v2,
-        legacy_fingerprint: Some(legacy_v1),
-        reachable: None,
-        epss: None,
-        epss_percentile: None,
-        kev: None,
-        purl: None,
-        vex_status: None,
-    });
+    let mut finding = Finding::new(
+        spec.rule_id.to_string(),
+        EngineKind::Iac,
+        spec.severity,
+        Confidence::High,
+        spec.message,
+        file.rel_path.clone(),
+        pos,
+        fp_v2,
+    );
+    finding.cwe = CweId::new(spec.cwe_num);
+    finding.owasp = Some(owasp.to_string());
+    finding.remediation = Some(spec.remediation.to_string());
+    finding.end_line = Some(pos.line);
+    finding.snippet = snippet;
+    finding.legacy_fingerprint = Some(legacy_v1);
+    let clean_scope = uirapia_core::sanitize_snippet(spec.scope);
+    finding.scope = (!clean_scope.is_empty()).then_some(clean_scope);
+    findings.push(finding);
 }
 
 fn iter_flow_list_items(val: &str) -> impl Iterator<Item = &str> {

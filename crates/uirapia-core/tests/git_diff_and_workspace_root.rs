@@ -148,7 +148,7 @@ fn symlinked_dir_parent_discovery_and_config_bounds_work() {
         assert!(
             sym_cfg
                 .err()
-                .is_some_and(|m| m.contains("refusing symlinked config file"))
+                .is_some_and(|e| e.to_string().contains("refusing symlinked config file"))
         );
     }
 

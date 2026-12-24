@@ -86,12 +86,14 @@ fn load_image_workspace_config(archive: &Path) -> Result<UirapiaConfig, ScanErro
     if let Some(parent) = archive.parent().filter(|p| !p.as_os_str().is_empty()) {
         let parent_root = discover_workspace_root(parent);
         if parent_root.join("uirapia.toml").is_file() {
-            return UirapiaConfig::load_from_root(&parent_root).map_err(ScanError::ConfigOrInput);
+            return UirapiaConfig::load_from_root(&parent_root)
+                .map_err(|e| ScanError::ConfigOrInput(e.to_string()));
         }
     }
     if let Ok(cwd) = env::current_dir() {
         let cwd_root = discover_workspace_root(&cwd);
-        return UirapiaConfig::load_from_root(&cwd_root).map_err(ScanError::ConfigOrInput);
+        return UirapiaConfig::load_from_root(&cwd_root)
+            .map_err(|e| ScanError::ConfigOrInput(e.to_string()));
     }
     Ok(UirapiaConfig::default())
 }
@@ -146,7 +148,7 @@ pub(crate) fn execute_image_scan(inv: &ImageScanInvocation) -> Result<ImageCmdRe
     scrub_cross_engine_snippets(&mut all_findings);
     let sorted = dedup_and_sort(all_findings);
     let loaded_baseline = if let Some(bp) = &resolved_bl {
-        Some(Baseline::load(bp).map_err(ScanError::ConfigOrInput)?)
+        Some(Baseline::load(bp).map_err(|e| ScanError::ConfigOrInput(e.to_string()))?)
     } else {
         None
     };

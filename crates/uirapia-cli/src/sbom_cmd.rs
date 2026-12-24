@@ -175,7 +175,7 @@ pub(crate) fn cmd_sbom(args: &[String], version: &str) -> Result<ExitCode, CliEr
             )
             .map_err(CliError::Usage)?;
             let bl = if let Some(bp) = resolved_bl {
-                Some(Baseline::load(&bp).map_err(CliError::Usage)?)
+                Some(Baseline::load(&bp).map_err(|e| CliError::Usage(e.to_string()))?)
             } else {
                 None
             };

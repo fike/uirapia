@@ -542,8 +542,8 @@ fn observe_untouched_workspace_imports(
     if !sca_plan.has_active_watches() {
         return Ok(());
     }
-    let (_ws_root, all_ws_paths) =
-        discover_workspace_candidates(canonical_root, reach_cfg).map_err(ScanError::Engine)?;
+    let (_ws_root, all_ws_paths) = discover_workspace_candidates(canonical_root, reach_cfg)
+        .map_err(|e| ScanError::Engine(e.to_string()))?;
     all_ws_paths
         .into_par_iter()
         .for_each(|(abs_path, rel_path)| {
@@ -691,7 +691,8 @@ fn prepare_target(
         )));
     }
     let ws_root = discover_workspace_root(target);
-    let repo_cfg = UirapiaConfig::load_from_root(&ws_root).map_err(ScanError::ConfigOrInput)?;
+    let repo_cfg = UirapiaConfig::load_from_root(&ws_root)
+        .map_err(|e| ScanError::ConfigOrInput(e.to_string()))?;
     let max_file_bytes = repo_cfg
         .scan
         .max_file_bytes
@@ -710,20 +711,16 @@ fn prepare_target(
     } else {
         Vec::new()
     };
-    let walk_cfg = WalkConfig {
-        max_file_bytes,
-        git_diff_ref: diff_ref.map(str::to_owned),
-        exclude_prefixes: exclude_prefixes.clone(),
-    };
+    let mut walk_cfg = WalkConfig::new();
+    walk_cfg.max_file_bytes = max_file_bytes;
+    walk_cfg.git_diff_ref = diff_ref.map(str::to_owned);
+    walk_cfg.exclude_prefixes.clone_from(&exclude_prefixes);
     let (canonical_root, candidate_paths) = discover_workspace_candidates(target, &walk_cfg)
         .map_err(|err| {
-            if err.contains("invalid git ref")
-                || err.contains("`git diff` failed")
-                || err.contains("`git ls-files` failed")
-            {
-                ScanError::ConfigOrInput(err)
+            if err.is_config_or_input() {
+                ScanError::ConfigOrInput(err.to_string())
             } else {
-                ScanError::Engine(err)
+                ScanError::Engine(err.to_string())
             }
         })?;
     let resolved_advisory_db = advisory_db_path.map(Path::to_path_buf).or_else(|| {
@@ -901,10 +898,11 @@ pub(crate) fn execute_scan(inv: &ScanInvocation) -> Result<ScanReport, ScanError
     )?;
     let (advisories_status, preloaded_advisories) = evaluate_scan_advisories_gate(inv, &prep)?;
 
-    let diff_reach_cfg = inv.diff_ref.is_some().then(|| WalkConfig {
-        max_file_bytes: prep.max_file_bytes,
-        git_diff_ref: None,
-        exclude_prefixes: prep.repo_cfg.scan.exclude.clone(),
+    let diff_reach_cfg = inv.diff_ref.is_some().then(|| {
+        let mut cfg = WalkConfig::new();
+        cfg.max_file_bytes = prep.max_file_bytes;
+        cfg.exclude_prefixes.clone_from(&prep.repo_cfg.scan.exclude);
+        cfg
     });
 
     let acc = stream_scan_candidates(
@@ -931,7 +929,7 @@ pub(crate) fn execute_scan(inv: &ScanInvocation) -> Result<ScanReport, ScanError
     let sorted = dedup_and_sort(all_findings);
 
     let loaded_baseline = if let Some(bp) = &prep.resolved_baseline {
-        Some(Baseline::load(bp).map_err(ScanError::ConfigOrInput)?)
+        Some(Baseline::load(bp).map_err(|e| ScanError::ConfigOrInput(e.to_string()))?)
     } else {
         None
     };
@@ -968,7 +966,7 @@ pub(crate) fn generate_workspace_sbom(
     let prep = prepare_target(target, None, advisory_db_path, baseline_path)?;
     let workspace_name = workspace_display_name(&prep.ws_root, &prep.canonical_root);
     let loaded_baseline = if let Some(bp) = &prep.resolved_baseline {
-        Some(Baseline::load(bp).map_err(ScanError::ConfigOrInput)?)
+        Some(Baseline::load(bp).map_err(|e| ScanError::ConfigOrInput(e.to_string()))?)
     } else {
         None
     };
@@ -1000,10 +998,7 @@ pub(crate) fn generate_workspace_sbom(
         let components = uirapia_sca::collect_lockfile_components(&lockfiles);
         return Ok(SbomOutput {
             workspace_name,
-            report: SbomReport {
-                components,
-                vulnerabilities: Vec::new(),
-            },
+            report: SbomReport::new(components, Vec::new()),
             loaded_baseline,
             files_scanned,
         });
@@ -1501,28 +1496,20 @@ query: |
     #[test]
     fn scrub_cross_engine_snippets_masks_sca_snippet_and_message() {
         let tok = concat!("ghp_", "ScaCrossEngineSecretToken12345678901");
-        let mut findings = vec![Finding {
-            rule_id: uirapia_sca::RULE_SCA_VULNERABLE_DEP.to_string(),
-            engine: uirapia_core::EngineKind::Sca,
-            severity: Severity::High,
-            confidence: uirapia_core::Confidence::High,
-            cwe: uirapia_core::CweId::new(1395),
-            owasp: None,
-            message: format!("Vulnerable dep near {tok}"),
-            remediation: None,
-            path: PathBuf::from("package-lock.json"),
-            start: uirapia_core::SourcePosition::from_1_based(1, 1),
-            end_line: Some(uirapia_core::SourcePosition::from_1_based(1, 1).line),
-            snippet: Some(format!("\"registry\": \"https://x:{tok}@npm.example\"")),
-            fingerprint: "0".repeat(64),
-            legacy_fingerprint: None,
-            reachable: None,
-            epss: None,
-            epss_percentile: None,
-            kev: None,
-            purl: None,
-            vex_status: None,
-        }];
+        let mut sample = Finding::new(
+            uirapia_sca::RULE_SCA_VULNERABLE_DEP.to_string(),
+            uirapia_core::EngineKind::Sca,
+            Severity::High,
+            uirapia_core::Confidence::High,
+            format!("Vulnerable dep near {tok}"),
+            PathBuf::from("package-lock.json"),
+            uirapia_core::SourcePosition::from_1_based(1, 1),
+            "0".repeat(64),
+        );
+        sample.cwe = uirapia_core::CweId::new(1395);
+        sample.end_line = Some(uirapia_core::SourcePosition::from_1_based(1, 1).line);
+        sample.snippet = Some(format!("\"registry\": \"https://x:{tok}@npm.example\""));
+        let mut findings = vec![sample];
         scrub_cross_engine_snippets(&mut findings);
         if let Some(f) = findings.first() {
             assert!(!f.message.contains(tok));

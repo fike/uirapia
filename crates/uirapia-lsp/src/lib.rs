@@ -722,28 +722,18 @@ mod tests {
         let mut out = Vec::new();
         for (idx, line) in text.lines().enumerate() {
             if line.contains("NODE_TLS_REJECT_UNAUTHORIZED=0") {
-                out.push(Finding {
-                    rule_id: "UIRAPIA-DOCKER-001".to_string(),
-                    engine: EngineKind::Iac,
-                    severity: Severity::High,
-                    confidence: Confidence::High,
-                    cwe: CweId::new(295),
-                    owasp: None,
-                    message: "TLS verification disabled".to_string(),
-                    remediation: None,
-                    path: path.to_path_buf(),
-                    start: SourcePosition::from_1_based(idx + 1, 5),
-                    end_line: None,
-                    snippet: None,
-                    fingerprint: compute_fingerprint("UIRAPIA-DOCKER-001", "Dockerfile", "tls"),
-                    legacy_fingerprint: None,
-                    reachable: None,
-                    epss: None,
-                    epss_percentile: None,
-                    kev: None,
-                    purl: None,
-                    vex_status: None,
-                });
+                let mut f = Finding::new(
+                    "UIRAPIA-DOCKER-001".to_string(),
+                    EngineKind::Iac,
+                    Severity::High,
+                    Confidence::High,
+                    "TLS verification disabled".to_string(),
+                    path.to_path_buf(),
+                    SourcePosition::from_1_based(idx + 1, 5),
+                    compute_fingerprint("UIRAPIA-DOCKER-001", "Dockerfile", "tls"),
+                );
+                f.cwe = CweId::new(295);
+                out.push(f);
             }
         }
         out
@@ -857,28 +847,18 @@ mod tests {
         for (idx, line) in text.lines().enumerate() {
             if let Some(byte_idx) = line.find("NODE_TLS_REJECT_UNAUTHORIZED=0") {
                 let char_col = line.get(..byte_idx).map_or(0, |s| s.chars().count()) + 1;
-                out.push(Finding {
-                    rule_id: "UIRAPIA-DOCKER-001".to_string(),
-                    engine: EngineKind::Iac,
-                    severity: Severity::High,
-                    confidence: Confidence::High,
-                    cwe: CweId::new(295),
-                    owasp: None,
-                    message: "TLS verification disabled".to_string(),
-                    remediation: None,
-                    path: path.to_path_buf(),
-                    start: SourcePosition::from_1_based(idx + 1, char_col),
-                    end_line: None,
-                    snippet: None,
-                    fingerprint: compute_fingerprint("UIRAPIA-DOCKER-001", "Dockerfile", "tls"),
-                    legacy_fingerprint: None,
-                    reachable: None,
-                    epss: None,
-                    epss_percentile: None,
-                    kev: None,
-                    purl: None,
-                    vex_status: None,
-                });
+                let mut f = Finding::new(
+                    "UIRAPIA-DOCKER-001".to_string(),
+                    EngineKind::Iac,
+                    Severity::High,
+                    Confidence::High,
+                    "TLS verification disabled".to_string(),
+                    path.to_path_buf(),
+                    SourcePosition::from_1_based(idx + 1, char_col),
+                    compute_fingerprint("UIRAPIA-DOCKER-001", "Dockerfile", "tls"),
+                );
+                f.cwe = CweId::new(295);
+                out.push(f);
             }
         }
         out

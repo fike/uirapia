@@ -10,7 +10,7 @@ use std::path::Path;
 use serde_json::Value;
 use uirapia_core::{
     Confidence, CweId, EngineKind, Finding, LineIndex, Severity, SourcePosition,
-    compute_fingerprint, redact_secret, sanitize_snippet,
+    compute_fingerprint, compute_fingerprint_v2, redact_secret, sanitize_snippet,
 };
 
 pub const RULE_IMG_ROOT_USER: &str = "UIRAPIA-IMG-001";
@@ -504,33 +504,37 @@ impl<'a> OciScanCtx<'a> {
     }
 
     fn push(&mut self, issue: IssueSpec<'_>) {
-        let fingerprint = compute_fingerprint(issue.rule_id, &self.rel_str, issue.token_for_fp);
-        if !self.seen_fps.insert(fingerprint.clone()) {
+        let legacy_v1 = compute_fingerprint(issue.rule_id, &self.rel_str, issue.token_for_fp);
+        let fp_v2 = compute_fingerprint_v2(
+            issue.rule_id,
+            &self.rel_str,
+            "oci_config",
+            issue.token_for_fp,
+            0,
+        );
+        if !self.seen_fps.insert(fp_v2.clone()) {
             return;
         }
         let start = position_for_needle(&self.line_index, self.raw_json, issue.pos_needle);
-        self.out.push(Finding {
-            rule_id: issue.rule_id.to_string(),
-            engine: EngineKind::Iac,
-            severity: issue.severity,
-            confidence: Confidence::High,
-            cwe: CweId::new(issue.cwe_num),
-            owasp: Some(issue.owasp.to_string()),
-            message: issue.message,
-            remediation: Some(issue.remediation.to_string()),
-            path: self.path.to_path_buf(),
+        let mut finding = Finding::new(
+            issue.rule_id.to_string(),
+            EngineKind::Iac,
+            issue.severity,
+            Confidence::High,
+            issue.message,
+            self.path.to_path_buf(),
             start,
-            end_line: Some(start.line),
-            snippet: Some(sanitize_snippet(issue.snippet_raw)),
-            fingerprint,
-            legacy_fingerprint: None,
-            reachable: None,
-            epss: None,
-            epss_percentile: None,
-            kev: None,
-            purl: None,
-            vex_status: None,
-        });
+            fp_v2,
+        );
+        finding.cwe = CweId::new(issue.cwe_num);
+        finding.owasp = Some(issue.owasp.to_string());
+        finding.remediation = Some(issue.remediation.to_string());
+        finding.end_line = Some(start.line);
+        finding.snippet = Some(sanitize_snippet(issue.snippet_raw));
+        finding.legacy_fingerprint = Some(legacy_v1);
+        let clean_scope = sanitize_snippet(&format!("oci:{}", issue.token_for_fp));
+        finding.scope = (!clean_scope.is_empty()).then_some(clean_scope);
+        self.out.push(finding);
     }
 }
 
@@ -825,5 +829,65 @@ mod tests {
             merge_ranges(vec![0..4, 4..8, 10..16, 12..20, 13..15]),
             vec![0..4, 4..8, 10..20]
         );
+    }
+
+    #[test]
+    fn oci_config_findings_emit_v2_and_legacy_v1_fingerprints_with_scope() {
+        use uirapia_core::{Baseline, BaselineEntry};
+
+        let sample_env = format!("{}={}", "APP_PASSWORD", "Val9876543210");
+        let cfg = serde_json::json!({
+            "config": {
+                "User": "0:0",
+                "Cmd": ["./app"],
+                "Env": [sample_env, "LD_PRELOAD=/tmp/hook.so"],
+                "ExposedPorts": { "22/tcp": {} }
+            }
+        })
+        .to_string();
+        let findings = scan_oci_image_config(Path::new("config.json"), &cfg);
+        assert!(findings.len() >= 3);
+        for rule_id in [
+            RULE_IMG_ROOT_USER,
+            RULE_IMG_BAKED_SECRET,
+            RULE_IMG_INSECURE_DIRECTIVE,
+        ] {
+            assert!(
+                findings.iter().any(|f| f.rule_id == rule_id),
+                "expected finding for {rule_id}, got {:?}",
+                findings.iter().map(|f| &f.rule_id).collect::<Vec<_>>()
+            );
+        }
+        for f in &findings {
+            assert!(
+                f.legacy_fingerprint.is_some(),
+                "missing legacy_fingerprint on {}",
+                f.rule_id
+            );
+            let Some(legacy) = f.legacy_fingerprint.as_deref() else {
+                continue;
+            };
+            assert_eq!(f.fingerprint.len(), 64);
+            assert_eq!(legacy.len(), 64);
+            assert_ne!(f.fingerprint, legacy);
+            assert!(
+                f.scope.as_deref().is_some_and(|s| s.starts_with("oci:")),
+                "expected oci: scope on {}",
+                f.rule_id
+            );
+        }
+        if let Some(first) = findings.first()
+            && let Some(legacy) = first.legacy_fingerprint.clone()
+        {
+            let mut bl = Baseline::default();
+            bl.upsert_entry(BaselineEntry::new(
+                legacy,
+                first.rule_id.clone(),
+                "not_affected".to_string(),
+                "Legacy v1 baseline suppression".to_string(),
+            ));
+            let (_, suppressed) = bl.filter_findings(vec![first.clone()]);
+            assert_eq!(suppressed, 1);
+        }
     }
 }

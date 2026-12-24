@@ -1,0 +1,136 @@
+// SPDX-License-Identifier: Apache-2.0
+
+//! Secret redaction, terminal/MCP snippet sanitization, Unicode `BiDi` detection, and plugin name
+//! validation.
+
+use crate::error::CoreError;
+
+/// Validates a Uirapia external plugin name (`1..=48` chars of `[a-z0-9_-]`, starting with `[a-z0-9]`).
+pub fn validate_plugin_name(raw: &str) -> Result<&str, CoreError> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 48 {
+        return Err(CoreError::InvalidInput(format!(
+            "invalid plugin name `{raw}` (expected 1..=48 `[a-z0-9_-]` characters)"
+        )));
+    }
+    let mut bytes = trimmed.bytes();
+    let Some(first) = bytes.next() else {
+        return Err(CoreError::InvalidInput(format!(
+            "invalid plugin name `{raw}`"
+        )));
+    };
+    if !(first.is_ascii_lowercase() || first.is_ascii_digit()) {
+        return Err(CoreError::InvalidInput(format!(
+            "invalid plugin name `{raw}` (must start with lowercase ASCII letter or digit)"
+        )));
+    }
+    if !bytes.all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-' || b == b'_') {
+        return Err(CoreError::InvalidInput(format!(
+            "invalid plugin name `{raw}` (allowed characters: `a-z`, `0-9`, `-`, `_`)"
+        )));
+    }
+    if matches!(
+        trimmed,
+        "scan"
+            | "image"
+            | "sbom"
+            | "advisories"
+            | "rules"
+            | "merge"
+            | "mcp"
+            | "lsp"
+            | "init"
+            | "plugin"
+            | "version"
+            | "help"
+    ) {
+        return Err(CoreError::InvalidInput(format!(
+            "plugin name `{trimmed}` collides with a built-in Uirapia subcommand"
+        )));
+    }
+    Ok(trimmed)
+}
+
+/// Redacts a raw secret string so credentials are never leaked in SARIF, logs, or MCP payloads.
+///
+/// Short credentials (`<= 12` chars) are completely masked; medium (`13..=15`) keep only a 3-char
+/// prefix; longer tokens (`>= 16`) keep at most 4 prefix + 2 suffix characters.
+pub fn redact_secret(secret: &str) -> String {
+    let chars: Vec<char> = secret.chars().collect();
+    if chars.len() <= 12 {
+        return "********".to_string();
+    }
+    if chars.len() < 16 {
+        let prefix: String = chars.iter().take(3).collect();
+        return format!("{prefix}****");
+    }
+    let prefix: String = chars.iter().take(4).collect();
+    let suffix: String = chars.iter().skip(chars.len() - 2).collect();
+    format!("{prefix}****{suffix}")
+}
+
+/// Strips ANSI escape sequences and ASCII/Unicode control characters from untrusted code snippets,
+/// capping output length at 240 characters.
+pub fn sanitize_snippet(raw: &str) -> String {
+    let mut cleaned = String::with_capacity(raw.len().min(240));
+    let mut char_count = 0usize;
+    let mut chars = raw.chars().peekable();
+    while let Some(ch) = chars.next() {
+        if char_count >= 240 {
+            cleaned.push_str("...");
+            break;
+        }
+        if ch == '\x1b' {
+            if chars.peek() == Some(&'[') {
+                let _ = chars.next();
+                for esc_ch in chars.by_ref() {
+                    if ('@'..='~').contains(&esc_ch) {
+                        break;
+                    }
+                }
+            }
+            continue;
+        }
+        if ch == '\t' {
+            cleaned.push(' ');
+            char_count += 1;
+        } else if !ch.is_control() && !is_bidi_override(ch) {
+            cleaned.push(ch);
+            char_count += 1;
+        }
+    }
+    cleaned
+}
+
+/// Detects Unicode `BiDi` Trojan-Source control characters (`CVE-2021-42574`).
+pub const fn is_bidi_override(ch: char) -> bool {
+    matches!(
+        ch,
+        '\u{202A}'..='\u{202E}' | '\u{2066}'..='\u{2069}' | '\u{061C}'
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sanitize_snippet_strips_ansi_bidi_and_redact_masks_secrets() {
+        let hostile = "let x = \"\x1b[31mPWNED\u{202E}\x1b[0m\x07\";";
+        assert_eq!(sanitize_snippet(hostile), "let x = \"PWNED\";");
+        assert_eq!(redact_secret("short12chars"), "********");
+        let sample_tok = concat!("sk-live-", "1234567890abcdef");
+        assert_eq!(redact_secret(sample_tok), "sk-l****ef");
+    }
+
+    #[test]
+    fn validate_plugin_name_enforces_zero_trust_bounds() {
+        assert_eq!(validate_plugin_name("aws-cspm_v2"), Ok("aws-cspm_v2"));
+        assert!(validate_plugin_name("").is_err());
+        assert!(validate_plugin_name("-evil").is_err());
+        assert!(validate_plugin_name("../escape").is_err());
+        assert!(validate_plugin_name("BadCase").is_err());
+        assert!(validate_plugin_name("scan").is_err());
+        assert!(validate_plugin_name("plugin").is_err());
+    }
+}

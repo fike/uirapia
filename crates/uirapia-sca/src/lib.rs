@@ -142,28 +142,28 @@ pub(crate) fn build_sca_finding_from_parts(
         rel_path_str,
     );
 
-    Finding {
-        rule_id: RULE_SCA_VULNERABLE_DEP.to_string(),
-        engine: EngineKind::Sca,
-        severity: adv.severity,
+    let mut finding = Finding::new(
+        RULE_SCA_VULNERABLE_DEP.to_string(),
+        EngineKind::Sca,
+        adv.severity,
         confidence,
-        cwe: adv.cwe.or_else(|| CweId::new(1395)),
-        owasp: Some("A06:2021-Vulnerable and Outdated Components".to_string()),
         message,
-        remediation,
-        path: rel_path.to_path_buf(),
-        start: dep.pos,
-        end_line: Some(dep.pos.line),
-        snippet,
-        fingerprint: compute_fingerprint(RULE_SCA_VULNERABLE_DEP, rel_path_str, &token),
-        legacy_fingerprint: None,
-        reachable: Some(reachable),
-        epss: Some(adv.epss),
-        epss_percentile: adv.epss_percentile,
-        kev: Some(adv.kev),
-        purl: Some(purl),
-        vex_status: None,
-    }
+        rel_path.to_path_buf(),
+        dep.pos,
+        compute_fingerprint(RULE_SCA_VULNERABLE_DEP, rel_path_str, &token),
+    );
+    finding.cwe = adv.cwe.or_else(|| CweId::new(1395));
+    finding.owasp = Some("A06:2021-Vulnerable and Outdated Components".to_string());
+    finding.remediation = remediation;
+    finding.end_line = Some(dep.pos.line);
+    finding.snippet = snippet;
+    finding.reachable = Some(reachable);
+    finding.epss = Some(adv.epss);
+    finding.epss_percentile = adv.epss_percentile;
+    finding.kev = Some(adv.kev);
+    finding.purl = Some(purl);
+    finding.vuln_id = Some(adv.cve.clone());
+    finding
 }
 
 fn build_sca_finding(
@@ -333,16 +333,17 @@ fn record_component_entry(
         &dep.version,
         rel_path,
     );
-    let entry = inventory
-        .entry(purl.clone())
-        .or_insert_with(|| SbomComponent {
-            name: comp_name,
-            group,
-            version: dep.version.clone(),
-            ecosystem: dep.ecosystem.to_string(),
+    let entry = inventory.entry(purl.clone()).or_insert_with(|| {
+        let mut comp = SbomComponent::new(
+            comp_name,
+            dep.version.clone(),
+            dep.ecosystem.to_string(),
             purl,
-            manifest_paths: Vec::new(),
-        });
+            Vec::new(),
+        );
+        comp.group = group;
+        comp
+    });
     if !entry.manifest_paths.iter().any(|p| p == rel_path) {
         entry.manifest_paths.push(rel_path.to_string());
     }
@@ -446,34 +447,31 @@ impl ScaWatchPlan {
                         &hit.rel_path_str,
                     );
                     let effective_eco = hit.adv.ecosystem.as_deref().unwrap_or(hit.dep.ecosystem);
-                    vulns.push(SbomVulnerability {
-                        id: hit.adv.cve.clone(),
+                    let mut vuln = SbomVulnerability::new(
+                        hit.adv.cve.clone(),
                         purl,
-                        package_name: hit.dep.name.clone(),
-                        installed_version: hit.dep.version.clone(),
-                        fixed_version: hit
-                            .adv
+                        hit.dep.name.clone(),
+                        hit.dep.version.clone(),
+                        hit.adv
                             .effective_fixed_version(effective_eco, &hit.dep.version)
                             .to_string(),
-                        ecosystem: hit.dep.ecosystem.to_string(),
-                        manifest_path: hit.rel_path_str.clone(),
-                        severity: hit.adv.severity,
-                        cwe: hit.adv.cwe.or_else(|| CweId::new(1395)),
-                        summary: hit.adv.summary.clone(),
+                        hit.dep.ecosystem.to_string(),
+                        hit.rel_path_str.clone(),
+                        hit.adv.severity,
+                        hit.adv.summary.clone(),
                         reachable,
-                        epss: hit.adv.epss,
-                        epss_percentile: hit.adv.epss_percentile,
-                        kev: hit.adv.kev,
-                        fingerprint: finding.fingerprint.clone(),
-                    });
+                        hit.adv.epss,
+                        hit.adv.kev,
+                        finding.fingerprint.clone(),
+                    );
+                    vuln.cwe = hit.adv.cwe.or_else(|| CweId::new(1395));
+                    vuln.epss_percentile = hit.adv.epss_percentile;
+                    vulns.push(vuln);
                 }
                 findings.push(finding);
             }
         }
-        let report = SbomReport {
-            components: self.sbom_components.unwrap_or_default(),
-            vulnerabilities: vulns,
-        };
+        let report = SbomReport::new(self.sbom_components.unwrap_or_default(), vulns);
         (findings, report)
     }
 }

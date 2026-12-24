@@ -17,28 +17,26 @@ fn mock_findings_for(path: &Path, text: &str) -> Vec<Finding> {
     if text.is_empty() {
         return Vec::new();
     }
-    vec![Finding {
-        rule_id: "UIRAPIA-FUZZ-001".to_string(),
-        engine: EngineKind::Sast,
-        severity: Severity::High,
-        confidence: Confidence::High,
-        cwe: CweId::new(78),
-        owasp: None,
-        message: text.chars().take(128).collect(),
-        remediation: Some("Avoid untrusted sink".to_string()),
-        path: path.to_path_buf(),
-        start: SourcePosition::from_1_based(1, 1),
-        end_line: std::num::NonZeroUsize::new(1),
-        snippet: Some(text.chars().take(256).collect()),
-        fingerprint: "a".repeat(64),
-        legacy_fingerprint: None,
-        reachable: Some(true),
-        epss: Some(0.42),
-        epss_percentile: Some(0.84),
-        kev: Some(false),
-        purl: Some("pkg:npm/fuzz-pkg@1.0.0".to_string()),
-        vex_status: None,
-    }]
+    let mut f = Finding::new(
+        "UIRAPIA-FUZZ-001".to_string(),
+        EngineKind::Sast,
+        Severity::High,
+        Confidence::High,
+        text.chars().take(128).collect(),
+        path.to_path_buf(),
+        SourcePosition::from_1_based(1, 1),
+        "a".repeat(64),
+    );
+    f.cwe = CweId::new(78);
+    f.remediation = Some("Avoid untrusted sink".to_string());
+    f.end_line = std::num::NonZeroUsize::new(1);
+    f.snippet = Some(text.chars().take(256).collect());
+    f.reachable = Some(true);
+    f.epss = Some(0.42);
+    f.epss_percentile = Some(0.84);
+    f.kev = Some(false);
+    f.purl = Some("pkg:npm/fuzz-pkg@1.0.0".to_string());
+    vec![f]
 }
 
 struct MockFuzzBackend;

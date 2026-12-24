@@ -7,13 +7,14 @@ mod cyclonedx;
 mod openvex;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fmt::Write as _;
 use std::num::NonZeroUsize;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use uirapia_core::{
     Confidence, CweId, EngineKind, Finding, RuleMetadata, Severity, SourcePosition,
-    compute_fingerprint, sanitize_snippet,
+    compute_fingerprint, sanitize_snippet, sanitize_text_with_limit,
 };
 
 pub use cyclonedx::{
@@ -33,101 +34,380 @@ pub const SARIF_SCHEMA_URL: &str =
     "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json";
 pub const SARIF_VERSION: &str = "2.1.0";
 
+const SARIF_NOTE_MAX_CHARS: usize = 1024;
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SarifLog {
     #[serde(rename = "$schema", default = "default_schema")]
     pub schema: String,
+    #[serde(default = "default_version")]
     pub version: String,
+    #[serde(default)]
     pub runs: Vec<SarifRun>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
 }
 
 fn default_schema() -> String {
     SARIF_SCHEMA_URL.to_string()
 }
 
+fn default_version() -> String {
+    SARIF_VERSION.to_string()
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SarifRun {
     pub tool: SarifTool,
     #[serde(default)]
     pub results: Vec<SarifResult>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub invocations: Vec<serde_json::Value>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SarifTool {
     pub driver: SarifDriver,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SarifDriver {
     pub name: String,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub version: Option<String>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub information_uri: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub rules: Vec<SarifReportingDescriptor>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SarifReportingDescriptor {
     pub id: String,
-    pub short_description: SarifMessage,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub short_description: Option<SarifMessage>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub help: Option<SarifMessage>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub properties: BTreeMap<String, serde_json::Value>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SarifMessage {
-    pub text: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub text: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub markdown: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+impl SarifMessage {
+    /// Constructs a plain-text [`SarifMessage`].
+    pub fn from_text(text: impl Into<String>) -> Self {
+        Self {
+            text: Some(text.into()),
+            ..Self::default()
+        }
+    }
+
+    /// Returns the best non-empty message body (`text`, falling back to `markdown`, then `id`).
+    pub fn best_text(&self) -> Option<&str> {
+        self.text
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .or_else(|| self.markdown.as_deref().filter(|s| !s.is_empty()))
+            .or_else(|| self.id.as_deref().filter(|s| !s.is_empty()))
+    }
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SarifCodeFlow {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<SarifMessage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub thread_flows: Vec<SarifThreadFlow>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SarifThreadFlow {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<SarifMessage>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub locations: Vec<SarifThreadFlowLocation>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SarifThreadFlowLocation {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub location: Option<SarifLocation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub importance: Option<String>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SarifResult {
-    pub rule_id: String,
-    pub level: String,
-    pub message: SarifMessage,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rule_index: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub level: Option<String>,
     #[serde(default)]
+    pub message: SarifMessage,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub locations: Vec<SarifLocation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub code_flows: Vec<SarifCodeFlow>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub related_locations: Vec<SarifLocation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub suppressions: Vec<serde_json::Value>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub partial_fingerprints: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub properties: BTreeMap<String, serde_json::Value>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SarifLocation {
-    pub physical_location: SarifPhysicalLocation,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub id: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub physical_location: Option<SarifPhysicalLocation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub message: Option<SarifMessage>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SarifPhysicalLocation {
-    pub artifact_location: SarifArtifactLocation,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub artifact_location: Option<SarifArtifactLocation>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub region: Option<SarifRegion>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SarifArtifactLocation {
-    pub uri: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uri: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub uri_base_id: Option<String>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SarifRegion {
-    pub start_line: usize,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub start_line: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub start_column: Option<usize>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub end_line: Option<usize>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub end_column: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub snippet: Option<SarifMessage>,
+    #[serde(flatten)]
+    pub extra: BTreeMap<String, serde_json::Value>,
+}
+
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn encode_sarif_uri(path: &Path) -> String {
+    let normalized = path.to_string_lossy().replace('\\', "/");
+    let mut out = String::with_capacity(normalized.len());
+    for byte in normalized.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'.' | b'_' | b'~' | b'/') {
+            out.push(char::from(byte));
+        } else {
+            let _ = write!(out, "%{byte:02X}");
+        }
+    }
+    out
+}
+
+fn decode_percent_uri(raw: &str) -> String {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut idx = 0usize;
+    while let Some(&b) = bytes.get(idx) {
+        if b == b'%'
+            && let (Some(&hi), Some(&lo)) = (bytes.get(idx + 1), bytes.get(idx + 2))
+            && let (Some(h), Some(l)) = (hex_nibble(hi), hex_nibble(lo))
+        {
+            out.push((h << 4) | l);
+            idx += 3;
+            continue;
+        }
+        out.push(b);
+        idx += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn strip_file_scheme(uri: &str) -> &str {
+    let Some(prefix) = uri.get(..7) else {
+        return uri;
+    };
+    if !prefix.eq_ignore_ascii_case("file://") {
+        return uri;
+    }
+    let rest = uri.get(7..).unwrap_or(uri);
+    if let Some(after_slash) = rest.strip_prefix('/') {
+        let bytes = after_slash.as_bytes();
+        if bytes.first().is_some_and(u8::is_ascii_alphabetic)
+            && bytes.get(1) == Some(&b':')
+            && bytes.get(2) == Some(&b'/')
+        {
+            return after_slash;
+        }
+    }
+    rest
+}
+
+fn decode_sarif_uri_to_path_str(raw: &str) -> String {
+    let slash_norm = raw.trim().replace('\\', "/");
+    let without_scheme = strip_file_scheme(&slash_norm);
+    let decoded = decode_percent_uri(without_scheme);
+    sanitize_text_with_limit(&decoded, SARIF_NOTE_MAX_CHARS)
+}
+
+fn normalize_sarif_uri_for_key(raw: &str) -> String {
+    let decoded = decode_percent_uri(raw.trim()).replace('\\', "/");
+    let without_scheme = strip_file_scheme(&decoded);
+    let is_abs = without_scheme.starts_with('/');
+    let mut parts: Vec<&str> = Vec::new();
+    for seg in without_scheme.split('/') {
+        if seg.is_empty() || seg == "." {
+            continue;
+        }
+        parts.push(seg);
+    }
+    let joined = parts.join("/");
+    if is_abs && !joined.is_empty() {
+        format!("/{joined}")
+    } else if is_abs {
+        "/".to_string()
+    } else {
+        joined
+    }
+}
+
+fn finding_to_sarif_result(f: &Finding) -> SarifResult {
+    let mut fingerprints = BTreeMap::new();
+    fingerprints.insert("uirapia/v2".to_string(), f.fingerprint.clone());
+    let v1_fp = f.legacy_fingerprint.as_ref().unwrap_or(&f.fingerprint);
+    fingerprints.insert("uirapia/v1".to_string(), v1_fp.clone());
+
+    let mut props = BTreeMap::new();
+    props.insert("engine".to_string(), serde_json::json!(f.engine));
+    props.insert("severity".to_string(), serde_json::json!(f.severity));
+    props.insert("confidence".to_string(), serde_json::json!(f.confidence));
+    if let Some(cwe) = f.cwe {
+        props.insert("cwe".to_string(), serde_json::json!(cwe.to_string()));
+    }
+    if let Some(owasp) = &f.owasp {
+        props.insert("owasp".to_string(), serde_json::json!(owasp));
+    }
+    if let Some(remediation) = &f.remediation {
+        props.insert("remediation".to_string(), serde_json::json!(remediation));
+    }
+    if let Some(reachable) = f.reachable {
+        props.insert("reachable".to_string(), serde_json::json!(reachable));
+    }
+    if let Some(epss) = f.epss {
+        props.insert("epss".to_string(), serde_json::json!(epss));
+    }
+    if let Some(epss_percentile) = f.epss_percentile {
+        props.insert(
+            "epss_percentile".to_string(),
+            serde_json::json!(epss_percentile),
+        );
+    }
+    if let Some(kev) = f.kev {
+        props.insert("kev".to_string(), serde_json::json!(kev));
+    }
+    if let Some(purl) = &f.purl {
+        props.insert("purl".to_string(), serde_json::json!(purl));
+    }
+    if let Some(vex_status) = &f.vex_status {
+        props.insert("vex_status".to_string(), serde_json::json!(vex_status));
+    }
+
+    SarifResult {
+        rule_id: Some(f.rule_id.clone()),
+        level: Some(f.severity.as_sarif_level().to_string()),
+        message: SarifMessage::from_text(f.message.clone()),
+        locations: vec![SarifLocation {
+            physical_location: Some(SarifPhysicalLocation {
+                artifact_location: Some(SarifArtifactLocation {
+                    uri: Some(encode_sarif_uri(&f.path)),
+                    ..SarifArtifactLocation::default()
+                }),
+                region: Some(SarifRegion {
+                    start_line: Some(f.start.line.get()),
+                    start_column: Some(f.start.column.get()),
+                    end_line: f.end_line.map(std::num::NonZeroUsize::get),
+                    snippet: f
+                        .snippet
+                        .as_ref()
+                        .map(|s| SarifMessage::from_text(s.clone())),
+                    ..SarifRegion::default()
+                }),
+                ..SarifPhysicalLocation::default()
+            }),
+            ..SarifLocation::default()
+        }],
+        partial_fingerprints: fingerprints,
+        properties: props,
+        ..SarifResult::default()
+    }
 }
 
 /// Converts Uirapia [`Finding`]s and active [`RuleMetadata`] into a valid SARIF 2.1.0 document.
@@ -152,78 +432,15 @@ pub fn findings_to_sarif(
             );
             SarifReportingDescriptor {
                 id: r.id.clone(),
-                short_description: SarifMessage {
-                    text: r.message.clone(),
-                },
-                help: Some(SarifMessage {
-                    text: r.remediation.clone(),
-                }),
+                short_description: Some(SarifMessage::from_text(r.message.clone())),
+                help: Some(SarifMessage::from_text(r.remediation.clone())),
                 properties: props,
+                ..SarifReportingDescriptor::default()
             }
         })
         .collect();
 
-    let results: Vec<SarifResult> = findings
-        .iter()
-        .map(|f| {
-            let mut fingerprints = BTreeMap::new();
-            fingerprints.insert("uirapia/v2".to_string(), f.fingerprint.clone());
-            let v1_fp = f.legacy_fingerprint.as_ref().unwrap_or(&f.fingerprint);
-            fingerprints.insert("uirapia/v1".to_string(), v1_fp.clone());
-
-            let mut props = BTreeMap::new();
-            props.insert("engine".to_string(), serde_json::json!(f.engine));
-            props.insert("severity".to_string(), serde_json::json!(f.severity));
-            props.insert("confidence".to_string(), serde_json::json!(f.confidence));
-            if let Some(cwe) = f.cwe {
-                props.insert("cwe".to_string(), serde_json::json!(cwe.to_string()));
-            }
-            if let Some(reachable) = f.reachable {
-                props.insert("reachable".to_string(), serde_json::json!(reachable));
-            }
-            if let Some(epss) = f.epss {
-                props.insert("epss".to_string(), serde_json::json!(epss));
-            }
-            if let Some(epss_percentile) = f.epss_percentile {
-                props.insert(
-                    "epss_percentile".to_string(),
-                    serde_json::json!(epss_percentile),
-                );
-            }
-            if let Some(kev) = f.kev {
-                props.insert("kev".to_string(), serde_json::json!(kev));
-            }
-            if let Some(purl) = &f.purl {
-                props.insert("purl".to_string(), serde_json::json!(purl));
-            }
-            if let Some(vex_status) = &f.vex_status {
-                props.insert("vex_status".to_string(), serde_json::json!(vex_status));
-            }
-
-            SarifResult {
-                rule_id: f.rule_id.clone(),
-                level: f.severity.as_sarif_level().to_string(),
-                message: SarifMessage {
-                    text: f.message.clone(),
-                },
-                locations: vec![SarifLocation {
-                    physical_location: SarifPhysicalLocation {
-                        artifact_location: SarifArtifactLocation {
-                            uri: f.path.to_string_lossy().replace('\\', "/"),
-                        },
-                        region: Some(SarifRegion {
-                            start_line: f.start.line.get(),
-                            start_column: Some(f.start.column.get()),
-                            end_line: f.end_line.map(std::num::NonZeroUsize::get),
-                            snippet: f.snippet.as_ref().map(|s| SarifMessage { text: s.clone() }),
-                        }),
-                    },
-                }],
-                partial_fingerprints: fingerprints,
-                properties: props,
-            }
-        })
-        .collect();
+    let results: Vec<SarifResult> = findings.iter().map(finding_to_sarif_result).collect();
 
     SarifLog {
         schema: SARIF_SCHEMA_URL.to_string(),
@@ -235,10 +452,15 @@ pub fn findings_to_sarif(
                     version: Some(tool_version.to_string()),
                     information_uri: Some("https://github.com/fike/uirapia".to_string()),
                     rules: descriptors,
+                    extra: BTreeMap::new(),
                 },
+                extra: BTreeMap::new(),
             },
             results,
+            invocations: Vec::new(),
+            extra: BTreeMap::new(),
         }],
+        extra: BTreeMap::new(),
     }
 }
 
@@ -250,7 +472,84 @@ pub fn parse_sarif_json(raw: &str) -> Result<SarifLog, String> {
     serde_json::from_str(raw).map_err(|err| format!("invalid SARIF JSON: {err}"))
 }
 
-fn severity_from_sarif_result(res: &SarifResult) -> Severity {
+struct RunRuleContext<'a> {
+    rules: &'a [SarifReportingDescriptor],
+    rule_cwe_map: HashMap<&'a str, Option<CweId>>,
+    rule_help_map: HashMap<&'a str, &'a str>,
+    rule_level_map: HashMap<&'a str, &'a str>,
+}
+
+impl<'a> RunRuleContext<'a> {
+    fn from_rules(rules: &'a [SarifReportingDescriptor]) -> Self {
+        let mut rule_cwe_map = HashMap::new();
+        let mut rule_help_map = HashMap::new();
+        let mut rule_level_map = HashMap::new();
+        for rule in rules {
+            let cwe_from_tags = rule
+                .properties
+                .get("tags")
+                .and_then(serde_json::Value::as_array)
+                .and_then(|arr| {
+                    arr.iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .find_map(CweId::parse)
+                });
+            rule_cwe_map.insert(rule.id.as_str(), cwe_from_tags);
+            if let Some(help) = rule.help.as_ref().and_then(SarifMessage::best_text) {
+                rule_help_map.insert(rule.id.as_str(), help);
+            }
+            if let Some(level) = rule
+                .extra
+                .get("defaultConfiguration")
+                .and_then(|v| v.get("level"))
+                .and_then(serde_json::Value::as_str)
+            {
+                rule_level_map.insert(rule.id.as_str(), level);
+            }
+        }
+        Self {
+            rules,
+            rule_cwe_map,
+            rule_help_map,
+            rule_level_map,
+        }
+    }
+}
+
+fn resolve_result_rule_id<'a>(
+    res: &'a SarifResult,
+    rules: &'a [SarifReportingDescriptor],
+) -> &'a str {
+    res.rule_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| {
+            res.rule_index
+                .and_then(|idx| rules.get(idx))
+                .map(|r| r.id.as_str())
+                .filter(|s| !s.is_empty())
+        })
+        .unwrap_or("unknown-rule")
+}
+
+fn default_oasis_level(res: &SarifResult) -> &'static str {
+    let kind = res
+        .extra
+        .get("kind")
+        .and_then(serde_json::Value::as_str)
+        .map(|s| s.trim().to_ascii_lowercase());
+    match kind.as_deref() {
+        None | Some("" | "fail") => "warning",
+        Some(_) => "none",
+    }
+}
+
+fn severity_from_sarif_result(
+    res: &SarifResult,
+    rule_id: &str,
+    rule_level_map: &HashMap<&str, &str>,
+) -> Severity {
     if let Some(prop) = res
         .properties
         .get("severity")
@@ -259,7 +558,14 @@ fn severity_from_sarif_result(res: &SarifResult) -> Severity {
     {
         return parsed;
     }
-    match res.level.trim().to_ascii_lowercase().as_str() {
+    let raw_level = res
+        .level
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .or_else(|| rule_level_map.get(rule_id).copied())
+        .unwrap_or_else(|| default_oasis_level(res));
+    match raw_level.trim().to_ascii_lowercase().as_str() {
         "error" => Severity::High,
         "note" => Severity::Low,
         "none" => Severity::Info,
@@ -284,6 +590,7 @@ fn confidence_from_sarif_result(res: &SarifResult) -> Confidence {
 
 fn cwe_from_sarif_result(
     res: &SarifResult,
+    rule_id: &str,
     rule_cwe_map: &HashMap<&str, Option<CweId>>,
 ) -> Option<CweId> {
     if let Some(raw) = res
@@ -294,7 +601,7 @@ fn cwe_from_sarif_result(
     {
         return Some(parsed);
     }
-    rule_cwe_map.get(res.rule_id.as_str()).copied().flatten()
+    rule_cwe_map.get(rule_id).copied().flatten()
 }
 
 fn sarif_prop_str(res: &SarifResult, key: &str) -> Option<String> {
@@ -324,49 +631,47 @@ fn canonical_sarif_fingerprint(res: &SarifResult) -> Option<String> {
     })
 }
 
-fn sarif_result_to_finding(
-    res: &SarifResult,
-    rule_cwe_map: &HashMap<&str, Option<CweId>>,
-    rule_help_map: &HashMap<&str, &str>,
-) -> Finding {
-    let clean_uri = res
+fn sarif_result_to_finding(res: &SarifResult, ctx: &RunRuleContext<'_>) -> Finding {
+    let rule_id = resolve_result_rule_id(res, ctx.rules);
+    let phys = res
         .locations
-        .first()
-        .map(|loc| {
-            let raw_uri = loc.physical_location.artifact_location.uri.trim();
-            raw_uri.strip_prefix("file://").unwrap_or(raw_uri)
-        })
+        .iter()
+        .find_map(|loc| loc.physical_location.as_ref());
+    let decoded_uri = phys
+        .and_then(|p| p.artifact_location.as_ref())
+        .and_then(|a| a.uri.as_deref())
+        .map(decode_sarif_uri_to_path_str)
         .filter(|s| !s.is_empty())
-        .unwrap_or("plugin-target");
-    let region = res
-        .locations
-        .first()
-        .and_then(|loc| loc.physical_location.region.as_ref());
-    let start_line = region.map_or(1, |r| r.start_line.max(1));
+        .unwrap_or_else(|| "plugin-target".to_string());
+    let region = phys.and_then(|p| p.region.as_ref());
+    let start_line = region.and_then(|r| r.start_line).map_or(1, |l| l.max(1));
     let start_col = region.and_then(|r| r.start_column).map_or(1, |c| c.max(1));
     let end_line = region.and_then(|r| r.end_line).and_then(NonZeroUsize::new);
     let snippet = region
         .and_then(|r| r.snippet.as_ref())
-        .map(|s| sanitize_snippet(&s.text))
+        .and_then(SarifMessage::best_text)
+        .map(sanitize_snippet)
         .filter(|s| !s.is_empty());
 
-    let clean_msg = sanitize_snippet(&res.message.text);
+    let clean_msg = sanitize_snippet(res.message.best_text().unwrap_or(""));
     let engine = res
         .properties
         .get("engine")
         .and_then(serde_json::Value::as_str)
         .and_then(EngineKind::parse)
         .unwrap_or(EngineKind::Iac);
-    let remediation = rule_help_map
-        .get(res.rule_id.as_str())
-        .map(|h| sanitize_snippet(h))
-        .filter(|s| !s.is_empty());
+    let remediation = sarif_prop_str(res, "remediation").or_else(|| {
+        ctx.rule_help_map
+            .get(rule_id)
+            .map(|h| sanitize_snippet(h))
+            .filter(|s| !s.is_empty())
+    });
     let v2_fp = sanitized_fingerprint(res, "uirapia/v2");
     let v1_fp = sanitized_fingerprint(res, "uirapia/v1");
     let fingerprint = canonical_sarif_fingerprint(res).unwrap_or_else(|| {
         compute_fingerprint(
-            &res.rule_id,
-            clean_uri,
+            rule_id,
+            &decoded_uri,
             &format!("{start_line}:{start_col}:{clean_msg}"),
         )
     });
@@ -377,16 +682,17 @@ fn sarif_result_to_finding(
     };
 
     let mut finding = Finding::new(
-        res.rule_id.clone(),
+        rule_id.to_string(),
         engine,
-        severity_from_sarif_result(res),
+        severity_from_sarif_result(res, rule_id, &ctx.rule_level_map),
         confidence_from_sarif_result(res),
         clean_msg,
-        PathBuf::from(clean_uri),
+        PathBuf::from(decoded_uri),
         SourcePosition::from_1_based(start_line, start_col),
         fingerprint,
     );
-    finding.cwe = cwe_from_sarif_result(res, rule_cwe_map);
+    finding.cwe = cwe_from_sarif_result(res, rule_id, &ctx.rule_cwe_map);
+    finding.owasp = sarif_prop_str(res, "owasp");
     finding.remediation = remediation;
     finding.end_line = end_line;
     finding.snippet = snippet;
@@ -416,26 +722,9 @@ fn sarif_result_to_finding(
 pub fn sarif_to_findings(log: &SarifLog) -> Vec<Finding> {
     let mut out = Vec::new();
     for run in &log.runs {
-        let mut rule_cwe_map: HashMap<&str, Option<CweId>> = HashMap::new();
-        let mut rule_help_map: HashMap<&str, &str> = HashMap::new();
-        for rule in &run.tool.driver.rules {
-            let cwe_from_tags = rule
-                .properties
-                .get("tags")
-                .and_then(serde_json::Value::as_array)
-                .and_then(|arr| {
-                    arr.iter()
-                        .filter_map(serde_json::Value::as_str)
-                        .find_map(CweId::parse)
-                });
-            rule_cwe_map.insert(rule.id.as_str(), cwe_from_tags);
-            if let Some(help) = &rule.help {
-                rule_help_map.insert(rule.id.as_str(), help.text.as_str());
-            }
-        }
-
+        let ctx = RunRuleContext::from_rules(&run.tool.driver.rules);
         for res in &run.results {
-            out.push(sarif_result_to_finding(res, &rule_cwe_map, &rule_help_map));
+            out.push(sarif_result_to_finding(res, &ctx));
         }
     }
     out
@@ -444,21 +733,28 @@ pub fn sarif_to_findings(log: &SarifLog) -> Vec<Finding> {
 #[derive(Debug)]
 struct MergedDriverRun {
     driver: SarifDriver,
-    seen_rules: HashSet<String>,
+    tool_extra: BTreeMap<String, serde_json::Value>,
+    run_extra: BTreeMap<String, serde_json::Value>,
+    invocations: Vec<serde_json::Value>,
+    rule_index_by_id: HashMap<String, usize>,
     seen_results: HashSet<(String, String, String)>,
     results: Vec<SarifResult>,
 }
 
 impl MergedDriverRun {
-    fn new(driver_name: &str, src_driver: &SarifDriver) -> Self {
+    fn new(driver_name: &str, src_run: &SarifRun) -> Self {
         Self {
             driver: SarifDriver {
                 name: driver_name.to_string(),
-                version: src_driver.version.clone(),
-                information_uri: src_driver.information_uri.clone(),
+                version: src_run.tool.driver.version.clone(),
+                information_uri: src_run.tool.driver.information_uri.clone(),
                 rules: Vec::new(),
+                extra: src_run.tool.driver.extra.clone(),
             },
-            seen_rules: HashSet::new(),
+            tool_extra: src_run.tool.extra.clone(),
+            run_extra: src_run.extra.clone(),
+            invocations: Vec::new(),
+            rule_index_by_id: HashMap::new(),
             seen_results: HashSet::new(),
             results: Vec::new(),
         }
@@ -473,17 +769,57 @@ impl MergedDriverRun {
                 .information_uri
                 .clone_from(&run.tool.driver.information_uri);
         }
+        for (k, v) in &run.tool.driver.extra {
+            self.driver
+                .extra
+                .entry(k.clone())
+                .or_insert_with(|| v.clone());
+        }
+        for (k, v) in &run.tool.extra {
+            self.tool_extra
+                .entry(k.clone())
+                .or_insert_with(|| v.clone());
+        }
+        for (k, v) in &run.extra {
+            self.run_extra.entry(k.clone()).or_insert_with(|| v.clone());
+        }
+        self.invocations.extend(run.invocations.iter().cloned());
+
         for rule in &run.tool.driver.rules {
-            if self.seen_rules.insert(rule.id.clone()) {
+            if !self.rule_index_by_id.contains_key(&rule.id) {
+                let idx = self.driver.rules.len();
+                self.rule_index_by_id.insert(rule.id.clone(), idx);
                 self.driver.rules.push(rule.clone());
             }
         }
         for res in &run.results {
+            let effective_rule_id = resolve_result_rule_id(res, &run.tool.driver.rules).to_string();
             let loc_key = result_location_key(res);
-            let canonical_fp = canonical_sarif_fingerprint(res).unwrap_or_default();
-            let dedup_key = (res.rule_id.clone(), loc_key, canonical_fp);
+            let identity_key = canonical_sarif_fingerprint(res).map_or_else(
+                || {
+                    let msg = sanitize_text_with_limit(
+                        res.message.best_text().unwrap_or(""),
+                        SARIF_NOTE_MAX_CHARS,
+                    );
+                    let norm_msg = msg.split_whitespace().collect::<Vec<_>>().join(" ");
+                    format!("msg:{norm_msg}")
+                },
+                |fp| format!("fp:{fp}"),
+            );
+            let dedup_key = (effective_rule_id.clone(), loc_key, identity_key);
             if self.seen_results.insert(dedup_key) {
                 let mut cloned = res.clone();
+                if cloned
+                    .rule_id
+                    .as_deref()
+                    .is_none_or(|s| s.trim().is_empty())
+                    && effective_rule_id != "unknown-rule"
+                {
+                    cloned.rule_id = Some(effective_rule_id.clone());
+                }
+                if cloned.rule_index.is_some() {
+                    cloned.rule_index = self.rule_index_by_id.get(&effective_rule_id).copied();
+                }
                 cloned
                     .properties
                     .entry("sourceDriver".to_string())
@@ -497,22 +833,44 @@ impl MergedDriverRun {
         SarifRun {
             tool: SarifTool {
                 driver: self.driver,
+                extra: self.tool_extra,
             },
             results: self.results,
+            invocations: self.invocations,
+            extra: self.run_extra,
         }
     }
 }
 
 fn result_location_key(res: &SarifResult) -> String {
-    res.locations.first().map_or_else(String::new, |loc| {
-        let uri = &loc.physical_location.artifact_location.uri;
-        let (line, col) = loc
-            .physical_location
-            .region
+    if let Some(phys) = res
+        .locations
+        .iter()
+        .find_map(|loc| loc.physical_location.as_ref())
+    {
+        let uri = phys
+            .artifact_location
             .as_ref()
-            .map_or((0, 0), |r| (r.start_line, r.start_column.unwrap_or(0)));
-        format!("{uri}:{line}:{col}")
-    })
+            .and_then(|a| a.uri.as_deref())
+            .map(normalize_sarif_uri_for_key)
+            .unwrap_or_default();
+        let (line, col) = phys.region.as_ref().map_or((0, 0), |r| {
+            (r.start_line.unwrap_or(0), r.start_column.unwrap_or(0))
+        });
+        return format!("{uri}:{line}:{col}");
+    }
+    res.locations
+        .first()
+        .and_then(|loc| loc.extra.get("logicalLocations"))
+        .and_then(serde_json::Value::as_array)
+        .and_then(|arr| arr.first())
+        .and_then(|entry| {
+            entry
+                .get("fullyQualifiedName")
+                .or_else(|| entry.get("name"))
+                .and_then(serde_json::Value::as_str)
+        })
+        .map_or_else(String::new, |name| format!("logical:{name}"))
 }
 
 fn normalized_driver_identity(raw_name: &str) -> (String, String) {
@@ -536,7 +894,7 @@ pub fn merge_sarif_logs(logs: &[SarifLog], tool_version: &str) -> SarifLog {
                 existing
             } else {
                 let next_idx = buckets.len();
-                buckets.push(MergedDriverRun::new(&driver_name, &run.tool.driver));
+                buckets.push(MergedDriverRun::new(&driver_name, run));
                 bucket_index.insert(driver_key, next_idx);
                 next_idx
             };
@@ -554,9 +912,13 @@ pub fn merge_sarif_logs(logs: &[SarifLog], tool_version: &str) -> SarifLog {
                     version: Some(tool_version.to_string()),
                     information_uri: Some("https://github.com/fike/uirapia".to_string()),
                     rules: Vec::new(),
+                    extra: BTreeMap::new(),
                 },
+                extra: BTreeMap::new(),
             },
             results: Vec::new(),
+            invocations: Vec::new(),
+            extra: BTreeMap::new(),
         }]
     } else {
         buckets
@@ -569,6 +931,7 @@ pub fn merge_sarif_logs(logs: &[SarifLog], tool_version: &str) -> SarifLog {
         schema: SARIF_SCHEMA_URL.to_string(),
         version: SARIF_VERSION.to_string(),
         runs,
+        extra: BTreeMap::new(),
     }
 }
 
@@ -902,13 +1265,10 @@ mod tests {
         properties.insert("tags".to_string(), serde_json::json!(["security", cwe]));
         SarifReportingDescriptor {
             id: id.to_string(),
-            short_description: SarifMessage {
-                text: desc.to_string(),
-            },
-            help: Some(SarifMessage {
-                text: help.to_string(),
-            }),
+            short_description: Some(SarifMessage::from_text(desc)),
+            help: Some(SarifMessage::from_text(help)),
             properties,
+            ..SarifReportingDescriptor::default()
         }
     }
 
@@ -920,29 +1280,30 @@ mod tests {
         properties: BTreeMap<String, serde_json::Value>,
     ) -> SarifResult {
         SarifResult {
-            rule_id: rule_id.to_string(),
-            level: level.to_string(),
-            message: SarifMessage {
-                text: "Diagnostic signal".to_string(),
-            },
+            rule_id: Some(rule_id.to_string()),
+            level: Some(level.to_string()),
+            message: SarifMessage::from_text("Diagnostic signal"),
             locations: vec![SarifLocation {
-                physical_location: SarifPhysicalLocation {
-                    artifact_location: SarifArtifactLocation {
-                        uri: "src/db.py".to_string(),
-                    },
-                    region: Some(SarifRegion {
-                        start_line: line,
-                        start_column: Some(5),
-                        end_line: None,
-                        snippet: None,
+                physical_location: Some(SarifPhysicalLocation {
+                    artifact_location: Some(SarifArtifactLocation {
+                        uri: Some("src/db.py".to_string()),
+                        ..SarifArtifactLocation::default()
                     }),
-                },
+                    region: Some(SarifRegion {
+                        start_line: Some(line),
+                        start_column: Some(5),
+                        ..SarifRegion::default()
+                    }),
+                    ..SarifPhysicalLocation::default()
+                }),
+                ..SarifLocation::default()
             }],
             partial_fingerprints: fps
                 .iter()
                 .map(|(k, v)| ((*k).to_string(), (*v).to_string()))
                 .collect(),
             properties,
+            ..SarifResult::default()
         }
     }
 
@@ -963,10 +1324,15 @@ mod tests {
                         version: version.map(str::to_string),
                         information_uri: info_uri.map(str::to_string),
                         rules,
+                        extra: BTreeMap::new(),
                     },
+                    extra: BTreeMap::new(),
                 },
                 results,
+                invocations: Vec::new(),
+                extra: BTreeMap::new(),
             }],
+            extra: BTreeMap::new(),
         }
     }
 
@@ -1125,7 +1491,8 @@ mod tests {
         assert_eq!(
             run_u
                 .and_then(|r| r.tool.driver.rules.first())
-                .map(|d| d.short_description.text.as_str()),
+                .and_then(|d| d.short_description.as_ref())
+                .and_then(|m| m.text.as_deref()),
             Some("Uirapia SQL injection")
         );
         assert_eq!(run_u.map_or(0, |r| r.results.len()), 1);
@@ -1152,7 +1519,8 @@ mod tests {
         assert_eq!(
             run_ext
                 .and_then(|r| r.tool.driver.rules.first())
-                .map(|d| d.short_description.text.as_str()),
+                .and_then(|d| d.short_description.as_ref())
+                .and_then(|m| m.text.as_deref()),
             Some("ExternalTool SQL rule")
         );
         assert_eq!(run_ext.map_or(0, |r| r.results.len()), 2);
@@ -1728,6 +2096,282 @@ mod tests {
                 assert_eq!(cdx_vuln.analysis.state, "not_affected");
                 assert!(CDX_VALID_JUSTIFICATIONS.contains(&j));
             }
+        }
+    }
+
+    #[test]
+    fn parse_sarif_accepts_oasis_optional_fields_and_spec_defaults() {
+        let external_sarif = r#"{
+          "version": "2.1.0",
+          "runs": [{
+            "tool": {
+              "driver": {
+                "name": "ExternalScanner",
+                "rules": [{
+                  "id": "EXT-RULE-1",
+                  "help": { "text": "Fix EXT-RULE-1" }
+                }]
+              }
+            },
+            "results": [
+              {
+                "ruleIndex": 0,
+                "message": { "markdown": "**Markdown** alert body" },
+                "locations": [{
+                  "logicalLocations": [{ "fullyQualifiedName": "pkg::fn" }]
+                }]
+              },
+              {
+                "kind": "informational",
+                "message": { "text": "Info without ruleId or startLine" },
+                "locations": [{
+                  "physicalLocation": {
+                    "artifactLocation": { "uri": "src/info.rs" },
+                    "region": { "startColumn": 3 }
+                  }
+                }]
+              }
+            ]
+          }]
+        }"#;
+        let parsed = parse_sarif_json(external_sarif);
+        assert!(
+            parsed.is_ok(),
+            "expected optional OASIS SARIF fields to parse: {parsed:?}"
+        );
+        let Ok(log) = parsed else { return };
+        let findings = sarif_to_findings(&log);
+        assert_eq!(findings.len(), 2);
+        if let Some(first) = findings.first() {
+            assert_eq!(first.rule_id, "EXT-RULE-1");
+            assert_eq!(first.severity, Severity::Medium);
+            assert_eq!(first.message, "**Markdown** alert body");
+            assert_eq!(first.remediation.as_deref(), Some("Fix EXT-RULE-1"));
+        }
+        if let Some(second) = findings.get(1) {
+            assert_eq!(second.rule_id, "unknown-rule");
+            assert_eq!(second.severity, Severity::Info);
+            assert_eq!(second.path, PathBuf::from("src/info.rs"));
+            assert_eq!(second.start, SourcePosition::from_1_based(1, 3));
+        }
+    }
+
+    const SAMPLE_RICH_MERGE_LOG_A: &str = r#"{
+              "version": "2.1.0",
+              "runs": [{
+                "tool": {
+                  "driver": {
+                    "name": "ExtMerge",
+                    "rules": [{ "id": "R-A", "shortDescription": { "text": "Rule A" } }]
+                  }
+                },
+                "invocations": [{ "executionSuccessful": true }],
+                "automationDetails": { "id": "nightly/1" },
+                "results": [
+                  {
+                    "ruleId": "R-1",
+                    "level": "warning",
+                    "rank": 7.5,
+                    "message": { "text": "First distinct issue" },
+                    "locations": [{
+                      "physicalLocation": {
+                        "artifactLocation": { "uri": "src\\app.rs" },
+                        "region": { "startLine": 10, "startColumn": 2 }
+                      }
+                    }],
+                    "codeFlows": [{
+                      "threadFlows": [{
+                        "locations": [{
+                          "location": {
+                            "physicalLocation": {
+                              "artifactLocation": { "uri": "src/source.rs" },
+                              "region": { "startLine": 1 }
+                            }
+                          }
+                        }]
+                      }]
+                    }],
+                    "relatedLocations": [{
+                      "id": 1,
+                      "message": { "text": "Related sink" },
+                      "physicalLocation": {
+                        "artifactLocation": { "uri": "src/sink.rs" },
+                        "region": { "startLine": 25 }
+                      }
+                    }],
+                    "suppressions": [{ "kind": "inSource" }]
+                  },
+                  {
+                    "ruleId": "R-1",
+                    "level": "warning",
+                    "message": { "text": "Second distinct issue" },
+                    "locations": [{
+                      "physicalLocation": {
+                        "artifactLocation": { "uri": "src/app.rs" },
+                        "region": { "startLine": 10, "startColumn": 2 }
+                      }
+                    }]
+                  },
+                  {
+                    "ruleId": "R-1",
+                    "level": "warning",
+                    "message": { "text": "First distinct issue" },
+                    "locations": [{
+                      "physicalLocation": {
+                        "artifactLocation": { "uri": "./src/app.rs" },
+                        "region": { "startLine": 10, "startColumn": 2 }
+                      }
+                    }]
+                  }
+                ]
+              }]
+            }"#;
+
+    const SAMPLE_RICH_MERGE_LOG_B: &str = r#"{
+              "version": "2.1.0",
+              "runs": [{
+                "tool": {
+                  "driver": {
+                    "name": "ExtMerge",
+                    "rules": [{ "id": "R-B", "shortDescription": { "text": "Rule B" } }]
+                  }
+                },
+                "invocations": [{ "executionSuccessful": false }],
+                "results": [
+                  {
+                    "ruleId": "R-1",
+                    "level": "warning",
+                    "message": { "text": "First distinct issue" },
+                    "locations": [{
+                      "physicalLocation": {
+                        "artifactLocation": { "uri": "file://src/app.rs" },
+                        "region": { "startLine": 10, "startColumn": 2 }
+                      }
+                    }]
+                  },
+                  {
+                    "ruleIndex": 0,
+                    "level": "error",
+                    "message": { "text": "Rule index remapped" },
+                    "locations": [{
+                      "physicalLocation": {
+                        "artifactLocation": { "uri": "src/b.rs" },
+                        "region": { "startLine": 4 }
+                      }
+                    }]
+                  }
+                ]
+              }]
+            }"#;
+
+    #[test]
+    fn merge_sarif_preserves_unfingerprinted_distinct_findings_cross_os_uris_and_rich_fields() {
+        let (log_a, log_b) = (
+            parse_sarif_json(SAMPLE_RICH_MERGE_LOG_A),
+            parse_sarif_json(SAMPLE_RICH_MERGE_LOG_B),
+        );
+        assert!(log_a.is_ok() && log_b.is_ok());
+        let (Ok(a), Ok(b)) = (log_a, log_b) else {
+            return;
+        };
+        let merged = merge_sarif_logs(&[a, b], "0.3.0");
+        let val: serde_json::Value = serde_json::to_value(&merged).unwrap_or_default();
+        let results = val
+            .pointer("/runs/0/results")
+            .and_then(serde_json::Value::as_array);
+        assert_eq!(results.map_or(0, Vec::len), 3);
+        assert_eq!(
+            val.pointer("/runs/0/invocations")
+                .and_then(serde_json::Value::as_array)
+                .map_or(0, Vec::len),
+            2
+        );
+        assert_eq!(
+            val.pointer("/runs/0/automationDetails/id")
+                .and_then(serde_json::Value::as_str),
+            Some("nightly/1")
+        );
+        assert_eq!(
+            val.pointer("/runs/0/results/0/rank")
+                .and_then(serde_json::Value::as_f64),
+            Some(7.5)
+        );
+        assert_eq!(
+            val.pointer("/runs/0/results/0/codeFlows/0/threadFlows/0/locations/0/location/physicalLocation/artifactLocation/uri")
+                .and_then(serde_json::Value::as_str),
+            Some("src/source.rs")
+        );
+        assert_eq!(
+            val.pointer("/runs/0/results/0/relatedLocations/0/id")
+                .and_then(serde_json::Value::as_u64),
+            Some(1)
+        );
+        assert_eq!(
+            val.pointer("/runs/0/results/0/suppressions/0/kind")
+                .and_then(serde_json::Value::as_str),
+            Some("inSource")
+        );
+        assert_eq!(
+            val.pointer("/runs/0/results/2/ruleIndex")
+                .and_then(serde_json::Value::as_u64),
+            Some(1)
+        );
+        assert_eq!(
+            val.pointer("/runs/0/results/2/ruleId")
+                .and_then(serde_json::Value::as_str),
+            Some("R-B")
+        );
+    }
+
+    #[test]
+    fn findings_to_sarif_percent_encodes_uris_and_roundtrips_owasp_and_remediation() {
+        let mut f = Finding::new(
+            "UIRAPIA-PY-002".to_string(),
+            EngineKind::Sast,
+            Severity::High,
+            Confidence::High,
+            "SQL injection".to_string(),
+            PathBuf::from("dir with spaces/file#1?v=2%a/café.py"),
+            SourcePosition::from_1_based(12, 4),
+            compute_fingerprint(
+                "UIRAPIA-PY-002",
+                "dir with spaces/file#1?v=2%a/café.py",
+                "q",
+            ),
+        );
+        f.owasp = Some("A03:2021".to_string());
+        f.remediation = Some("Use parameterized queries".to_string());
+
+        let log = findings_to_sarif(std::slice::from_ref(&f), &[], "0.3.0");
+        let val: serde_json::Value = serde_json::to_value(&log).unwrap_or_default();
+        assert_eq!(
+            val.pointer("/runs/0/results/0/locations/0/physicalLocation/artifactLocation/uri")
+                .and_then(serde_json::Value::as_str),
+            Some("dir%20with%20spaces/file%231%3Fv%3D2%25a/caf%C3%A9.py")
+        );
+        assert_eq!(
+            val.pointer("/runs/0/results/0/properties/owasp")
+                .and_then(serde_json::Value::as_str),
+            Some("A03:2021")
+        );
+        assert_eq!(
+            val.pointer("/runs/0/results/0/properties/remediation")
+                .and_then(serde_json::Value::as_str),
+            Some("Use parameterized queries")
+        );
+
+        let rt = sarif_to_findings(&log);
+        assert_eq!(rt.len(), 1);
+        if let Some(got) = rt.first() {
+            assert_eq!(
+                got.path,
+                PathBuf::from("dir with spaces/file#1?v=2%a/café.py")
+            );
+            assert_eq!(got.owasp.as_deref(), Some("A03:2021"));
+            assert_eq!(
+                got.remediation.as_deref(),
+                Some("Use parameterized queries")
+            );
         }
     }
 }

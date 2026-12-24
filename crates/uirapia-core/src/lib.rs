@@ -47,7 +47,10 @@ pub use model::{
     SourcePosition, sort_findings_deterministic,
 };
 pub use purl::{ParsedPurl, build_purl, parse_purl};
-pub use sanitize::{is_bidi_override, redact_secret, sanitize_snippet, validate_plugin_name};
+pub use sanitize::{
+    is_bidi_override, redact_secret, sanitize_snippet, sanitize_text_with_limit,
+    validate_plugin_name,
+};
 pub use sbom::{
     ReachabilityProvenance, SbomComponent, SbomComponentType, SbomDependencyEdge, SbomHash,
     SbomReport, SbomVulnerability, current_utc_rfc3339, format_unix_utc_rfc3339,
@@ -55,7 +58,7 @@ pub use sbom::{
 pub use text::{LineIndex, apply_lsp_utf16_change, decode_text_bytes, is_probably_binary};
 pub use vex::{
     Baseline, BaselineEntry, OpenVexRule, VexAuthority, VexDecision, VexJustification, VexPolicy,
-    VexResolver, VexStatus,
+    VexResolver, VexStatus, extract_uirapia_fingerprint,
 };
 pub use walker::{
     ScannedFile, WalkConfig, collect_workspace_files, discover_workspace_candidates,

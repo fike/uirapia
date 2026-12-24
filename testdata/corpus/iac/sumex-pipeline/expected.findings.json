@@ -47,13 +47,13 @@
     {
       "file": "unsafe/.sumex/unsafe.pipeline.ts",
       "line": 48,
-      "cwe": "CWE-22",
+      "cwe": "CWE-345",
       "severity": "high"
     },
     {
       "file": "unsafe/.sumex/unsafe.pipeline.ts",
       "line": 54,
-      "cwe": "CWE-22",
+      "cwe": "CWE-345",
       "severity": "high"
     },
     {

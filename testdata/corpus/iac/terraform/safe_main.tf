@@ -54,3 +54,15 @@ resource "aws_lb_listener" "http_redirect" {
     }
   }
 }
+
+resource "aws_ebs_volume" "encrypted_data" {
+  availability_zone = "us-east-1a"
+  size              = 40
+  encrypted         = true
+}
+
+resource "aws_lb_listener" "tls13_modern" {
+  port       = 443
+  protocol   = "HTTPS"
+  ssl_policy = "ELBSecurityPolicy-TLS13-1-2-2021-06"
+}

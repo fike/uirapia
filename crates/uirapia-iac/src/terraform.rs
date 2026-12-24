@@ -53,6 +53,8 @@ const TF_PREFILTER_NEEDLES: &[&str] = &[
     "s3_bucket",
     "db_instance",
     "rds_cluster",
+    "aws_ebs_volume",
+    "aws_efs_file_system",
 ];
 
 static TF_PREFILTER: LazyLock<Option<AhoCorasick>> = LazyLock::new(|| {
@@ -236,6 +238,40 @@ impl<'a> HclCursor<'a> {
 
     fn peek_two(&self) -> Option<&[u8]> {
         self.bytes.get(self.pos..self.pos + 2)
+    }
+
+    fn skip_ws_and_comments_keep_comma(&mut self) {
+        while let Some(b) = self.peek() {
+            if b.is_ascii_whitespace() {
+                self.pos += 1;
+            } else if b == b'#' {
+                while let Some(c) = self.peek() {
+                    self.pos += 1;
+                    if c == b'\n' {
+                        break;
+                    }
+                }
+            } else if self.peek_two() == Some(b"//") {
+                self.pos += 2;
+                while let Some(c) = self.peek() {
+                    self.pos += 1;
+                    if c == b'\n' {
+                        break;
+                    }
+                }
+            } else if self.peek_two() == Some(b"/*") {
+                self.pos += 2;
+                while self.pos < self.bytes.len() {
+                    if self.peek_two() == Some(b"*/") {
+                        self.pos += 2;
+                        break;
+                    }
+                    self.pos += 1;
+                }
+            } else {
+                break;
+            }
+        }
     }
 
     fn skip_ws_and_comments(&mut self) {
@@ -445,7 +481,7 @@ impl<'a> HclCursor<'a> {
         }
     }
 
-    fn read_value(&mut self, depth: usize) -> TfVal<'a> {
+    fn read_primary_value(&mut self, depth: usize) -> TfVal<'a> {
         self.skip_ws_and_comments();
         let Some(b) = self.peek() else {
             return TfVal::Other;
@@ -476,11 +512,84 @@ impl<'a> HclCursor<'a> {
         if b == b'{' {
             return self.read_object(depth + 1);
         }
+        if b == b'(' {
+            self.pos += 1;
+            let inner = self.read_value(depth + 1);
+            self.skip_ws_and_comments_keep_comma();
+            if self.peek() == Some(b')') {
+                self.pos += 1;
+            }
+            return inner;
+        }
+        if b == b'!' && self.peek_two() != Some(b"!=") {
+            self.pos += 1;
+            let _ = self.read_value(depth + 1);
+            return TfVal::Other;
+        }
         if let Some(ident) = self.read_ident() {
             return self.finish_ident_value(ident, depth);
         }
         self.pos += 1;
         TfVal::Other
+    }
+
+    fn read_value(&mut self, depth: usize) -> TfVal<'a> {
+        let mut val = self.read_primary_value(depth);
+        if depth > MAX_HCL_DEPTH {
+            return val;
+        }
+        for _ in 0..MAX_HCL_DEPTH {
+            self.skip_ws_and_comments_keep_comma();
+            let Some(b) = self.peek() else {
+                break;
+            };
+            match b {
+                b'[' => {
+                    self.skip_balanced(b'[', b']');
+                    val = TfVal::Other;
+                }
+                b'(' => {
+                    self.skip_balanced(b'(', b')');
+                    val = TfVal::Other;
+                }
+                b'.' => {
+                    self.pos += 1;
+                    if self.peek() == Some(b'*') {
+                        self.pos += 1;
+                    } else {
+                        let _ = self.read_ident();
+                    }
+                    val = TfVal::Other;
+                }
+                b'?' => {
+                    self.pos += 1;
+                    let _ = self.read_value(depth + 1);
+                    self.skip_ws_and_comments_keep_comma();
+                    if self.peek() == Some(b':') {
+                        self.pos += 1;
+                        let _ = self.read_value(depth + 1);
+                    }
+                    return TfVal::Other;
+                }
+                _ => {
+                    let two = self.peek_two();
+                    if matches!(two, Some(b"==" | b"!=" | b"<=" | b">=" | b"&&" | b"||")) {
+                        self.pos += 2;
+                        let _ = self.read_value(depth + 1);
+                        return TfVal::Other;
+                    }
+                    if matches!(b, b'+' | b'-' | b'*' | b'/' | b'%' | b'<' | b'>')
+                        && !matches!(two, Some(b"=>" | b"<<" | b"//" | b"/*"))
+                    {
+                        self.pos += 1;
+                        let _ = self.read_value(depth + 1);
+                        return TfVal::Other;
+                    }
+                    break;
+                }
+            }
+        }
+        val
     }
 
     fn finish_ident_value(&mut self, ident: &'a str, depth: usize) -> TfVal<'a> {
@@ -557,6 +666,11 @@ impl<'a> HclCursor<'a> {
                 break;
             }
             let before = self.pos;
+            if self.peek_two() == Some(b"=>") {
+                self.pos += 2;
+                let _ = self.read_value(depth + 1);
+                continue;
+            }
             let key_off = self.pos;
             let key = if self.peek() == Some(b'"') {
                 self.read_quoted_string()
@@ -565,7 +679,10 @@ impl<'a> HclCursor<'a> {
             };
             if let Some(k) = key {
                 self.skip_ws_and_comments();
-                if matches!(self.peek(), Some(b'=' | b':')) {
+                if self.peek_two() == Some(b"=>") {
+                    self.pos += 2;
+                    let _ = self.read_value(depth + 1);
+                } else if matches!(self.peek(), Some(b'=' | b':')) {
                     self.pos += 1;
                     let val = self.read_value(depth + 1);
                     if entries.len() < 128 {
@@ -574,7 +691,7 @@ impl<'a> HclCursor<'a> {
                 }
             }
             if self.pos == before {
-                self.pos += 1;
+                self.skip_unexpected_token();
             }
         }
         TfVal::Obj(entries)
@@ -638,10 +755,29 @@ impl<'a> HclCursor<'a> {
                 }
             }
             if self.pos == before {
-                self.pos += 1;
+                self.skip_unexpected_token();
             }
         }
         block
+    }
+
+    fn skip_unexpected_token(&mut self) {
+        match self.peek() {
+            Some(b'{') => self.skip_balanced(b'{', b'}'),
+            Some(b'[') => self.skip_balanced(b'[', b']'),
+            Some(b'(') => self.skip_balanced(b'(', b')'),
+            Some(b'"') => {
+                if self.read_quoted_string().is_none() {
+                    self.pos += 1;
+                }
+            }
+            _ if self.peek_two() == Some(b"<<") => {
+                if self.read_heredoc().is_none() {
+                    self.pos += 2;
+                }
+            }
+            _ => self.pos += 1,
+        }
     }
 }
 
@@ -1493,6 +1629,13 @@ fn lb_listener_redirects_to_https(block: &TfBlock<'_>) -> bool {
 
 fn is_legacy_aws_ssl_policy(policy: &str) -> bool {
     let upper = policy.to_ascii_uppercase();
+    if upper.contains("TLS13-1-0")
+        || upper.contains("TLS13-1-1")
+        || upper.contains("FS-1-1-")
+        || upper.contains("FS-2018-06")
+    {
+        return true;
+    }
     (upper.contains("TLS-1-0")
         || upper.contains("TLS-1-1")
         || upper.contains("2015-05")
@@ -1745,32 +1888,165 @@ fn json_to_tf_val(val: &Value, off: usize, depth: usize) -> TfVal<'_> {
     }
 }
 
-fn find_json_offset(content: &str, from: usize, needle: &str) -> usize {
-    let quoted = format!("\"{needle}\"");
-    content
-        .get(from..)
-        .and_then(|s| s.find(&quoted))
-        .map_or(from, |rel| from + rel)
+fn skip_json_ws(bytes: &[u8], mut idx: usize, limit: usize) -> usize {
+    while idx < limit && bytes.get(idx).is_some_and(u8::is_ascii_whitespace) {
+        idx += 1;
+    }
+    idx
+}
+
+fn skip_json_string(bytes: &[u8], start: usize, limit: usize) -> usize {
+    let mut i = start + 1;
+    while i < limit {
+        match bytes.get(i) {
+            Some(b'\\') => i += 2,
+            Some(b'"') => return i + 1,
+            Some(_) => i += 1,
+            None => return limit,
+        }
+    }
+    limit
+}
+
+fn skip_json_value(bytes: &[u8], start: usize, limit: usize) -> usize {
+    let i = skip_json_ws(bytes, start, limit);
+    match bytes.get(i) {
+        Some(b'"') => skip_json_string(bytes, i, limit),
+        Some(b'{') => find_json_container_end(bytes, i, limit, b'{', b'}'),
+        Some(b'[') => find_json_container_end(bytes, i, limit, b'[', b']'),
+        _ => {
+            let mut j = i;
+            while j < limit
+                && !bytes
+                    .get(j)
+                    .is_some_and(|b| matches!(b, b',' | b'}' | b']') || b.is_ascii_whitespace())
+            {
+                j += 1;
+            }
+            j
+        }
+    }
+}
+
+fn find_json_container_end(bytes: &[u8], start: usize, limit: usize, open: u8, close: u8) -> usize {
+    let mut i = start + 1;
+    let mut depth = 1usize;
+    while i < limit && depth > 0 {
+        match bytes.get(i) {
+            Some(b'"') => i = skip_json_string(bytes, i, limit),
+            Some(&b) if b == open => {
+                depth += 1;
+                i += 1;
+            }
+            Some(&b) if b == close => {
+                depth -= 1;
+                i += 1;
+            }
+            Some(_) => i += 1,
+            None => break,
+        }
+    }
+    i
+}
+
+fn find_json_object_entries(
+    content: &str,
+    obj_start: usize,
+    obj_end: usize,
+) -> Vec<(String, usize, usize, usize)> {
+    let bytes = content.as_bytes();
+    let mut i = skip_json_ws(bytes, obj_start, obj_end);
+    if bytes.get(i) != Some(&b'{') {
+        return Vec::new();
+    }
+    i += 1;
+    let mut entries = Vec::new();
+    while i < obj_end {
+        i = skip_json_ws(bytes, i, obj_end);
+        if bytes.get(i) == Some(&b'}') {
+            break;
+        }
+        if bytes.get(i) == Some(&b',') {
+            i += 1;
+            continue;
+        }
+        if bytes.get(i) != Some(&b'"') {
+            break;
+        }
+        let key_off = i;
+        let key_end = skip_json_string(bytes, i, obj_end);
+        let raw_key = content.get(key_off..key_end).unwrap_or("");
+        let decoded_key = serde_json::from_str::<String>(raw_key)
+            .unwrap_or_else(|_| raw_key.trim_matches('"').to_string());
+        i = skip_json_ws(bytes, key_end, obj_end);
+        if bytes.get(i) != Some(&b':') {
+            break;
+        }
+        let val_start = skip_json_ws(bytes, i + 1, obj_end);
+        let val_end = skip_json_value(bytes, val_start, obj_end);
+        entries.push((decoded_key, key_off, val_start, val_end));
+        i = val_end;
+    }
+    entries
+}
+
+fn collect_json_array_item_spans(
+    content: &str,
+    arr_start: usize,
+    arr_end: usize,
+) -> Vec<(usize, usize)> {
+    let bytes = content.as_bytes();
+    let mut i = skip_json_ws(bytes, arr_start, arr_end);
+    if bytes.get(i) != Some(&b'[') {
+        return Vec::new();
+    }
+    i += 1;
+    let mut items = Vec::new();
+    while i < arr_end {
+        i = skip_json_ws(bytes, i, arr_end);
+        if bytes.get(i) == Some(&b']') {
+            break;
+        }
+        if bytes.get(i) == Some(&b',') {
+            i += 1;
+            continue;
+        }
+        let item_start = i;
+        let item_end = skip_json_value(bytes, item_start, arr_end);
+        items.push((item_start, item_end));
+        if item_end == item_start {
+            break;
+        }
+        i = item_end;
+    }
+    items
 }
 
 fn json_obj_to_tf_block<'a>(
     file: &'a ScannedFile,
     block_type: &'a str,
-    base_offset: usize,
+    span_start: usize,
+    span_end: usize,
     map: &'a serde_json::Map<String, Value>,
     depth: usize,
 ) -> TfBlock<'a> {
     let mut block = TfBlock {
         block_type,
-        offset: base_offset,
+        offset: span_start,
         attrs: Vec::new(),
         children: Vec::new(),
     };
     if depth > MAX_HCL_DEPTH {
         return block;
     }
+    let raw_entries = find_json_object_entries(&file.content, span_start, span_end);
     for (k, v) in map {
-        let off = find_json_offset(&file.content, base_offset, k);
+        let (off, val_start, val_end) = raw_entries
+            .iter()
+            .find(|(rk, _, _, _)| rk == k)
+            .map_or((span_start, span_start, span_end), |(_, ko, vs, ve)| {
+                (*ko, *vs, *ve)
+            });
         match v {
             Value::Object(child_map) => {
                 if k == "policy" {
@@ -1781,19 +2057,23 @@ fn json_obj_to_tf_block<'a>(
                     block.children.push(json_obj_to_tf_block(
                         file,
                         k.as_str(),
-                        off,
+                        val_start,
+                        val_end,
                         child_map,
                         depth + 1,
                     ));
                 }
             }
             Value::Array(arr) if arr.iter().any(Value::is_object) => {
-                for item in arr {
+                let item_spans = collect_json_array_item_spans(&file.content, val_start, val_end);
+                for (idx, item) in arr.iter().enumerate() {
                     if let Some(child_map) = item.as_object() {
+                        let (is, ie) = item_spans.get(idx).copied().unwrap_or((val_start, val_end));
                         block.children.push(json_obj_to_tf_block(
                             file,
                             k.as_str(),
-                            off,
+                            is,
+                            ie,
                             child_map,
                             depth + 1,
                         ));
@@ -1814,10 +2094,17 @@ fn scan_tf_json(file: &ScannedFile, findings: &mut Vec<Finding>) {
     let Ok(root) = serde_json::from_str::<Value>(&file.content) else {
         return;
     };
+    let root_entries = find_json_object_entries(&file.content, 0, file.content.len());
     for (section, is_data) in [("resource", false), ("data", true)] {
         let Some(types_map) = root.get(section).and_then(Value::as_object) else {
             continue;
         };
+        let Some((_, _, sec_start, sec_end)) =
+            root_entries.iter().find(|(k, _, _, _)| k == section)
+        else {
+            continue;
+        };
+        let type_entries = find_json_object_entries(&file.content, *sec_start, *sec_end);
         for (res_type, instances_val) in types_map {
             if !is_audited_tf_resource_type(is_data, res_type) {
                 continue;
@@ -1825,16 +2112,39 @@ fn scan_tf_json(file: &ScannedFile, findings: &mut Vec<Finding>) {
             let Some(instances) = instances_val.as_object() else {
                 continue;
             };
+            let Some((_, _, type_start, type_end)) =
+                type_entries.iter().find(|(k, _, _, _)| k == res_type)
+            else {
+                continue;
+            };
+            let inst_entries = find_json_object_entries(&file.content, *type_start, *type_end);
             for (res_name, body_val) in instances {
-                let res_off = find_json_offset(&file.content, 0, res_name);
-                let items: Vec<&serde_json::Map<String, Value>> = match body_val {
-                    Value::Object(m) => vec![m],
-                    Value::Array(arr) => arr.iter().filter_map(Value::as_object).collect(),
-                    _ => Vec::new(),
-                };
-                for body_map in items {
-                    let block = json_obj_to_tf_block(file, res_type.as_str(), res_off, body_map, 0);
-                    evaluate_tf_resource(file, is_data, res_type, res_name, &block, findings);
+                let (res_start, res_end) = inst_entries
+                    .iter()
+                    .find(|(k, _, _, _)| k == res_name)
+                    .map_or((*type_start, *type_end), |(_, _, vs, ve)| (*vs, *ve));
+                match body_val {
+                    Value::Object(m) => {
+                        let block =
+                            json_obj_to_tf_block(file, res_type.as_str(), res_start, res_end, m, 0);
+                        evaluate_tf_resource(file, is_data, res_type, res_name, &block, findings);
+                    }
+                    Value::Array(arr) => {
+                        let item_spans =
+                            collect_json_array_item_spans(&file.content, res_start, res_end);
+                        for (idx, item) in arr.iter().enumerate() {
+                            if let Some(m) = item.as_object() {
+                                let (is, ie) =
+                                    item_spans.get(idx).copied().unwrap_or((res_start, res_end));
+                                let block =
+                                    json_obj_to_tf_block(file, res_type.as_str(), is, ie, m, 0);
+                                evaluate_tf_resource(
+                                    file, is_data, res_type, res_name, &block, findings,
+                                );
+                            }
+                        }
+                    }
+                    _ => {}
                 }
             }
         }
@@ -1941,4 +2251,248 @@ pub(crate) fn scan_terraform(file: &ScannedFile) -> Vec<Finding> {
     });
     disambiguate_v2_fingerprints(&mut findings);
     findings
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use uirapia_core::LineIndex;
+
+    use super::*;
+
+    fn scan_tf(name: &str, src: &str) -> Vec<Finding> {
+        let file = ScannedFile {
+            abs_path: PathBuf::from(name),
+            rel_path: PathBuf::from(name),
+            content: src.to_string(),
+            line_index: LineIndex::new(src),
+        };
+        scan_terraform(&file)
+    }
+
+    #[test]
+    fn ebs_efs_omitted_encrypted_and_hcl_ternary_blocks_are_detected() {
+        let ebs_only = r#"
+resource "aws_ebs_volume" "data" {
+  availability_zone = "us-east-1a"
+  size              = 40
+}
+"#;
+        assert_eq!(
+            scan_tf("ebs_data.tf", ebs_only)
+                .iter()
+                .filter(|f| f.rule_id == RULE_TF_UNENCRYPTED_AT_REST)
+                .count(),
+            1
+        );
+
+        let shared_efs_hcl = r#"
+resource "aws_efs_file_system" "shared" {
+  creation_token = "shared"
+}
+"#;
+        assert_eq!(
+            scan_tf("efs.tf", shared_efs_hcl)
+                .iter()
+                .filter(|f| f.rule_id == RULE_TF_UNENCRYPTED_AT_REST)
+                .count(),
+            1
+        );
+
+        let ebs_safe = r#"
+resource "aws_ebs_volume" "enc" {
+  availability_zone = "us-east-1a"
+  size              = 40
+  encrypted         = true
+}
+resource "aws_ebs_volume" "snap" {
+  availability_zone = "us-east-1a"
+  snapshot_id       = "snap-1"
+}
+"#;
+        assert_eq!(scan_tf("ebs_safe.tf", ebs_safe).len(), 0);
+
+        let ternary = r#"
+resource "aws_security_group" "web" {
+  tags = var.prod ? { Name = "web" } : {}
+  env_tags = var.env == "prod" ? { Name = "web" } : { Name = "dev" }
+  mapped = { for k, v in var.m : k => { x = v } }
+  ingress {
+    from_port   = 22
+    to_port     = 22
+    protocol    = "tcp"
+    cidr_blocks = ["0.0.0.0/0"]
+  }
+}
+"#;
+        assert_eq!(
+            scan_tf("ternary.tf", ternary)
+                .iter()
+                .filter(|f| f.rule_id == RULE_TF_OPEN_INGRESS)
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn tls13_legacy_policies_and_colliding_tf_json_offsets() {
+        let tls13 = r#"
+resource "aws_lb_listener" "p10" {
+  protocol   = "HTTPS"
+  ssl_policy = "ELBSecurityPolicy-TLS13-1-0-2021-06"
+}
+resource "aws_lb_listener" "p11" {
+  protocol   = "HTTPS"
+  ssl_policy = "ELBSecurityPolicy-TLS13-1-1-2021-06"
+}
+resource "aws_lb_listener" "p12" {
+  protocol   = "HTTPS"
+  ssl_policy = "ELBSecurityPolicy-TLS13-1-2-2021-06"
+}
+resource "aws_lb_listener" "p13" {
+  protocol   = "HTTPS"
+  ssl_policy = "ELBSecurityPolicy-TLS13-1-3-2021-06"
+}
+"#;
+        let tls_hits = scan_tf("tls13.tf", tls13);
+        assert_eq!(
+            tls_hits
+                .iter()
+                .filter(|f| f.rule_id == RULE_TF_INSECURE_TLS_OR_HTTP)
+                .count(),
+            2,
+            "expected TLS13-1-0 and TLS13-1-1 findings only: {tls_hits:?}"
+        );
+
+        let colliding_json = r#"{
+  "variable": { "web": { "default": "ok" } },
+  "resource": {
+    "aws_s3_bucket": {
+      "web": { "acl": "private" }
+    },
+    "aws_security_group": {
+      "web": {
+        "ingress": [
+          { "from_port": 443, "to_port": 443, "protocol": "tcp", "cidr_blocks": ["0.0.0.0/0"] },
+          { "from_port": 22, "to_port": 22, "protocol": "tcp", "cidr_blocks": ["0.0.0.0/0"] }
+        ]
+      }
+    }
+  }
+}"#;
+        let json_hits = scan_tf("collide.tf.json", colliding_json);
+        assert_eq!(json_hits.len(), 1, "got: {json_hits:?}");
+        assert_eq!(
+            json_hits.first().map(|f| f.start.line.get()),
+            Some(11),
+            "must anchor on line 11 (second ingress cidr_blocks), got: {json_hits:?}"
+        );
+    }
+
+    #[test]
+    fn multi_cloud_tf_rules_ingress_storage_and_encryption() {
+        let hcl = r#"
+resource "aws_vpc_security_group_ingress_rule" "v6_all" {
+  ip_protocol = "-1"
+  cidr_ipv6   = "::/0"
+}
+resource "aws_vpc_security_group_ingress_rule" "pg" {
+  from_port   = 5432
+  to_port     = 5432
+  ip_protocol = "tcp"
+  cidr_ipv4   = "0.0.0.0/0"
+}
+resource "azurerm_network_security_group" "nsg" {
+  security_rule {
+    direction                  = "Inbound"
+    access                     = "Allow"
+    source_address_prefix      = "Internet"
+    destination_port_range     = "0-65535"
+  }
+}
+resource "azurerm_network_security_rule" "nsr" {
+  direction                = "Inbound"
+  access                   = "Allow"
+  source_address_prefixes  = ["*"]
+  destination_port_ranges  = ["22"]
+}
+resource "aws_s3_bucket_acl" "rw" { acl = "public-read-write" }
+resource "aws_s3_bucket_public_access_block" "off" { block_public_acls = false }
+resource "aws_ebs_encryption_by_default" "off" { enabled = false }
+resource "azurerm_managed_disk" "d" { encryption_settings { enabled = false } }
+resource "azurerm_storage_account" "sa" {
+  infrastructure_encryption_enabled = false
+  min_tls_version                   = "TLS1_0"
+}
+resource "azurerm_storage_container" "c" { container_access_type = "blob" }
+resource "google_sql_database_instance" "sql" {
+  settings { ip_configuration { require_ssl = false } }
+}
+"#;
+        let hits = scan_tf("multicloud_a.tf", hcl);
+        assert_eq!(
+            hits.iter()
+                .filter(|f| f.rule_id == RULE_TF_OPEN_INGRESS)
+                .count(),
+            4
+        );
+        assert_eq!(
+            hits.iter()
+                .filter(|f| f.rule_id == RULE_TF_PUBLIC_STORAGE_OR_DB)
+                .count(),
+            3
+        );
+        assert_eq!(
+            hits.iter()
+                .filter(|f| f.rule_id == RULE_TF_UNENCRYPTED_AT_REST)
+                .count(),
+            4
+        );
+        assert_eq!(
+            hits.iter()
+                .filter(|f| f.rule_id == RULE_TF_INSECURE_TLS_OR_HTTP)
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn multi_cloud_tf_rules_iam_and_tls() {
+        let hcl = r#"
+data "aws_iam_policy_document" "doc" {
+  statement {
+    effect    = "Allow"
+    actions   = ["*"]
+    resources = ["*"]
+  }
+}
+resource "google_project_iam_binding" "owner" {
+  role    = "roles/owner"
+  members = ["user:a@example.com"]
+}
+resource "google_project_iam_binding" "pub_editor" {
+  role    = "roles/editor"
+  members = ["allUsers"]
+}
+resource "aws_api_gateway_domain_name" "api" { security_policy = "TLS_1_0" }
+resource "aws_cloudfront_distribution" "cf" {
+  viewer_certificate { minimum_protocol_version = "TLSv1.1_2016" }
+}
+resource "google_compute_ssl_policy" "gcp_tls" { min_tls_version = "TLS_1_1" }
+"#;
+        let hits = scan_tf("multicloud_b.tf", hcl);
+        assert_eq!(
+            hits.iter()
+                .filter(|f| f.rule_id == RULE_TF_IAM_WILDCARD)
+                .count(),
+            3
+        );
+        assert_eq!(
+            hits.iter()
+                .filter(|f| f.rule_id == RULE_TF_INSECURE_TLS_OR_HTTP)
+                .count(),
+            3
+        );
+    }
 }

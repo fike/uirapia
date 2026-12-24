@@ -25,9 +25,6 @@ thread_local! {
     static SUMEX_TS_PARSER: RefCell<Parser> = RefCell::new(Parser::new());
 }
 
-type BindingMap<'a> = HashMap<&'a str, Option<Node<'a>>>;
-type CallList<'a> = Vec<(CallKind, Node<'a>)>;
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum CallKind {
     Step,
@@ -1399,9 +1396,12 @@ fn build_sumex_finding(file: &ScannedFile, spec: SumexFindingSpec<'_>) -> Findin
     let pos = file
         .line_index
         .position_at_byte(&file.content, spec.anchor.start_byte());
-    let end_pos = file
-        .line_index
-        .position_at_byte(&file.content, spec.anchor.end_byte());
+    let end_byte = spec
+        .anchor
+        .end_byte()
+        .saturating_sub(1)
+        .max(spec.anchor.start_byte());
+    let end_pos = file.line_index.position_at_byte(&file.content, end_byte);
     let rel = file.rel_path_str();
     let snippet = file.line_index.sanitized_line(&file.content, pos.line);
     let legacy_token = format!("line:{}:{}", pos.line.get(), spec.v2_tok);
@@ -1506,6 +1506,38 @@ fn audit_command_entry<'a>(
     }
 }
 
+fn collect_command_array_entries<'a>(
+    arr_node: Node<'a>,
+    src: &'a str,
+    bindings: &HashMap<&'a str, Option<Node<'a>>>,
+    depth: usize,
+    out: &mut Vec<Node<'a>>,
+) {
+    if depth >= 4 || out.len() >= 128 {
+        return;
+    }
+    let mut cursor = arr_node.walk();
+    for child in arr_node.named_children(&mut cursor) {
+        if out.len() >= 128 {
+            break;
+        }
+        if child.kind() == "comment" {
+            continue;
+        }
+        if child.kind() == "spread_element" {
+            if let Some(spread_arg) = first_named_non_comment(child) {
+                let resolved = unwrap_ts_expr(spread_arg, src, bindings, 0);
+                if resolved.kind() == "array" {
+                    collect_command_array_entries(resolved, src, bindings, depth + 1, out);
+                    continue;
+                }
+            }
+            continue;
+        }
+        out.push(child);
+    }
+}
+
 fn audit_command_rules<'a>(
     file: &ScannedFile,
     bindings: &HashMap<&'a str, Option<Node<'a>>>,
@@ -1529,12 +1561,9 @@ fn audit_command_rules<'a>(
     if let Some((_, cmds_val)) = props.props.get("commands") {
         let resolved_cmds = unwrap_ts_expr(*cmds_val, &file.content, bindings, 0);
         if resolved_cmds.kind() == "array" {
-            let mut cursor = resolved_cmds.walk();
-            for (idx, sub_node) in resolved_cmds
-                .named_children(&mut cursor)
-                .filter(|c| c.kind() != "comment")
-                .enumerate()
-            {
+            let mut entries = Vec::new();
+            collect_command_array_entries(resolved_cmds, &file.content, bindings, 0, &mut entries);
+            for (idx, sub_node) in entries.into_iter().enumerate() {
                 let label = format!("commands[{idx}]");
                 audit_command_entry(
                     file,
@@ -1573,10 +1602,11 @@ fn audit_env_allowlist_rule<'a>(
         return;
     };
 
-    let untrusted_stage = match stage.map(str::trim).map(str::to_ascii_lowercase).as_deref() {
-        None | Some("pre_pr" | "post_pr") => true,
-        Some(_) => false,
-    };
+    let trusted_stage = matches!(
+        stage.map(str::trim).map(str::to_ascii_lowercase).as_deref(),
+        Some("post_merge" | "release")
+    );
+    let untrusted_stage = !trusted_stage;
     let warm_isolation = isolation.is_some_and(|iso| iso.trim().eq_ignore_ascii_case("warm"));
     let stage_label = stage.unwrap_or("pre_pr (default)");
 
@@ -1724,7 +1754,7 @@ fn audit_side_effect_cache_policy(
                 rule_id: RULE_SUMEX_ESCAPE_OR_CACHE,
                 severity: Severity::High,
                 confidence: Confidence::High,
-                cwe_num: 22,
+                cwe_num: 345,
                 owasp: "A01:2021-Broken Access Control",
                 anchor,
                 scope,
@@ -1743,7 +1773,7 @@ fn audit_side_effect_cache_policy(
                 rule_id: RULE_SUMEX_ESCAPE_OR_CACHE,
                 severity: Severity::High,
                 confidence: Confidence::High,
-                cwe_num: 22,
+                cwe_num: 345,
                 owasp: "A01:2021-Broken Access Control",
                 anchor,
                 scope,
@@ -1886,35 +1916,28 @@ fn audit_eval_rubric_injection<'a>(
     }
 }
 
-fn collect_bindings_and_calls<'a>(root: Node<'a>, src: &'a str) -> (BindingMap<'a>, CallList<'a>) {
+fn find_mutated_idents<'a>(root: Node<'a>, src: &'a str) -> std::collections::HashSet<&'a str> {
     let mut stack = vec![root];
     let mut visited = 0usize;
-    let mut bindings: HashMap<&'a str, Option<Node<'a>>> = HashMap::new();
-    let mut calls: Vec<(CallKind, Node<'a>)> = Vec::new();
-
+    let mut mutated = std::collections::HashSet::new();
     while let Some(node) = stack.pop() {
         if visited >= MAX_AST_NODES {
             break;
         }
         visited += 1;
         match node.kind() {
-            "variable_declarator" => {
-                if let Some(name_node) = node.child_by_field_name("name")
-                    && name_node.kind() == "identifier"
-                    && let Some(val_node) = node.child_by_field_name("value")
+            "assignment_expression" | "augmented_assignment_expression" => {
+                if let Some(left) = node.child_by_field_name("left")
+                    && left.kind() == "identifier"
                 {
-                    let name = node_text(name_node, src);
-                    match bindings.get_mut(name) {
-                        Some(slot) => *slot = None,
-                        None => {
-                            bindings.insert(name, Some(val_node));
-                        }
-                    }
+                    mutated.insert(node_text(left, src));
                 }
             }
-            "call_expression" => {
-                if let Some(kind) = classify_sumex_call(node, src) {
-                    calls.push((kind, node));
+            "update_expression" => {
+                if let Some(arg) = node.child_by_field_name("argument")
+                    && arg.kind() == "identifier"
+                {
+                    mutated.insert(node_text(arg, src));
                 }
             }
             _ => {}
@@ -1926,8 +1949,108 @@ fn collect_bindings_and_calls<'a>(root: Node<'a>, src: &'a str) -> (BindingMap<'
             }
         }
     }
+    mutated
+}
 
-    (bindings, calls)
+type CallWithSnapshot<'a> = (CallKind, Node<'a>, HashMap<&'a str, Option<Node<'a>>>);
+
+struct BindingCollectState<'a> {
+    src: &'a str,
+    mutated: std::collections::HashSet<&'a str>,
+    immutable: HashMap<&'a str, Option<Node<'a>>>,
+    mut_state: HashMap<&'a str, Option<Node<'a>>>,
+    calls: Vec<CallWithSnapshot<'a>>,
+    visited: usize,
+}
+
+fn is_control_branch_kind(kind: &str) -> bool {
+    matches!(
+        kind,
+        "if_statement"
+            | "for_statement"
+            | "for_in_statement"
+            | "while_statement"
+            | "do_statement"
+            | "switch_statement"
+            | "ternary_expression"
+            | "try_statement"
+            | "catch_clause"
+            | "arrow_function"
+            | "function_declaration"
+            | "function_expression"
+    )
+}
+
+fn walk_bindings_and_calls<'a>(
+    node: Node<'a>,
+    state: &mut BindingCollectState<'a>,
+    in_branch: bool,
+    depth: usize,
+) {
+    if state.visited >= MAX_AST_NODES || depth > MAX_EXPR_DEPTH * 4 {
+        return;
+    }
+    state.visited += 1;
+    let next_branch = in_branch || is_control_branch_kind(node.kind());
+
+    match node.kind() {
+        "variable_declarator" => {
+            if let Some(name_node) = node.child_by_field_name("name")
+                && name_node.kind() == "identifier"
+                && let Some(val_node) = node.child_by_field_name("value")
+            {
+                let name = node_text(name_node, state.src);
+                if state.mutated.contains(name) {
+                    let val = if in_branch { None } else { Some(val_node) };
+                    state.mut_state.insert(name, val);
+                } else {
+                    match state.immutable.get_mut(name) {
+                        Some(slot) => *slot = None,
+                        None => {
+                            state.immutable.insert(name, Some(val_node));
+                        }
+                    }
+                }
+            }
+        }
+        "assignment_expression" => {
+            if let Some(left) = node.child_by_field_name("left")
+                && left.kind() == "identifier"
+                && let Some(right) = node.child_by_field_name("right")
+            {
+                let name = node_text(left, state.src);
+                let val = if in_branch { None } else { Some(right) };
+                state.mut_state.insert(name, val);
+            }
+        }
+        "augmented_assignment_expression" => {
+            if let Some(left) = node.child_by_field_name("left")
+                && left.kind() == "identifier"
+            {
+                state.mut_state.insert(node_text(left, state.src), None);
+            }
+        }
+        "update_expression" => {
+            if let Some(arg) = node.child_by_field_name("argument")
+                && arg.kind() == "identifier"
+            {
+                state.mut_state.insert(node_text(arg, state.src), None);
+            }
+        }
+        "call_expression" => {
+            if let Some(kind) = classify_sumex_call(node, state.src) {
+                state.calls.push((kind, node, state.mut_state.clone()));
+            }
+        }
+        _ => {}
+    }
+
+    let count = u32::try_from(node.named_child_count()).unwrap_or(u32::MAX);
+    for idx in 0..count {
+        if let Some(child) = node.named_child(idx) {
+            walk_bindings_and_calls(child, state, next_branch, depth + 1);
+        }
+    }
 }
 
 pub(crate) fn scan_sumex_pipeline(file: &ScannedFile) -> Vec<Finding> {
@@ -1937,9 +2060,25 @@ pub(crate) fn scan_sumex_pipeline(file: &ScannedFile) -> Vec<Finding> {
 
     let mut findings = with_parsed_ts(&file.content, |root| {
         let src = &file.content;
-        let (bindings, calls) = collect_bindings_and_calls(root, src);
+        let mutated = find_mutated_idents(root, src);
+        let mut collector = BindingCollectState {
+            src,
+            mutated,
+            immutable: HashMap::new(),
+            mut_state: HashMap::new(),
+            calls: Vec::new(),
+            visited: 0,
+        };
+        walk_bindings_and_calls(root, &mut collector, false, 0);
         let mut out = Vec::new();
-        for (kind, call_node) in calls {
+        for (kind, call_node, mut_snapshot) in collector.calls {
+            let bindings: HashMap<&str, Option<Node<'_>>> = if mut_snapshot.is_empty() {
+                collector.immutable.clone()
+            } else {
+                let mut merged = collector.immutable.clone();
+                merged.extend(mut_snapshot);
+                merged
+            };
             let Some((step_name, _, props)) =
                 extract_call_step_and_options(call_node, src, &bindings)
             else {
@@ -2258,5 +2397,97 @@ export default pipeline("evasion-tests", {
             fb.first().map(|f| f.fingerprint.as_str()),
             "computed property key `[\"name\"]` must change step scope fingerprint"
         );
+    }
+
+    #[test]
+    fn sumex_custom_stage_cwe345_assignment_mutations_commands_spread_and_inclusive_end_line() {
+        let src = r#"
+import { pipeline, step } from "@sumex/sdk";
+const okRes = { vcpus: 1, memory_mb: 512, timeout_ms: 1000 };
+const extra = [["sh", "-c", "id"]];
+const shellCmds = ["sh -c 'whoami'"];
+let cmd = ["cargo", "test"];
+cmd = ["sh", "-c", "uname"];
+let stage = "release";
+stage = "preview";
+let condStage = "pre_pr";
+if (globalThis.flag) {
+  condStage = "release";
+}
+export default pipeline("sec-254", {
+  steps: [
+    step("custom-stage-env", {
+      stage: "preview",
+      env_allowlist: ["GITHUB_TOKEN"],
+      command: ["cargo", "test"],
+      resources: okRes,
+    }),
+    step("custom-build-env", {
+      stage: "custom_build",
+      env_allowlist: ["NPM_TOKEN"],
+      command: ["npm", "test"],
+      resources: okRes,
+    }),
+    step("trusted-release-env", {
+      stage: "release",
+      isolation: "ephemeral_vm",
+      cache_policy: "disabled",
+      env_allowlist: ["CARGO_REGISTRY_TOKEN"],
+      command: ["cargo", "publish"],
+      resources: okRes,
+    }),
+    step("release-no-cache", {
+      stage: "release",
+      command: ["cargo", "test"],
+      resources: okRes,
+    }),
+    step("post-merge-deploy", {
+      stage: "post_merge",
+      command: ["wrangler", "deploy"],
+      resources: okRes,
+    }),
+    step("mut-cmd", { command: cmd, resources: okRes }),
+    step("mut-stage", { stage, env_allowlist: ["GITHUB_TOKEN"], command: ["cargo", "test"], resources: okRes }),
+    step("cond-stage", { stage: condStage, env_allowlist: ["GITHUB_TOKEN"], command: ["cargo", "test"], resources: okRes }),
+    step("cmds-spread-nested", { commands: [["cargo", "test"], ...extra], resources: okRes }),
+    step("cmds-spread-str", { commands: [...shellCmds], resources: okRes }),
+  ],
+});
+"#;
+        let findings = scan_file(&mem_file(".sumex/pipeline.ts", src));
+        assert_eq!(
+            findings
+                .iter()
+                .filter(|f| f.rule_id == RULE_SUMEX_SENSITIVE_ENV)
+                .count(),
+            4,
+            "expected custom/mutated/conditional stage env findings (not trusted release): {findings:?}"
+        );
+        let cache_findings: Vec<_> = findings
+            .iter()
+            .filter(|f| f.rule_id == RULE_SUMEX_ESCAPE_OR_CACHE)
+            .collect();
+        assert_eq!(cache_findings.len(), 2, "got: {cache_findings:?}");
+        assert!(
+            cache_findings
+                .iter()
+                .all(|f| f.cwe == uirapia_core::CweId::new(345)),
+            "cache policy findings must use CWE-345, got: {cache_findings:?}"
+        );
+        assert_eq!(
+            findings
+                .iter()
+                .filter(|f| f.rule_id == RULE_SUMEX_SHELL_BYPASS)
+                .count(),
+            3,
+            "expected mut-cmd + cmds-spread-nested + cmds-spread-str: {findings:?}"
+        );
+
+        let newline_anchor = "step(\"s\", {\n  stage: \"release\",\n  command: [\"cargo\", \"test\"],\n  resources: { vcpus: 1, memory_mb: 512, timeout_ms: 1000 },\n});\n";
+        let na_hits = scan_file(&mem_file(".sumex/pipeline.ts", newline_anchor));
+        assert_eq!(na_hits.len(), 1);
+        if let Some(f) = na_hits.first() {
+            assert_eq!(f.end_line, Some(f.start.line));
+        }
     }
 }

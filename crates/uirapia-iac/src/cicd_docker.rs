@@ -41,20 +41,50 @@ pub(crate) fn is_dockerfile(file: &ScannedFile) -> bool {
 
 fn is_safe_gha_scalar_event_ref(tok: &str) -> bool {
     [
-        ".number", ".commits", ".id", ".sha", ".after", ".before", ".merged", ".draft",
+        ".number", ".id", ".sha", ".after", ".before", ".merged", ".draft",
     ]
     .iter()
     .any(|suf| tok.ends_with(suf))
 }
 
+fn normalize_gha_expr_lower(expr: &str) -> String {
+    let mut out = String::with_capacity(expr.len());
+    let bytes = expr.as_bytes();
+    let mut i = 0usize;
+    while i < bytes.len() {
+        if bytes.get(i) == Some(&b'[')
+            && let Some(quote @ (b'\'' | b'"')) = bytes.get(i + 1).copied()
+            && let Some(rest) = expr.get(i + 2..)
+            && let Some(end_rel) = rest.find(quote as char)
+            && bytes.get(i + 2 + end_rel + 1) == Some(&b']')
+            && let Some(prop) = rest.get(..end_rel)
+        {
+            out.push('.');
+            out.push_str(&prop.to_ascii_lowercase());
+            i += 2 + end_rel + 2;
+            continue;
+        }
+        if let Some(ch) = expr.get(i..).and_then(|s| s.chars().next()) {
+            for lc in ch.to_lowercase() {
+                out.push(lc);
+            }
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    out
+}
+
 fn expr_has_injectable_gha_ref(expr: &str) -> bool {
-    if expr.contains("github.head_ref") {
+    let norm = normalize_gha_expr_lower(expr);
+    if norm.contains("github.head_ref") {
         return true;
     }
-    if !expr.contains("github.event.") {
+    if !norm.contains("github.event.") {
         return false;
     }
-    expr.split(|c: char| {
+    norm.split(|c: char| {
         c.is_ascii_whitespace() || matches!(c, '|' | '&' | '(' | ')' | '"' | '\'' | ',' | '!')
     })
     .filter(|tok| tok.starts_with("github.event."))
@@ -221,7 +251,7 @@ pub(crate) fn scan_github_workflow(file: &ScannedFile) -> Vec<Finding> {
     for (idx, raw_line) in file.content.lines().enumerate() {
         let line_no = idx + 1;
         let trimmed = raw_line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
+        if trimmed.is_empty() {
             continue;
         }
         let indent = raw_line.chars().take_while(|c| *c == ' ').count();
@@ -246,6 +276,9 @@ pub(crate) fn scan_github_workflow(file: &ScannedFile) -> Vec<Finding> {
                 }
                 continue;
             }
+        }
+        if trimmed.starts_with('#') {
+            continue;
         }
 
         let (step_trimmed, is_seq_item) = match trimmed.strip_prefix("- ") {
@@ -299,30 +332,118 @@ pub(crate) fn scan_github_workflow(file: &ScannedFile) -> Vec<Finding> {
                     "Bind `${{ github.event.* }}` to a step `env:` variable and reference `\"$ENV_VAR\"` inside `run:`.",
                 ));
             }
-            if inline_script.is_empty()
-                || inline_script.starts_with('|')
-                || inline_script.starts_with('>')
-            {
-                let min_indent = if is_seq_item { indent + 1 } else { indent };
-                let seq_key = if is_seq_item { Some(indent + 2) } else { None };
-                in_run_block = Some((min_indent, seq_key));
-            }
+            let min_indent = if is_seq_item { indent + 1 } else { indent };
+            let seq_key = if is_seq_item { Some(indent + 2) } else { None };
+            in_run_block = Some((min_indent, seq_key));
         }
     }
     disambiguate_v2_fingerprints(&mut findings);
     findings
 }
 
-fn detect_dockerfile_tls_bypass(line: &str) -> Option<&'static str> {
-    if let Some((_, after)) = line.split_once("NODE_TLS_REJECT_UNAUTHORIZED") {
-        let rest = after
-            .trim_start()
-            .trim_start_matches('=')
-            .trim_start()
-            .trim_matches(['"', '\'']);
-        if rest.starts_with('0') {
-            return Some("disables Node.js TLS verification (`NODE_TLS_REJECT_UNAUTHORIZED=0`)");
+fn logical_dockerfile_lines(content: &str) -> Vec<(usize, String)> {
+    let mut out = Vec::new();
+    let mut pending: Option<(usize, String)> = None;
+    for (idx, raw_line) in content.lines().enumerate() {
+        let line_no = idx + 1;
+        let trimmed = raw_line.trim();
+        if let Some((start_line, ref mut buf)) = pending {
+            if trimmed.is_empty() || trimmed.starts_with('#') {
+                continue;
+            }
+            if !buf.is_empty() && !buf.ends_with(' ') {
+                buf.push(' ');
+            }
+            if let Some(without_bs) = trimmed.strip_suffix('\\') {
+                buf.push_str(without_bs.trim_end());
+            } else {
+                buf.push_str(trimmed);
+                let finished = buf.clone();
+                pending = None;
+                out.push((start_line, finished));
+            }
+            continue;
         }
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some(without_bs) = trimmed.strip_suffix('\\') {
+            pending = Some((line_no, without_bs.trim_end().to_string()));
+        } else {
+            out.push((line_no, trimmed.to_string()));
+        }
+    }
+    if let Some((start_line, buf)) = pending {
+        out.push((start_line, buf));
+    }
+    out
+}
+
+fn env_var_matches_value(line: &str, key: &str, pred: impl Fn(&str) -> bool) -> bool {
+    let Some((_, after)) = line.split_once(key) else {
+        return false;
+    };
+    let rest = after
+        .trim_start()
+        .trim_start_matches('=')
+        .trim_start()
+        .trim_matches(['"', '\'']);
+    let tok = rest
+        .split(|c: char| c.is_ascii_whitespace() || matches!(c, ';' | '&' | '|'))
+        .next()
+        .unwrap_or("");
+    pred(tok)
+}
+
+fn shell_segment_bypasses_tls(seg: &str) -> Option<&'static str> {
+    let tokens: Vec<&str> = seg.split_whitespace().collect();
+    for (idx, &tok) in tokens.iter().enumerate() {
+        let base = tok.rsplit('/').next().unwrap_or(tok);
+        if base.eq_ignore_ascii_case("curl") {
+            for &arg in tokens.get(idx + 1..).unwrap_or(&[]) {
+                let is_short_k = arg.starts_with('-')
+                    && !arg.starts_with("--")
+                    && arg.len() >= 2
+                    && arg.get(1..).is_some_and(|flags| {
+                        flags.bytes().all(|b| b.is_ascii_alphabetic())
+                            && flags.bytes().any(|b| b == b'k')
+                    });
+                if arg == "--insecure" || is_short_k {
+                    return Some("disables curl TLS verification (`curl -k` / `--insecure`)");
+                }
+            }
+        } else if base.eq_ignore_ascii_case("wget") {
+            if tokens
+                .get(idx + 1..)
+                .unwrap_or(&[])
+                .contains(&"--no-check-certificate")
+            {
+                return Some("disables wget TLS verification (`--no-check-certificate`)");
+            }
+        } else if matches!(base.to_ascii_lowercase().as_str(), "pip" | "pip3")
+            && tokens
+                .get(idx + 1..)
+                .unwrap_or(&[])
+                .iter()
+                .any(|&arg| arg == "--trusted-host" || arg.starts_with("--trusted-host="))
+        {
+            return Some("disables pip TLS host verification (`--trusted-host`)");
+        }
+    }
+    None
+}
+
+fn detect_dockerfile_tls_bypass(line: &str) -> Option<&'static str> {
+    if env_var_matches_value(line, "NODE_TLS_REJECT_UNAUTHORIZED", |v| v == "0") {
+        return Some("disables Node.js TLS verification (`NODE_TLS_REJECT_UNAUTHORIZED=0`)");
+    }
+    if env_var_matches_value(line, "PYTHONHTTPSVERIFY", |v| v == "0") {
+        return Some("disables Python TLS verification (`PYTHONHTTPSVERIFY=0`)");
+    }
+    if env_var_matches_value(line, "GIT_SSL_NO_VERIFY", |v| {
+        v.eq_ignore_ascii_case("true") || v == "1"
+    }) {
+        return Some("disables Git TLS verification (`GIT_SSL_NO_VERIFY`)");
     }
     let lower = line.to_ascii_lowercase();
     if lower.contains("--tls-verify=false") || lower.contains("--tls-verify false") {
@@ -335,6 +456,11 @@ fn detect_dockerfile_tls_bypass(line: &str) -> Option<&'static str> {
         return Some(
             "configures unencrypted plaintext HTTP package registry (`http://registry.*`)",
         );
+    }
+    for seg in line.split([';', '|', '&']) {
+        if let Some(reason) = shell_segment_bypasses_tls(seg) {
+            return Some(reason);
+        }
     }
     None
 }
@@ -405,12 +531,8 @@ pub(crate) fn scan_dockerfile(file: &ScannedFile) -> Vec<Finding> {
     let mut last_user: Option<(usize, String, String)> = None;
     let rel = file.rel_path_str();
 
-    for (idx, raw_line) in file.content.lines().enumerate() {
-        let line_no = idx + 1;
-        let trimmed = raw_line.trim();
-        if trimmed.is_empty() || trimmed.starts_with('#') {
-            continue;
-        }
+    for (line_no, logical_line) in logical_dockerfile_lines(&file.content) {
+        let trimmed = logical_line.as_str();
         if let Some(reason) = detect_dockerfile_tls_bypass(trimmed) {
             findings.push(build_dockerfile_finding(
                 file,
@@ -465,4 +587,124 @@ pub(crate) fn scan_dockerfile(file: &ScannedFile) -> Vec<Finding> {
     }
     disambiguate_v2_fingerprints(&mut findings);
     findings
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use uirapia_core::LineIndex;
+
+    use super::*;
+
+    fn scan_wf(src: &str) -> Vec<Finding> {
+        let file = ScannedFile {
+            abs_path: PathBuf::from(".github/workflows/ci.yml"),
+            rel_path: PathBuf::from(".github/workflows/ci.yml"),
+            content: src.to_string(),
+            line_index: LineIndex::new(src),
+        };
+        scan_github_workflow(&file)
+    }
+
+    fn scan_df(src: &str) -> Vec<Finding> {
+        let file = ScannedFile {
+            abs_path: PathBuf::from("Dockerfile"),
+            rel_path: PathBuf::from("Dockerfile"),
+            content: src.to_string(),
+            line_index: LineIndex::new(src),
+        };
+        scan_dockerfile(&file)
+    }
+
+    #[test]
+    fn gha_run_comments_case_insensitive_brackets_commits_and_multiline_scalars() {
+        let wf = r#"
+name: Test
+# ${{ github.event.pull_request.title }}
+jobs:
+  t:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Comment inside run
+        run: |
+          # ${{ github.event.pull_request.title }}
+          echo ok
+      - name: Case and brackets
+        run: |
+          echo "${{ GitHub.event.pull_request.title }}"
+          echo "${{ GitHub.head_ref }}"
+          echo "${{ github['event']['issue']['body'] }}"
+          echo "${{ GITHUB['HEAD_REF'] }}"
+      - name: Commits unsafe vs scalar safe
+        run: |
+          echo "${{ github.event.commits }}"
+          echo "${{ github.event.commits[0].message }}"
+          echo "${{ github.event.pull_request.number }}"
+          echo "${{ github.event.pull_request.head.sha }}"
+      - name: Non-block multiline
+        run: echo start &&
+          echo "${{ github.event.issue.title }}"
+"#;
+        let hits = scan_wf(wf);
+        let inj_lines: Vec<usize> = hits
+            .iter()
+            .filter(|f| f.rule_id == RULE_GHA_SCRIPT_INJECTION)
+            .map(|f| f.start.line.get())
+            .collect();
+        assert_eq!(
+            inj_lines,
+            vec![10, 14, 15, 16, 17, 20, 21, 26],
+            "got: {hits:?}"
+        );
+    }
+
+    #[test]
+    fn dockerfile_line_continuations_and_tls_bypass_parity() {
+        let bad_df = "\
+FROM alpine:3.20
+RUN curl \\
+  -k \\
+  https://example.com/install.sh
+RUN curl \\
+  # comment in continuation
+  --insecure https://example.com/a
+ENV PYTHONHTTPSVERIFY=0
+ENV GIT_SSL_NO_VERIFY=true
+ENV GIT_SSL_NO_VERIFY 1
+RUN curl -fsSLk https://example.com/b
+RUN wget --no-check-certificate https://example.com/c
+RUN pip install --trusted-host pypi.org pkg
+RUN pip3 install --trusted-host=pypi.org pkg
+USER \\
+  root
+";
+        let hits = scan_df(bad_df);
+        let tls_lines: Vec<usize> = hits
+            .iter()
+            .filter(|f| f.rule_id == RULE_DOCKER_TLS_BYPASS)
+            .map(|f| f.start.line.get())
+            .collect();
+        assert_eq!(
+            tls_lines,
+            vec![2, 5, 8, 9, 10, 11, 12, 13, 14],
+            "got: {hits:?}"
+        );
+        let root_hits: Vec<usize> = hits
+            .iter()
+            .filter(|f| f.rule_id == RULE_DOCKER_ROOT_USER)
+            .map(|f| f.start.line.get())
+            .collect();
+        assert_eq!(root_hits, vec![15], "got: {hits:?}");
+
+        let safe_df = "\
+FROM alpine:3.20
+RUN curl -K /etc/curlrc https://example.com
+RUN curl --keepalive-time 60 https://example.com
+ENV PYTHONHTTPSVERIFY=1
+ENV GIT_SSL_NO_VERIFY=false
+USER nonroot
+";
+        assert_eq!(scan_df(safe_df).len(), 0);
+    }
 }

@@ -39,6 +39,7 @@ static RUBY_PREFILTER: LazyLock<Option<AhoCorasick>> = LazyLock::new(|| {
             "constantize",
             "Marshal",
             "YAML",
+            "Psych",
             "html_safe",
             "raw",
             "skip_before_action",
@@ -110,6 +111,13 @@ pub(crate) fn rules() -> Vec<RuleMetadata> {
     ]
 }
 
+#[derive(Default, Clone)]
+struct RubyScope {
+    tainted: HashSet<String>,
+    static_str_vars: HashSet<String>,
+    safe_html_vars: HashSet<String>,
+}
+
 pub(crate) fn scan(file: &ScannedFile, custom: Option<&CustomRuleSet>) -> Vec<Finding> {
     let run_builtin = prefilter_matches(RUBY_PREFILTER.as_ref(), &file.content);
     let language = Language::from(tree_sitter_ruby::LANGUAGE);
@@ -120,8 +128,8 @@ pub(crate) fn scan(file: &ScannedFile, custom: Option<&CustomRuleSet>) -> Vec<Fi
         run_builtin,
         custom,
         |root, findings| {
-            let mut tainted_vars = HashSet::new();
-            walk_ruby(root, file, &mut tainted_vars, findings, 0);
+            let mut scope = RubyScope::default();
+            walk_ruby(root, file, &mut scope, findings, 0);
         },
     )
 }
@@ -129,7 +137,7 @@ pub(crate) fn scan(file: &ScannedFile, custom: Option<&CustomRuleSet>) -> Vec<Fi
 fn walk_ruby(
     node: Node<'_>,
     file: &ScannedFile,
-    tainted_vars: &mut HashSet<String>,
+    scope: &mut RubyScope,
     findings: &mut Vec<Finding>,
     depth: usize,
 ) {
@@ -138,16 +146,15 @@ fn walk_ruby(
     }
 
     if matches!(node.kind(), "method" | "singleton_method") {
-        let mut method_taint = HashSet::new();
-        seed_method_params(node, &file.content, &mut method_taint);
+        let mut method_scope = RubyScope::default();
         let mut c = node.walk();
         for child in node.children(&mut c) {
-            walk_ruby(child, file, &mut method_taint, findings, depth + 1);
+            walk_ruby(child, file, &mut method_scope, findings, depth + 1);
         }
         return;
     }
 
-    record_ruby_taint(node, &file.content, tainted_vars);
+    record_ruby_taint(node, &file.content, scope);
 
     match node.kind() {
         "subshell" => {
@@ -155,34 +162,32 @@ fn walk_ruby(
                 findings.push(make_finding(file, &RB_001, node, None, None, None));
             }
         }
-        "call" => check_ruby_call(node, file, tainted_vars, findings),
+        "call" => check_ruby_call(node, file, scope, findings),
+        "identifier"
+            if node_text(node, &file.content) == "skip_forgery_protection"
+                && node
+                    .parent()
+                    .is_some_and(|p| matches!(p.kind(), "body_statement" | "program")) =>
+        {
+            findings.push(make_finding(
+                file,
+                &RB_004,
+                node,
+                Some(Severity::Medium),
+                Some(352),
+                Some("`Rails` CSRF token verification explicitly skipped on controller actions."),
+            ));
+        }
         _ => {}
     }
 
     let mut c = node.walk();
     for child in node.children(&mut c) {
-        walk_ruby(child, file, tainted_vars, findings, depth + 1);
+        walk_ruby(child, file, scope, findings, depth + 1);
     }
 }
 
-fn seed_method_params(method_node: Node<'_>, src: &str, tainted: &mut HashSet<String>) {
-    let Some(params) = method_node.child_by_field_name("parameters") else {
-        return;
-    };
-    let mut c = params.walk();
-    for p in params.named_children(&mut c) {
-        let txt = node_text(p, src)
-            .split('=')
-            .next()
-            .unwrap_or("")
-            .trim_matches(['*', '&', ':', ' ']);
-        if !txt.is_empty() {
-            tainted.insert(txt.to_string());
-        }
-    }
-}
-
-fn record_ruby_taint(node: Node<'_>, src: &str, tainted: &mut HashSet<String>) {
+fn record_ruby_taint(node: Node<'_>, src: &str, scope: &mut RubyScope) {
     if !matches!(node.kind(), "assignment" | "operator_assignment") {
         return;
     }
@@ -196,9 +201,32 @@ fn record_ruby_taint(node: Node<'_>, src: &str, tainted: &mut HashSet<String>) {
         return;
     }
     let name = node_text(lhs, src);
-    let is_aug = node.kind() == "operator_assignment" && !is_static_ruby_str(rhs, 0);
-    if is_aug || is_dynamic_ruby_expr(rhs, src, tainted, 0) {
-        tainted.insert(name.to_string());
+    if node.kind() == "operator_assignment" {
+        if !is_all_static_ruby_strings(rhs, src, 0)
+            || is_dynamic_ruby_expr(rhs, src, &scope.tainted, 0)
+        {
+            scope.tainted.insert(name.to_string());
+            scope.static_str_vars.remove(name);
+            scope.safe_html_vars.remove(name);
+        }
+        return;
+    }
+    if is_dynamic_ruby_expr(rhs, src, &scope.tainted, 0) {
+        scope.tainted.insert(name.to_string());
+        scope.static_str_vars.remove(name);
+        scope.safe_html_vars.remove(name);
+        return;
+    }
+    scope.tainted.remove(name);
+    if is_all_static_ruby_strings(rhs, src, 0) {
+        scope.static_str_vars.insert(name.to_string());
+        scope.safe_html_vars.insert(name.to_string());
+    } else if is_rails_escaped_call(rhs, src) {
+        scope.static_str_vars.remove(name);
+        scope.safe_html_vars.insert(name.to_string());
+    } else {
+        scope.static_str_vars.remove(name);
+        scope.safe_html_vars.remove(name);
     }
 }
 
@@ -236,6 +264,38 @@ fn is_static_ruby_str(node: Node<'_>, depth: usize) -> bool {
     }
 }
 
+fn is_all_static_ruby_strings(node: Node<'_>, src: &str, depth: usize) -> bool {
+    if depth > MAX_AST_DEPTH {
+        return false;
+    }
+    if is_static_ruby_str(node, depth) {
+        return true;
+    }
+    match node.kind() {
+        "parenthesized_statements" => {
+            let mut c = node.walk();
+            node.named_children(&mut c)
+                .all(|ch| is_all_static_ruby_strings(ch, src, depth + 1))
+        }
+        "binary" => {
+            let op = node
+                .child_by_field_name("operator")
+                .map_or("", |o| node_text(o, src));
+            if op == "+"
+                && let (Some(l), Some(r)) = (
+                    node.child_by_field_name("left"),
+                    node.child_by_field_name("right"),
+                )
+            {
+                return is_all_static_ruby_strings(l, src, depth + 1)
+                    && is_all_static_ruby_strings(r, src, depth + 1);
+            }
+            false
+        }
+        _ => false,
+    }
+}
+
 fn is_params_or_cookies_access(node: Node<'_>, src: &str) -> bool {
     let txt = node_text(node, src);
     txt.starts_with("params[")
@@ -250,7 +310,7 @@ fn is_dynamic_ruby_expr(
     tainted: &HashSet<String>,
     depth: usize,
 ) -> bool {
-    if depth > MAX_AST_DEPTH || is_static_ruby_str(node, depth) {
+    if depth > MAX_AST_DEPTH || is_all_static_ruby_strings(node, src, depth) {
         return false;
     }
     match node.kind() {
@@ -265,18 +325,25 @@ fn is_dynamic_ruby_expr(
                     node.child_by_field_name("right"),
                 )
             {
-                return !(is_static_ruby_str(l, depth + 1) && is_static_ruby_str(r, depth + 1));
+                return !(is_all_static_ruby_strings(l, src, depth + 1)
+                    && is_all_static_ruby_strings(r, src, depth + 1));
             }
             false
         }
         "identifier" => tainted.contains(node_text(node, src)),
         "element_reference" | "call" => {
-            if is_params_or_cookies_access(node, src) {
-                return true;
-            }
             let m = node
                 .child_by_field_name("method")
                 .map_or("", |n| node_text(n, src));
+            if matches!(
+                m,
+                "to_i" | "to_f" | "present?" | "blank?" | "nil?" | "empty?"
+            ) {
+                return false;
+            }
+            if is_params_or_cookies_access(node, src) {
+                return true;
+            }
             matches!(m, "format" | "sprintf" | "%")
         }
         _ => false,
@@ -296,7 +363,7 @@ fn call_arguments(node: Node<'_>) -> Vec<Node<'_>> {
 fn check_ruby_call(
     node: Node<'_>,
     file: &ScannedFile,
-    tainted: &HashSet<String>,
+    scope: &RubyScope,
     findings: &mut Vec<Finding>,
 ) {
     let src = &file.content;
@@ -309,16 +376,21 @@ fn check_ruby_call(
         .map_or("", |r| node_text(r, src));
     let args = call_arguments(node);
 
-    if check_ruby_cmd_exec(method, receiver, &args, node, file, tainted, findings) {
+    if check_ruby_cmd_exec(method, receiver, &args, node, file, scope, findings) {
         return;
     }
-    if check_ruby_sql_call(method, &args, node, file, tainted, findings) {
+    if check_ruby_sql_call(method, &args, node, file, &scope.tainted, findings) {
         return;
     }
-    if check_ruby_eval_or_deser(method, receiver, &args, node, file, findings) {
+    if check_ruby_eval_or_deser(method, receiver, &args, node, file, scope, findings) {
         return;
     }
-    check_ruby_xss_or_csrf(method, receiver, &args, node, file, findings);
+    check_ruby_xss_or_csrf(method, receiver, &args, node, file, scope, findings);
+}
+
+fn is_static_ruby_or_var(node: Node<'_>, src: &str, scope: &RubyScope) -> bool {
+    is_all_static_ruby_strings(node, src, 0)
+        || (node.kind() == "identifier" && scope.static_str_vars.contains(node_text(node, src)))
 }
 
 fn check_ruby_cmd_exec(
@@ -327,7 +399,7 @@ fn check_ruby_cmd_exec(
     args: &[Node<'_>],
     node: Node<'_>,
     file: &ScannedFile,
-    tainted: &HashSet<String>,
+    scope: &RubyScope,
     findings: &mut Vec<Finding>,
 ) -> bool {
     let src = &file.content;
@@ -339,15 +411,40 @@ fn check_ruby_cmd_exec(
     if !is_cmd {
         return false;
     }
-    // Single-argument `system("ls #{x}")` runs through `/bin/sh`; multi-argument `system("ls", x)` uses `execvp` safely!
-    if args.len() == 1
-        && let Some(only) = args.first()
-        && (!is_static_ruby_str(*only, 0)
-            && (is_dynamic_ruby_expr(*only, src, tainted, 0)
-                || contains_interpolation(*only, 0)
-                || only.kind() == "identifier"))
+    let cmd_args: Vec<Node<'_>> = args
+        .iter()
+        .copied()
+        .filter(|a| !matches!(a.kind(), "pair" | "hash" | "hash_splat_argument"))
+        .collect();
+    if method == "popen"
+        && let Some(first) = cmd_args.first()
+        && first.kind() != "array"
+        && !is_static_ruby_or_var(*first, src, scope)
     {
         findings.push(make_finding(file, &RB_001, node, None, None, None));
+        return true;
+    }
+    // Single-argument `system("ls #{x}")` runs through `/bin/sh`; multi-argument `system("ls", x)` uses `execvp` safely.
+    if cmd_args.len() == 1
+        && let Some(only) = cmd_args.first()
+        && !is_static_ruby_or_var(*only, src, scope)
+        && (is_dynamic_ruby_expr(*only, src, &scope.tainted, 0)
+            || contains_interpolation(*only, 0)
+            || only.kind() == "identifier")
+    {
+        findings.push(make_finding(file, &RB_001, node, None, None, None));
+    } else if cmd_args.len() >= 3
+        && let (Some(sh), Some(flag), Some(cmd)) =
+            (cmd_args.first(), cmd_args.get(1), cmd_args.get(2))
+    {
+        let sh_s = node_text(*sh, src).trim_matches(['"', '\'']);
+        let flag_s = node_text(*flag, src).trim_matches(['"', '\'']);
+        if matches!(sh_s, "sh" | "/bin/sh" | "bash" | "/bin/bash")
+            && flag_s == "-c"
+            && !is_static_ruby_or_var(*cmd, src, scope)
+        {
+            findings.push(make_finding(file, &RB_001, node, None, None, None));
+        }
     }
     true
 }
@@ -391,6 +488,7 @@ fn check_ruby_eval_or_deser(
     args: &[Node<'_>],
     node: Node<'_>,
     file: &ScannedFile,
+    scope: &RubyScope,
     findings: &mut Vec<Finding>,
 ) -> bool {
     let src = &file.content;
@@ -400,7 +498,7 @@ fn check_ruby_eval_or_deser(
     ) {
         if args
             .first()
-            .is_some_and(|a| a.kind() != "block_argument" && !is_static_ruby_str(*a, 0))
+            .is_some_and(|a| a.kind() != "block_argument" && !is_static_ruby_or_var(*a, src, scope))
         {
             findings.push(make_finding(
                 file,
@@ -416,20 +514,29 @@ fn check_ruby_eval_or_deser(
     if matches!(method, "send" | "public_send" | "__send__") {
         if args
             .first()
-            .is_some_and(|a| is_params_or_cookies_access(*a, src))
+            .is_some_and(|a| is_dynamic_ruby_expr(*a, src, &scope.tainted, 0))
         {
             findings.push(make_finding(file, &RB_003, node, None, Some(94), None));
         }
         return true;
     }
-    if method == "constantize" && is_params_or_cookies_access(node, src) {
+    if matches!(method, "constantize" | "safe_constantize")
+        && node.child_by_field_name("receiver").is_some_and(|r| {
+            is_dynamic_ruby_expr(r, src, &scope.tainted, 0) || is_params_or_cookies_access(r, src)
+        })
+    {
         findings.push(make_finding(file, &RB_003, node, None, Some(94), None));
         return true;
     }
-    if (receiver == "Marshal" && matches!(method, "load" | "restore"))
-        || (receiver == "YAML" && matches!(method, "load" | "unsafe_load"))
+    let norm_recv = receiver.trim_start_matches("::");
+    if (norm_recv == "Marshal" && matches!(method, "load" | "restore"))
+        || (matches!(norm_recv, "YAML" | "Psych")
+            && matches!(method, "load" | "unsafe_load" | "load_stream"))
     {
-        if args.first().is_some_and(|a| !is_static_ruby_str(*a, 0)) {
+        if args
+            .first()
+            .is_some_and(|a| !is_static_ruby_or_var(*a, src, scope))
+        {
             findings.push(make_finding(
                 file,
                 &RB_003,
@@ -466,19 +573,25 @@ fn is_rails_escaped_call(node: Node<'_>, src: &str) -> bool {
     false
 }
 
+fn is_safe_ruby_html(node: Node<'_>, src: &str, scope: &RubyScope) -> bool {
+    is_all_static_ruby_strings(node, src, 0)
+        || is_rails_escaped_call(node, src)
+        || (node.kind() == "identifier" && scope.safe_html_vars.contains(node_text(node, src)))
+}
+
 fn check_ruby_xss_or_csrf(
     method: &str,
     receiver: &str,
     args: &[Node<'_>],
     node: Node<'_>,
     file: &ScannedFile,
+    scope: &RubyScope,
     findings: &mut Vec<Finding>,
 ) {
     let src = &file.content;
     if method == "html_safe" && !receiver.is_empty() {
         if let Some(recv_node) = node.child_by_field_name("receiver")
-            && !is_static_ruby_str(recv_node, 0)
-            && !is_rails_escaped_call(recv_node, src)
+            && !is_safe_ruby_html(recv_node, src, scope)
         {
             findings.push(make_finding(
                 file,
@@ -492,7 +605,10 @@ fn check_ruby_xss_or_csrf(
             ));
         }
     } else if method == "raw" && receiver.is_empty() {
-        if args.first().is_some_and(|a| !is_static_ruby_str(*a, 0)) {
+        if args
+            .first()
+            .is_some_and(|a| !is_safe_ruby_html(*a, src, scope))
+        {
             findings.push(make_finding(
                 file,
                 &RB_004,
@@ -514,5 +630,104 @@ fn check_ruby_xss_or_csrf(
                 Some("`Rails` CSRF token verification explicitly skipped on controller actions."),
             ));
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use uirapia_core::LineIndex;
+
+    use super::*;
+
+    fn scan_rb(src: &str) -> Vec<Finding> {
+        let file = ScannedFile {
+            abs_path: PathBuf::from("app.rb"),
+            rel_path: PathBuf::from("app.rb"),
+            content: src.to_string(),
+            line_index: LineIndex::new(src),
+        };
+        scan(&file, None)
+    }
+
+    #[test]
+    fn cmd_with_kwargs_tainted_send_constantize_marshal_psych_static_concat_where_and_taint_kill() {
+        let bad = r#"
+class DemoController
+  skip_forgery_protection
+
+  def run(host, code, bio, blob, obj)
+    system("ping #{host}", chdir: "/tmp")
+    system({"A" => "1"}, "ping #{host}")
+    `ping #{host}`
+    action = params[:action]
+    obj.send(action)
+    obj.public_send(action)
+    klass = params[:model]
+    klass.constantize
+    ::Marshal.load(blob)
+    Psych.load(blob)
+    ::Psych.unsafe_load(blob)
+    eval(code)
+    raw(bio)
+  end
+end
+"#;
+        let hits = scan_rb(bad);
+        assert_eq!(
+            hits.iter()
+                .filter(|f| f.rule_id == "UIRAPIA-RB-001")
+                .count(),
+            3,
+            "expected 3 RB-001 hits, got: {hits:?}"
+        );
+        assert_eq!(
+            hits.iter()
+                .filter(|f| f.rule_id == "UIRAPIA-RB-003")
+                .count(),
+            7,
+            "expected 7 RB-003 hits, got: {hits:?}"
+        );
+        assert_eq!(
+            hits.iter()
+                .filter(|f| f.rule_id == "UIRAPIA-RB-004")
+                .count(),
+            2,
+            "expected 2 RB-004 hits, got: {hits:?}"
+        );
+
+        let safe = r#"
+class SafeController
+  def find_users(filters)
+    User.where(filters)
+  end
+
+  def helper(m, k, obj, host, blob, x)
+    User.where("a" + "b" + "c")
+    ("<b>" + "ok" + "</b>").html_safe
+    system("ping", "-c", "1", host, chdir: "/tmp")
+    Psych.safe_load(blob)
+    obj.send(m)
+    k.constantize
+    sanitize(params[:bio]).html_safe
+    t("welcome_html").html_safe
+    sql = "a = '#{x}'"
+    sql = "a = 1"
+    User.where(sql)
+    cmd = "ping #{host}"
+    cmd = "ls"
+    system(cmd)
+    action = params[:a]
+    action = :safe
+    obj.send(action)
+    bio = params[:bio]
+    bio = sanitize(bio)
+    bio.html_safe
+  end
+end
+"#;
+        let safe_hits = scan_rb(safe);
+        assert_eq!(safe_hits.len(), 0, "unexpected FPs: {safe_hits:?}");
     }
 }

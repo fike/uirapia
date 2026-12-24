@@ -14,8 +14,19 @@ use crate::common::{
 };
 use crate::custom_rules::{CustomRuleSet, SastGrammar};
 
-static GO_PREFILTER: LazyLock<Option<AhoCorasick>> =
-    LazyLock::new(|| build_prefilter(&["Command", "InsecureSkipVerify", "md5", "sha1"], false));
+static GO_PREFILTER: LazyLock<Option<AhoCorasick>> = LazyLock::new(|| {
+    build_prefilter(
+        &[
+            "Command",
+            "InsecureSkipVerify",
+            "md5",
+            "sha1",
+            "MD5",
+            "SHA1",
+        ],
+        false,
+    )
+});
 
 const GO_001: RuleSpec = RuleSpec {
     id: "UIRAPIA-GO-001",
@@ -202,13 +213,101 @@ fn check_weak_hash(node: Node<'_>, file: &ScannedFile, findings: &mut Vec<Findin
     if func.kind() != "selector_expression" {
         return;
     }
-    let operand = func
-        .child_by_field_name("operand")
-        .map_or("", |n| node_text(n, src));
+    let Some(operand_node) = func.child_by_field_name("operand") else {
+        return;
+    };
+    let operand = node_text(operand_node, src);
     let field = func
         .child_by_field_name("field")
         .map_or("", |n| node_text(n, src));
-    if matches!(operand, "md5" | "sha1") && matches!(field, "New" | "Sum") {
+    let is_direct_weak = matches!(operand, "md5" | "sha1") && matches!(field, "New" | "Sum");
+    let is_crypto_enum_weak = field == "New"
+        && operand_node.kind() == "selector_expression"
+        && operand_node
+            .child_by_field_name("operand")
+            .is_some_and(|op| node_text(op, src) == "crypto")
+        && operand_node
+            .child_by_field_name("field")
+            .is_some_and(|f| matches!(node_text(f, src), "MD5" | "SHA1"));
+    if is_direct_weak || is_crypto_enum_weak {
         findings.push(make_finding(file, &GO_003, node, None, None, None));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use uirapia_core::LineIndex;
+
+    use super::*;
+
+    fn scan_go(src: &str) -> Vec<Finding> {
+        let file = ScannedFile {
+            abs_path: PathBuf::from("main.go"),
+            rel_path: PathBuf::from("main.go"),
+            content: src.to_string(),
+            line_index: LineIndex::new(src),
+        };
+        scan(&file, None)
+    }
+
+    #[test]
+    fn crypto_md5_and_sha1_uppercase_new_detected_and_sha256_clean() {
+        let bad = r#"
+package main
+import (
+    "context"
+    "crypto"
+    "crypto/sha1"
+    "crypto/tls"
+    "os/exec"
+)
+func vuln(ctx context.Context, cmd string, data []byte, cfg *tls.Config) {
+    _ = crypto.MD5.New()
+    _ = crypto.SHA1.New()
+    _ = sha1.Sum(data)
+    _ = exec.CommandContext(ctx, "bash", "-c", cmd)
+    cfg.InsecureSkipVerify = true
+}
+"#;
+        let hits = scan_go(bad);
+        assert_eq!(
+            hits.iter()
+                .filter(|f| f.rule_id == "UIRAPIA-GO-003")
+                .count(),
+            3,
+            "expected 3 GO-003 hits, got: {hits:?}"
+        );
+        assert_eq!(
+            hits.iter()
+                .filter(|f| f.rule_id == "UIRAPIA-GO-001")
+                .count(),
+            1,
+            "expected 1 GO-001 hit, got: {hits:?}"
+        );
+        assert_eq!(
+            hits.iter()
+                .filter(|f| f.rule_id == "UIRAPIA-GO-002")
+                .count(),
+            1,
+            "expected 1 GO-002 hit, got: {hits:?}"
+        );
+
+        let safe = r#"
+package main
+import (
+    "context"
+    "crypto"
+    "os/exec"
+)
+func safe(ctx context.Context) {
+    _ = crypto.SHA256.New()
+    _ = crypto.SHA512.New()
+    _ = exec.CommandContext(ctx, "sh", "-c", "echo ok")
+}
+"#;
+        let safe_hits = scan_go(safe);
+        assert_eq!(safe_hits.len(), 0, "unexpected FPs: {safe_hits:?}");
     }
 }

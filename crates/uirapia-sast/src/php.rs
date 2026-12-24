@@ -1163,4 +1163,17 @@ function helper($param) {{
             0
         );
     }
+
+    #[test]
+    fn taint_kill_on_static_and_sanitized_reassignment() {
+        let safe = r#"<?php
+$q = $_GET['q'];
+$q = "SELECT 1";
+$pdo->query($q);
+$bio = $_GET['bio'];
+$bio = htmlspecialchars($bio, ENT_QUOTES, 'UTF-8');
+echo $bio;
+"#;
+        assert_eq!(scan_php(safe).len(), 0);
+    }
 }

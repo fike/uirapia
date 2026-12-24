@@ -136,6 +136,13 @@ pub(crate) fn rules() -> Vec<RuleMetadata> {
     ]
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ShellCmdState {
+    New,
+    ExpectingCmd,
+    Done,
+}
+
 #[derive(Clone, Default)]
 struct CryptoImports {
     imported_symbols: HashMap<String, String>,
@@ -156,6 +163,7 @@ pub(crate) fn scan(file: &ScannedFile, custom: Option<&CustomRuleSet>) -> Vec<Fi
                 || container_has_inner_test_attribute(root, &file.content);
             let mut imports = CryptoImports::default();
             let mut const_bindings = HashSet::new();
+            let mut shell_cmds = HashMap::new();
             collect_scope_context(root, &file.content, &mut imports, &mut const_bindings);
             let mut ctx = WalkCtx {
                 file,
@@ -163,6 +171,7 @@ pub(crate) fn scan(file: &ScannedFile, custom: Option<&CustomRuleSet>) -> Vec<Fi
                 in_test_ctx: file_is_test,
                 imports: &imports,
                 const_bindings: &mut const_bindings,
+                shell_cmds: &mut shell_cmds,
             };
             walk_rust(root, &mut ctx, 0);
         },
@@ -175,6 +184,7 @@ struct WalkCtx<'a> {
     in_test_ctx: bool,
     imports: &'a CryptoImports,
     const_bindings: &'a mut HashSet<String>,
+    shell_cmds: &'a mut HashMap<String, ShellCmdState>,
 }
 
 fn walk_rust(node: Node<'_>, ctx: &mut WalkCtx<'_>, depth: usize) {
@@ -184,7 +194,6 @@ fn walk_rust(node: Node<'_>, ctx: &mut WalkCtx<'_>, depth: usize) {
     let src = &ctx.file.content;
     match node.kind() {
         "call_expression" => {
-            check_shell_command_chain(node, ctx.file, ctx.findings);
             if !ctx.in_test_ctx {
                 check_tls_bypass(node, ctx.file, ctx.findings);
                 check_hardcoded_crypto(
@@ -196,6 +205,7 @@ fn walk_rust(node: Node<'_>, ctx: &mut WalkCtx<'_>, depth: usize) {
                 );
             }
             walk_children(node, ctx, depth);
+            check_shell_command_call(node, ctx.file, ctx.shell_cmds, ctx.findings);
             kill_mutating_method_receiver(node, src, ctx.const_bindings);
         }
         "let_declaration" => {
@@ -205,13 +215,13 @@ fn walk_rust(node: Node<'_>, ctx: &mut WalkCtx<'_>, depth: usize) {
             if let Some(alt) = node.child_by_field_name("alternative") {
                 walk_rust(alt, ctx, depth + 1);
             }
-            update_let_bindings(node, src, ctx.const_bindings);
+            update_let_bindings(node, src, ctx.const_bindings, ctx.shell_cmds);
         }
         "assignment_expression" | "compound_assignment_expr" => {
             if let Some(right) = node.child_by_field_name("right") {
                 walk_rust(right, ctx, depth + 1);
             }
-            update_assignment_binding(node, src, ctx.const_bindings);
+            update_assignment_binding(node, src, ctx.const_bindings, ctx.shell_cmds);
         }
         "reference_expression" => {
             walk_children(node, ctx, depth);
@@ -224,6 +234,7 @@ fn walk_rust(node: Node<'_>, ctx: &mut WalkCtx<'_>, depth: usize) {
         }
         "function_item" | "closure_expression" => {
             let mut fn_consts = ctx.const_bindings.clone();
+            let mut fn_shells = HashMap::new();
             remove_parameter_bindings(node, src, &mut fn_consts);
             let mut child_ctx = WalkCtx {
                 file: ctx.file,
@@ -231,12 +242,14 @@ fn walk_rust(node: Node<'_>, ctx: &mut WalkCtx<'_>, depth: usize) {
                 in_test_ctx: ctx.in_test_ctx,
                 imports: ctx.imports,
                 const_bindings: &mut fn_consts,
+                shell_cmds: &mut fn_shells,
             };
             walk_children(node, &mut child_ctx, depth);
         }
         "declaration_list" if depth > 0 => {
             let mut mod_imports = ctx.imports.clone();
             let mut mod_consts = ctx.const_bindings.clone();
+            let mut mod_shells = HashMap::new();
             collect_scope_context(node, src, &mut mod_imports, &mut mod_consts);
             let mut child_ctx = WalkCtx {
                 file: ctx.file,
@@ -244,6 +257,7 @@ fn walk_rust(node: Node<'_>, ctx: &mut WalkCtx<'_>, depth: usize) {
                 in_test_ctx: ctx.in_test_ctx,
                 imports: &mod_imports,
                 const_bindings: &mut mod_consts,
+                shell_cmds: &mut mod_shells,
             };
             walk_children(node, &mut child_ctx, depth);
         }
@@ -262,15 +276,18 @@ fn walk_block(node: Node<'_>, ctx: &mut WalkCtx<'_>, depth: usize) {
         ctx.imports
     };
     let outer_snapshot = ctx.const_bindings.clone();
+    let outer_shells: HashSet<String> = ctx.shell_cmds.keys().cloned().collect();
     let mut child_ctx = WalkCtx {
         file: ctx.file,
         findings: ctx.findings,
         in_test_ctx: ctx.in_test_ctx,
         imports: active_imports,
         const_bindings: ctx.const_bindings,
+        shell_cmds: ctx.shell_cmds,
     };
     walk_children(node, &mut child_ctx, depth);
     ctx.const_bindings.retain(|k| outer_snapshot.contains(k));
+    ctx.shell_cmds.retain(|k, _| outer_shells.contains(k));
 }
 
 fn walk_children(node: Node<'_>, ctx: &mut WalkCtx<'_>, depth: usize) {
@@ -723,31 +740,47 @@ fn remove_parameter_bindings(fn_node: Node<'_>, src: &str, const_bindings: &mut 
     }
 }
 
-fn update_let_bindings(node: Node<'_>, src: &str, const_bindings: &mut HashSet<String>) {
+fn update_let_bindings(
+    node: Node<'_>,
+    src: &str,
+    const_bindings: &mut HashSet<String>,
+    shell_cmds: &mut HashMap<String, ShellCmdState>,
+) {
     let Some(pattern) = node.child_by_field_name("pattern") else {
         return;
     };
-    let is_const = node
-        .child_by_field_name("value")
-        .is_some_and(|v| is_const_crypto_expr(v, src, const_bindings, 0));
+    let val_node = node.child_by_field_name("value");
+    let is_const = val_node.is_some_and(|v| is_const_crypto_expr(v, src, const_bindings, 0));
+    let shell_state = val_node.and_then(|v| eval_shell_cmd_init(v, src));
     let mut idents = Vec::new();
     extract_pattern_idents(pattern, src, &mut idents, 0);
     if pattern.kind() == "identifier" || (pattern.kind() == "mut_pattern" && idents.len() == 1) {
         if let Some(name) = idents.into_iter().next() {
             if is_const {
-                const_bindings.insert(name);
+                const_bindings.insert(name.clone());
             } else {
                 const_bindings.remove(&name);
+            }
+            if let Some(st) = shell_state {
+                shell_cmds.insert(name, st);
+            } else {
+                shell_cmds.remove(&name);
             }
         }
     } else {
         for name in idents {
             const_bindings.remove(&name);
+            shell_cmds.remove(&name);
         }
     }
 }
 
-fn update_assignment_binding(node: Node<'_>, src: &str, const_bindings: &mut HashSet<String>) {
+fn update_assignment_binding(
+    node: Node<'_>,
+    src: &str,
+    const_bindings: &mut HashSet<String>,
+    shell_cmds: &mut HashMap<String, ShellCmdState>,
+) {
     let Some(left) = node.child_by_field_name("left") else {
         return;
     };
@@ -761,8 +794,14 @@ fn update_assignment_binding(node: Node<'_>, src: &str, const_bindings: &mut Has
         } else {
             const_bindings.remove(name);
         }
+        if let Some(st) = eval_shell_cmd_init(right, src) {
+            shell_cmds.insert(name.to_string(), st);
+        } else {
+            shell_cmds.remove(name);
+        }
     } else if let Some(root_ident) = extract_root_ident(left, src) {
         const_bindings.remove(root_ident);
+        shell_cmds.remove(root_ident);
     }
 }
 
@@ -1087,12 +1126,23 @@ fn is_static_rust_string(node: Node<'_>) -> bool {
 }
 
 fn unquote_rust_string<'a>(node: Node<'_>, src: &'a str) -> Option<&'a str> {
-    if node.kind() != "string_literal" {
-        return None;
+    let raw = node_text(node, src);
+    match node.kind() {
+        "string_literal" => raw.strip_prefix('"').and_then(|s| s.strip_suffix('"')),
+        "raw_string_literal" => {
+            let after_r = raw.strip_prefix('r')?;
+            let hashes = after_r.bytes().take_while(|&b| b == b'#').count();
+            let content_start = hashes.checked_add(1)?;
+            let content_end = after_r.len().checked_sub(hashes.checked_add(1)?)?;
+            if after_r.as_bytes().get(hashes) != Some(&b'"')
+                || after_r.as_bytes().get(content_end) != Some(&b'"')
+            {
+                return None;
+            }
+            after_r.get(content_start..content_end)
+        }
+        _ => None,
     }
-    node_text(node, src)
-        .strip_prefix('"')
-        .and_then(|s| s.strip_suffix('"'))
 }
 
 fn first_call_arg(call_node: Node<'_>) -> Option<Node<'_>> {
@@ -1126,90 +1176,117 @@ fn is_shell_command_new(call_node: Node<'_>, src: &str) -> bool {
         .is_some_and(|s| matches!(s, "sh" | "/bin/sh" | "bash" | "/bin/bash"))
 }
 
-fn chain_has_dash_c_and_shell_root(receiver: Node<'_>, src: &str) -> bool {
-    let mut current = receiver;
-    let mut saw_dash_c = false;
-    let mut saw_other_arg_before_dash_c = false;
+fn advance_shell_state(
+    state: ShellCmdState,
+    arg_node: Node<'_>,
+    src: &str,
+) -> (ShellCmdState, bool) {
+    match state {
+        ShellCmdState::New => {
+            if unquote_rust_string(arg_node, src) == Some("-c") {
+                (ShellCmdState::ExpectingCmd, false)
+            } else {
+                (ShellCmdState::New, false)
+            }
+        }
+        ShellCmdState::ExpectingCmd => {
+            let emit = !is_static_rust_string(arg_node);
+            (ShellCmdState::Done, emit)
+        }
+        ShellCmdState::Done => (ShellCmdState::Done, false),
+    }
+}
 
+fn advance_shell_state_for_call(
+    mut state: ShellCmdState,
+    method: &str,
+    call_node: Node<'_>,
+    src: &str,
+) -> (ShellCmdState, bool) {
+    let Some(arg) = first_call_arg(call_node) else {
+        return (state, false);
+    };
+    match method {
+        "arg" => advance_shell_state(state, arg, src),
+        "args" => {
+            let array_node = if arg.kind() == "reference_expression" {
+                let Some(inner) = arg.child_by_field_name("value") else {
+                    return (state, false);
+                };
+                inner
+            } else {
+                arg
+            };
+            if array_node.kind() != "array_expression" {
+                return (state, false);
+            }
+            let mut emitted = false;
+            let mut cursor = array_node.walk();
+            for elem in array_node
+                .named_children(&mut cursor)
+                .filter(|c| !matches!(c.kind(), "line_comment" | "block_comment"))
+            {
+                let (next, hit) = advance_shell_state(state, elem, src);
+                state = next;
+                emitted |= hit;
+            }
+            (state, emitted)
+        }
+        _ => (state, false),
+    }
+}
+
+fn collect_chain_from_node<'a>(
+    mut current: Node<'a>,
+    src: &'a str,
+) -> (Option<Node<'a>>, Vec<(&'a str, Node<'a>)>) {
+    let mut steps = Vec::new();
     for _ in 0..MAX_AST_DEPTH {
-        if is_shell_command_new(current, src) {
-            return saw_dash_c && !saw_other_arg_before_dash_c;
+        if is_shell_command_new(current, src) || current.kind() == "identifier" {
+            steps.reverse();
+            return (Some(current), steps);
         }
         if current.kind() != "call_expression" {
-            return false;
+            return (None, Vec::new());
         }
         let Some(func) = current.child_by_field_name("function") else {
-            return false;
+            return (None, Vec::new());
         };
         if func.kind() != "field_expression" {
-            return false;
+            return (None, Vec::new());
         }
         let method = func
             .child_by_field_name("field")
             .map_or("", |f| node_text(f, src));
-        if method == "arg" {
-            let is_dash_c =
-                first_call_arg(current).and_then(|a| unquote_rust_string(a, src)) == Some("-c");
-            if is_dash_c && !saw_dash_c {
-                saw_dash_c = true;
-            } else if !saw_dash_c {
-                saw_other_arg_before_dash_c = true;
-            }
-        }
+        steps.push((method, current));
         let Some(prev) = func.child_by_field_name("value") else {
-            return false;
+            return (None, Vec::new());
         };
         current = prev;
     }
-    false
+    (None, Vec::new())
 }
 
-fn chain_starts_with_shell_new(receiver: Node<'_>, src: &str) -> bool {
-    let mut current = receiver;
-    for _ in 0..MAX_AST_DEPTH {
-        if is_shell_command_new(current, src) {
-            return true;
-        }
-        if current.kind() != "call_expression" {
-            return false;
-        }
-        let Some(func) = current.child_by_field_name("function") else {
-            return false;
-        };
-        if func.kind() != "field_expression" {
-            return false;
-        }
-        let Some(prev) = func.child_by_field_name("value") else {
-            return false;
-        };
-        current = prev;
-    }
-    false
-}
-
-fn has_dynamic_dash_c_slice(arg_node: Node<'_>, src: &str) -> bool {
-    let array_node = if arg_node.kind() == "reference_expression" {
-        let Some(inner) = arg_node.child_by_field_name("value") else {
-            return false;
-        };
-        inner
-    } else {
-        arg_node
+fn eval_shell_cmd_init(node: Node<'_>, src: &str) -> Option<ShellCmdState> {
+    let (Some(root), steps) = collect_chain_from_node(node, src) else {
+        return None;
     };
-    if array_node.kind() != "array_expression" {
-        return false;
+    if !is_shell_command_new(root, src) {
+        return None;
     }
-    let mut cursor = array_node.walk();
-    let elems: Vec<Node<'_>> = array_node
-        .named_children(&mut cursor)
-        .filter(|c| !matches!(c.kind(), "line_comment" | "block_comment"))
-        .collect();
-    let first_is_dash_c = elems.first().and_then(|n| unquote_rust_string(*n, src)) == Some("-c");
-    let second_is_dynamic = elems.get(1).is_some_and(|n| !is_static_rust_string(*n));
-    first_is_dash_c && second_is_dynamic
+    let mut state = ShellCmdState::New;
+    for (method, call_node) in steps {
+        (state, _) = advance_shell_state_for_call(state, method, call_node, src);
+    }
+    Some(state)
 }
 
-fn check_shell_command_chain(node: Node<'_>, file: &ScannedFile, findings: &mut Vec<Finding>) {
+fn check_shell_command_call(
+    node: Node<'_>,
+    file: &ScannedFile,
+    shell_cmds: &mut HashMap<String, ShellCmdState>,
+    findings: &mut Vec<Finding>,
+) {
     let src = &file.content;
     let Some(func) = node.child_by_field_name("function") else {
         return;
@@ -1223,16 +1300,129 @@ fn check_shell_command_chain(node: Node<'_>, file: &ScannedFile, findings: &mut 
     let method = func
         .child_by_field_name("field")
         .map_or("", |f| node_text(f, src));
-    let Some(arg) = first_call_arg(node) else {
+    if !matches!(method, "arg" | "args") {
+        return;
+    }
+
+    let (Some(root), prior_steps) = collect_chain_from_node(receiver, src) else {
         return;
     };
-
-    let matched = match method {
-        "arg" => !is_static_rust_string(arg) && chain_has_dash_c_and_shell_root(receiver, src),
-        "args" => has_dynamic_dash_c_slice(arg, src) && chain_starts_with_shell_new(receiver, src),
-        _ => false,
+    let emit = if root.kind() == "identifier" {
+        let name = node_text(root, src);
+        let Some(&cur_state) = shell_cmds.get(name) else {
+            return;
+        };
+        let (next_state, hit) = advance_shell_state_for_call(cur_state, method, node, src);
+        shell_cmds.insert(name.to_string(), next_state);
+        hit
+    } else if is_shell_command_new(root, src) {
+        let mut state = ShellCmdState::New;
+        for (m, call_node) in prior_steps {
+            (state, _) = advance_shell_state_for_call(state, m, call_node, src);
+        }
+        let (_, hit) = advance_shell_state_for_call(state, method, node, src);
+        hit
+    } else {
+        false
     };
-    if matched {
+    if emit {
         findings.push(make_finding(file, &RS_001, node, None, None, None));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use uirapia_core::LineIndex;
+
+    use super::*;
+
+    fn scan_rs(src: &str) -> Vec<Finding> {
+        let file = ScannedFile {
+            abs_path: PathBuf::from("src/app.rs"),
+            rel_path: PathBuf::from("src/app.rs"),
+            content: src.to_string(),
+            line_index: LineIndex::new(src),
+        };
+        scan(&file, None)
+    }
+
+    #[test]
+    fn shell_command_multi_statement_raw_strings_args_slices_and_reassignment_kill() {
+        let bad = r##"
+use std::process::Command;
+fn vuln(u: &str) {
+    let mut c1 = Command::new("sh");
+    c1.arg("-c").arg(u);
+    let mut c2 = Command::new("sh");
+    c2.arg("-c");
+    c2.arg(u);
+    let _ = Command::new(r"sh").arg(r"-c").arg(u).status();
+    let _ = Command::new(r#"/bin/bash"#).arg(r#"-c"#).arg(u).status();
+    let _ = Command::new("sh").args(["-e", "-c", u]).status();
+    let _ = Command::new("sh").args(&["-c", u]).status();
+    let mut c3 = Command::new("sh");
+    c3.args(["-e", "-c"]);
+    c3.arg(u);
+}
+"##;
+        let hits = scan_rs(bad);
+        assert_eq!(
+            hits.iter()
+                .filter(|f| f.rule_id == "UIRAPIA-RS-001")
+                .count(),
+            7,
+            "expected 7 RS-001 hits, got: {hits:?}"
+        );
+
+        let safe = r#"
+use std::process::Command;
+fn safe(u: &str) {
+    let mut c1 = Command::new("sh");
+    c1.arg("-c");
+    c1.arg("echo \"$1\"");
+    c1.arg("sh");
+    c1.arg(u);
+    let mut c2 = Command::new("sh");
+    c2 = Command::new("ping");
+    c2.arg("-c").arg(u);
+    let _ = Command::new("sh").args(&["-c", "echo \"$1\"", "sh", u]).status();
+}
+"#;
+        let safe_hits = scan_rs(safe);
+        assert_eq!(safe_hits.len(), 0, "unexpected FPs: {safe_hits:?}");
+    }
+
+    #[test]
+    fn rust_crypto_imports_aliases_wildcards_static_and_mutation_kill_branches() {
+        let code = r#"
+use aes_gcm::{self, Aes256Gcm as MyGcm, KeyInit};
+use orion::aead::SecretKey;
+static KEY_BYTES: [u8; 32] = [0x11; 32];
+fn crypto_cases(dyn_buf: &mut [u8]) {
+    {
+        use aes_gcm::*;
+        let _ = Nonce::from_slice(b"0123456789ab");
+    }
+    let _ = MyGcm::new_from_slice(&KEY_BYTES);
+    let _ = SecretKey::from_slice(&KEY_BYTES);
+    let _ = cbc::Encryptor::<aes::Aes128>::new_from_slices(b"0123456789abcdef", b"abcdef0123456789");
+    let mut buf = [0u8; 32];
+    buf.copy_from_slice(dyn_buf);
+    let _ = MyGcm::new_from_slice(&buf);
+    let mut wrapped = [0u8; 12];
+    let _ = (&mut wrapped);
+    let _ = aes_gcm::Nonce::from_slice(&wrapped);
+}
+"#;
+        let hits = scan_rs(code);
+        assert_eq!(
+            hits.iter()
+                .filter(|f| f.rule_id == "UIRAPIA-RS-003")
+                .count(),
+            5,
+            "expected 5 RS-003 hits, got: {hits:?}"
+        );
     }
 }

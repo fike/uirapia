@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Structural `Tree-sitter` SAST rules for `JavaScript` and `TypeScript` (`.js`, `.jsx`, `.ts`, `.tsx`, `.mjs`, `.cjs`).
+//! Structural `Tree-sitter` SAST rules for `JavaScript` and `TypeScript` (`.js`, `.jsx`, `.ts`, `.tsx`, `.mjs`, `.cjs`, `.mts`, `.cts`).
 
 use std::collections::HashSet;
 use std::sync::LazyLock;
@@ -24,6 +24,7 @@ static JS_PREFILTER: LazyLock<Option<AhoCorasick>> = LazyLock::new(|| {
             "outerHTML",
             "dangerouslySetInnerHTML",
             "exec",
+            "spawn",
         ],
         false,
     )
@@ -75,10 +76,16 @@ pub(crate) fn scan(file: &ScannedFile, custom: Option<&CustomRuleSet>) -> Vec<Fi
     }
     let run_builtin = prefilter_matches(JS_PREFILTER.as_ref(), &file.content);
     let (language, grammar) = match file.extension_str() {
-        Some(ext) if ext.eq_ignore_ascii_case("ts") => (
-            Language::from(tree_sitter_typescript::LANGUAGE_TYPESCRIPT),
-            SastGrammar::TypeScript,
-        ),
+        Some(ext)
+            if ext.eq_ignore_ascii_case("ts")
+                || ext.eq_ignore_ascii_case("mts")
+                || ext.eq_ignore_ascii_case("cts") =>
+        {
+            (
+                Language::from(tree_sitter_typescript::LANGUAGE_TYPESCRIPT),
+                SastGrammar::TypeScript,
+            )
+        }
         Some(ext) if ext.eq_ignore_ascii_case("tsx") => (
             Language::from(tree_sitter_typescript::LANGUAGE_TSX),
             SastGrammar::Tsx,
@@ -95,16 +102,24 @@ pub(crate) fn scan(file: &ScannedFile, custom: Option<&CustomRuleSet>) -> Vec<Fi
         run_builtin,
         custom,
         |root, findings| {
-            let mut tainted_cmd_vars = HashSet::new();
-            walk_js(root, file, &mut tainted_cmd_vars, findings, 0);
+            let mut scope = JsScope::default();
+            walk_js(root, file, &mut scope, findings, 0);
         },
     )
+}
+
+#[derive(Default, Clone)]
+struct JsScope {
+    tainted_cmd_vars: HashSet<String>,
+    safe_html_vars: HashSet<String>,
+    static_str_vars: HashSet<String>,
+    child_process_aliases: HashSet<String>,
 }
 
 fn walk_js(
     node: Node<'_>,
     file: &ScannedFile,
-    tainted_cmd_vars: &mut HashSet<String>,
+    scope: &mut JsScope,
     findings: &mut Vec<Finding>,
     depth: usize,
 ) {
@@ -117,37 +132,142 @@ fn walk_js(
         node.kind(),
         "function_declaration" | "function_expression" | "arrow_function" | "method_definition"
     ) {
-        let mut scoped_taint = tainted_cmd_vars.clone();
+        let mut scoped = scope.clone();
+        remove_js_fn_params(node, src, &mut scoped);
         let mut cursor = node.walk();
         for child in node.children(&mut cursor) {
-            walk_js(child, file, &mut scoped_taint, findings, depth + 1);
+            walk_js(child, file, &mut scoped, findings, depth + 1);
         }
         return;
     }
 
-    record_cmd_taint(node, src, tainted_cmd_vars);
+    record_js_state(node, src, scope);
 
     match node.kind() {
         "call_expression" => {
-            check_eval_call(node, file, findings);
-            check_exec_call(node, file, tainted_cmd_vars, findings);
+            check_eval_or_function_call(node, file, findings);
+            check_exec_call(node, file, scope, findings);
+            check_spawn_shell_call(node, file, scope, findings);
         }
         "new_expression" => check_new_function(node, file, findings),
         "assignment_expression" | "augmented_assignment_expression" => {
-            check_inner_html_assignment(node, file, findings);
+            check_inner_html_assignment(node, file, scope, findings);
         }
-        "jsx_attribute" => check_jsx_dangerously_set_inner_html(node, file, findings),
-        "pair" => check_object_dangerously_set_inner_html(node, file, findings),
+        "jsx_attribute" => check_jsx_dangerously_set_inner_html(node, file, scope, findings),
+        "pair" => check_object_dangerously_set_inner_html(node, file, scope, findings),
         _ => {}
     }
 
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        walk_js(child, file, tainted_cmd_vars, findings, depth + 1);
+        walk_js(child, file, scope, findings, depth + 1);
     }
 }
 
-fn record_cmd_taint(node: Node<'_>, src: &str, tainted_cmd_vars: &mut HashSet<String>) {
+fn remove_js_fn_params(fn_node: Node<'_>, src: &str, scope: &mut JsScope) {
+    if let Some(params) = fn_node.child_by_field_name("parameters") {
+        remove_pattern_idents(params, src, scope, 0);
+    } else if let Some(param) = fn_node.child_by_field_name("parameter") {
+        remove_pattern_idents(param, src, scope, 0);
+    }
+}
+
+fn remove_pattern_idents(node: Node<'_>, src: &str, scope: &mut JsScope, depth: usize) {
+    if depth > 32 {
+        return;
+    }
+    match node.kind() {
+        "identifier" => {
+            let name = node_text(node, src);
+            scope.tainted_cmd_vars.remove(name);
+            scope.safe_html_vars.remove(name);
+            scope.static_str_vars.remove(name);
+        }
+        "required_parameter" | "optional_parameter" => {
+            if let Some(pat) = node.child_by_field_name("pattern") {
+                remove_pattern_idents(pat, src, scope, depth + 1);
+            }
+        }
+        "assignment_pattern" => {
+            if let Some(left) = node.child_by_field_name("left") {
+                remove_pattern_idents(left, src, scope, depth + 1);
+            }
+        }
+        "formal_parameters" | "rest_pattern" | "array_pattern" | "object_pattern" => {
+            let mut cursor = node.walk();
+            for child in node.named_children(&mut cursor) {
+                remove_pattern_idents(child, src, scope, depth + 1);
+            }
+        }
+        "pair_pattern" => {
+            if let Some(val) = node.child_by_field_name("value") {
+                remove_pattern_idents(val, src, scope, depth + 1);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn is_child_process_module_name(raw: &str) -> bool {
+    let trimmed = raw.trim_matches(['"', '\'']);
+    matches!(trimmed, "child_process" | "node:child_process")
+}
+
+fn record_child_process_import(node: Node<'_>, src: &str, aliases: &mut HashSet<String>) {
+    let Some(source) = node.child_by_field_name("source") else {
+        return;
+    };
+    if !is_child_process_module_name(node_text(source, src)) {
+        return;
+    }
+    let mut cursor = node.walk();
+    for child in node.named_children(&mut cursor) {
+        if child.kind() != "import_clause" {
+            continue;
+        }
+        let mut ic = child.walk();
+        for part in child.named_children(&mut ic) {
+            match part.kind() {
+                "identifier" => {
+                    aliases.insert(node_text(part, src).to_string());
+                }
+                "namespace_import" => {
+                    let mut nc = part.walk();
+                    if let Some(id) = part
+                        .named_children(&mut nc)
+                        .find(|n| n.kind() == "identifier")
+                    {
+                        aliases.insert(node_text(id, src).to_string());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+}
+
+fn is_require_child_process(node: Node<'_>, src: &str) -> bool {
+    let target = unwrap_ts_expr(node);
+    if target.kind() != "call_expression" {
+        return false;
+    }
+    let Some(func) = target.child_by_field_name("function") else {
+        return false;
+    };
+    if node_text(func, src) != "require" {
+        return false;
+    }
+    target
+        .child_by_field_name("arguments")
+        .and_then(first_arg)
+        .is_some_and(|arg| is_child_process_module_name(node_text(arg, src)))
+}
+
+fn record_js_state(node: Node<'_>, src: &str, scope: &mut JsScope) {
+    if node.kind() == "import_statement" {
+        record_child_process_import(node, src, &mut scope.child_process_aliases);
+        return;
+    }
     let pair = match node.kind() {
         "variable_declarator" => node
             .child_by_field_name("name")
@@ -157,49 +277,165 @@ fn record_cmd_taint(node: Node<'_>, src: &str, tainted_cmd_vars: &mut HashSet<St
             .zip(node.child_by_field_name("right")),
         _ => None,
     };
-    if let Some((lhs, rhs)) = pair
-        && lhs.kind() == "identifier"
-    {
-        let name = node_text(lhs, src);
-        let is_aug_dynamic =
-            node.kind() == "augmented_assignment_expression" && !is_all_static_js_strings(rhs, 0);
-        if is_aug_dynamic || is_dynamic_js_cmd(rhs, src, tainted_cmd_vars, 0) {
-            tainted_cmd_vars.insert(name.to_string());
+    let Some((lhs, rhs)) = pair else {
+        return;
+    };
+    if lhs.kind() != "identifier" {
+        return;
+    }
+    let name = node_text(lhs, src);
+    if node.kind() == "augmented_assignment_expression" {
+        if !is_all_static_js_strings(rhs, src, 0)
+            || is_dynamic_js_cmd(rhs, src, &scope.tainted_cmd_vars, 0)
+        {
+            scope.tainted_cmd_vars.insert(name.to_string());
+            scope.static_str_vars.remove(name);
+            scope.safe_html_vars.remove(name);
+        }
+        return;
+    }
+    if is_require_child_process(rhs, src) {
+        scope.child_process_aliases.insert(name.to_string());
+    } else {
+        scope.child_process_aliases.remove(name);
+    }
+    if is_dynamic_js_cmd(rhs, src, &scope.tainted_cmd_vars, 0) {
+        scope.tainted_cmd_vars.insert(name.to_string());
+    } else {
+        scope.tainted_cmd_vars.remove(name);
+    }
+    if is_all_static_js_strings(rhs, src, 0) {
+        scope.static_str_vars.insert(name.to_string());
+    } else {
+        scope.static_str_vars.remove(name);
+    }
+    if is_safe_js_html(rhs, src, scope, 0) {
+        scope.safe_html_vars.insert(name.to_string());
+    } else {
+        scope.safe_html_vars.remove(name);
+    }
+}
+
+fn unwrap_ts_expr(mut node: Node<'_>) -> Node<'_> {
+    for _ in 0..MAX_AST_DEPTH {
+        if matches!(
+            node.kind(),
+            "parenthesized_expression"
+                | "as_expression"
+                | "non_null_expression"
+                | "satisfies_expression"
+        ) {
+            let mut cursor = node.walk();
+            let Some(inner) = node
+                .named_children(&mut cursor)
+                .find(|c| c.kind() != "comment")
+            else {
+                break;
+            };
+            node = inner;
+        } else {
+            break;
         }
     }
+    node
 }
 
 fn is_static_js_string(node: Node<'_>, depth: usize) -> bool {
     if depth > MAX_AST_DEPTH {
         return false;
     }
-    match node.kind() {
+    let target = unwrap_ts_expr(node);
+    match target.kind() {
         "string" => true,
-        "template_string" => !contains_kind(node, "template_substitution", depth),
-        "parenthesized_expression" => {
-            let mut cursor = node.walk();
-            node.named_children(&mut cursor)
-                .all(|c| is_static_js_string(c, depth + 1))
-        }
+        "template_string" => !contains_kind(target, "template_substitution", depth),
         _ => false,
     }
 }
 
-fn is_all_static_js_strings(node: Node<'_>, depth: usize) -> bool {
+fn is_all_static_js_strings(node: Node<'_>, src: &str, depth: usize) -> bool {
     if depth > MAX_AST_DEPTH {
         return false;
     }
-    if is_static_js_string(node, depth) {
+    let target = unwrap_ts_expr(node);
+    if is_static_js_string(target, depth) {
         return true;
     }
-    if node.kind() == "binary_expression"
-        && let Some(left) = node.child_by_field_name("left")
-        && let Some(right) = node.child_by_field_name("right")
+    if target.kind() == "binary_expression"
+        && target
+            .child_by_field_name("operator")
+            .is_some_and(|op| node_text(op, src) == "+")
+        && let Some(left) = target.child_by_field_name("left")
+        && let Some(right) = target.child_by_field_name("right")
     {
-        return is_all_static_js_strings(left, depth + 1)
-            && is_all_static_js_strings(right, depth + 1);
+        return is_all_static_js_strings(left, src, depth + 1)
+            && is_all_static_js_strings(right, src, depth + 1);
     }
     false
+}
+
+fn is_dompurify_receiver(node: Node<'_>, src: &str) -> bool {
+    let target = unwrap_ts_expr(node);
+    match target.kind() {
+        "identifier" => node_text(target, src).eq_ignore_ascii_case("dompurify"),
+        "member_expression" => {
+            let prop = target
+                .child_by_field_name("property")
+                .map_or("", |n| node_text(n, src));
+            if prop.eq_ignore_ascii_case("dompurify") {
+                return true;
+            }
+            prop == "default"
+                && target
+                    .child_by_field_name("object")
+                    .is_some_and(|obj| is_dompurify_receiver(obj, src))
+        }
+        "call_expression" => target
+            .child_by_field_name("function")
+            .is_some_and(|func| match func.kind() {
+                "identifier" => {
+                    let name = node_text(func, src);
+                    name.eq_ignore_ascii_case("dompurify")
+                        || name.eq_ignore_ascii_case("createdompurify")
+                }
+                "member_expression" => func.child_by_field_name("property").is_some_and(|p| {
+                    let name = node_text(p, src);
+                    name.eq_ignore_ascii_case("dompurify")
+                        || name.eq_ignore_ascii_case("createdompurify")
+                }),
+                _ => false,
+            }),
+        _ => false,
+    }
+}
+
+fn is_dompurify_sanitize_call(node: Node<'_>, src: &str) -> bool {
+    let target = unwrap_ts_expr(node);
+    if target.kind() != "call_expression" {
+        return false;
+    }
+    let Some(func) = target.child_by_field_name("function") else {
+        return false;
+    };
+    if func.kind() != "member_expression" {
+        return false;
+    }
+    let Some(prop) = func.child_by_field_name("property") else {
+        return false;
+    };
+    node_text(prop, src) == "sanitize"
+        && func
+            .child_by_field_name("object")
+            .is_some_and(|obj| is_dompurify_receiver(obj, src))
+}
+
+fn is_safe_js_html(node: Node<'_>, src: &str, scope: &JsScope, depth: usize) -> bool {
+    if depth > MAX_AST_DEPTH {
+        return false;
+    }
+    let target = unwrap_ts_expr(node);
+    is_all_static_js_strings(target, src, depth)
+        || is_dompurify_sanitize_call(target, src)
+        || (target.kind() == "identifier" && scope.safe_html_vars.contains(node_text(target, src)))
 }
 
 fn is_dynamic_js_cmd(
@@ -211,21 +447,17 @@ fn is_dynamic_js_cmd(
     if depth > MAX_AST_DEPTH {
         return false;
     }
-    match node.kind() {
-        "template_string" => contains_kind(node, "template_substitution", depth),
+    let target = unwrap_ts_expr(node);
+    match target.kind() {
+        "template_string" => contains_kind(target, "template_substitution", depth),
         "binary_expression" => {
-            let op = node
+            let op = target
                 .child_by_field_name("operator")
                 .map_or("+", |o| node_text(o, src));
-            op == "+" && !is_all_static_js_strings(node, depth)
+            op == "+" && !is_all_static_js_strings(target, src, depth)
         }
-        "identifier" => tainted_vars.contains(node_text(node, src)),
+        "identifier" => tainted_vars.contains(node_text(target, src)),
         "call_expression" => true,
-        "parenthesized_expression" => {
-            let mut cursor = node.walk();
-            node.named_children(&mut cursor)
-                .any(|c| is_dynamic_js_cmd(c, src, tainted_vars, depth + 1))
-        }
         _ => false,
     }
 }
@@ -237,31 +469,42 @@ fn first_arg(args_node: Node<'_>) -> Option<Node<'_>> {
         .find(|c| c.kind() != "comment")
 }
 
-fn check_eval_call(node: Node<'_>, file: &ScannedFile, findings: &mut Vec<Finding>) {
+fn is_global_or_bare_ident(node: Node<'_>, src: &str, ident: &str) -> bool {
+    match node.kind() {
+        "identifier" => node_text(node, src) == ident,
+        "member_expression" => {
+            let obj = node
+                .child_by_field_name("object")
+                .map_or("", |n| node_text(n, src));
+            let prop = node
+                .child_by_field_name("property")
+                .map_or("", |n| node_text(n, src));
+            matches!(obj, "window" | "globalThis" | "self" | "global") && prop == ident
+        }
+        _ => false,
+    }
+}
+
+fn has_dynamic_arg(args: Node<'_>, src: &str) -> bool {
+    let mut cursor = args.walk();
+    args.named_children(&mut cursor)
+        .filter(|c| c.kind() != "comment")
+        .any(|arg| !is_all_static_js_strings(arg, src, 0))
+}
+
+fn check_eval_or_function_call(node: Node<'_>, file: &ScannedFile, findings: &mut Vec<Finding>) {
     let src = &file.content;
     let Some(func) = node.child_by_field_name("function") else {
         return;
     };
-    let is_eval = match func.kind() {
-        "identifier" => node_text(func, src) == "eval",
-        "member_expression" => {
-            let obj = func
-                .child_by_field_name("object")
-                .map_or("", |n| node_text(n, src));
-            let prop = func
-                .child_by_field_name("property")
-                .map_or("", |n| node_text(n, src));
-            matches!(obj, "window" | "globalThis" | "self" | "global") && prop == "eval"
-        }
-        _ => false,
-    };
-    if !is_eval {
+    let Some(args) = node.child_by_field_name("arguments") else {
         return;
-    }
-    if let Some(args) = node.child_by_field_name("arguments")
-        && let Some(arg) = first_arg(args)
-        && !is_static_js_string(arg, 0)
-    {
+    };
+    if is_global_or_bare_ident(func, src, "eval") {
+        if first_arg(args).is_some_and(|arg| !is_all_static_js_strings(arg, src, 0)) {
+            findings.push(make_finding(file, &JS_001, node, None, None, None));
+        }
+    } else if is_global_or_bare_ident(func, src, "Function") && has_dynamic_arg(args, src) {
         findings.push(make_finding(file, &JS_001, node, None, None, None));
     }
 }
@@ -271,35 +514,22 @@ fn check_new_function(node: Node<'_>, file: &ScannedFile, findings: &mut Vec<Fin
     let Some(ctor) = node.child_by_field_name("constructor") else {
         return;
     };
-    let is_fn_ctor = match ctor.kind() {
-        "identifier" => node_text(ctor, src) == "Function",
-        "member_expression" => {
-            let obj = ctor
-                .child_by_field_name("object")
-                .map_or("", |n| node_text(n, src));
-            let prop = ctor
-                .child_by_field_name("property")
-                .map_or("", |n| node_text(n, src));
-            matches!(obj, "window" | "globalThis" | "self" | "global") && prop == "Function"
-        }
-        _ => false,
-    };
-    if !is_fn_ctor {
+    if !is_global_or_bare_ident(ctor, src, "Function") {
         return;
     }
-    if let Some(args) = node.child_by_field_name("arguments") {
-        let mut cursor = args.walk();
-        let has_dynamic = args
-            .named_children(&mut cursor)
-            .filter(|c| c.kind() != "comment")
-            .any(|arg| !is_static_js_string(arg, 0));
-        if has_dynamic {
-            findings.push(make_finding(file, &JS_001, node, None, None, None));
-        }
+    if let Some(args) = node.child_by_field_name("arguments")
+        && has_dynamic_arg(args, src)
+    {
+        findings.push(make_finding(file, &JS_001, node, None, None, None));
     }
 }
 
-fn check_inner_html_assignment(node: Node<'_>, file: &ScannedFile, findings: &mut Vec<Finding>) {
+fn check_inner_html_assignment(
+    node: Node<'_>,
+    file: &ScannedFile,
+    scope: &JsScope,
+    findings: &mut Vec<Finding>,
+) {
     let src = &file.content;
     let Some(left) = node.child_by_field_name("left") else {
         return;
@@ -310,13 +540,13 @@ fn check_inner_html_assignment(node: Node<'_>, file: &ScannedFile, findings: &mu
     if left.kind() == "member_expression"
         && let Some(prop) = left.child_by_field_name("property")
         && matches!(node_text(prop, src), "innerHTML" | "outerHTML")
-        && !is_static_js_string(right, 0)
+        && !is_safe_js_html(right, src, scope, 0)
     {
         findings.push(make_finding(file, &JS_002, node, None, None, None));
     }
 }
 
-fn is_static_html_object(node: Node<'_>, src: &str) -> bool {
+fn is_safe_html_object(node: Node<'_>, src: &str, scope: &JsScope) -> bool {
     let target = if node.kind() == "jsx_expression" {
         let mut cursor = node.walk();
         let Some(inner) = node
@@ -329,6 +559,7 @@ fn is_static_html_object(node: Node<'_>, src: &str) -> bool {
     } else {
         node
     };
+    let target = unwrap_ts_expr(target);
     if target.kind() != "object" {
         return false;
     }
@@ -340,7 +571,7 @@ fn is_static_html_object(node: Node<'_>, src: &str) -> bool {
         {
             let k = node_text(key, src).trim_matches('"').trim_matches('\'');
             if k == "__html" {
-                return is_static_js_string(val, 0);
+                return is_safe_js_html(val, src, scope, 0);
             }
         }
     }
@@ -350,6 +581,7 @@ fn is_static_html_object(node: Node<'_>, src: &str) -> bool {
 fn check_jsx_dangerously_set_inner_html(
     node: Node<'_>,
     file: &ScannedFile,
+    scope: &JsScope,
     findings: &mut Vec<Finding>,
 ) {
     let src = &file.content;
@@ -363,7 +595,7 @@ fn check_jsx_dangerously_set_inner_html(
     }
     let is_safe = named
         .next()
-        .is_some_and(|val| is_static_html_object(val, src));
+        .is_some_and(|val| is_safe_html_object(val, src, scope));
     if !is_safe {
         findings.push(make_finding(file, &JS_002, node, None, None, None));
     }
@@ -372,6 +604,7 @@ fn check_jsx_dangerously_set_inner_html(
 fn check_object_dangerously_set_inner_html(
     node: Node<'_>,
     file: &ScannedFile,
+    scope: &JsScope,
     findings: &mut Vec<Finding>,
 ) {
     let src = &file.content;
@@ -384,16 +617,35 @@ fn check_object_dangerously_set_inner_html(
     }
     let is_safe = node
         .child_by_field_name("value")
-        .is_some_and(|val| is_static_html_object(val, src));
+        .is_some_and(|val| is_safe_html_object(val, src, scope));
     if !is_safe {
         findings.push(make_finding(file, &JS_002, node, None, None, None));
     }
 }
 
+fn is_exec_receiver(obj: &str, scope: &JsScope) -> bool {
+    if obj.starts_with("require(") || scope.child_process_aliases.contains(obj) {
+        return true;
+    }
+    let tail = obj.rsplit('.').next().unwrap_or(obj);
+    let lower = tail.to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "child_process"
+            | "childprocess"
+            | "child_proc"
+            | "childproc"
+            | "cp"
+            | "shell"
+            | "shelljs"
+            | "proc"
+    )
+}
+
 fn check_exec_call(
     node: Node<'_>,
     file: &ScannedFile,
-    tainted_vars: &HashSet<String>,
+    scope: &JsScope,
     findings: &mut Vec<Finding>,
 ) {
     let src = &file.content;
@@ -409,10 +661,7 @@ fn check_exec_call(
             let prop = func
                 .child_by_field_name("property")
                 .map_or("", |n| node_text(n, src));
-            prop == "execSync"
-                || (prop == "exec"
-                    && (matches!(obj, "child_process" | "cp" | "shell" | "proc")
-                        || obj.starts_with("require(")))
+            prop == "execSync" || (prop == "exec" && is_exec_receiver(obj, scope))
         }
         _ => false,
     };
@@ -421,8 +670,219 @@ fn check_exec_call(
     }
     if let Some(args) = node.child_by_field_name("arguments")
         && let Some(cmd_arg) = first_arg(args)
-        && is_dynamic_js_cmd(cmd_arg, src, tainted_vars, 0)
+        && is_dynamic_js_cmd(cmd_arg, src, &scope.tainted_cmd_vars, 0)
     {
         findings.push(make_finding(file, &JS_003, node, None, None, None));
+    }
+}
+
+fn option_enables_shell(node: Node<'_>, src: &str) -> bool {
+    let target = unwrap_ts_expr(node);
+    if target.kind() != "object" {
+        return false;
+    }
+    let mut cursor = target.walk();
+    for child in target.named_children(&mut cursor) {
+        if child.kind() != "pair" {
+            continue;
+        }
+        let (Some(key), Some(val)) = (
+            child.child_by_field_name("key"),
+            child.child_by_field_name("value"),
+        ) else {
+            continue;
+        };
+        let k = node_text(key, src).trim_matches(['"', '\'']);
+        if k != "shell" {
+            continue;
+        }
+        let v = unwrap_ts_expr(val);
+        if v.kind() == "true" {
+            return true;
+        }
+        if is_static_js_string(v, 0) {
+            let raw = node_text(v, src).trim_matches(['"', '\'', '`']);
+            return !raw.is_empty();
+        }
+    }
+    false
+}
+
+fn is_static_or_known_static(node: Node<'_>, src: &str, scope: &JsScope) -> bool {
+    let target = unwrap_ts_expr(node);
+    is_all_static_js_strings(target, src, 0)
+        || (target.kind() == "identifier" && scope.static_str_vars.contains(node_text(target, src)))
+}
+
+fn check_spawn_shell_call(
+    node: Node<'_>,
+    file: &ScannedFile,
+    scope: &JsScope,
+    findings: &mut Vec<Finding>,
+) {
+    let src = &file.content;
+    let Some(func) = node.child_by_field_name("function") else {
+        return;
+    };
+    let is_spawn_fn = match func.kind() {
+        "identifier" => matches!(
+            node_text(func, src),
+            "spawn" | "spawnSync" | "execFile" | "execFileSync"
+        ),
+        "member_expression" => func.child_by_field_name("property").is_some_and(|p| {
+            matches!(
+                node_text(p, src),
+                "spawn" | "spawnSync" | "execFile" | "execFileSync"
+            )
+        }),
+        _ => false,
+    };
+    if !is_spawn_fn {
+        return;
+    }
+    let Some(args_node) = node.child_by_field_name("arguments") else {
+        return;
+    };
+    let mut cursor = args_node.walk();
+    let args: Vec<Node<'_>> = args_node
+        .named_children(&mut cursor)
+        .filter(|c| c.kind() != "comment")
+        .collect();
+    let Some(opts_idx) = args
+        .iter()
+        .enumerate()
+        .skip(1)
+        .find_map(|(i, a)| option_enables_shell(*a, src).then_some(i))
+    else {
+        return;
+    };
+    let cmd_dynamic = args
+        .first()
+        .is_some_and(|cmd| !is_static_or_known_static(*cmd, src, scope));
+    let args_dynamic = opts_idx > 1
+        && args.get(1).is_some_and(|arg1| {
+            let target = unwrap_ts_expr(*arg1);
+            if target.kind() == "array" {
+                let mut ac = target.walk();
+                target
+                    .named_children(&mut ac)
+                    .filter(|c| c.kind() != "comment")
+                    .any(|el| !is_static_or_known_static(el, src, scope))
+            } else {
+                true
+            }
+        });
+    if cmd_dynamic || args_dynamic {
+        findings.push(make_finding(file, &JS_003, node, None, None, None));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::PathBuf;
+
+    use uirapia_core::LineIndex;
+
+    use super::*;
+
+    fn scan_js(name: &str, src: &str) -> Vec<Finding> {
+        let file = ScannedFile {
+            abs_path: PathBuf::from(name),
+            rel_path: PathBuf::from(name),
+            content: src.to_string(),
+            line_index: LineIndex::new(src),
+        };
+        scan(&file, None)
+    }
+
+    #[test]
+    fn dompurify_and_static_concat_do_not_trigger_js_002() {
+        let safe_tsx = r#"
+import DOMPurify from 'dompurify';
+import createDOMPurify from 'dompurify';
+import React from 'react';
+export function View(el: HTMLElement, bio: string) {
+  el.innerHTML = DOMPurify.sanitize(bio);
+  el.innerHTML = (DOMPurify.sanitize(bio) as string);
+  el.innerHTML = createDOMPurify(window).sanitize(bio);
+  el.innerHTML = "<b>" + "ok" + "</b>";
+  let h = bio;
+  h = DOMPurify.sanitize(bio);
+  el.innerHTML = h;
+  const node = React.createElement('div', { dangerouslySetInnerHTML: { __html: DOMPurify.sanitize(bio) } });
+  return <div>{node}<span dangerouslySetInnerHTML={{ __html: DOMPurify.sanitize(bio) }} /></div>;
+}
+"#;
+        let safe_hits = scan_js("view.tsx", safe_tsx);
+        assert_eq!(safe_hits.len(), 0, "unexpected FPs: {safe_hits:?}");
+
+        let unsafe_tsx = r#"
+export function Bad(el: HTMLElement, bio: string) {
+  el.innerHTML = bio;
+  el.innerHTML = "<b>" + bio + "</b>";
+  let h = DOMPurify.sanitize(bio);
+  h = bio;
+  el.innerHTML = h;
+  return <div dangerouslySetInnerHTML={{ __html: bio }} />;
+}
+"#;
+        let bad_hits = scan_js("bad.tsx", unsafe_tsx);
+        assert_eq!(
+            bad_hits
+                .iter()
+                .filter(|f| f.rule_id == "UIRAPIA-JS-002")
+                .count(),
+            4,
+            "got: {bad_hits:?}"
+        );
+    }
+
+    #[test]
+    fn function_call_without_new_childprocess_exec_spawn_shell_and_taint_kill() {
+        let unsafe_js = r"
+import cpAlias from 'node:child_process';
+import childProcess from 'node:child_process';
+export function run(src, dir, userCmd, host) {
+  const r1 = Function('x', src)(1);
+  const r2 = globalThis.Function('x', src);
+  childProcess.exec('ls ' + dir);
+  cpAlias.exec('ls ' + dir);
+  spawn('ls', [dir], { shell: true });
+  spawn(userCmd, { shell: true });
+  childProcess.spawnSync('ping', ['-c', '1', host], { shell: '/bin/sh' });
+  return [r1, r2];
+}
+";
+        let hits = scan_js("exec.js", unsafe_js);
+        assert_eq!(
+            hits.iter()
+                .filter(|f| f.rule_id == "UIRAPIA-JS-001")
+                .count(),
+            2,
+            "expected 2 JS-001 hits, got: {hits:?}"
+        );
+        assert_eq!(
+            hits.iter()
+                .filter(|f| f.rule_id == "UIRAPIA-JS-003")
+                .count(),
+            5,
+            "expected 5 JS-003 hits, got: {hits:?}"
+        );
+
+        let safe_js = r#"
+import { exec, spawn } from 'node:child_process';
+export function safe(dir, host) {
+  const fn1 = Function('x', 'return x + 1')(1);
+  spawn('ping', ['-c', '1', host]);
+  spawn('ping', ['-c', '1', host], { shell: false });
+  const ok = /^[a-z]+$/.exec(host);
+  let cmd = `ls ${dir}`;
+  cmd = "ls -la";
+  exec(cmd);
+  return { fn1, ok };
+}
+"#;
+        let safe_hits = scan_js("safe.js", safe_js);
+        assert_eq!(safe_hits.len(), 0, "unexpected FPs: {safe_hits:?}");
     }
 }

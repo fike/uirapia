@@ -6,6 +6,8 @@ export function renderAndPingSafe(container, userBio, userHost) {
   const docHint = "Avoid eval(input) and execSync(`sh -c ${cmd}`)";
   container.textContent = userBio;
   container.innerHTML = "";
+  container.innerHTML = DOMPurify.sanitize(userBio);
+  container.innerHTML = "<b>" + "ok" + "</b>";
   const hostMatch = /^[a-z0-9.-]+$/i.exec(userHost);
   const output = execFileSync("ping", ["-c", "1", "--", userHost]);
   return { docHint, hostMatch, output };

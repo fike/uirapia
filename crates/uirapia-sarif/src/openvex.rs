@@ -967,4 +967,381 @@ mod tests {
         assert_eq!(impact.matches("uirapia fingerprint:").count(), 1);
         assert!(impact.ends_with(&format!("(uirapia fingerprint: {lower_fp})")));
     }
+
+    #[test]
+    fn validate_openvex_status_and_justification_cover_all_arms_and_reject_invalid() {
+        for (raw, expected) in [
+            ("not_affected", "not_affected"),
+            ("  NOT_AFFECTED ", "not_affected"),
+            ("under_investigation", "under_investigation"),
+            ("fixed", "fixed"),
+            ("affected", "affected"),
+        ] {
+            assert_eq!(validate_openvex_status(raw), Ok(expected));
+        }
+        for invalid in ["", "xyzzy", "false_positive", "unknown"] {
+            assert!(
+                validate_openvex_status(invalid).is_err(),
+                "expected invalid status rejected: {invalid}"
+            );
+        }
+
+        for (raw, expected) in [
+            ("component_not_present", "component_not_present"),
+            (" COMPONENT_NOT_PRESENT ", "component_not_present"),
+            ("vulnerable_code_not_present", "vulnerable_code_not_present"),
+            (
+                "vulnerable_code_not_in_execute_path",
+                "vulnerable_code_not_in_execute_path",
+            ),
+            (
+                "vulnerable_code_cannot_be_controlled_by_adversary",
+                "vulnerable_code_cannot_be_controlled_by_adversary",
+            ),
+            (
+                "inline_mitigations_already_exist",
+                "inline_mitigations_already_exist",
+            ),
+        ] {
+            assert_eq!(validate_openvex_justification(raw), Ok(expected));
+        }
+        for invalid in ["", "xyzzy", "invalid_justification"] {
+            assert!(
+                validate_openvex_justification(invalid).is_err(),
+                "expected invalid justification rejected: {invalid}"
+            );
+        }
+    }
+
+    #[test]
+    fn osv_vuln_iri_and_fingerprint_marker_stripping_kill_all_mutants() {
+        for id in [
+            "CVE-2023-2650",
+            "GHSA-1234-abcd-5678",
+            "RUSTSEC-2023-0044",
+            "PYSEC-2024-0001",
+            "GO-2024-0001",
+            "cve-2023-2650",
+        ] {
+            assert_eq!(
+                osv_vuln_iri(id),
+                Some(format!("https://osv.dev/vulnerability/{id}"))
+            );
+        }
+        assert_eq!(osv_vuln_iri("UIRAPIA-PY-001"), None);
+
+        assert_eq!(
+            find_uirapia_marker_start("myuirapia fingerprint:", 10),
+            None
+        );
+        assert_eq!(
+            find_uirapia_marker_start("my_uirapia fingerprint:", 11),
+            None
+        );
+        assert_eq!(find_uirapia_marker_start("uirapiafingerprint:", 7), None);
+        assert_eq!(
+            find_uirapia_marker_start("(uirapia fingerprint:", 9),
+            Some(1)
+        );
+        assert_eq!(
+            find_uirapia_marker_start("uirapia fingerprint:", 8),
+            Some(0)
+        );
+
+        let fp = "a1b2c3d4e5f60718".repeat(4);
+        let unwrapped = format!("prefix uirapia fingerprint: {fp} suffix");
+        assert_eq!(
+            marker_span_end(&unwrapped, 28, unwrapped.get(28..).unwrap_or(""), false),
+            Some(28 + 64)
+        );
+        let short_fp = fp.get(..63).unwrap_or("");
+        assert_eq!(marker_span_end(short_fp, 0, short_fp, false), None);
+        assert_eq!(strip_fingerprint_markers(&unwrapped), "prefix suffix");
+
+        let dots = "abc (uirapia fingerprint: abcd...) tail";
+        assert_eq!(
+            marker_span_end(dots, 26, dots.get(26..).unwrap_or(""), true),
+            Some(34)
+        );
+        assert_eq!(strip_fingerprint_markers(dots), "abc tail");
+
+        let spaces = "abc (uirapia fingerprint: abcd   ) tail";
+        assert_eq!(
+            marker_span_end(spaces, 26, spaces.get(26..).unwrap_or(""), true),
+            Some(34)
+        );
+        assert_eq!(strip_fingerprint_markers(spaces), "abc tail");
+
+        let bad_between = "abc (uirapia fingerprint: abcdxyz) tail";
+        assert_eq!(
+            marker_span_end(bad_between, 26, bad_between.get(26..).unwrap_or(""), true),
+            None
+        );
+
+        assert_eq!(
+            strip_fingerprint_markers(&format!("note (uirapia fingerprint:{fp})")),
+            "note"
+        );
+        assert_eq!(
+            strip_fingerprint_markers(&format!("note (uirapia fingerprint:   {fp})")),
+            "note"
+        );
+    }
+
+    #[test]
+    fn build_statement_for_vuln_covers_summary_fix_and_reachability() {
+        let make_vuln = |summary: &str, fixed: &str, reachable: bool, fp_ch: &str| {
+            SbomVulnerability::new(
+                "CVE-2023-2650".to_string(),
+                "pkg:cargo/openssl@0.10.50".to_string(),
+                "openssl".to_string(),
+                "0.10.50".to_string(),
+                fixed.to_string(),
+                "cargo".to_string(),
+                "Cargo.lock".to_string(),
+                uirapia_core::Severity::High,
+                summary.to_string(),
+                reachable,
+                0.1,
+                false,
+                fp_ch.repeat(64),
+            )
+        };
+
+        let with_summary = build_statement_for_vuln(
+            &make_vuln("Buffer overflow", "0.10.55", true, "a"),
+            None,
+            "2026-12-25T00:00:00Z",
+        );
+        assert_eq!(
+            with_summary.vulnerability.description.as_deref(),
+            Some("Buffer overflow")
+        );
+        assert_eq!(with_summary.status, "affected");
+        assert!(
+            with_summary
+                .action_statement
+                .as_deref()
+                .is_some_and(|a| a.contains("Upgrade `openssl` from `0.10.50` to >= `0.10.55`"))
+        );
+
+        let no_summary_empty_fix =
+            build_statement_for_vuln(&make_vuln("", "", true, "b"), None, "2026-12-25T00:00:00Z");
+        assert!(no_summary_empty_fix.vulnerability.description.is_none());
+        assert!(
+            no_summary_empty_fix
+                .action_statement
+                .as_deref()
+                .is_some_and(|a| a.contains("No upstream fix available yet"))
+        );
+
+        let sentinel_fix = build_statement_for_vuln(
+            &make_vuln("Unpatched", "999999.0.0", true, "c"),
+            None,
+            "2026-12-25T00:00:00Z",
+        );
+        assert!(
+            sentinel_fix
+                .action_statement
+                .as_deref()
+                .is_some_and(|a| a.contains("No upstream fix available yet"))
+        );
+
+        let not_imported = build_statement_for_vuln(
+            &make_vuln("Unused dep", "0.10.55", false, "d"),
+            None,
+            "2026-12-25T00:00:00Z",
+        );
+        assert_eq!(not_imported.status, "not_affected");
+        assert_eq!(
+            not_imported.justification.as_deref(),
+            Some("vulnerable_code_not_in_execute_path")
+        );
+        assert!(
+            not_imported
+                .impact_statement
+                .as_deref()
+                .is_some_and(|i| i.contains("no workspace source imports"))
+        );
+    }
+
+    #[test]
+    fn build_statement_for_vuln_respects_baseline_overrides() {
+        let make_vuln = |summary: &str, fixed: &str, reachable: bool, fp_ch: &str| {
+            SbomVulnerability::new(
+                "CVE-2023-2650".to_string(),
+                "pkg:cargo/openssl@0.10.50".to_string(),
+                "openssl".to_string(),
+                "0.10.50".to_string(),
+                fixed.to_string(),
+                "cargo".to_string(),
+                "Cargo.lock".to_string(),
+                uirapia_core::Severity::High,
+                summary.to_string(),
+                reachable,
+                0.1,
+                false,
+                fp_ch.repeat(64),
+            )
+        };
+        let fp_na = "e".repeat(64);
+        let fp_aff = "f".repeat(64);
+        let mut bl = Baseline::default();
+        bl.entries.extend([
+            BaselineEntry::new(
+                fp_na,
+                "CVE-2023-2650".to_string(),
+                "not_affected".to_string(),
+                "component_not_present | Not bundled".to_string(),
+            ),
+            BaselineEntry::new(
+                fp_aff,
+                "CVE-2023-2650".to_string(),
+                "affected".to_string(),
+                "component_not_present | Exploitable in prod".to_string(),
+            ),
+        ]);
+        let overridden_na = build_statement_for_vuln(
+            &make_vuln("Overridden NA", "0.10.55", true, "e"),
+            Some(&bl),
+            "2026-12-25T00:00:00Z",
+        );
+        assert_eq!(overridden_na.status, "not_affected");
+        assert_eq!(
+            overridden_na.justification.as_deref(),
+            Some("component_not_present")
+        );
+        assert!(overridden_na.impact_statement.is_some());
+
+        let overridden_aff = build_statement_for_vuln(
+            &make_vuln("Overridden AFF", "0.10.55", false, "f"),
+            Some(&bl),
+            "2026-12-25T00:00:00Z",
+        );
+        assert_eq!(overridden_aff.status, "affected");
+        assert!(overridden_aff.justification.is_none());
+        assert!(overridden_aff.action_statement.is_some());
+    }
+
+    #[test]
+    fn build_statement_for_extra_baseline_covers_all_statuses() {
+        let mut extra_bl = Baseline::default();
+        extra_bl.entries.extend([
+            BaselineEntry::new(
+                "1".repeat(64),
+                "UIRAPIA-PY-001".to_string(),
+                "not_affected".to_string(),
+                "component_not_present | Not bundled".to_string(),
+            ),
+            BaselineEntry::new(
+                "2".repeat(64),
+                "UIRAPIA-JS-001".to_string(),
+                "affected".to_string(),
+                "component_not_present | Exploitable in prod".to_string(),
+            ),
+            BaselineEntry::new(
+                "3".repeat(64),
+                "UIRAPIA-GO-001".to_string(),
+                "under_investigation".to_string(),
+                "Checking call graph".to_string(),
+            ),
+        ]);
+        let extra_doc = build_openvex_document(
+            "demo",
+            &SbomReport::new(Vec::new(), Vec::new()),
+            Some(&extra_bl),
+            "0.3.0",
+            Some("2026-12-25T00:00:00Z"),
+        );
+        assert_eq!(extra_doc.statements.len(), 3);
+        let s0 = extra_doc.statements.first();
+        assert_eq!(s0.map(|s| s.status.as_str()), Some("not_affected"));
+        assert_eq!(
+            s0.and_then(|s| s.justification.as_deref()),
+            Some("component_not_present")
+        );
+        assert!(
+            s0.and_then(|s| s.impact_statement.as_deref())
+                .is_some_and(|i| i.starts_with("Not bundled ("))
+        );
+
+        let s1 = extra_doc.statements.get(1);
+        assert_eq!(s1.map(|s| s.status.as_str()), Some("affected"));
+        assert!(s1.and_then(|s| s.action_statement.as_deref()).is_some());
+        assert!(s1.and_then(|s| s.status_notes.as_deref()).is_none());
+        assert!(s1.and_then(|s| s.justification.as_deref()).is_none());
+
+        let s2 = extra_doc.statements.get(2);
+        assert_eq!(s2.map(|s| s.status.as_str()), Some("under_investigation"));
+        assert!(s2.and_then(|s| s.status_notes.as_deref()).is_some());
+        assert!(s2.and_then(|s| s.action_statement.as_deref()).is_none());
+        assert!(s2.and_then(|s| s.impact_statement.as_deref()).is_none());
+    }
+
+    #[test]
+    fn upsert_openvex_triage_preserves_other_statements_distinguishes_insert_vs_update_and_handles_affected()
+     {
+        let fp1 = "1".repeat(64);
+        let fp2 = "2".repeat(64);
+        let in1 = VexTriageInput {
+            fingerprint: &fp1,
+            rule_id: "UIRAPIA-PY-001",
+            status: "affected",
+            vex_justification: None,
+            justification: "Confirmed reachable sink",
+            purl: None,
+            workspace_name: "demo-repo",
+            tool_version: "0.3.0",
+        };
+        let (doc1, act1) = upsert_openvex_triage(None, &in1);
+        assert_eq!(act1, "inserted");
+        assert_eq!(doc1.statements.len(), 1);
+        let st0 = doc1.statements.first();
+        assert_eq!(st0.map(|s| s.status.as_str()), Some("affected"));
+        assert!(st0.and_then(|s| s.action_statement.as_deref()).is_some());
+        assert!(st0.and_then(|s| s.status_notes.as_deref()).is_none());
+        assert!(st0.and_then(|s| s.impact_statement.as_deref()).is_none());
+        assert!(st0.is_some_and(|s| statement_matches_fingerprint(s, &fp1)));
+        assert!(st0.is_some_and(|s| !statement_matches_fingerprint(s, &fp2)));
+
+        let in2 = VexTriageInput {
+            fingerprint: &fp2,
+            rule_id: "CVE-2023-2650",
+            status: "not_affected",
+            vex_justification: Some("inline_mitigations_already_exist"),
+            justification: "Mitigated by strict TLS profile",
+            purl: Some("pkg:cargo/openssl@0.10.50"),
+            workspace_name: "demo-repo",
+            tool_version: "0.3.0",
+        };
+        let (doc2, act2) = upsert_openvex_triage(Some(doc1), &in2);
+        assert_eq!(act2, "inserted");
+        assert_eq!(doc2.statements.len(), 2);
+
+        let in1_update = VexTriageInput {
+            fingerprint: &fp1,
+            rule_id: "UIRAPIA-PY-001",
+            status: "fixed",
+            vex_justification: None,
+            justification: "Replaced shell=True with argument array",
+            purl: None,
+            workspace_name: "demo-repo",
+            tool_version: "0.3.0",
+        };
+        let (doc3, act3) = upsert_openvex_triage(Some(doc2), &in1_update);
+        assert_eq!(act3, "updated");
+        assert_eq!(doc3.statements.len(), 2);
+        assert_eq!(doc3.version, 3);
+        assert!(
+            doc3.statements
+                .iter()
+                .any(|s| statement_matches_fingerprint(s, &fp2))
+        );
+        let updated = doc3
+            .statements
+            .iter()
+            .find(|s| statement_matches_fingerprint(s, &fp1));
+        assert_eq!(updated.map(|s| s.status.as_str()), Some("fixed"));
+        assert!(updated.and_then(|s| s.status_notes.as_deref()).is_some());
+    }
 }

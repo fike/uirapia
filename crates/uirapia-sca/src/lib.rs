@@ -1599,16 +1599,31 @@ end
         let parsed: Result<serde_json::Value, _> = serde_json::from_str(&raw);
         assert!(parsed.is_ok(), "invalid SCA corpus manifest");
         let Ok(manifest) = parsed else { return };
+        assert_eq!(
+            manifest
+                .get("scan_mode")
+                .and_then(serde_json::Value::as_str),
+            Some("assembled_lockfile")
+        );
+        for clean in manifest
+            .get("must_be_clean_files")
+            .and_then(serde_json::Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(serde_json::Value::as_str)
+        {
+            assert!(base.join(clean).is_file(), "missing clean fixture {clean}");
+        }
         let mut files = Vec::new();
-        for rel in [
-            "unsafe/Cargo.lock",
-            "unsafe/src/lib.rs",
-            "safe/Cargo.lock",
-            "safe/src/lib.rs",
+        for (disk_rel, virtual_rel) in [
+            ("unsafe/Cargo.lock.tmpl", "unsafe/Cargo.lock"),
+            ("unsafe/src/lib.rs", "unsafe/src/lib.rs"),
+            ("safe/Cargo.lock.tmpl", "safe/Cargo.lock"),
+            ("safe/src/lib.rs", "safe/src/lib.rs"),
         ] {
-            let content = std::fs::read_to_string(base.join(rel)).unwrap_or_default();
-            assert_ne!(content.len(), 0, "missing {rel}");
-            files.push(mem_file(rel, &content));
+            let content = std::fs::read_to_string(base.join(disk_rel)).unwrap_or_default();
+            assert_ne!(content.len(), 0, "missing {disk_rel}");
+            files.push(mem_file(virtual_rel, &content));
         }
         let mut got: Vec<(String, String, usize, usize, String, String)> =
             scan_workspace(&files, None)
@@ -1631,11 +1646,13 @@ end
             .into_iter()
             .flatten()
             .map(|item| {
+                let file = item
+                    .get("file")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("");
+                let virtual_file = file.strip_suffix(".tmpl").unwrap_or(file).to_string();
                 (
-                    item.get("file")
-                        .and_then(serde_json::Value::as_str)
-                        .unwrap_or("")
-                        .to_string(),
+                    virtual_file,
                     item.get("rule_id")
                         .and_then(serde_json::Value::as_str)
                         .unwrap_or("")

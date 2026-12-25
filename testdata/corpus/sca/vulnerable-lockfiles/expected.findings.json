@@ -1,9 +1,10 @@
 {
   "license": "Apache-2.0",
   "case": "sca-vulnerable-lockfiles",
+  "scan_mode": "assembled_lockfile",
   "expected_findings": [
     {
-      "file": "unsafe/Cargo.lock",
+      "file": "unsafe/Cargo.lock.tmpl",
       "rule_id": "UIRAPIA-SCA-001",
       "line": 6,
       "column": 1,
@@ -12,7 +13,7 @@
     }
   ],
   "must_be_clean_files": [
-    "safe/Cargo.lock",
+    "safe/Cargo.lock.tmpl",
     "safe/src/lib.rs"
   ]
 }

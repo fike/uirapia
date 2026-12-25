@@ -143,6 +143,23 @@ pub fn sanitize_terminal_text(raw: &str) -> String {
     sanitize_text_with_limit(raw, usize::MAX)
 }
 
+/// Strips ANSI CSI/OSC escape sequences, ASCII/Unicode control characters, and `BiDi` overrides
+/// from untrusted metadata fields (paths, rule IDs, remediations, URLs, SBOM/VEX fields) without
+/// applying the 240-character snippet truncation cap.
+///
+/// # Examples
+///
+/// ```
+/// let deep_path = format!("{}/app.py", "pkg/".repeat(70));
+/// let raw = format!("\x1b[31m{deep_path}\u{202E}\x1b[0m");
+/// let cleaned = uirapia_core::sanitize_metadata_field(&raw);
+/// assert_eq!(cleaned, deep_path);
+/// assert!(!cleaned.ends_with("..."));
+/// ```
+pub fn sanitize_metadata_field(raw: &str) -> String {
+    sanitize_text_with_limit(raw, usize::MAX)
+}
+
 /// Strips ANSI escape sequences and ASCII/Unicode control characters from untrusted code snippets,
 /// capping output length at 240 characters.
 pub fn sanitize_snippet(raw: &str) -> String {
@@ -183,6 +200,27 @@ mod tests {
         let sanitized = sanitize_terminal_text(&long_path);
         assert_eq!(sanitized, long_path);
         assert!(!sanitized.ends_with("..."));
+    }
+
+    #[test]
+    fn sanitize_metadata_field_preserves_long_paths_and_remediations_while_stripping_escapes() {
+        let deep_path = format!("{}/handler.py", "services/monorepo/pkg/".repeat(16));
+        assert!(deep_path.chars().count() > 300);
+        let hostile_path = format!("\x1b]8;;https://evil.example\x07{deep_path}\u{202E}\x1b[0m\n");
+        let cleaned_path = sanitize_metadata_field(&hostile_path);
+        assert_eq!(cleaned_path, deep_path);
+        assert!(!cleaned_path.ends_with("..."));
+        assert!(sanitize_snippet(&hostile_path).ends_with("..."));
+
+        let long_rem = format!(
+            "Replace unsafe API call. {} Always validate inputs before execution.",
+            "Parameterize every SQL placeholder cleanly. ".repeat(8)
+        );
+        assert!(long_rem.chars().count() > 300);
+        assert_eq!(
+            sanitize_metadata_field(&format!("\x1b[33m{long_rem}\u{2066}\t")),
+            format!("{long_rem} ")
+        );
     }
 
     #[test]

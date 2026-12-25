@@ -2,6 +2,7 @@
 
 //! Built-in Model Context Protocol (`MCP`) `JSON-RPC` 2.0 server over `stdio` for AI Code Agents.
 
+mod schema;
 mod tools;
 
 use std::io::{self, BufRead, Read, Write};
@@ -9,9 +10,24 @@ use std::io::{self, BufRead, Read, Write};
 use serde_json::{Value, json};
 use uirapia_core::{Finding, GitHistoryMode, RuleMetadata, ScanAdvisoriesStatus};
 
+use schema::tools_manifest;
+use tools::dispatch_tool_call;
 pub use tools::{TriageVexRequest, wrap_untrusted_snippet};
 
-use tools::{dispatch_tool_call, tools_manifest};
+/// Default number of severity-sorted findings returned when `max_findings` is omitted.
+pub const DEFAULT_MAX_FINDINGS: usize = 200;
+
+/// Maximum explicit `max_findings` page size accepted by finding-returning MCP tools.
+pub const MAX_FINDINGS_PAGE_LIMIT: usize = 1_000;
+
+/// Maximum number of arguments accepted by `uirapia_run_plugin`.
+pub const MAX_PLUGIN_ARGS: usize = 64;
+
+/// Maximum byte length of each individual argument passed to `uirapia_run_plugin`.
+pub const MAX_PLUGIN_ARG_BYTES: usize = 4_096;
+
+/// Maximum serialized JSON payload byte budget emitted inside a single MCP tool response (`2 MiB`).
+pub const MAX_MCP_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 
 /// Extensible request parameters passed to [`McpBackend::scan`].
 ///
@@ -158,6 +174,15 @@ pub trait McpBackend {
 
     /// Returns metadata for all active rules exposed to AI Code Agents.
     fn rules(&self) -> Vec<RuleMetadata>;
+
+    /// Returns active rules, optionally including additional workspace-confined declarative YAML
+    /// SAST rules from `rules_dir`.
+    fn rules_with_dir(&self, rules_dir: Option<&str>) -> Result<Vec<RuleMetadata>, String> {
+        match rules_dir {
+            None => Ok(self.rules()),
+            Some(_) => Err("custom `rules_dir` lookup is not enabled on this backend".to_string()),
+        }
+    }
 }
 
 fn jsonrpc_ok(id: &Value, result: &Value) -> Value {
@@ -177,6 +202,16 @@ fn jsonrpc_err(id: &Value, code: i32, message: &str) -> Value {
             "message": message
         }
     })
+}
+
+fn write_response<W: Write>(writer: &mut W, resp: &Value) -> Result<(), String> {
+    let encoded = serde_json::to_string(resp)
+        .map_err(|err| format!("failed serializing MCP response: {err}"))?;
+    writeln!(writer, "{encoded}")
+        .map_err(|err| format!("failed writing MCP output stream: {err}"))?;
+    writer
+        .flush()
+        .map_err(|err| format!("failed flushing MCP output stream: {err}"))
 }
 
 fn process_line<B: McpBackend>(raw_line: &str, backend: &B, server_version: &str) -> Option<Value> {
@@ -219,6 +254,8 @@ fn process_line<B: McpBackend>(raw_line: &str, backend: &B, server_version: &str
                 "tools": tools_manifest()
             }),
         )),
+        // Schema and argument validation errors return JSON-RPC `-32602`; runtime/backend failures
+        // return `Ok` with `isError: true`.
         "tools/call" => match dispatch_tool_call(backend, obj.get("params")) {
             Ok(result) => Some(jsonrpc_ok(req_id, &result)),
             Err(err_msg) => Some(jsonrpc_err(req_id, -32602, &err_msg)),
@@ -232,6 +269,9 @@ fn process_line<B: McpBackend>(raw_line: &str, backend: &B, server_version: &str
 }
 
 /// Runs the newline-delimited `JSON-RPC` 2.0 `MCP` server loop over `reader` and `writer`.
+///
+/// Non-UTF-8 request lines emit a `-32700` parse error without terminating the server loop, while
+/// lines exceeding the 4 MiB frame cap return an error.
 pub fn run_mcp_loop<R: BufRead, W: Write, B: McpBackend>(
     mut reader: R,
     mut writer: W,
@@ -239,31 +279,35 @@ pub fn run_mcp_loop<R: BufRead, W: Write, B: McpBackend>(
     server_version: &str,
 ) -> Result<(), String> {
     const MAX_MCP_LINE_BYTES: u64 = 4 * 1024 * 1024;
-    let mut line = String::new();
+    let mut buf = Vec::new();
     loop {
-        line.clear();
+        buf.clear();
         let read_bytes = (&mut reader)
             .take(MAX_MCP_LINE_BYTES + 1)
-            .read_line(&mut line)
+            .read_until(b'\n', &mut buf)
             .map_err(|err| format!("failed reading MCP input stream: {err}"))?;
         if read_bytes == 0 {
             break;
         }
-        if line.len() as u64 > MAX_MCP_LINE_BYTES {
+        if buf.len() as u64 > MAX_MCP_LINE_BYTES {
             return Err("MCP request line exceeds 4 MiB limit".to_string());
         }
-        let trimmed = line.trim();
-        if trimmed.is_empty() {
-            continue;
-        }
-        if let Some(resp) = process_line(trimmed, backend, server_version) {
-            let encoded = serde_json::to_string(&resp)
-                .map_err(|err| format!("failed serializing MCP response: {err}"))?;
-            writeln!(writer, "{encoded}")
-                .map_err(|err| format!("failed writing MCP output stream: {err}"))?;
-            writer
-                .flush()
-                .map_err(|err| format!("failed flushing MCP output stream: {err}"))?;
+        let resp = match std::str::from_utf8(&buf) {
+            Ok(line) => {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                process_line(trimmed, backend, server_version)
+            }
+            Err(_) => Some(jsonrpc_err(
+                &Value::Null,
+                -32700,
+                "Parse error: invalid UTF-8 input",
+            )),
+        };
+        if let Some(resp) = resp {
+            write_response(&mut writer, &resp)?;
         }
     }
     Ok(())
@@ -403,6 +447,26 @@ mod tests {
         }
     }
 
+    fn assert_tools_list_contract(tools_line: &str) {
+        let v: Value = serde_json::from_str(tools_line).unwrap_or(Value::Null);
+        let tools = v
+            .pointer("/result/tools")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        assert_eq!(tools.len(), 9);
+        for tool in &tools {
+            assert_eq!(
+                tool.pointer("/inputSchema/additionalProperties"),
+                Some(&json!(false))
+            );
+            assert!(tool.pointer("/annotations/readOnlyHint").is_some());
+            assert!(tool.pointer("/annotations/destructiveHint").is_some());
+            assert!(tool.pointer("/annotations/idempotentHint").is_some());
+            assert!(tool.pointer("/annotations/openWorldHint").is_some());
+        }
+    }
+
     #[test]
     fn mcp_loop_handles_handshake_tools_and_fences_untrusted_snippets() {
         let requests = [
@@ -431,7 +495,6 @@ mod tests {
 
         let text = String::from_utf8(out).unwrap_or_default();
         let lines: Vec<&str> = text.lines().collect();
-        // 13 requests with `id` (notification produces no output line).
         assert_eq!(lines.len(), 13);
 
         if let Some(init_line) = lines.first() {
@@ -447,17 +510,7 @@ mod tests {
         }
 
         if let Some(tools_line) = lines.get(2) {
-            assert!(tools_line.contains("uirapia_scan"));
-            assert!(tools_line.contains("git_history"));
-            assert!(tools_line.contains("max_commits"));
-            assert!(tools_line.contains("uirapia_explain_rule"));
-            assert!(tools_line.contains("uirapia_list_rules"));
-            assert!(tools_line.contains("uirapia_sbom"));
-            assert!(tools_line.contains("uirapia_image_scan"));
-            assert!(tools_line.contains("uirapia_list_plugins"));
-            assert!(tools_line.contains("uirapia_run_plugin"));
-            assert!(tools_line.contains("uirapia_triage_vex"));
-            assert!(tools_line.contains("uirapia_advisories_status"));
+            assert_tools_list_contract(tools_line);
         }
 
         if let Some(scan_line) = lines.get(3) {
@@ -476,8 +529,17 @@ mod tests {
             assert!(explain_line.contains("Avoid `sh -c`"));
         }
         if let Some(sbom_line) = lines.get(6) {
-            assert!(sbom_line.contains("CycloneDX"));
-            assert!(sbom_line.contains("with_vex"));
+            let v: Value = serde_json::from_str(sbom_line).unwrap_or(Value::Null);
+            assert!(
+                v.pointer("/result/content/0/text")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| s.contains("CycloneDX") && s.contains("with_vex"))
+            );
+            assert!(
+                v.pointer("/result/content/1/text")
+                    .and_then(Value::as_str)
+                    .is_some_and(|s| s.contains("SECURITY BOUNDARY"))
+            );
         }
         if let Some(img_line) = lines.get(8) {
             assert!(img_line.contains("UIRAPIA-IMG-002"));
@@ -503,12 +565,47 @@ mod tests {
     }
 
     #[test]
+    fn mcp_loop_recovers_from_invalid_utf8_with_parse_error() {
+        let mut input = Vec::new();
+        input.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":1,\"bad\":\xff\xfe}\n");
+        input.extend_from_slice(b"\n");
+        input.extend_from_slice(b"{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"ping\"}\n");
+
+        let mut out = Vec::new();
+        let res = run_mcp_loop(Cursor::new(input), &mut out, &StubBackend, "0.3.0");
+        assert!(res.is_ok());
+
+        let text = String::from_utf8(out).unwrap_or_default();
+        let lines: Vec<&str> = text.lines().collect();
+        assert_eq!(lines.len(), 2);
+
+        let err_resp: Value = lines
+            .first()
+            .and_then(|l| serde_json::from_str(l).ok())
+            .unwrap_or(Value::Null);
+        assert_eq!(err_resp.pointer("/error/code"), Some(&json!(-32700)));
+        assert!(
+            err_resp
+                .pointer("/error/message")
+                .and_then(Value::as_str)
+                .is_some_and(|m| m.contains("UTF-8"))
+        );
+
+        let ping_resp: Value = lines
+            .get(1)
+            .and_then(|l| serde_json::from_str(l).ok())
+            .unwrap_or(Value::Null);
+        assert_eq!(ping_resp.get("id"), Some(&json!(2)));
+        assert_eq!(ping_resp.get("result"), Some(&json!({})));
+    }
+
+    #[test]
     fn mcp_triage_vex_rejects_missing_required_arguments() {
         let missing = r#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"uirapia_triage_vex","arguments":{"fingerprint":"aaaa"}}}"#;
         let resp = process_line(missing, &StubBackend, "0.1.0");
         assert!(resp.is_some());
         if let Some(v) = resp {
-            assert!(v.pointer("/error/message").is_some());
+            assert_eq!(v.pointer("/error/code"), Some(&json!(-32602)));
         }
     }
 
@@ -531,7 +628,6 @@ mod tests {
                 f.cwe = CweId::new(78);
                 f
             };
-            // Intentionally unsorted order.
             Ok(McpScanOutcome::new(vec![
                 make("R-LOW", Severity::Low, "d.py", 1),
                 make("R-CRIT-B", Severity::Critical, "b.py", 2),
@@ -559,11 +655,12 @@ mod tests {
         });
         let resp =
             process_line(&req.to_string(), &PaginatedStubBackend, "0.2.1").unwrap_or(Value::Null);
-        let is_err = resp
-            .pointer("/result/isError")
-            .and_then(Value::as_bool)
-            .unwrap_or(false);
-        if is_err {
+        if resp.get("error").is_some()
+            || resp
+                .pointer("/result/isError")
+                .and_then(Value::as_bool)
+                .unwrap_or(false)
+        {
             return resp;
         }
         let text = resp
@@ -594,7 +691,6 @@ mod tests {
         assert!(tools_str.contains("max_findings"));
         assert!(tools_str.contains("offset"));
 
-        // 1. Omitted bounds -> backward-compatible full severity-sorted list, truncated: false.
         let full = call_scan_json(&json!({ "path": "." }));
         assert_eq!(full.get("total_findings"), Some(&json!(5)));
         assert_eq!(full.get("truncated"), Some(&json!(false)));
@@ -603,41 +699,35 @@ mod tests {
             vec!["R-CRIT-A", "R-CRIT-B", "R-HIGH", "R-MED", "R-LOW"]
         );
 
-        // 2. First page (max_findings: 2, offset: 0) -> 2 Criticals, truncated: true.
         let p1 = call_scan_json(&json!({ "path": ".", "max_findings": 2, "offset": 0 }));
         assert_eq!(p1.get("total_findings"), Some(&json!(5)));
         assert_eq!(p1.get("truncated"), Some(&json!(true)));
         assert_eq!(extract_rule_ids(&p1), vec!["R-CRIT-A", "R-CRIT-B"]);
 
-        // 3. Second page (max_findings: 2, offset: 2) -> High + Medium, truncated: true.
         let p2 = call_scan_json(&json!({ "path": ".", "max_findings": 2, "offset": 2 }));
         assert_eq!(p2.get("total_findings"), Some(&json!(5)));
         assert_eq!(p2.get("truncated"), Some(&json!(true)));
         assert_eq!(extract_rule_ids(&p2), vec!["R-HIGH", "R-MED"]);
 
-        // 4. Final partial page (max_findings: 2, offset: 4) -> Low, truncated: false.
         let p3 = call_scan_json(&json!({ "path": ".", "max_findings": 2, "offset": 4 }));
         assert_eq!(p3.get("total_findings"), Some(&json!(5)));
         assert_eq!(p3.get("truncated"), Some(&json!(false)));
         assert_eq!(extract_rule_ids(&p3), vec!["R-LOW"]);
 
-        // 5. Out-of-bounds offset -> empty findings, total_findings: 5, truncated: false.
         let past_end = call_scan_json(&json!({ "path": ".", "max_findings": 2, "offset": 10 }));
         assert_eq!(past_end.get("total_findings"), Some(&json!(5)));
         assert_eq!(past_end.get("truncated"), Some(&json!(false)));
         assert_eq!(extract_rule_ids(&past_end), Vec::<&str>::new());
 
-        // 6. Summary-only cap (max_findings: 0) -> empty findings, total_findings: 5, truncated: true.
         let summary_only = call_scan_json(&json!({ "path": ".", "max_findings": 0 }));
         assert_eq!(summary_only.get("total_findings"), Some(&json!(5)));
         assert_eq!(summary_only.get("truncated"), Some(&json!(true)));
         assert_eq!(extract_rule_ids(&summary_only), Vec::<&str>::new());
 
-        // 7. Invalid negative parameters return tool error.
         let bad_max = call_scan_json(&json!({ "path": ".", "max_findings": -1 }));
-        assert_eq!(bad_max.pointer("/result/isError"), Some(&json!(true)));
+        assert_eq!(bad_max.pointer("/error/code"), Some(&json!(-32602)));
         let bad_offset = call_scan_json(&json!({ "path": ".", "offset": "abc" }));
-        assert_eq!(bad_offset.pointer("/result/isError"), Some(&json!(true)));
+        assert_eq!(bad_offset.pointer("/error/code"), Some(&json!(-32602)));
     }
 
     #[derive(Debug)]
@@ -685,7 +775,6 @@ mod tests {
             process_line(&req.to_string(), &DetailedStubBackend, "0.3.0").unwrap_or(Value::Null)
         };
 
-        // Boolean true maps to Auto semantics with skip metadata + advisories_status.
         let r_true = invoke(json!({ "path": ".", "git_history": true }));
         assert_eq!(r_true.pointer("/result/isError"), Some(&json!(false)));
         let t_true: Value = serde_json::from_str(
@@ -711,16 +800,16 @@ mod tests {
                 .is_some_and(|s| s.contains("no .git repository"))
         );
 
-        // String "always" preserves strict error on .git-less sandbox.
         let r_always = invoke(json!({ "path": ".", "git_history": "always" }));
         assert_eq!(r_always.pointer("/result/isError"), Some(&json!(true)));
 
-        // String "auto" and "never" succeed; invalid string returns tool error.
         let r_auto = invoke(json!({ "path": ".", "git_history": "auto" }));
         assert_eq!(r_auto.pointer("/result/isError"), Some(&json!(false)));
         let r_never = invoke(json!({ "path": ".", "git_history": "never" }));
         assert_eq!(r_never.pointer("/result/isError"), Some(&json!(false)));
         let r_bad = invoke(json!({ "path": ".", "git_history": "invalid" }));
-        assert_eq!(r_bad.pointer("/result/isError"), Some(&json!(true)));
+        assert_eq!(r_bad.pointer("/error/code"), Some(&json!(-32602)));
+        let r_str_bool = invoke(json!({ "path": ".", "git_history": "true" }));
+        assert_eq!(r_str_bool.pointer("/error/code"), Some(&json!(-32602)));
     }
 }

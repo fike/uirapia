@@ -3249,7 +3249,7 @@ fn cli_diff_scans_untracked_files_before_git_add_and_respects_gitignore() {
     };
     let reqs = concat!(
         "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n",
-        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"uirapia_scan\",\"arguments\":{\"path\":\".\",\"diff_ref\":\"HEAD\"}}}\n"
+        "{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"uirapia_scan\",\"arguments\":{\"path\":\".\",\"diff\":\"HEAD\"}}}\n"
     );
     if let Some(mut stdin) = child.stdin.take() {
         let _ = stdin.write_all(reqs.as_bytes());

@@ -288,16 +288,11 @@ pub fn shannon_entropy(candidate: &str) -> f64 {
         let entry = counts.entry(ch).or_insert(0u32);
         *entry = entry.saturating_add(1);
     }
-    if total == 0 {
-        return 0.0;
-    }
     let total_f = f64::from(total);
     let mut entropy = 0.0_f64;
     for count in counts.into_values() {
         let prob = f64::from(count) / total_f;
-        if prob > 0.0 {
-            entropy -= prob * prob.log2();
-        }
+        entropy -= prob * prob.log2();
     }
     entropy
 }
@@ -524,13 +519,6 @@ fn is_non_secret_unquoted_value(candidate: &str, entropy: f64) -> bool {
     }
     if is_dotted_identifier_reference(trimmed, entropy) {
         return true;
-    }
-    if trimmed.bytes().any(|b| b.is_ascii_digit())
-        || !trimmed
-            .bytes()
-            .all(|b| b.is_ascii_alphabetic() || matches!(b, b'.' | b'_'))
-    {
-        return false;
     }
     let mut total_words = 0usize;
     for part in trimmed.split(['.', '_']) {
@@ -1968,5 +1956,129 @@ api_key: projects/my-proj-123/secrets/api-key/versions/latest
         verify_corpus_manifest_dir("testdata/corpus/secrets/unquoted-env-and-yaml");
         verify_corpus_manifest_dir("testdata/corpus/secrets/pem-private-keys");
         verify_corpus_manifest_dir("testdata/corpus/iac/mcp-config");
+    }
+
+    #[test]
+    fn shannon_entropy_ascii_and_unicode_exact_values_and_boundaries() {
+        assert_eq!(shannon_entropy(""), 0.0);
+        assert_eq!(shannon_entropy("aaaa"), 0.0);
+        assert_eq!(shannon_entropy("αααα"), 0.0);
+
+        assert!((shannon_entropy("ab") - 1.0).abs() < 1e-12);
+        assert!((shannon_entropy("αβ") - 1.0).abs() < 1e-12);
+        assert!((shannon_entropy("αβγδ") - 2.0).abs() < 1e-12);
+
+        let expected_skewed = -0.75_f64 * 0.75_f64.log2() - 0.25_f64 * 0.25_f64.log2();
+        assert!((shannon_entropy("αααβ") - expected_skewed).abs() < 1e-12);
+
+        let ascii_16 = shannon_entropy("0123456789abcdef");
+        let unicode_16 = shannon_entropy("αβγδεζηθικλμνξοπ");
+        assert!((ascii_16 - 4.0).abs() < 1e-12);
+        assert!((unicode_16 - 4.0).abs() < 1e-12);
+        assert!(ascii_16 > MIN_GENERIC_ENTROPY);
+        assert!(unicode_16 > MIN_GENERIC_ENTROPY);
+
+        assert!((shannon_entropy("aabbc") - shannon_entropy("ααββγ")).abs() < 1e-12);
+    }
+
+    #[test]
+    fn is_non_secret_generic_identifier_and_unquoted_value_kill_all_guard_mutants() {
+        for benign in [
+            "http://Example.COM/Path123",
+            "HTTP://Example.COM/Path123",
+            "https://Example.COM/Path123",
+            "/Etc/Ssl/PrivateKey123",
+            "./Secrets/ApiKey123",
+            "../Config/ApiKey123",
+            "MY_SECRET_KEY_1",
+            "ONLYUPPERCASE",
+            "plain_snake_key",
+            "dotted.config-key",
+            "alllowercasekey",
+        ] {
+            assert!(
+                super::is_non_secret_generic_identifier(benign),
+                "expected benign generic identifier: {benign}"
+            );
+        }
+        for (idx, candidate) in [
+            "A1B2C3D4E5F67890",
+            "AbCdEf1234567890XyZ",
+            "snake_with_1_digit",
+            "camelCaseSecret",
+        ]
+        .iter()
+        .enumerate()
+        {
+            assert!(
+                !super::is_non_secret_generic_identifier(candidate),
+                "expected retained identifier at index {idx}"
+            );
+        }
+
+        for (val, entropy) in [
+            ("https://api.example.com/v1", 4.5),
+            ("projects/demo/secrets/db-pass/versions/latest", 4.5),
+            ("certs/tls/server.pem", 4.5),
+            ("Config.AuthToken", 3.5),
+            ("AuthTokenLabel", 3.5),
+            ("auth_token_label", 3.5),
+        ] {
+            assert!(
+                super::is_non_secret_unquoted_value(val, entropy),
+                "expected benign unquoted value: ({val}, {entropy})"
+            );
+        }
+        for (val, entropy) in [
+            ("AuthTokenLabel", 4.25),
+            ("auth_token_label", 4.05),
+            ("SecretVal123", 3.0),
+            ("AbcDef-GhiJkl", 3.0),
+            ("AbcDef+GhiJkl", 3.0),
+            ("", 0.0),
+        ] {
+            assert!(
+                !super::is_non_secret_unquoted_value(val, entropy),
+                "expected non-benign unquoted value: ({val}, {entropy})"
+            );
+        }
+    }
+
+    #[test]
+    fn scrub_secrets_preserves_non_secrets_and_masks_single_multiple_and_cross_engine_snippets() {
+        assert_eq!(scrub_secrets(""), "");
+        let plain = "plain log line with no credentials";
+        assert_eq!(scrub_secrets(plain), plain);
+
+        let gh = format!("{}{}", "gho_", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8");
+        let single_raw = format!(r#"{{"token": "{gh}"}}"#);
+        let single_expected = format!(r#"{{"token": "{}"}}"#, redact_secret(&gh));
+        let single_scrubbed = scrub_secrets(&single_raw);
+        assert_eq!(single_scrubbed, single_expected);
+        assert!(!single_scrubbed.contains(&gh));
+
+        let stripe = format!("{}{}", "sk_live_", "9a8B7c6D5e4F3g2H1i0J9k8L");
+        let aws = format!("{}{}", "AKIA", "IOSFODNN7EXAMPLE");
+        let multi_raw = format!("gh={gh} stripe={stripe} aws={aws}");
+        let multi_expected = format!(
+            "gh={} stripe={} aws={}",
+            redact_secret(&gh),
+            redact_secret(&stripe),
+            redact_secret(&aws)
+        );
+        let multi_scrubbed = scrub_secrets(&multi_raw);
+        assert_eq!(multi_scrubbed, multi_expected);
+        for tok in [&gh, &stripe, &aws] {
+            assert!(!multi_scrubbed.contains(tok));
+        }
+
+        let cross_raw = format!(r#"subprocess.run(cmd, env={{"API_TOKEN": "{gh}"}}, shell=True)"#);
+        let cross_expected = format!(
+            r#"subprocess.run(cmd, env={{"API_TOKEN": "{}"}}, shell=True)"#,
+            redact_secret(&gh)
+        );
+        let cross_scrubbed = scrub_secrets(&cross_raw);
+        assert_eq!(cross_scrubbed, cross_expected);
+        assert!(!cross_scrubbed.contains(&gh));
     }
 }

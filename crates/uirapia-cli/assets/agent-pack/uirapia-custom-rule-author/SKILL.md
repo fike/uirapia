@@ -54,7 +54,7 @@ query: |
    ```
 2. Verify compilation and registration:
    - CLI: `uirapia rules --rules .uirapia/rules --format json`
-   - MCP: `uirapia_list_rules` and `uirapia_explain_rule` with `{"rule_id": "ORG-PY-001"}` (note: MCP tools load workspace custom rules only when `[rules].dirs` is configured in `uirapia.toml`; otherwise use `uirapia rules --rules .uirapia/rules --format json`)
+   - MCP: `uirapia_list_rules` with `{"rules_dir": ".uirapia/rules", "engine": "sast", "language": "py"}` and `uirapia_explain_rule` with `{"rule_id": "ORG-PY-001", "rules_dir": ".uirapia/rules"}` (also picks up `[rules].dirs` from `uirapia.toml` automatically when `rules_dir` is omitted)
 3. Test against **both** an `unsafe` sample (asserting expected `file:line` match) and a `safe` sample (asserting `0` false positives):
    - CLI: `uirapia scan ./tests/rule-fixtures --rules .uirapia/rules --format json`
    - MCP: `uirapia_scan` with `{"path": "tests/rule-fixtures", "rules_dir": ".uirapia/rules"}`

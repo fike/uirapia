@@ -7,7 +7,10 @@ use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use uirapia_core::{Finding, GitHistoryMode, RuleMetadata, discover_workspace_root};
+use uirapia_core::{
+    Baseline, Finding, GitHistoryMode, RuleMetadata, UirapiaConfig, discover_workspace_root,
+    ensure_no_symlink_between,
+};
 use uirapia_mcp::{McpBackend, McpSbomRequest, McpScanOutcome, McpScanRequest, TriageVexRequest};
 use uirapia_sarif::{
     build_cyclonedx_bom_with_baseline, build_openvex_document, to_cyclonedx_json_pretty,
@@ -18,7 +21,7 @@ use crate::lsp_scanner::LspDocumentScanner;
 use crate::scan_engine::{
     SbomFormat, ScanInvocation, execute_scan, finalize_findings, generate_workspace_sbom,
 };
-use crate::workspace_ctx::ScanError;
+use crate::workspace_ctx::{DEFAULT_BASELINE_FILENAME, ScanError, resolve_custom_rules};
 
 /// Concrete [`McpBackend`] implementation confining `MCP` scans strictly within the workspace root.
 #[derive(Debug)]
@@ -38,13 +41,20 @@ impl UirapiaMcpEngine {
 
     #[cfg(test)]
     pub(crate) fn from_root(root: PathBuf) -> Self {
+        let allowed_root = fs::canonicalize(&root).unwrap_or(root);
         Self {
-            allowed_root: root,
+            allowed_root,
             rule_cache: LspDocumentScanner::new(),
         }
     }
 
     fn resolve_confined_path(&self, path: &str) -> Result<PathBuf, String> {
+        if path.trim().is_empty() {
+            return Err("invalid scan path: path cannot be empty".to_string());
+        }
+        if path.contains('\0') {
+            return Err("invalid scan path: path must not contain NUL bytes".to_string());
+        }
         let candidate = Path::new(path);
         let joined = if candidate.is_absolute() {
             candidate.to_path_buf()
@@ -59,7 +69,26 @@ impl UirapiaMcpEngine {
                 self.allowed_root.display()
             ));
         }
+        ensure_no_symlink_between(&self.allowed_root, &joined, false).map_err(|err| {
+            format!(
+                "path `{path}` traverses a symlink inside MCP workspace root `{}`: {err}",
+                self.allowed_root.display()
+            )
+        })?;
         Ok(canonical)
+    }
+
+    fn load_workspace_baseline(&self) -> Result<Option<Baseline>, String> {
+        let baseline_path = self.allowed_root.join(DEFAULT_BASELINE_FILENAME);
+        if fs::symlink_metadata(&baseline_path).is_err() {
+            return Ok(None);
+        }
+        Baseline::load(&baseline_path).map(Some).map_err(|err| {
+            format!(
+                "failed loading baseline `{}`: {err}",
+                baseline_path.display()
+            )
+        })
     }
 }
 
@@ -157,9 +186,10 @@ impl McpBackend for UirapiaMcpEngine {
     }
 
     fn run_plugin(&self, name: &str, args: &[String]) -> Result<Vec<Finding>, String> {
+        let loaded_baseline = self.load_workspace_baseline()?;
         let dir = crate::plugin_cmd::resolve_trusted_plugin_dir(None)?;
         crate::plugin_cmd::execute_verified_plugin(&dir, name, &self.allowed_root, args, 120)
-            .map(|findings| finalize_findings(findings, None).findings)
+            .map(|findings| finalize_findings(findings, loaded_baseline.as_ref()).findings)
             .map_err(|err| match err {
                 ScanError::ConfigOrInput(m) | ScanError::Engine(m) => m,
             })
@@ -188,6 +218,21 @@ impl McpBackend for UirapiaMcpEngine {
     fn rules(&self) -> Vec<RuleMetadata> {
         self.rule_cache.workspace_rules(&self.allowed_root)
     }
+
+    fn rules_with_dir(&self, rules_dir: Option<&str>) -> Result<Vec<RuleMetadata>, String> {
+        let Some(dir) = rules_dir else {
+            return Ok(self.rules());
+        };
+        let canonical_dir = self.resolve_confined_path(dir)?;
+        let repo_cfg =
+            UirapiaConfig::load_from_root(&self.allowed_root).map_err(|err| err.to_string())?;
+        let (_custom, active_rules) =
+            resolve_custom_rules(Some(&self.allowed_root), Some(&repo_cfg), &[canonical_dir])
+                .map_err(|err| match err {
+                    ScanError::ConfigOrInput(m) | ScanError::Engine(m) => m,
+                })?;
+        Ok(active_rules)
+    }
 }
 
 #[cfg(test)]
@@ -195,6 +240,30 @@ mod tests {
     use tempfile::TempDir;
 
     use super::*;
+
+    fn write_sample_rule(path: &Path, id: &str, needle: &str) {
+        let yaml = format!(
+            "\
+# SPDX-License-Identifier: Apache-2.0
+id: {id}
+license: Apache-2.0
+engine: sast
+languages: [python]
+severity: high
+confidence: high
+cwe: CWE-327
+message: \"Cached custom rule\"
+remediation: \"Fix it.\"
+prefilters:
+  - {needle}
+query: |
+  (call
+    function: (identifier) @finding
+    (#eq? @finding \"{needle}\"))
+"
+        );
+        assert!(fs::write(path, yaml).is_ok());
+    }
 
     #[test]
     fn mcp_engine_rules_reuses_cache_across_calls() {
@@ -205,25 +274,11 @@ mod tests {
         let rules_dir = root.join("rules");
         assert!(fs::create_dir_all(&rules_dir).is_ok());
         assert!(fs::write(root.join("uirapia.toml"), "[rules]\ndirs = [\"rules\"]\n").is_ok());
-        let yaml = "\
-# SPDX-License-Identifier: Apache-2.0
-id: ACME-MCP-CACHE-001
-license: Apache-2.0
-engine: sast
-languages: [python]
-severity: high
-confidence: high
-cwe: CWE-327
-message: \"Cached custom rule\"
-remediation: \"Fix it.\"
-prefilters:
-  - cached_fn
-query: |
-  (call
-    function: (identifier) @finding
-    (#eq? @finding \"cached_fn\"))
-";
-        assert!(fs::write(rules_dir.join("cached.yaml"), yaml).is_ok());
+        write_sample_rule(
+            &rules_dir.join("cached.yaml"),
+            "ACME-MCP-CACHE-001",
+            "cached_fn",
+        );
 
         let engine = UirapiaMcpEngine::from_root(root.to_path_buf());
         let first = engine.rules();
@@ -233,5 +288,113 @@ query: |
         let second = engine.rules();
         assert!(second.iter().any(|r| r.id == "ACME-MCP-CACHE-001"));
         assert_eq!(engine.rule_cache.cache_stats(), (1, 1));
+    }
+
+    #[test]
+    fn mcp_engine_rules_with_dir_confines_paths_and_rejects_symlinks_and_escapes() {
+        let Ok(dir) = TempDir::new() else {
+            return;
+        };
+        let root = dir.path().join("ws");
+        let outside = dir.path().join("outside");
+        let extra = root.join("extra-rules");
+        assert!(fs::create_dir_all(&extra).is_ok());
+        assert!(fs::create_dir_all(&outside).is_ok());
+        write_sample_rule(&extra.join("extra.yaml"), "ACME-MCP-EXTRA-001", "extra_fn");
+
+        let engine = UirapiaMcpEngine::from_root(root.clone());
+        let loaded = engine.rules_with_dir(Some("extra-rules"));
+        assert!(loaded.is_ok_and(|list| list.iter().any(|r| r.id == "ACME-MCP-EXTRA-001")));
+        assert!(engine.rules_with_dir(Some("../outside")).is_err());
+        assert!(engine.rules_with_dir(Some("   ")).is_err());
+        assert!(engine.rules_with_dir(Some("extra\0rules")).is_err());
+
+        #[cfg(unix)]
+        {
+            let link = root.join("interior-link");
+            assert!(std::os::unix::fs::symlink(&extra, &link).is_ok());
+            assert!(engine.rules_with_dir(Some("interior-link")).is_err());
+        }
+    }
+
+    #[test]
+    fn mcp_engine_run_plugin_fails_closed_on_corrupt_or_symlink_baseline() {
+        let Ok(dir) = TempDir::new() else {
+            return;
+        };
+        let root = dir.path();
+        assert!(fs::write(root.join(DEFAULT_BASELINE_FILENAME), "{corrupt json").is_ok());
+        let engine = UirapiaMcpEngine::from_root(root.to_path_buf());
+        let res = engine.run_plugin("demo-plugin", &[]);
+        assert!(res.is_err_and(|m| m.contains("failed loading baseline")));
+
+        #[cfg(unix)]
+        {
+            let sym_dir = TempDir::new();
+            let Ok(sdir) = sym_dir else {
+                return;
+            };
+            let sroot = sdir.path();
+            assert!(
+                std::os::unix::fs::symlink(
+                    "/nonexistent/baseline.json",
+                    sroot.join(DEFAULT_BASELINE_FILENAME)
+                )
+                .is_ok()
+            );
+            let sym_engine = UirapiaMcpEngine::from_root(sroot.to_path_buf());
+            let sym_res = sym_engine.run_plugin("demo-plugin", &[]);
+            assert!(sym_res.is_err_and(|m| m.contains("failed loading baseline")));
+        }
+    }
+
+    #[test]
+    fn mcp_engine_covers_openvex_sbom_image_scan_advisories_db_and_invalid_rules() {
+        let Ok(dir) = TempDir::new() else {
+            return;
+        };
+        let root = dir.path();
+        assert!(
+            fs::write(
+                root.join("Cargo.lock"),
+                "version = 3\n[[package]]\nname = \"demo-crate\"\nversion = \"1.0.0\"\n"
+            )
+            .is_ok()
+        );
+        assert!(fs::write(root.join("adv.json"), "[]\n").is_ok());
+        assert!(fs::write(root.join("bad-adv.json"), "{corrupt").is_ok());
+        assert!(fs::write(root.join("bad.tar"), vec![0u8; 1024]).is_ok());
+        let bad_rules = root.join("bad-rules");
+        assert!(fs::create_dir_all(&bad_rules).is_ok());
+        assert!(fs::write(bad_rules.join("bad.yaml"), "id: BAD\nunknown_key: 1\n").is_ok());
+
+        let engine = UirapiaMcpEngine::from_root(root.to_path_buf());
+        let openvex = engine.sbom(&McpSbomRequest::new(
+            ".".to_string(),
+            "openvex".to_string(),
+            false,
+        ));
+        assert!(openvex.is_ok_and(|doc| doc.contains("openvex")));
+
+        assert!(engine.scan_image("bad.tar").is_err());
+        assert!(engine.scan_image("../outside.tar").is_err());
+
+        let status = engine.advisories_status(".", Some("adv.json"));
+        assert!(status.is_ok_and(|json| json.contains("cache_present")));
+        let bad_status = engine.advisories_status(".", Some("bad-adv.json"));
+        assert!(bad_status.is_ok_and(|raw| {
+            serde_json::from_str::<serde_json::Value>(&raw)
+                .ok()
+                .and_then(|v| v.get("cache_valid").and_then(serde_json::Value::as_bool))
+                == Some(false)
+        }));
+        assert!(
+            engine
+                .advisories_status(".", Some("../outside.json"))
+                .is_err()
+        );
+
+        assert!(engine.rules_with_dir(None).is_ok_and(|r| !r.is_empty()));
+        assert!(engine.rules_with_dir(Some("bad-rules")).is_err());
     }
 }

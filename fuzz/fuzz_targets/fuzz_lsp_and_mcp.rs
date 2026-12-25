@@ -120,6 +120,7 @@ fuzz_target!(|data: &[u8]| {
     if let Ok(text) = std::str::from_utf8(data) {
         let _ = file_uri_to_path(text);
         let _ = wrap_untrusted_snippet(text);
+        let _ = uirapia_core::sanitize_metadata_field(text);
         let _ = mock_findings_for(&PathBuf::from(text), text);
     }
 });

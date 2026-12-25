@@ -2001,15 +2001,18 @@ api_key: projects/my-proj-123/secrets/api-key/versions/latest
                 "expected benign generic identifier: {benign}"
             );
         }
-        for secret_like in [
+        for (idx, candidate) in [
             "A1B2C3D4E5F67890",
             "AbCdEf1234567890XyZ",
             "snake_with_1_digit",
             "camelCaseSecret",
-        ] {
+        ]
+        .iter()
+        .enumerate()
+        {
             assert!(
-                !super::is_non_secret_generic_identifier(secret_like),
-                "expected secret-like identifier retained: {secret_like}"
+                !super::is_non_secret_generic_identifier(candidate),
+                "expected retained identifier at index {idx}"
             );
         }
 

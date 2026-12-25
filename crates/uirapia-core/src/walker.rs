@@ -554,4 +554,60 @@ mod tests {
         assert!(!is_path_excluded(Path::new("src/app.py"), &excludes));
         assert!(!is_path_excluded(Path::new("."), &excludes));
     }
+
+    #[test]
+    fn is_path_excluded_covers_exact_files_nested_siblings_empty_and_slashes() {
+        let exact_file = vec!["vendor/foo.js".to_string()];
+        assert!(is_path_excluded(Path::new("vendor/foo.js"), &exact_file));
+        assert!(!is_path_excluded(
+            Path::new("vendor/foo.js.bak"),
+            &exact_file
+        ));
+        assert!(!is_path_excluded(Path::new("vendor/bar.js"), &exact_file));
+
+        let vendor = vec!["vendor".to_string()];
+        assert!(is_path_excluded(Path::new("vendor/a/b.js"), &vendor));
+        assert!(!is_path_excluded(Path::new("vendor2/a.js"), &vendor));
+        assert!(is_path_excluded(Path::new(r"vendor\a.js"), &vendor));
+        assert!(is_path_excluded(Path::new(r"vendor\a\b.js"), &vendor));
+        assert!(!is_path_excluded(Path::new(r"vendor2\a.js"), &vendor));
+
+        let empty_and_slashes = vec![
+            String::new(),
+            "/".to_string(),
+            "///".to_string(),
+            "   ".to_string(),
+            r"\".to_string(),
+        ];
+        assert!(!is_path_excluded(
+            Path::new("src/app.py"),
+            &empty_and_slashes
+        ));
+        assert!(!is_path_excluded(Path::new(""), &empty_and_slashes));
+        assert!(!is_path_excluded(Path::new("/"), &empty_and_slashes));
+        assert!(!is_path_excluded(Path::new("src/app.py"), &[]));
+
+        let wrapped_slash = vec!["/vendor/".to_string()];
+        assert!(is_path_excluded(Path::new("vendor/a.js"), &wrapped_slash));
+        assert!(is_path_excluded(
+            Path::new("/vendor/a/b.js"),
+            &wrapped_slash
+        ));
+        assert!(is_path_excluded(Path::new("vendor"), &wrapped_slash));
+        assert!(!is_path_excluded(Path::new("vendor2/a.js"), &wrapped_slash));
+
+        let wrapped_backslash = vec![r"\vendor\".to_string()];
+        assert!(is_path_excluded(
+            Path::new(r"vendor\a.js"),
+            &wrapped_backslash
+        ));
+        assert!(is_path_excluded(
+            Path::new(r"vendor\a\b.js"),
+            &wrapped_backslash
+        ));
+        assert!(!is_path_excluded(
+            Path::new(r"vendor2\a.js"),
+            &wrapped_backslash
+        ));
+    }
 }

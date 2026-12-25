@@ -126,20 +126,18 @@ esac
 TARGET="${ARCH_TRIPLE}-${OS_TRIPLE}"
 
 if [ "$VERSION" = "latest" ]; then
-  EFFECTIVE_URL="$(curl -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest")"
+  EFFECTIVE_URL="$(curl --proto '=https' --tlsv1.2 -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest")"
   VERSION="${EFFECTIVE_URL##*/}"
-  case "$VERSION" in
-    v[0-9]*) ;;
-    *)
-      echo "error: failed to resolve latest release tag from GitHub (got '$VERSION')" >&2
-      exit 1
-      ;;
-  esac
 else
   case "$VERSION" in
     v*) ;;
     *) VERSION="v${VERSION}" ;;
   esac
+fi
+
+if ! printf '%s\n' "$VERSION" | grep -Eq '^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?$'; then
+  echo "error: invalid release tag '$VERSION' (expected strict SemVer vMAJOR.MINOR.PATCH[-PRERELEASE])" >&2
+  exit 2
 fi
 
 STAGE_NAME="uirapia-${VERSION}-${TARGET}"
@@ -153,20 +151,25 @@ cleanup() {
 trap cleanup EXIT INT TERM
 
 echo "==> Downloading ${ARCHIVE} (${TARGET})..."
-curl -fL --retry 3 -o "${TMP_DIR}/${ARCHIVE}" "${BASE_URL}/${ARCHIVE}"
-curl -fsSL --retry 3 -o "${TMP_DIR}/SHA256SUMS.txt" "${BASE_URL}/SHA256SUMS.txt"
-
-EXPECTED_SHA="$(awk -v f="$ARCHIVE" '$2 == f || $2 == "*"f { print $1; exit }' "${TMP_DIR}/SHA256SUMS.txt")"
+curl --proto '=https' --tlsv1.2 -fL --retry 3 -o "${TMP_DIR}/${ARCHIVE}" "${BASE_URL}/${ARCHIVE}"
+EXPECTED_SHA=""
+if curl --proto '=https' --tlsv1.2 -fsSL --retry 3 -o "${TMP_DIR}/SHA256SUMS.txt" "${BASE_URL}/SHA256SUMS.txt" 2>/dev/null; then
+  EXPECTED_SHA="$(awk -v f="$ARCHIVE" '$2 == f || $2 == "*"f { print $1; exit }' "${TMP_DIR}/SHA256SUMS.txt")"
+elif [ "$OS_RAW" != "Darwin" ]; then
+  echo "error: failed downloading SHA256SUMS.txt from ${BASE_URL}/SHA256SUMS.txt" >&2
+  exit 1
+fi
 if [ -z "$EXPECTED_SHA" ] && [ "$OS_RAW" = "Darwin" ]; then
-  if curl -fsSL --retry 3 -o "${TMP_DIR}/SHA256SUMS.macos.txt" "${BASE_URL}/SHA256SUMS.macos.txt" 2>/dev/null; then
+  if curl --proto '=https' --tlsv1.2 -fsSL --retry 3 -o "${TMP_DIR}/SHA256SUMS.macos.txt" "${BASE_URL}/SHA256SUMS.macos.txt" 2>/dev/null; then
     EXPECTED_SHA="$(awk -v f="$ARCHIVE" '$2 == f || $2 == "*"f { print $1; exit }' "${TMP_DIR}/SHA256SUMS.macos.txt")"
   fi
 fi
-if [ -z "$EXPECTED_SHA" ]; then
+EXPECTED_SHA="$(printf '%s' "$EXPECTED_SHA" | tr 'A-F' 'a-f')"
+if ! printf '%s\n' "$EXPECTED_SHA" | grep -Eq '^[0-9a-f]{64}$'; then
   if [ "$OS_RAW" = "Darwin" ]; then
-    echo "error: checksum entry for '${ARCHIVE}' not found in SHA256SUMS.txt or SHA256SUMS.macos.txt" >&2
+    echo "error: valid SHA-256 entry for '${ARCHIVE}' not found in SHA256SUMS.txt or SHA256SUMS.macos.txt" >&2
   else
-    echo "error: checksum entry for '${ARCHIVE}' not found in SHA256SUMS.txt" >&2
+    echo "error: valid SHA-256 entry for '${ARCHIVE}' not found in SHA256SUMS.txt" >&2
   fi
   exit 1
 fi
@@ -182,6 +185,7 @@ else
   exit 1
 fi
 
+ACTUAL_SHA="$(printf '%s' "$ACTUAL_SHA" | tr 'A-F' 'a-f')"
 if [ "$EXPECTED_SHA" != "$ACTUAL_SHA" ]; then
   echo "error: SHA-256 mismatch for ${ARCHIVE}!" >&2
   echo "  expected: ${EXPECTED_SHA}" >&2

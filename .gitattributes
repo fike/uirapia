@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: Apache-2.0
+* text=auto eol=lf
+*.png binary
+*.woff2 binary
+*.tar binary
+*.gz binary
+*.zst binary
+*.zip binary

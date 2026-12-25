@@ -8,16 +8,16 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-documentation.workspace = true
-readme.workspace = true
+documentation = "https://docs.rs/uirapia-iac"
+readme = "README.md"
 keywords.workspace = true
-categories.workspace = true
+categories = ["development-tools", "parser-implementations", "security"]
 publish.workspace = true
+exclude = ["tests/sumex_pipeline_properties.rs"]
 description = "Infrastructure-as-Code and AI Agent/MCP configuration security auditor."
 
 [dependencies]
 aho-corasick.workspace = true
-serde.workspace = true
 serde_json.workspace = true
 tree-sitter.workspace = true
 tree-sitter-typescript.workspace = true

@@ -17,12 +17,14 @@ pub struct LineIndex {
 
 impl LineIndex {
     /// Creates an unmaterialized [`LineIndex`] (zero heap allocation until queried).
+    #[must_use]
     pub const fn lazy() -> Self {
         Self {
             line_starts: OnceLock::new(),
         }
     }
 
+    #[must_use]
     pub fn new(_content: &str) -> Self {
         Self::lazy()
     }
@@ -40,6 +42,17 @@ impl LineIndex {
     }
 
     /// Maps a byte offset in `content` to a 1-based `(line, utf8_char_column)` position.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use uirapia_core::LineIndex;
+    ///
+    /// let content = "alpha\nbeta";
+    /// let index = LineIndex::new(content);
+    /// let pos = index.position_at_byte(content, 6);
+    /// assert_eq!((pos.line.get(), pos.column.get()), (2, 1));
+    /// ```
     pub fn position_at_byte(&self, content: &str, byte_offset: usize) -> SourcePosition {
         let clamped = byte_offset.min(content.len());
         let needle = u32::try_from(clamped).unwrap_or(u32::MAX);
@@ -143,6 +156,7 @@ fn lsp_utf16_pos_to_byte(text: &str, target_line: usize, target_utf16: usize) ->
 /// the line content (excluding trailing `\r`/`\n`), and mid-surrogate-pair offsets snap cleanly to
 /// the scalar boundary. Returns `None` for inverted ranges or if the resulting buffer exceeds
 /// `16 MiB`.
+#[must_use]
 pub fn apply_lsp_utf16_change(
     text: &str,
     start_line: usize,
@@ -185,6 +199,7 @@ const UTF32_BE_BOM: [u8; 4] = [0x00, 0x00, 0xFE, 0xFF];
 const PE_MZ_MAGIC: [u8; 2] = *b"MZ";
 
 /// Safely inspects up to the first 8 KiB of `bytes` to classify binary blobs without panicking.
+#[must_use]
 pub fn is_probably_binary(bytes: &[u8]) -> bool {
     if bytes.is_empty() {
         return false;

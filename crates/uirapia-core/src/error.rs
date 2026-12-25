@@ -36,6 +36,7 @@ pub enum CoreError {
 impl CoreError {
     /// Returns `true` when this error represents caller input, config, or path-policy rejection
     /// (typically mapped to CLI exit code `2`) rather than an unexpected OS/engine failure.
+    #[must_use]
     pub const fn is_config_or_input(&self) -> bool {
         matches!(
             self,
@@ -47,6 +48,7 @@ impl CoreError {
     }
 
     /// Borrows the underlying diagnostic message.
+    #[must_use]
     pub fn as_str(&self) -> &str {
         match self {
             Self::InvalidInput(msg)

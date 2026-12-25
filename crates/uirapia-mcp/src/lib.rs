@@ -52,6 +52,7 @@ pub struct McpScanRequest {
 
 impl McpScanRequest {
     /// Constructs an [`McpScanRequest`] targeting `path` with optional fields unset.
+    #[must_use]
     pub const fn new(path: String) -> Self {
         Self {
             path,
@@ -85,6 +86,7 @@ pub struct McpScanOutcome {
 
 impl McpScanOutcome {
     /// Constructs an [`McpScanOutcome`] from collected `findings` with optional telemetry unset.
+    #[must_use]
     pub const fn new(findings: Vec<Finding>) -> Self {
         Self {
             findings,
@@ -116,6 +118,7 @@ pub struct McpSbomRequest {
 
 impl McpSbomRequest {
     /// Constructs an [`McpSbomRequest`] for `path` in `format`.
+    #[must_use]
     pub const fn new(path: String, format: String, with_vex: bool) -> Self {
         Self {
             path,
@@ -129,6 +132,7 @@ impl McpSbomRequest {
 pub const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 
 /// Returns the canonical identifier of the `mcp` subsystem.
+#[must_use]
 pub const fn subsystem_name() -> &'static str {
     "uirapia-mcp"
 }
@@ -272,6 +276,40 @@ fn process_line<B: McpBackend>(raw_line: &str, backend: &B, server_version: &str
 ///
 /// Non-UTF-8 request lines emit a `-32700` parse error without terminating the server loop, while
 /// lines exceeding the 4 MiB frame cap return an error.
+///
+/// # Examples
+///
+/// ```
+/// use std::io::Cursor;
+/// use uirapia_core::RuleMetadata;
+/// use uirapia_mcp::{
+///     MCP_PROTOCOL_VERSION, McpBackend, McpSbomRequest, McpScanOutcome, McpScanRequest,
+///     run_mcp_loop,
+/// };
+///
+/// struct StubBackend;
+///
+/// impl McpBackend for StubBackend {
+///     fn scan(&self, _req: &McpScanRequest) -> Result<McpScanOutcome, String> {
+///         Ok(McpScanOutcome::new(Vec::new()))
+///     }
+///
+///     fn sbom(&self, _req: &McpSbomRequest) -> Result<String, String> {
+///         Ok("{}".to_string())
+///     }
+///
+///     fn rules(&self) -> Vec<RuleMetadata> {
+///         Vec::new()
+///     }
+/// }
+///
+/// let input = "{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{}}\n";
+/// let mut out = Vec::new();
+/// run_mcp_loop(Cursor::new(input.as_bytes()), &mut out, &StubBackend, "0.3.0")
+///     .expect("run mcp loop");
+/// let text = String::from_utf8(out).expect("utf-8 response");
+/// assert!(text.contains(MCP_PROTOCOL_VERSION));
+/// ```
 pub fn run_mcp_loop<R: BufRead, W: Write, B: McpBackend>(
     mut reader: R,
     mut writer: W,

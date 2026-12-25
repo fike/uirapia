@@ -768,7 +768,6 @@ name = "uirapia-iac"
 version = "0.3.0"
 dependencies = [
  "aho-corasick",
- "serde",
  "serde_json",
  "tree-sitter",
  "tree-sitter-typescript",
@@ -779,7 +778,6 @@ dependencies = [
 name = "uirapia-lsp"
 version = "0.3.0"
 dependencies = [
- "serde",
  "serde_json",
  "uirapia-core",
 ]
@@ -788,7 +786,6 @@ dependencies = [
 name = "uirapia-mcp"
 version = "0.3.0"
 dependencies = [
- "serde",
  "serde_json",
  "uirapia-core",
 ]
@@ -831,7 +828,6 @@ dependencies = [
  "ruzstd",
  "serde",
  "serde_json",
- "toml",
  "uirapia-core",
  "ureq",
 ]

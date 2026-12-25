@@ -33,6 +33,7 @@ impl VexStatus {
     /// Parses native, `OpenVEX`, and `CycloneDX` status labels into a canonical [`VexStatus`].
     ///
     /// Returns `None` for unrecognized statuses so suppression gates fail safe.
+    #[must_use]
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "not_affected" | "suppressed" | "risk_accepted" => Some(Self::NotAffected),
@@ -46,11 +47,13 @@ impl VexStatus {
     }
 
     /// Parses `raw` into [`VexStatus`], defaulting unrecognized values to [`Self::Affected`].
+    #[must_use]
     pub fn parse_or_affected(raw: &str) -> Self {
         Self::parse(raw).unwrap_or(Self::Affected)
     }
 
     /// Returns `true` when this status suppresses a matching finding under `--baseline`.
+    #[must_use]
     pub const fn is_suppressing(self) -> bool {
         matches!(
             self,
@@ -59,6 +62,7 @@ impl VexStatus {
     }
 
     /// Maps active (non-suppressing) statuses to the canonical `Finding::vex_status` annotation.
+    #[must_use]
     pub const fn as_active_finding_status(self) -> Option<&'static str> {
         match self {
             Self::UnderInvestigation => Some("under_investigation"),
@@ -68,6 +72,7 @@ impl VexStatus {
     }
 
     /// Maps this status to an `OpenVEX` v0.2.0 statement status string.
+    #[must_use]
     pub const fn as_openvex_str(self) -> &'static str {
         match self {
             Self::NotAffected | Self::FalsePositive => "not_affected",
@@ -78,6 +83,7 @@ impl VexStatus {
     }
 
     /// Maps this status to a `CycloneDX` 1.6 `analysis.state` string.
+    #[must_use]
     pub const fn as_cyclonedx_state(self) -> &'static str {
         match self {
             Self::NotAffected => "not_affected",
@@ -163,6 +169,7 @@ const JUSTIFICATION_NEEDLES: &[(&str, VexJustification)] = &[
 impl VexJustification {
     /// Parses a justification token or compound `"code | notes"` string, checking the leading
     /// segment first before falling back to substring matching.
+    #[must_use]
     pub fn parse(raw: &str) -> Option<Self> {
         let lower = raw.trim().to_ascii_lowercase();
         if lower.is_empty() {
@@ -188,6 +195,7 @@ impl VexJustification {
     }
 
     /// Returns the `OpenVEX` v0.2.0 justification label when representable in `OpenVEX`.
+    #[must_use]
     pub const fn as_openvex_str(self) -> Option<&'static str> {
         match self {
             Self::ComponentNotPresent => Some("component_not_present"),
@@ -206,6 +214,7 @@ impl VexJustification {
     }
 
     /// Returns the canonical `CycloneDX` 1.6 `analysis.justification` label.
+    #[must_use]
     pub const fn as_cyclonedx_str(self) -> &'static str {
         match self {
             Self::ComponentNotPresent | Self::VulnerableCodeNotPresent => "code_not_present",
@@ -234,6 +243,7 @@ pub enum VexAuthority {
 
 impl VexAuthority {
     /// Returns the canonical lowercase label for this authority tier.
+    #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::AstUnreachable => "ast_unreachable",
@@ -258,6 +268,7 @@ pub struct VexDecision {
 
 impl VexDecision {
     /// Returns the strictly parsed [`VexStatus`] of `raw_status` (`None` if unrecognized).
+    #[must_use]
     pub fn parsed_status(&self) -> Option<VexStatus> {
         VexStatus::parse(&self.raw_status)
     }
@@ -280,6 +291,7 @@ pub struct OpenVexRule {
 
 impl OpenVexRule {
     /// Constructs an [`OpenVexRule`] with empty qualifiers and no statement ordinal.
+    #[must_use]
     pub const fn new(
         vuln_id: String,
         purl_type: Option<String>,
@@ -303,6 +315,7 @@ impl OpenVexRule {
     }
 
     /// Returns `true` when this rule applies to a pre-parsed `PURL` candidate.
+    #[must_use]
     pub fn matches_parsed_purl(&self, candidate: Option<&ParsedPurl>) -> bool {
         if self.purl_type.is_none() && self.pkg_namespace.is_none() && self.pkg_name.is_none() {
             return true;
@@ -323,6 +336,7 @@ impl OpenVexRule {
     }
 
     /// Returns `true` when this rule applies to `target_purl` (matching `(type, namespace, name, version, qualifiers)`).
+    #[must_use]
     pub fn matches_purl(&self, target_purl: &str) -> bool {
         if self.purl_type.is_none() && self.pkg_namespace.is_none() && self.pkg_name.is_none() {
             return true;
@@ -357,6 +371,7 @@ pub struct BaselineEntry {
 
 impl BaselineEntry {
     /// Constructs a [`BaselineEntry`] without an `OpenVEX` statement ordinal.
+    #[must_use]
     pub const fn new(
         fingerprint: String,
         rule_id: String,
@@ -501,11 +516,13 @@ pub struct VexPolicy {
 
 impl VexPolicy {
     /// Creates an empty [`VexPolicy`].
+    #[must_use]
     pub const fn empty() -> Self {
         Self { layers: Vec::new() }
     }
 
     /// Creates a single-layer [`VexPolicy`] from `baseline` at `authority`.
+    #[must_use]
     pub fn from_baseline(baseline: Baseline, authority: VexAuthority) -> Self {
         Self {
             layers: vec![(authority, baseline)],
@@ -518,6 +535,7 @@ impl VexPolicy {
     }
 
     /// Builds a read-only [`VexResolver`] with pre-indexed fingerprint tables for fast resolution.
+    #[must_use]
     pub fn resolver(&self) -> VexResolver<'_> {
         let indexed = self
             .layers
@@ -563,6 +581,7 @@ impl std::fmt::Debug for IndexedVexLayer<'_> {
 
 impl VexResolver<'_> {
     /// Resolves the highest-precedence [`VexDecision`] applicable to `finding`.
+    #[must_use]
     pub fn resolve_finding(&self, finding: &Finding) -> Option<VexDecision> {
         let mut best: Option<VexDecision> = None;
         for layer in &self.layers {
@@ -593,6 +612,7 @@ impl VexResolver<'_> {
 
     /// Resolves the highest-precedence [`VexDecision`] applicable to `vuln` (checking primary and
     /// legacy fingerprints as well as `PURL`-scoped `OpenVEX` rules).
+    #[must_use]
     pub fn resolve_sbom_vulnerability(&self, vuln: &SbomVulnerability) -> Option<VexDecision> {
         let parsed_purl = parse_purl(&vuln.purl);
         let mut best: Option<VexDecision> = None;
@@ -622,6 +642,7 @@ impl VexResolver<'_> {
 
 impl Baseline {
     /// Constructs a [`Baseline`] from native entries and parsed `OpenVEX` product rules.
+    #[must_use]
     pub const fn new(entries: Vec<BaselineEntry>, vex_rules: Vec<OpenVexRule>) -> Self {
         Self { entries, vex_rules }
     }
@@ -658,12 +679,14 @@ impl Baseline {
     }
 
     /// Resolves the winning [`VexDecision`] from this baseline for `finding` at [`VexAuthority::Local`].
+    #[must_use]
     pub fn resolve_finding(&self, finding: &Finding) -> Option<VexDecision> {
         let policy = VexPolicy::from_baseline(self.clone(), VexAuthority::Local);
         policy.resolver().resolve_finding(finding)
     }
 
     /// Resolves the winning [`VexDecision`] from this baseline for `vuln` at [`VexAuthority::Local`].
+    #[must_use]
     pub fn resolve_sbom_vulnerability(&self, vuln: &SbomVulnerability) -> Option<VexDecision> {
         let mut entry_by_fp: HashMap<&str, &BaselineEntry> =
             HashMap::with_capacity(self.entries.len());
@@ -688,6 +711,7 @@ impl Baseline {
 
     /// Filters findings using this baseline's entries and `OpenVEX` rules, returning active
     /// findings and the suppressed count.
+    #[must_use]
     pub fn filter_findings(&self, findings: Vec<Finding>) -> (Vec<Finding>, usize) {
         let policy = VexPolicy::from_baseline(self.clone(), VexAuthority::Local);
         let resolver = policy.resolver();

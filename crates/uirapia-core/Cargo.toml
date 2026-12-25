@@ -8,10 +8,10 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-documentation.workspace = true
-readme.workspace = true
+documentation = "https://docs.rs/uirapia-core"
+readme = "README.md"
 keywords.workspace = true
-categories.workspace = true
+categories = ["development-tools", "security"]
 publish.workspace = true
 description = "Core domain types, safe file walker, line index, and baseline primitives for Uirapia."
 

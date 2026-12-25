@@ -392,6 +392,7 @@ pub fn build_cyclonedx_bom_with_baseline(
 
 /// Builds a `CycloneDX` 1.6 `JSON` document from a workspace [`SbomReport`] without baseline
 /// overrides.
+#[must_use]
 pub fn build_cyclonedx_bom(
     workspace_name: &str,
     report: &SbomReport,

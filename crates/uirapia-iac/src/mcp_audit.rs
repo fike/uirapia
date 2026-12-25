@@ -117,6 +117,7 @@ fn skip_block_comment(bytes: &[u8], start: usize, out: &mut Vec<u8>) -> usize {
 
 /// Strips `//` line comments, `/* ... */` block comments, and trailing commas before `}` or `]`
 /// outside `JSON` string literals while preserving `\r` and `\n` line counts and byte offsets 1:1.
+#[must_use]
 pub fn strip_jsonc_preserving_lines(input: &str) -> String {
     let bytes = input.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());

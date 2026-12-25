@@ -25,6 +25,7 @@ pub enum SbomComponentType {
 
 impl SbomComponentType {
     /// Returns the canonical `CycloneDX` 1.6 `component.type` string.
+    #[must_use]
     pub const fn as_cdx_str(self) -> &'static str {
         match self {
             Self::Library => "library",
@@ -47,6 +48,7 @@ pub struct SbomHash {
 }
 
 impl SbomHash {
+    #[must_use]
     pub const fn new(alg: String, content: String) -> Self {
         Self { alg, content }
     }
@@ -62,6 +64,7 @@ pub struct SbomDependencyEdge {
 }
 
 impl SbomDependencyEdge {
+    #[must_use]
     pub const fn new(parent_ref: String, depends_on: Vec<String>) -> Self {
         Self {
             parent_ref,
@@ -91,6 +94,7 @@ pub struct SbomComponent {
 
 impl SbomComponent {
     /// Constructs a library [`SbomComponent`] with optional metadata left empty.
+    #[must_use]
     pub const fn new(
         name: String,
         version: String,
@@ -154,6 +158,7 @@ impl SbomVulnerability {
     /// (`cwe`, `reachability_provenance`, `epss_percentile`, `legacy_fingerprint`) initialized to
     /// `None`.
     #[allow(clippy::too_many_arguments)]
+    #[must_use]
     pub const fn new(
         id: String,
         purl: String,
@@ -193,6 +198,7 @@ impl SbomVulnerability {
     /// Returns the explicit [`ReachabilityProvenance`] when recorded, falling back to
     /// [`ReachabilityProvenance::DirectImport`] / [`ReachabilityProvenance::NotImported`] from
     /// `self.reachable` for legacy `v0.3.x` payloads.
+    #[must_use]
     pub const fn effective_reachability(&self) -> ReachabilityProvenance {
         match self.reachability_provenance {
             Some(prov) => prov,
@@ -214,6 +220,7 @@ pub struct SbomReport {
 
 impl SbomReport {
     /// Constructs an [`SbomReport`] from components and vulnerabilities with empty dependency edges.
+    #[must_use]
     pub const fn new(
         components: Vec<SbomComponent>,
         vulnerabilities: Vec<SbomVulnerability>,
@@ -227,6 +234,7 @@ impl SbomReport {
 }
 
 /// Formats a Unix epoch timestamp (seconds) as strict `UTC` `RFC 3339` (`YYYY-MM-DDTHH:MM:SSZ`).
+#[must_use]
 pub fn format_unix_utc_rfc3339(secs: u64) -> String {
     let days = i64::try_from(secs / 86_400).unwrap_or(0);
     let day_secs = secs % 86_400;
@@ -250,6 +258,7 @@ pub fn format_unix_utc_rfc3339(secs: u64) -> String {
 }
 
 /// Returns the current wall-clock time formatted as `RFC 3339` `UTC` (`YYYY-MM-DDTHH:MM:SSZ`).
+#[must_use]
 pub fn current_utc_rfc3339() -> String {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)

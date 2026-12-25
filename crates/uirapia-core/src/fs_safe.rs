@@ -662,6 +662,7 @@ pub fn ensure_no_symlink_between(
 /// assert!(!uirapia_core::has_symlink_between(dir.path(), &file));
 /// assert!(uirapia_core::has_symlink_between(dir.path(), &sub.join("missing.txt")));
 /// ```
+#[must_use]
 pub fn has_symlink_between(root: &Path, target: &Path) -> bool {
     ensure_no_symlink_between(root, target, false).is_err()
 }

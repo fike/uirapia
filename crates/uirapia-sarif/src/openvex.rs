@@ -511,6 +511,7 @@ fn build_triage_statement(input: &VexTriageInput<'_>, timestamp: &str) -> OpenVe
 
 /// Inserts or updates a finding-bound triage statement in an [`OpenVexDocument`], returning the
 /// updated document and `"inserted"` or `"updated"`.
+#[must_use]
 pub fn upsert_openvex_triage(
     existing_doc: Option<OpenVexDocument>,
     input: &VexTriageInput<'_>,

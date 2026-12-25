@@ -24,6 +24,7 @@ pub enum GitHistoryMode {
 
 impl GitHistoryMode {
     /// Parses `"never" | "auto" | "always"` (plus boolean aliases `"true"`/`"false"`/`"on"`/`"off"`).
+    #[must_use]
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "never" | "false" | "off" => Some(Self::Never),
@@ -34,6 +35,7 @@ impl GitHistoryMode {
     }
 
     /// Returns `true` when commit history scanning is requested (`Auto` or `Always`).
+    #[must_use]
     pub const fn is_enabled(self) -> bool {
         !matches!(self, Self::Never)
     }

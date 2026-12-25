@@ -8,11 +8,12 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-documentation.workspace = true
-readme.workspace = true
+documentation = "https://fike.github.io/uirapia/docs/"
+readme = "README.md"
 keywords.workspace = true
-categories.workspace = true
+categories = ["command-line-utilities", "development-tools", "security"]
 publish.workspace = true
+exclude = ["tests/cli_smoke.rs", "tests/sumex_rules_e2e.rs"]
 description = "Single-binary CLI entry point for Uirapia (scan, image, sbom, advisories, plugin, rules, merge, mcp, lsp, init)."
 
 [[bin]]

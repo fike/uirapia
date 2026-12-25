@@ -55,6 +55,7 @@ pub fn validate_plugin_name(raw: &str) -> Result<&str, CoreError> {
 ///
 /// Short credentials (`<= 12` chars) are completely masked; medium (`13..=15`) keep only a 3-char
 /// prefix; longer tokens (`>= 16`) keep at most 4 prefix + 2 suffix characters.
+#[must_use]
 pub fn redact_secret(secret: &str) -> String {
     let chars: Vec<char> = secret.chars().collect();
     if chars.len() <= 12 {
@@ -82,6 +83,7 @@ pub fn redact_secret(secret: &str) -> String {
 /// let raw = "\x1b]8;;https://example.com\x07click\x1b]8;;\x07 \x1b[31merr\u{202E}\x1b[0m";
 /// assert_eq!(uirapia_core::sanitize_text_with_limit(raw, 64), "click err");
 /// ```
+#[must_use]
 pub fn sanitize_text_with_limit(raw: &str, max_chars: usize) -> String {
     let mut cleaned = String::with_capacity(raw.len().min(max_chars));
     let mut char_count = 0usize;
@@ -139,6 +141,7 @@ pub fn sanitize_text_with_limit(raw: &str, max_chars: usize) -> String {
 /// let path = "src/\x1b[31mapp\x1b[0m\u{202E}.py";
 /// assert_eq!(uirapia_core::sanitize_terminal_text(path), "src/app.py");
 /// ```
+#[must_use]
 pub fn sanitize_terminal_text(raw: &str) -> String {
     sanitize_text_with_limit(raw, usize::MAX)
 }
@@ -156,17 +159,20 @@ pub fn sanitize_terminal_text(raw: &str) -> String {
 /// assert_eq!(cleaned, deep_path);
 /// assert!(!cleaned.ends_with("..."));
 /// ```
+#[must_use]
 pub fn sanitize_metadata_field(raw: &str) -> String {
     sanitize_text_with_limit(raw, usize::MAX)
 }
 
 /// Strips ANSI escape sequences and ASCII/Unicode control characters from untrusted code snippets,
 /// capping output length at 240 characters.
+#[must_use]
 pub fn sanitize_snippet(raw: &str) -> String {
     sanitize_text_with_limit(raw, 240)
 }
 
 /// Detects Unicode `BiDi` Trojan-Source control characters (`CVE-2021-42574`).
+#[must_use]
 pub const fn is_bidi_override(ch: char) -> bool {
     matches!(
         ch,

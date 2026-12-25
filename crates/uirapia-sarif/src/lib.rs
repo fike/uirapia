@@ -127,6 +127,7 @@ impl SarifMessage {
     }
 
     /// Returns the best non-empty message body (`text`, falling back to `markdown`, then `id`).
+    #[must_use]
     pub fn best_text(&self) -> Option<&str> {
         self.text
             .as_deref()
@@ -411,6 +412,41 @@ fn finding_to_sarif_result(f: &Finding) -> SarifResult {
 }
 
 /// Converts Uirapia [`Finding`]s and active [`RuleMetadata`] into a valid SARIF 2.1.0 document.
+///
+/// # Examples
+///
+/// ```
+/// use std::path::PathBuf;
+/// use uirapia_core::{Confidence, CweId, EngineKind, Finding, RuleMetadata, Severity, SourcePosition};
+/// use uirapia_sarif::{findings_to_sarif, to_sarif_json_pretty};
+///
+/// let finding = Finding::new(
+///     "UIRAPIA-PY-001".to_string(),
+///     EngineKind::Sast,
+///     Severity::High,
+///     Confidence::High,
+///     "Unsafe shell call".to_string(),
+///     PathBuf::from("app.py"),
+///     SourcePosition::one(),
+///     "0".repeat(64),
+/// );
+/// let rule = RuleMetadata {
+///     id: "UIRAPIA-PY-001".to_string(),
+///     engine: EngineKind::Sast,
+///     languages: vec!["python".to_string()],
+///     severity: Severity::High,
+///     confidence: Confidence::High,
+///     cwe: CweId::parse("CWE-78"),
+///     owasp: Some("A03:2021".to_string()),
+///     message: "Unsafe shell call".to_string(),
+///     remediation: "Pass an argument list with shell=False.".to_string(),
+///     references: Vec::new(),
+/// };
+/// let log = findings_to_sarif(&[finding], &[rule], "0.3.0");
+/// let json = to_sarif_json_pretty(&log).expect("serialize SARIF");
+/// assert!(json.contains("\"version\": \"2.1.0\""));
+/// assert!(json.contains("UIRAPIA-PY-001"));
+/// ```
 pub fn findings_to_sarif(
     findings: &[Finding],
     rules: &[RuleMetadata],
@@ -468,6 +504,30 @@ pub fn to_sarif_json_pretty(log: &SarifLog) -> Result<String, String> {
     serde_json::to_string_pretty(log).map_err(|err| format!("SARIF serialization error: {err}"))
 }
 
+/// Parses a `SARIF 2.1.0` JSON string into a [`SarifLog`].
+///
+/// # Examples
+///
+/// ```
+/// use std::path::PathBuf;
+/// use uirapia_core::{Confidence, EngineKind, Finding, Severity, SourcePosition};
+/// use uirapia_sarif::{findings_to_sarif, parse_sarif_json, sarif_to_findings, to_sarif_json_pretty};
+///
+/// let finding = Finding::new(
+///     "UIRAPIA-JS-001".to_string(),
+///     EngineKind::Sast,
+///     Severity::High,
+///     Confidence::High,
+///     "Unsafe eval".to_string(),
+///     PathBuf::from("app.js"),
+///     SourcePosition::one(),
+///     "1".repeat(64),
+/// );
+/// let json = to_sarif_json_pretty(&findings_to_sarif(&[finding], &[], "0.3.0")).expect("serialize");
+/// let parsed = parse_sarif_json(&json).expect("parse");
+/// let roundtrip = sarif_to_findings(&parsed);
+/// assert_eq!(roundtrip.first().map(|f| f.rule_id.as_str()), Some("UIRAPIA-JS-001"));
+/// ```
 pub fn parse_sarif_json(raw: &str) -> Result<SarifLog, String> {
     serde_json::from_str(raw).map_err(|err| format!("invalid SARIF JSON: {err}"))
 }
@@ -719,6 +779,7 @@ fn sarif_result_to_finding(res: &SarifResult, ctx: &RunRuleContext<'_>) -> Findi
 }
 
 /// Converts a parsed OASIS [`SarifLog`] into normalized Uirapia [`Finding`] records.
+#[must_use]
 pub fn sarif_to_findings(log: &SarifLog) -> Vec<Finding> {
     let mut out = Vec::new();
     for run in &log.runs {
@@ -883,6 +944,29 @@ fn normalized_driver_identity(raw_name: &str) -> (String, String) {
 }
 
 /// Deduplicates and merges multiple SARIF 2.1.0 logs while preserving per-driver rule namespaces.
+/// Deduplicates and merges multiple SARIF 2.1.0 logs while preserving per-driver rule namespaces.
+///
+/// # Examples
+///
+/// ```
+/// use std::path::PathBuf;
+/// use uirapia_core::{Confidence, EngineKind, Finding, Severity, SourcePosition};
+/// use uirapia_sarif::{findings_to_sarif, merge_sarif_logs};
+///
+/// let finding = Finding::new(
+///     "UIRAPIA-PY-001".to_string(),
+///     EngineKind::Sast,
+///     Severity::High,
+///     Confidence::High,
+///     "Unsafe shell call".to_string(),
+///     PathBuf::from("app.py"),
+///     SourcePosition::one(),
+///     "2".repeat(64),
+/// );
+/// let log = findings_to_sarif(&[finding], &[], "0.3.0");
+/// let merged = merge_sarif_logs(&[log.clone(), log], "0.3.0");
+/// assert_eq!(merged.runs.first().map(|r| r.results.len()), Some(1));
+/// ```
 pub fn merge_sarif_logs(logs: &[SarifLog], tool_version: &str) -> SarifLog {
     let mut bucket_index: HashMap<String, usize> = HashMap::new();
     let mut buckets: Vec<MergedDriverRun> = Vec::new();

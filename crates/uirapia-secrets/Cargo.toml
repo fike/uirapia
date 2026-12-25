@@ -8,10 +8,10 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-documentation.workspace = true
-readme.workspace = true
+documentation = "https://docs.rs/uirapia-secrets"
+readme = "README.md"
 keywords.workspace = true
-categories.workspace = true
+categories = ["development-tools", "security", "text-processing"]
 publish.workspace = true
 description = "Contextual secret scanner using AhoCorasick SIMD prefiltering, bounded regex DFA, Shannon entropy, and Git history (no tree-sitter dependency)."
 

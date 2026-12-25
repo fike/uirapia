@@ -57,6 +57,29 @@ use reachability::{
 };
 
 /// Returns `true` when `file` is a supported lockfile or dependency manifest.
+///
+/// # Examples
+///
+/// ```
+/// use std::path::PathBuf;
+/// use uirapia_core::{LineIndex, ScannedFile};
+/// use uirapia_sca::is_sca_lockfile;
+///
+/// let lock = ScannedFile {
+///     abs_path: PathBuf::from("Cargo.lock"),
+///     rel_path: PathBuf::from("Cargo.lock"),
+///     line_index: LineIndex::new("version = 3\n"),
+///     content: "version = 3\n".to_string(),
+/// };
+/// let src = ScannedFile {
+///     abs_path: PathBuf::from("src/lib.rs"),
+///     rel_path: PathBuf::from("src/lib.rs"),
+///     line_index: LineIndex::new("pub fn ok() {}\n"),
+///     content: "pub fn ok() {}\n".to_string(),
+/// };
+/// assert!(is_sca_lockfile(&lock));
+/// assert!(!is_sca_lockfile(&src));
+/// ```
 pub fn is_sca_lockfile(file: &ScannedFile) -> bool {
     is_lockfile(file)
 }
@@ -65,11 +88,13 @@ pub fn is_sca_lockfile(file: &ScannedFile) -> bool {
 pub const RULE_SCA_VULNERABLE_DEP: &str = "UIRAPIA-SCA-001";
 
 /// Returns the canonical identifier of the `sca` subsystem.
+#[must_use]
 pub const fn subsystem_name() -> &'static str {
     "uirapia-sca"
 }
 
 /// Returns built-in `SCA` rule metadata descriptors (`UIRAPIA-SCA-001`, `CWE-1395`).
+#[must_use]
 pub fn builtin_rules() -> Vec<RuleMetadata> {
     vec![RuleMetadata {
         id: RULE_SCA_VULNERABLE_DEP.to_string(),
@@ -324,6 +349,7 @@ impl ScaWatchBuilder {
     }
 
     /// Freezes the collected watch targets into a thread-safe lock-free [`ScaWatchPlan`].
+    #[must_use]
     pub fn build(self) -> ScaWatchPlan {
         let slot_count = self.slot_by_pkg.len();
         let reachable_flags: Vec<AtomicBool> =
@@ -372,6 +398,26 @@ fn record_component_entry(
 
 /// Parses `lockfiles` in one `O(L)` pass without loading advisories or scanning source files,
 /// returning deterministic `purl`-ordered [`SbomComponent`] entries.
+///
+/// # Examples
+///
+/// ```
+/// use std::path::PathBuf;
+/// use uirapia_core::{LineIndex, ScannedFile};
+/// use uirapia_sca::collect_lockfile_components;
+///
+/// let raw = "version = 3\n\n[[package]]\nname = \"openssl\"\nversion = \"0.10.50\"\n";
+/// let lock = ScannedFile {
+///     abs_path: PathBuf::from("Cargo.lock"),
+///     rel_path: PathBuf::from("Cargo.lock"),
+///     line_index: LineIndex::new(raw),
+///     content: raw.to_string(),
+/// };
+/// let components = collect_lockfile_components(&[lock]);
+/// assert_eq!(components.len(), 1);
+/// assert_eq!(components.first().map(|c| c.name.as_str()), Some("openssl"));
+/// assert_eq!(components.first().map(|c| c.version.as_str()), Some("0.10.50"));
+/// ```
 pub fn collect_lockfile_components(lockfiles: &[ScannedFile]) -> Vec<SbomComponent> {
     let mut inventory = BTreeMap::new();
     for file in lockfiles {
@@ -593,6 +639,33 @@ pub fn scan_lockfiles_with_imports(
 
 /// Scans workspace lockfiles against built-in and optional custom JSON advisories,
 /// enriching findings with `EPSS`, `CISA` `KEV`, and ecosystem-scoped source import reachability.
+///
+/// # Examples
+///
+/// ```
+/// use std::path::PathBuf;
+/// use uirapia_core::{LineIndex, ScannedFile};
+/// use uirapia_sca::scan_workspace;
+///
+/// let lock_raw = "version = 3\n\n[[package]]\nname = \"openssl\"\nversion = \"0.10.50\"\n";
+/// let src_raw = "use openssl::ssl::SslConnector;\n";
+/// let files = vec![
+///     ScannedFile {
+///         abs_path: PathBuf::from("Cargo.lock"),
+///         rel_path: PathBuf::from("Cargo.lock"),
+///         line_index: LineIndex::new(lock_raw),
+///         content: lock_raw.to_string(),
+///     },
+///     ScannedFile {
+///         abs_path: PathBuf::from("src/lib.rs"),
+///         rel_path: PathBuf::from("src/lib.rs"),
+///         line_index: LineIndex::new(src_raw),
+///         content: src_raw.to_string(),
+///     },
+/// ];
+/// let findings = scan_workspace(&files, None).expect("scan workspace");
+/// assert!(findings.iter().any(|f| f.rule_id == "UIRAPIA-SCA-001" && f.reachable == Some(true)));
+/// ```
 pub fn scan_workspace(
     files: &[ScannedFile],
     advisory_db_path: Option<&Path>,

@@ -8,10 +8,10 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-documentation.workspace = true
-readme.workspace = true
+documentation = "https://docs.rs/uirapia-sarif"
+readme = "README.md"
 keywords.workspace = true
-categories.workspace = true
+categories = ["development-tools", "encoding", "security"]
 publish.workspace = true
 description = "SARIF 2.1.0, CycloneDX, and OpenVEX serialization and deduplication."
 

@@ -944,6 +944,128 @@ fn scan_assembled_pem_manifest_dir(
     res
 }
 
+fn copy_lockfile_case_tree(src_root: &Path, cur: &Path, dst_root: &Path) -> Result<(), String> {
+    let entries = fs::read_dir(cur).map_err(|e| format!("read_dir {}: {e}", cur.display()))?;
+    for entry in entries {
+        let entry = entry.map_err(|e| e.to_string())?;
+        let path = entry.path();
+        if path
+            .file_name()
+            .is_some_and(|n| n == "expected.findings.json")
+        {
+            continue;
+        }
+        let meta = fs::symlink_metadata(&path)
+            .map_err(|e| format!("symlink_metadata {}: {e}", path.display()))?;
+        if meta.file_type().is_symlink() {
+            return Err(format!(
+                "refusing symlink in lockfile fixture tree: {}",
+                path.display()
+            ));
+        }
+        if meta.is_dir() {
+            copy_lockfile_case_tree(src_root, &path, dst_root)?;
+            continue;
+        }
+        let rel = path
+            .strip_prefix(src_root)
+            .map_err(|e| e.to_string())?
+            .to_string_lossy()
+            .replace('\\', "/");
+        let virtual_rel = rel.strip_suffix(".tmpl").unwrap_or(&rel);
+        let dst = dst_root.join(virtual_rel);
+        if let Some(parent) = dst.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("create_dir_all {}: {e}", parent.display()))?;
+        }
+        fs::copy(&path, &dst).map_err(|e| {
+            format!(
+                "failed copying {} to {}: {e}",
+                path.display(),
+                dst.display()
+            )
+        })?;
+    }
+    Ok(())
+}
+
+fn scan_assembled_lockfile_inner(
+    bin_path: &Path,
+    dir: &Path,
+    tmp_dir: &Path,
+    manifest: &JsonVal,
+    covered_rules: &mut BTreeSet<String>,
+) -> Result<usize, String> {
+    let mut want = manifest_expected_tuples(manifest)?;
+    for clean in json_string_vec(manifest, "must_be_clean_files") {
+        if !dir.join(&clean).is_file() {
+            return Err(format!(
+                "missing clean fixture `{clean}` referenced in {}",
+                dir.display()
+            ));
+        }
+    }
+    for entry in &mut want {
+        if !dir.join(&entry.0).is_file() {
+            return Err(format!(
+                "missing expected fixture `{}` referenced in {}",
+                entry.0,
+                dir.display()
+            ));
+        }
+        if let Some(stripped) = entry.0.strip_suffix(".tmpl") {
+            entry.0 = stripped.to_string();
+        }
+    }
+    want.sort();
+    copy_lockfile_case_tree(dir, dir, tmp_dir)?;
+    let out = Command::new(bin_path)
+        .args(["scan", "--format", "json"])
+        .arg(tmp_dir)
+        .output()
+        .map_err(|e| format!("failed scanning assembled lockfile fixture: {e}"))?;
+    if !matches!(out.status.code(), Some(0 | 1)) {
+        return Err(format!("assembled lockfile scan errored: {}", out.status));
+    }
+    let parsed = parse_json(&String::from_utf8(out.stdout).map_err(|e| e.to_string())?)?;
+    let mut got = Vec::new();
+    for f in parsed.as_arr().into_iter().flatten() {
+        let path_str = f.get("path").and_then(JsonVal::as_str).unwrap_or("");
+        if is_safe_corpus_path(Path::new(path_str)) {
+            return Err(format!(
+                "false positive on safe assembled lockfile fixture: `{path_str}`"
+            ));
+        }
+        let tup = finding_tuple(f, None);
+        covered_rules.insert(tup.1.clone());
+        got.push(tup);
+    }
+    got.sort();
+    if got != want {
+        return Err(format!(
+            "assembled lockfile manifest mismatch in {} (got {got:?} vs want {want:?})",
+            dir.display()
+        ));
+    }
+    Ok(got.len())
+}
+
+fn scan_assembled_lockfile_manifest_dir(
+    bin_path: &Path,
+    dir: &Path,
+    manifest: &JsonVal,
+    covered_rules: &mut BTreeSet<String>,
+) -> Result<usize, String> {
+    let tmp_dir =
+        std::env::temp_dir().join(format!("uirapia-xtask-lockfile-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp_dir);
+    fs::create_dir_all(&tmp_dir)
+        .map_err(|e| format!("create_dir_all {}: {e}", tmp_dir.display()))?;
+    let res = scan_assembled_lockfile_inner(bin_path, dir, &tmp_dir, manifest, covered_rules);
+    let _ = fs::remove_dir_all(&tmp_dir);
+    res
+}
+
 fn verify_single_manifest(
     bin_path: &Path,
     corpus_dir: &Path,
@@ -962,6 +1084,14 @@ fn verify_single_manifest(
         }
         Some("assembled_pem") => {
             return scan_assembled_pem_manifest_dir(bin_path, parent, &manifest, covered_rules);
+        }
+        Some("assembled_lockfile") => {
+            return scan_assembled_lockfile_manifest_dir(
+                bin_path,
+                parent,
+                &manifest,
+                covered_rules,
+            );
         }
         Some(other) => {
             return Err(format!(
@@ -1142,5 +1272,39 @@ references:
         assert!(out.contains(&format!("-----END ENCRYPTED {PK_KIND}-----")));
         assert!(out.contains(&format!("-----BEGIN RSA {PK_KIND}-----")));
         assert!(out.contains(&format!("-----END RSA {PK_KIND}-----")));
+    }
+
+    #[test]
+    fn copy_lockfile_case_tree_strips_tmpl_and_skips_manifest() -> Result<(), String> {
+        let base = std::env::temp_dir().join(format!(
+            "uirapia-xtask-lockfile-test-{}",
+            std::process::id()
+        ));
+        let src = base.join("src");
+        let dst = base.join("dst");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(src.join("unsafe/src")).map_err(|e| e.to_string())?;
+        fs::create_dir_all(src.join("safe/src")).map_err(|e| e.to_string())?;
+        fs::create_dir_all(&dst).map_err(|e| e.to_string())?;
+        fs::write(src.join("expected.findings.json"), "{}").map_err(|e| e.to_string())?;
+        fs::write(src.join("unsafe/Cargo.lock.tmpl"), "version = 3\n")
+            .map_err(|e| e.to_string())?;
+        fs::write(src.join("unsafe/src/lib.rs"), "pub fn a() {}\n").map_err(|e| e.to_string())?;
+        fs::write(src.join("safe/Cargo.lock.tmpl"), "version = 3\n").map_err(|e| e.to_string())?;
+        fs::write(src.join("safe/src/lib.rs"), "pub fn b() {}\n").map_err(|e| e.to_string())?;
+
+        let res = copy_lockfile_case_tree(&src, &src, &dst);
+        let ok = res.is_ok()
+            && !dst.join("expected.findings.json").exists()
+            && dst.join("unsafe/Cargo.lock").is_file()
+            && !dst.join("unsafe/Cargo.lock.tmpl").exists()
+            && dst.join("unsafe/src/lib.rs").is_file()
+            && dst.join("safe/Cargo.lock").is_file()
+            && !dst.join("safe/Cargo.lock.tmpl").exists()
+            && dst.join("safe/src/lib.rs").is_file();
+        let _ = fs::remove_dir_all(&base);
+        res?;
+        assert!(ok, "unexpected lockfile case tree output");
+        Ok(())
     }
 }

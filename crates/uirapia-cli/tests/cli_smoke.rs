@@ -2382,6 +2382,125 @@ fn verify_assembled_pem_manifest_via_cli(
     assert_eq!(got, want, "assembled PEM manifest mismatch");
 }
 
+fn copy_lockfile_fixture_tree(src_root: &Path, cur: &Path, dst_root: &Path) {
+    let entries = fs::read_dir(cur);
+    assert!(
+        entries.is_ok(),
+        "failed reading fixture directory {}",
+        cur.display()
+    );
+    let Ok(entries) = entries else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        if path
+            .file_name()
+            .is_some_and(|n| n == "expected.findings.json")
+        {
+            continue;
+        }
+        let Ok(meta) = fs::symlink_metadata(&path) else {
+            continue;
+        };
+        assert!(
+            !meta.file_type().is_symlink(),
+            "refusing symlink in lockfile fixture tree: {}",
+            path.display()
+        );
+        if meta.is_dir() {
+            copy_lockfile_fixture_tree(src_root, &path, dst_root);
+            continue;
+        }
+        let rel = path
+            .strip_prefix(src_root)
+            .unwrap_or(&path)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let virtual_rel = rel.strip_suffix(".tmpl").unwrap_or(&rel);
+        let dst = dst_root.join(virtual_rel);
+        if let Some(dir) = dst.parent() {
+            assert!(fs::create_dir_all(dir).is_ok());
+        }
+        assert!(fs::copy(&path, &dst).is_ok());
+    }
+}
+
+fn verify_assembled_lockfile_manifest_via_cli(
+    parent: &Path,
+    manifest: &serde_json::Value,
+    covered: &mut std::collections::BTreeSet<String>,
+) {
+    let Ok(td) = tempfile::tempdir() else { return };
+    if let Some(arr) = manifest
+        .get("must_be_clean_files")
+        .and_then(serde_json::Value::as_array)
+    {
+        for name in arr.iter().filter_map(serde_json::Value::as_str) {
+            assert!(
+                parent.join(name).is_file(),
+                "missing clean fixture `{name}`"
+            );
+        }
+    }
+    let mut want = manifest_tuples(manifest);
+    for entry in &mut want {
+        assert!(
+            parent.join(&entry.0).is_file(),
+            "missing expected fixture `{}`",
+            entry.0
+        );
+        if let Some(stripped) = entry.0.strip_suffix(".tmpl") {
+            entry.0 = stripped.to_string();
+        }
+    }
+    want.sort();
+    copy_lockfile_fixture_tree(parent, parent, td.path());
+    let scan_out = Command::new(uirapia_bin())
+        .args(["scan", "--format", "json"])
+        .arg(td.path())
+        .output();
+    assert!(scan_out.is_ok());
+    let Ok(res) = scan_out else { return };
+    assert!(matches!(res.status.code(), Some(0 | 1)));
+    let got_vals: Vec<serde_json::Value> = serde_json::from_slice(&res.stdout).unwrap_or_default();
+    let mut got = Vec::new();
+    for f in &got_vals {
+        let p = f
+            .get("path")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("");
+        assert!(
+            !is_safe_corpus_path(Path::new(p)),
+            "FP on safe assembled lockfile fixture `{p}`"
+        );
+        let rid = f
+            .get("rule_id")
+            .and_then(serde_json::Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        covered.insert(rid.clone());
+        got.push((
+            p.replace('\\', "/"),
+            rid,
+            f.pointer("/start/line")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0),
+            f.pointer("/start/column")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0),
+            f.get("cwe")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+            f.get("severity")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .to_ascii_lowercase(),
+        ));
+    }
+    got.sort();
+    assert_eq!(got, want, "assembled lockfile manifest mismatch");
+}
+
 fn verify_fs_manifest_against_findings(
     corpus_dir: &Path,
     mp: &Path,
@@ -2501,6 +2620,9 @@ fn cli_corpus_manifests_match_live_scan_and_cover_all_builtin_rules() {
             Some("oci_config") => verify_oci_manifest_via_cli(parent, &val, &mut covered),
             Some("assembled_pem") => {
                 verify_assembled_pem_manifest_via_cli(parent, &val, &mut covered);
+            }
+            Some("assembled_lockfile") => {
+                verify_assembled_lockfile_manifest_via_cli(parent, &val, &mut covered);
             }
             _ => verify_fs_manifest_against_findings(&corpus_dir, &mp, parent, &val, &fs_findings),
         }

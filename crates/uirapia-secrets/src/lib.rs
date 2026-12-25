@@ -225,16 +225,19 @@ pub(crate) struct RedactionSpan {
 }
 
 /// Returns the canonical identifier of the `secrets` subsystem.
+#[must_use]
 pub const fn subsystem_name() -> &'static str {
     "uirapia-secrets"
 }
 
 /// Returns the canonical [`EngineKind`] emitted by `uirapia-secrets`.
+#[must_use]
 pub const fn default_engine_kind() -> EngineKind {
     EngineKind::Secrets
 }
 
 /// Returns metadata for all built-in secret detection rules.
+#[must_use]
 pub fn builtin_rules() -> Vec<RuleMetadata> {
     vec![
         SEC_001.to_metadata(),
@@ -245,6 +248,16 @@ pub fn builtin_rules() -> Vec<RuleMetadata> {
 }
 
 /// Computes the `Shannon` entropy (in bits per Unicode scalar value) of `candidate`.
+///
+/// # Examples
+///
+/// ```
+/// use uirapia_secrets::shannon_entropy;
+///
+/// assert_eq!(shannon_entropy("aaaa"), 0.0);
+/// assert!(shannon_entropy("0123456789abcdef") > 3.5);
+/// ```
+#[must_use]
 pub fn shannon_entropy(candidate: &str) -> f64 {
     if candidate.is_empty() {
         return 0.0;
@@ -931,6 +944,26 @@ pub(crate) fn collect_secret_hits<'a>(
 }
 
 /// Scans `file` in linear time using `Aho-Corasick` prefiltering and emits redacted [`Finding`]s.
+///
+/// # Examples
+///
+/// ```
+/// use std::path::PathBuf;
+/// use uirapia_core::{LineIndex, ScannedFile};
+/// use uirapia_secrets::scan_file;
+///
+/// let token = format!("{}{}", "gho_", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8");
+/// let content = format!("GITHUB_TOKEN={token}\n");
+/// let file = ScannedFile {
+///     abs_path: PathBuf::from("config.env"),
+///     rel_path: PathBuf::from("config.env"),
+///     line_index: LineIndex::new(&content),
+///     content,
+/// };
+/// let findings = scan_file(&file);
+/// assert!(findings.iter().any(|f| f.rule_id == "UIRAPIA-SEC-001"));
+/// assert!(findings.iter().all(|f| f.snippet.as_deref().is_none_or(|s| !s.contains(&token))));
+/// ```
 pub fn scan_file(file: &ScannedFile) -> Vec<Finding> {
     if file.content.is_empty() {
         return Vec::new();

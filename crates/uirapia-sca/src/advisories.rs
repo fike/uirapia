@@ -163,6 +163,7 @@ pub struct AdvisoryEntry {
 impl AdvisoryEntry {
     /// Returns `true` when `installed` matches any affected interval in `self.ranges`,
     /// or strictly precedes `self.fixed_version` when `self.ranges` is empty.
+    #[must_use]
     pub fn matches_version(&self, ecosystem: &str, installed: &str) -> bool {
         if self.ranges.is_empty() {
             return self
@@ -376,6 +377,7 @@ pub(crate) fn parse_semver(raw: &str) -> Option<ParsedSemver> {
 }
 
 /// Parses a `SemVer`-like version string into a numeric `(major, minor, patch)` tuple.
+#[must_use]
 pub fn parse_semver_tuple(raw: &str) -> Option<(u64, u64, u64)> {
     parse_semver(raw).map(|v| v.tuple)
 }
@@ -503,6 +505,7 @@ fn compare_versions_checked(ecosystem: &str, a: &str, b: &str) -> Option<std::cm
 }
 
 /// Returns `true` when `installed` is strictly older than `fixed_version`.
+#[must_use]
 pub fn is_version_vulnerable(installed: &str, fixed_version: &str) -> bool {
     let Some(inst) = parse_semver(installed) else {
         return false;
@@ -549,6 +552,7 @@ pub(crate) fn is_os_ecosystem(ecosystem: &str) -> bool {
 
 /// Compares two package version strings using ecosystem-aware ordering (`dpkg`/`apk` epoch + `~`
 /// rules for OS packages, `SemVer` tuple/subpatch/pre-release ordering otherwise).
+#[must_use]
 pub fn compare_ecosystem_versions(ecosystem: &str, a: &str, b: &str) -> std::cmp::Ordering {
     if is_os_ecosystem(ecosystem) {
         return compare_os_version(a, b, is_alpine_ecosystem(ecosystem));
@@ -563,6 +567,7 @@ pub fn compare_ecosystem_versions(ecosystem: &str, a: &str, b: &str) -> std::cmp
 
 /// Returns `true` when `installed` is strictly older than `fixed_version` using ecosystem-aware
 /// ordering (`dpkg`/`apk` epoch + `~`/revision rules for OS packages, `SemVer` otherwise).
+#[must_use]
 pub fn is_ecosystem_version_vulnerable(
     ecosystem: &str,
     installed: &str,
@@ -1124,6 +1129,7 @@ fn os_advisories() -> Vec<AdvisoryEntry> {
 }
 
 /// Returns the built-in curated offline `OSV`/`EPSS`/`KEV` advisory catalog.
+#[must_use]
 pub fn builtin_advisories() -> Vec<AdvisoryEntry> {
     let mut out = npm_advisories();
     out.extend(pypi_advisories());
@@ -1706,6 +1712,7 @@ pub fn inspect_advisory_cache_with_max_age(
 
 /// Inspects the built-in offline catalog alongside `cache_file` (without making any network calls),
 /// using [`DEFAULT_MAX_ADVISORY_AGE_HOURS`] (`168 hours` / 7 days) as the staleness threshold.
+#[must_use]
 pub fn inspect_advisory_cache(
     cache_file: &Path,
     display_cache_path: String,
@@ -1723,6 +1730,7 @@ pub fn inspect_advisory_cache(
 /// `max_age_hours` for scan notices and `--require-fresh-advisories` gating, also returning
 /// validated parsed extra entries on `"fresh"`/`"stale"` so callers can reuse them without
 /// re-reading or re-parsing `cache_file`.
+#[must_use]
 pub fn evaluate_scan_advisories_status_with_entries(
     cache_file: &Path,
     workspace_lockfiles: usize,
@@ -1789,6 +1797,7 @@ pub fn evaluate_scan_advisories_status_with_entries(
 
 /// Evaluates whether `cache_file` is `"missing"`, `"fresh"`, `"stale"`, or `"invalid"` against
 /// `max_age_hours` for scan notices and `--require-fresh-advisories` gating.
+#[must_use]
 pub fn evaluate_scan_advisories_status(
     cache_file: &Path,
     workspace_lockfiles: usize,

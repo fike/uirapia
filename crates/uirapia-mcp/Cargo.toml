@@ -8,15 +8,14 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-documentation.workspace = true
-readme.workspace = true
+documentation = "https://docs.rs/uirapia-mcp"
+readme = "README.md"
 keywords.workspace = true
-categories.workspace = true
+categories = ["development-tools", "security"]
 publish.workspace = true
 description = "Built-in Model Context Protocol server for AI Code Agents."
 
 [dependencies]
-serde.workspace = true
 serde_json.workspace = true
 uirapia-core.workspace = true
 

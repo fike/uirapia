@@ -22,6 +22,7 @@ pub enum Severity {
 }
 
 impl Severity {
+    #[must_use]
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Info => "info",
@@ -32,6 +33,7 @@ impl Severity {
         }
     }
 
+    #[must_use]
     pub const fn as_sarif_level(self) -> &'static str {
         match self {
             Self::Info | Self::Low => "note",
@@ -54,6 +56,7 @@ impl Severity {
     /// assert_eq!(Severity::Low.as_lsp_severity(), 3);
     /// assert_eq!(Severity::Info.as_lsp_severity(), 4);
     /// ```
+    #[must_use]
     pub const fn as_lsp_severity(self) -> u8 {
         match self {
             Self::Critical | Self::High => 1,
@@ -63,6 +66,7 @@ impl Severity {
         }
     }
 
+    #[must_use]
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "info" => Some(Self::Info),
@@ -91,6 +95,7 @@ pub enum Confidence {
 }
 
 impl Confidence {
+    #[must_use]
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "low" => Some(Self::Low),
@@ -106,6 +111,7 @@ impl Confidence {
 pub struct CweId(u32);
 
 impl CweId {
+    #[must_use]
     pub const fn new(number: u32) -> Option<Self> {
         if number == 0 {
             None
@@ -123,6 +129,7 @@ impl CweId {
         digits.parse::<u32>().ok().and_then(Self::new)
     }
 
+    #[must_use]
     pub const fn number(self) -> u32 {
         self.0
     }
@@ -156,10 +163,12 @@ pub struct SourcePosition {
 }
 
 impl SourcePosition {
+    #[must_use]
     pub const fn new(line: NonZeroUsize, column: NonZeroUsize) -> Self {
         Self { line, column }
     }
 
+    #[must_use]
     pub const fn one() -> Self {
         Self {
             line: ONE,
@@ -167,6 +176,7 @@ impl SourcePosition {
         }
     }
 
+    #[must_use]
     pub fn from_1_based(line: usize, column: usize) -> Self {
         Self {
             line: NonZeroUsize::new(line).unwrap_or(ONE),
@@ -186,6 +196,7 @@ pub enum EngineKind {
 }
 
 impl EngineKind {
+    #[must_use]
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
             "sast" => Some(Self::Sast),
@@ -292,6 +303,7 @@ impl Finding {
     /// assert!(finding.scope.is_none());
     /// ```
     #[allow(clippy::too_many_arguments)]
+    #[must_use]
     pub const fn new(
         rule_id: String,
         engine: EngineKind,

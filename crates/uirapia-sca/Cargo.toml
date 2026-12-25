@@ -8,10 +8,10 @@ rust-version.workspace = true
 license.workspace = true
 repository.workspace = true
 homepage.workspace = true
-documentation.workspace = true
-readme.workspace = true
+documentation = "https://docs.rs/uirapia-sca"
+readme = "README.md"
 keywords.workspace = true
-categories.workspace = true
+categories = ["development-tools", "parser-implementations", "security"]
 publish.workspace = true
 description = "Lockfile parser, OSV/EPSS/KEV enrichment, and reachability analyzer."
 
@@ -22,7 +22,6 @@ rustls.workspace = true
 ruzstd.workspace = true
 serde.workspace = true
 serde_json.workspace = true
-toml.workspace = true
 uirapia-core.workspace = true
 ureq.workspace = true
 

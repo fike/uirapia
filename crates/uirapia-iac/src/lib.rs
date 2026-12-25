@@ -110,6 +110,7 @@ pub(crate) fn path_has_parent_segments_ci(path: &Path, segments: &[&str]) -> boo
 }
 
 /// Returns the canonical identifier of the `iac` subsystem.
+#[must_use]
 pub const fn subsystem_name() -> &'static str {
     "uirapia-iac"
 }
@@ -404,6 +405,17 @@ fn sumex_rules() -> Vec<RuleMetadata> {
 }
 
 /// Returns all built-in `IaC`, Cloud, CI/CD, `Dockerfile`, `OCI` image config, `Sumex`, and `MCP` security rules.
+///
+/// # Examples
+///
+/// ```
+/// use uirapia_iac::builtin_rules;
+///
+/// let rules = builtin_rules();
+/// assert!(rules.iter().any(|r| r.id == "UIRAPIA-K8S-001"));
+/// assert!(rules.iter().any(|r| r.id == "UIRAPIA-DOCKER-001"));
+/// ```
+#[must_use]
 pub fn builtin_rules() -> Vec<RuleMetadata> {
     let mut out = mcp_rules();
     out.extend(cicd_docker_rules());
@@ -416,6 +428,25 @@ pub fn builtin_rules() -> Vec<RuleMetadata> {
 
 /// Audits a single [`ScannedFile`] for `MCP`, Agent Skill, `GitHub` Actions, `Dockerfile`,
 /// `Kubernetes`/`Helm`, `Terraform`/`OpenTofu`, and `Sumex` pipeline issues.
+///
+/// # Examples
+///
+/// ```
+/// use std::path::PathBuf;
+/// use uirapia_core::{LineIndex, ScannedFile};
+/// use uirapia_iac::scan_file;
+///
+/// let content = "FROM alpine:3.20\nENV NODE_TLS_REJECT_UNAUTHORIZED=0\nUSER root\n";
+/// let file = ScannedFile {
+///     abs_path: PathBuf::from("Dockerfile"),
+///     rel_path: PathBuf::from("Dockerfile"),
+///     line_index: LineIndex::new(content),
+///     content: content.to_string(),
+/// };
+/// let findings = scan_file(&file);
+/// assert!(findings.iter().any(|f| f.rule_id == "UIRAPIA-DOCKER-001"));
+/// assert!(findings.iter().any(|f| f.rule_id == "UIRAPIA-DOCKER-002"));
+/// ```
 pub fn scan_file(file: &ScannedFile) -> Vec<Finding> {
     match file.extension_str() {
         Some(ext) if ext.eq_ignore_ascii_case("json") || ext.eq_ignore_ascii_case("jsonc") => {

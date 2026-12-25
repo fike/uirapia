@@ -342,6 +342,7 @@ pub fn fuzz_git_history_diff(bytes: &[u8]) {
 
 /// Returns `true` when `path` resides inside a `.git` working tree or bare repository without
 /// spawning a subprocess or invoking a shell.
+#[must_use]
 pub fn is_git_repository(path: &Path) -> bool {
     let resolved = std::fs::canonicalize(path)
         .ok()
@@ -359,6 +360,7 @@ pub fn is_git_repository(path: &Path) -> bool {
 }
 
 /// Returns `true` when a `git log` error string indicates the scan directory has no `.git` metadata.
+#[must_use]
 pub fn is_not_a_git_repository_error(err: &str) -> bool {
     err.to_ascii_lowercase().contains("not a git repository")
 }

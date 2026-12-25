@@ -20,6 +20,7 @@ pub(crate) fn sha256_to_hex(digest: impl AsRef<[u8]>) -> String {
 }
 
 /// Computes a deterministic `uirapia/v1` `SHA-256` hex fingerprint for deduplication and `OpenVEX` baselines.
+#[must_use]
 pub fn compute_fingerprint(rule_id: &str, rel_path: &str, structural_token: &str) -> String {
     let mut hasher = Sha256::new();
     hasher.update(rule_id.as_bytes());
@@ -32,6 +33,7 @@ pub fn compute_fingerprint(rule_id: &str, rel_path: &str, structural_token: &str
 
 /// Computes an irreversible, collision-free `uirapia/v2` `SHA-256` hex fingerprint for detected
 /// secrets without storing or exposing plaintext secret material.
+#[must_use]
 pub fn compute_secret_fingerprint_v2(rule_id: &str, rel_path: &str, raw_secret: &str) -> String {
     let mut inner = Sha256::new();
     inner.update(b"uirapia-secret-fp-v2:");
@@ -50,6 +52,7 @@ pub fn compute_secret_fingerprint_v2(rule_id: &str, rel_path: &str, raw_secret: 
 
 /// Normalizes structural AST/IaC text for `uirapia/v2` fingerprints by collapsing whitespace runs
 /// into single spaces and capping output length cleanly at a UTF-8 boundary (`<= 512` bytes).
+#[must_use]
 pub fn normalize_structural_token(raw: &str) -> String {
     const MAX_TOKEN_BYTES: usize = 512;
     let mut out = String::new();
@@ -84,6 +87,18 @@ pub fn normalize_structural_token(raw: &str) -> String {
 
 /// Computes a line-shift-resilient `uirapia/v2` `SHA-256` hex fingerprint anchored on enclosing
 /// scope, normalized structural token text, and deterministic within-scope occurrence ordinal.
+///
+/// # Examples
+///
+/// ```
+/// use uirapia_core::compute_fingerprint_v2;
+///
+/// let fp_a = compute_fingerprint_v2("UIRAPIA-PY-001", "app.py", "run", "os.system( cmd )", 0);
+/// let fp_b = compute_fingerprint_v2("UIRAPIA-PY-001", "app.py", "run", "os.system(  cmd  )", 0);
+/// assert_eq!(fp_a.len(), 64);
+/// assert_eq!(fp_a, fp_b);
+/// ```
+#[must_use]
 pub fn compute_fingerprint_v2(
     rule_id: &str,
     rel_path: &str,

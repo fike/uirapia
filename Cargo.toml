@@ -22,10 +22,7 @@ rust-version = "1.90"
 license = "Apache-2.0"
 repository = "https://github.com/fike/uirapia"
 homepage = "https://fike.github.io/uirapia/"
-documentation = "https://fike.github.io/uirapia/docs/"
-readme = "README.md"
 keywords = ["security", "sast", "sca", "secrets", "mcp"]
-categories = ["command-line-utilities", "development-tools"]
 publish = true
 
 [workspace.lints.rust]
@@ -43,7 +40,6 @@ todo = "warn"
 dbg_macro = "deny"
 indexing_slicing = "warn"
 module_name_repetitions = "allow"
-must_use_candidate = "allow"
 missing_errors_doc = "allow"
 
 [workspace.dependencies]

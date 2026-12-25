@@ -42,6 +42,7 @@ pub struct LspScanOutput {
 
 impl LspScanOutput {
     /// Creates an [`LspScanOutput`] with findings and no warnings.
+    #[must_use]
     pub const fn new(findings: Vec<Finding>) -> Self {
         Self {
             findings,
@@ -51,6 +52,7 @@ impl LspScanOutput {
 
     /// Creates an [`LspScanOutput`] carrying findings alongside diagnostic warnings destined for
     /// `window/logMessage`.
+    #[must_use]
     pub const fn with_warnings(findings: Vec<Finding>, warnings: Vec<String>) -> Self {
         Self { findings, warnings }
     }
@@ -68,6 +70,7 @@ pub enum LspExitStatus {
 
 impl LspExitStatus {
     /// Returns the LSP 3.17 process exit code (`0` clean, `1` premature exit).
+    #[must_use]
     pub const fn exit_code(self) -> u8 {
         match self {
             Self::Clean => 0,
@@ -77,6 +80,7 @@ impl LspExitStatus {
 }
 
 /// Returns the canonical identifier of the `lsp` subsystem.
+#[must_use]
 pub const fn subsystem_name() -> &'static str {
     "uirapia-lsp"
 }
@@ -101,6 +105,20 @@ fn has_windows_drive_prefix(decoded: &str) -> bool {
 ///
 /// Matches `file://` and `localhost/` case-insensitively, strips `?query` and `#fragment`
 /// suffixes, preserves truncated `%X` tails, and rejects raw or percent-encoded NUL bytes.
+///
+/// # Examples
+///
+/// ```
+/// use std::path::PathBuf;
+/// use uirapia_lsp::file_uri_to_path;
+///
+/// assert_eq!(
+///     file_uri_to_path("file:///workspace/app.py"),
+///     Some(PathBuf::from("/workspace/app.py"))
+/// );
+/// assert_eq!(file_uri_to_path("https://example.com"), None);
+/// ```
+#[must_use]
 pub fn file_uri_to_path(uri: &str) -> Option<PathBuf> {
     let trimmed = uri.trim();
     if !trimmed
@@ -1466,6 +1484,29 @@ where
 }
 
 /// Runs the synchronous `Content-Length` framed `LSP` server loop over `reader` and `writer`.
+///
+/// # Examples
+///
+/// ```
+/// use std::io::Cursor;
+/// use uirapia_lsp::run_lsp_loop;
+///
+/// fn frame(msg: &str) -> String {
+///     format!("Content-Length: {}\r\n\r\n{msg}", msg.len())
+/// }
+///
+/// let input = [
+///     frame(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"capabilities":{}}}"#),
+///     frame(r#"{"jsonrpc":"2.0","id":2,"method":"shutdown"}"#),
+///     frame(r#"{"jsonrpc":"2.0","method":"exit"}"#),
+/// ]
+/// .concat();
+/// let mut out = Vec::new();
+/// run_lsp_loop(Cursor::new(input.as_bytes()), &mut out, |_path, _text| Vec::new(), "0.3.0")
+///     .expect("run lsp loop");
+/// let text = String::from_utf8(out).expect("utf-8 response");
+/// assert!(text.contains("\"capabilities\""));
+/// ```
 pub fn run_lsp_loop<R: BufRead, W: Write, F>(
     reader: R,
     writer: W,

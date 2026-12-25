@@ -60,6 +60,7 @@ pub struct WalkConfig {
 
 impl WalkConfig {
     /// Creates a [`WalkConfig`] initialized with repository defaults.
+    #[must_use]
     pub const fn new() -> Self {
         Self {
             max_file_bytes: DEFAULT_MAX_FILE_BYTES,
@@ -121,6 +122,7 @@ fn normalize_exclude_segments(raw: &str) -> String {
 /// assert!(is_path_excluded(Path::new(r"vendor\sub\lib.js"), &excludes));
 /// assert!(!is_path_excluded(Path::new("vendor/sub2/lib.js"), &excludes));
 /// ```
+#[must_use]
 pub fn is_path_excluded(rel_path: &Path, exclude_prefixes: &[String]) -> bool {
     let rel_str = normalize_exclude_segments(&rel_path.to_string_lossy());
     if rel_str.is_empty() {
@@ -201,6 +203,7 @@ fn absolutize_for_root_discovery(initial: &Path) -> PathBuf {
 ///
 /// Walks upward from the canonical path (resolving non-existent relative tails against CWD)
 /// until a directory containing `.git` or `uirapia.toml` is found.
+#[must_use]
 pub fn discover_workspace_root(start: &Path) -> PathBuf {
     let initial = if start.is_file() {
         start
@@ -220,6 +223,7 @@ pub fn discover_workspace_root(start: &Path) -> PathBuf {
 }
 
 /// Normalizes a path relative to `root` using forward slashes, rejecting parent (`..`) escapes.
+#[must_use]
 pub fn normalize_rel_path(root: &Path, full_path: &Path) -> Option<PathBuf> {
     let stripped = full_path.strip_prefix(root).unwrap_or(full_path);
     let mut parts = Vec::new();
@@ -323,6 +327,7 @@ pub fn git_changed_rel_paths(
 
 /// Safely loads a single candidate file into a [`ScannedFile`] if it stays contained inside
 /// `canonical_root`, fits within `max_bytes`, and decodes as non-binary text.
+#[must_use]
 pub fn load_scanned_file(
     canonical_root: &Path,
     abs_path: &Path,

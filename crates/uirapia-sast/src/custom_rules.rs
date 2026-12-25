@@ -861,11 +861,13 @@ fn read_bounded_regular_rule_file(path: &Path) -> Result<String, String> {
 
 impl CustomRuleSet {
     /// Returns `true` when zero custom rules are loaded.
+    #[must_use]
     pub fn is_empty(&self) -> bool {
         self.inner.metadata.is_empty()
     }
 
     /// Returns metadata descriptors for all loaded custom rules in deterministic order.
+    #[must_use]
     pub fn metadata(&self) -> &[RuleMetadata] {
         &self.inner.metadata
     }

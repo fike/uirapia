@@ -19,16 +19,29 @@ use uirapia_core::{EngineKind, Finding, RuleMetadata, ScannedFile};
 pub use custom_rules::CustomRuleSet;
 
 /// Returns the canonical identifier of the `sast` subsystem.
+#[must_use]
 pub const fn subsystem_name() -> &'static str {
     "uirapia-sast"
 }
 
 /// Returns the canonical [`EngineKind`] emitted by `uirapia-sast`.
+#[must_use]
 pub const fn default_engine_kind() -> EngineKind {
     EngineKind::Sast
 }
 
 /// Returns metadata for all built-in structural `SAST` rules.
+///
+/// # Examples
+///
+/// ```
+/// use uirapia_sast::builtin_rules;
+///
+/// let rules = builtin_rules();
+/// assert!(rules.len() >= 29);
+/// assert!(rules.iter().any(|r| r.id == "UIRAPIA-PY-001"));
+/// ```
+#[must_use]
 pub fn builtin_rules() -> Vec<RuleMetadata> {
     let mut all = Vec::with_capacity(29);
     all.extend(python::rules());
@@ -43,6 +56,24 @@ pub fn builtin_rules() -> Vec<RuleMetadata> {
 }
 
 /// Parses `file` at most once with `Tree-sitter` and evaluates structural AST security rules.
+///
+/// # Examples
+///
+/// ```
+/// use std::path::PathBuf;
+/// use uirapia_core::{LineIndex, ScannedFile};
+/// use uirapia_sast::scan_file;
+///
+/// let content = "import subprocess\nsubprocess.run(user_cmd, shell=True)\n";
+/// let file = ScannedFile {
+///     abs_path: PathBuf::from("app.py"),
+///     rel_path: PathBuf::from("app.py"),
+///     line_index: LineIndex::new(content),
+///     content: content.to_string(),
+/// };
+/// let findings = scan_file(&file);
+/// assert!(findings.iter().any(|f| f.rule_id == "UIRAPIA-PY-001" && f.start.line.get() == 2));
+/// ```
 pub fn scan_file(file: &ScannedFile) -> Vec<Finding> {
     scan_file_with_custom(file, None)
 }

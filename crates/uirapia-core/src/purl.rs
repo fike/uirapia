@@ -55,6 +55,7 @@ fn normalize_ecosystem_pkg_name(purl_type: &str, name: &str) -> String {
 
 impl ParsedPurl {
     /// Constructs a [`ParsedPurl`] with empty qualifiers.
+    #[must_use]
     pub const fn new(
         purl_type: String,
         namespace: Option<String>,
@@ -75,6 +76,7 @@ impl ParsedPurl {
     /// Type, namespace presence/value, and normalized package name must match exactly; if `self.version`
     /// is `None`, any candidate version matches. When `self.qualifiers` is non-empty, every `(k, v)`
     /// pair in `self` must match an entry in `candidate.qualifiers` case-insensitively.
+    #[must_use]
     pub fn matches(&self, candidate: &Self) -> bool {
         if self.purl_type != candidate.purl_type {
             return false;
@@ -153,6 +155,20 @@ fn clean_composer_version(raw: &str) -> String {
 }
 
 /// Constructs `(group, normalized_component_name, purl)` for a parsed workspace dependency.
+///
+/// # Examples
+///
+/// ```
+/// use uirapia_core::{build_purl, parse_purl};
+///
+/// let (group, name, purl) = build_purl("cargo", "serde", None, "1.0.210", "Cargo.lock");
+/// assert_eq!(group, None);
+/// assert_eq!(name, "serde");
+/// assert_eq!(purl, "pkg:cargo/serde@1.0.210");
+/// let parsed = parse_purl(&purl);
+/// assert_eq!(parsed.as_ref().map(|p| p.version.as_deref()), Some(Some("1.0.210")));
+/// ```
+#[must_use]
 pub fn build_purl(
     ecosystem: &str,
     name: &str,

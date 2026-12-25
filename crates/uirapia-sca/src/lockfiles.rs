@@ -24,6 +24,7 @@ pub(crate) struct ParsedDependency {
 }
 
 /// Returns `true` when `rel_path` matches a supported lockfile or dependency manifest filename.
+#[must_use]
 pub fn is_lockfile_path(rel_path: &Path) -> bool {
     let Some(name) = rel_path.file_name().and_then(|s| s.to_str()) else {
         return false;

@@ -157,9 +157,10 @@ query: |
 
 ## LSP Protocol Methods (`uirapia lsp`)
 
-`uirapia lsp` speaks JSON-RPC 2.0 (`LSP 3.17` `TextDocumentSyncOptions` advertising `openClose`, incremental ranged `change: 2`, and `save.includeText: true`) over `Content-Length`-framed `stdio` with UTF-16 code-unit columns, honoring `[scan].exclude`, `max_file_bytes`, `.uirapia-baseline.json` / `OpenVEX`, single-lockfile SCA diagnostics, and cached `uirapia.toml` / custom YAML rules (invalidated on config or rule-file mtime/size/path changes):
-- Lifecycle: `initialize`, `initialized`, `shutdown`, `exit`
-- Document synchronization & diagnostics: `textDocument/didOpen`, `textDocument/didChange` (incremental UTF-16 ranged and full-document updates), `textDocument/didSave` (using `params.text`, cached buffer, or workspace-confined disk read), `textDocument/didClose` -> publishes `textDocument/publishDiagnostics`
+`uirapia lsp` speaks JSON-RPC 2.0 (`LSP 3.17` `TextDocumentSyncOptions` advertising `openClose`, incremental ranged `change: 2`, `save.includeText: true`, and `workspace.workspaceFolders` notifications) over `Content-Length`-framed `stdio` with UTF-16 code-unit columns, strict `matching_root` confinement across `didOpen`/`didChange`/`didSave`, bounded open-document caches (`512` docs / `64 MiB` total / `1,024` `contentChanges` per event), enriched diagnostics (`severity` `1..=4`, `codeDescription.href`, `data.fingerprint`, `remediation`, `vex_status`), `[scan].exclude`, `max_file_bytes`, `.uirapia-baseline.json` / `OpenVEX`, single-lockfile SCA diagnostics, and cached `uirapia.toml` / custom YAML rules (content-hashed for same-tick invalidation, logging config/rule/baseline/cache parse failures to `window/logMessage`):
+- Lifecycle: `initialize`, `initialized`, `shutdown`, `exit` (`exit` before `shutdown` exits with code `1`; requests with `id` lacking `method` or after `shutdown` return `-32600`; requests before `initialize` return `-32002`)
+- Document synchronization & diagnostics: `textDocument/didOpen`, `textDocument/didChange` (incremental UTF-16 ranged and full-document updates), `textDocument/didSave` (using `params.text`, cached buffer, or workspace-confined disk read; saving `uirapia.toml`/`.uirapia-baseline.json`/`.uirapia-advisories.json`/YAML rules republishes open docs), `textDocument/didClose` -> publishes `textDocument/publishDiagnostics`
+- Workspace updates: `workspace/didChangeWorkspaceFolders`, `workspace/didChangeWatchedFiles`
 
 ## Stream & Environment Discipline
 

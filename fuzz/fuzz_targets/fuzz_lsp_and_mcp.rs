@@ -10,7 +10,7 @@ use libfuzzer_sys::fuzz_target;
 use uirapia_core::{
     Confidence, CweId, EngineKind, Finding, RuleMetadata, Severity, SourcePosition,
 };
-use uirapia_lsp::{file_uri_to_path, run_lsp_loop};
+use uirapia_lsp::{LspScanOutput, file_uri_to_path, run_lsp_loop, run_lsp_loop_with_context};
 use uirapia_mcp::{
     McpBackend, McpSbomRequest, McpScanOutcome, McpScanRequest, TriageVexRequest, run_mcp_loop,
     wrap_untrusted_snippet,
@@ -91,9 +91,22 @@ fuzz_target!(|data: &[u8]| {
     let mut framed = format!("Content-Length: {}\r\n\r\n", data.len()).into_bytes();
     framed.extend_from_slice(data);
     let _ = run_lsp_loop(
-        Cursor::new(framed),
+        Cursor::new(framed.as_slice()),
         Vec::new(),
         mock_findings_for,
+        "0.0.0-fuzz",
+    );
+
+    let _ = run_lsp_loop_with_context(
+        Cursor::new(framed.as_slice()),
+        Vec::new(),
+        |_root, path, text| {
+            let mut findings = mock_findings_for(path, text);
+            if let Some(first) = findings.first_mut() {
+                first.end_line = std::num::NonZeroUsize::new(2);
+            }
+            LspScanOutput::with_warnings(findings, vec!["fuzz warning".to_string()])
+        },
         "0.0.0-fuzz",
     );
 

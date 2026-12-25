@@ -110,12 +110,24 @@ fn start_lsp_session(root: &Path) -> Option<(Child, ChildStdin, BufReader<ChildS
     Some((child, stdin, reader))
 }
 
+fn read_non_log_frame<R: BufRead>(reader: &mut R, logs: &mut Vec<Value>) -> Option<Value> {
+    loop {
+        let frame = read_lsp_frame(reader)?;
+        if frame.get("method").and_then(Value::as_str) == Some("window/logMessage") {
+            logs.push(frame);
+            continue;
+        }
+        return Some(frame);
+    }
+}
+
 fn finish_lsp_session(mut child: Child, mut stdin: ChildStdin, mut reader: BufReader<ChildStdout>) {
+    let mut logs = Vec::new();
     assert!(send_lsp_frame(
         &mut stdin,
         &json!({ "jsonrpc": "2.0", "id": 99, "method": "shutdown" }),
     ));
-    let shutdown_resp = read_lsp_frame(&mut reader);
+    let shutdown_resp = read_non_log_frame(&mut reader, &mut logs);
     assert_eq!(
         shutdown_resp.as_ref().and_then(|v| v.get("id")),
         Some(&json!(99))
@@ -145,7 +157,8 @@ fn did_open_and_read(
             }
         }),
     ));
-    read_lsp_frame(reader)
+    let mut logs = Vec::new();
+    read_non_log_frame(reader, &mut logs)
 }
 
 fn did_save_and_read(
@@ -161,7 +174,8 @@ fn did_save_and_read(
             "params": { "textDocument": { "uri": uri } }
         }),
     ));
-    read_lsp_frame(reader)
+    let mut logs = Vec::new();
+    read_non_log_frame(reader, &mut logs)
 }
 
 fn did_change_ranged(stdin: &mut ChildStdin, uri: &str, version: u64, changes: &[Value]) {
@@ -673,5 +687,248 @@ fn lsp_stdio_didsave_clears_binary_diagnostics_ignores_symlink_config_and_matche
     assert!(fs::write(&bin_py, b"\x00\xffeval(user_input)\n").is_ok());
     let bin_diag = did_save_and_read(&mut stdin, &mut reader, &bin_uri);
     assert_eq!(diag_len(bin_diag.as_ref()), Some(0));
+    finish_lsp_session(child, stdin, reader);
+}
+
+#[test]
+fn lsp_stdio_blocks_out_of_workspace_didopen_and_didchange() {
+    let Ok(dir) = TempDir::new() else {
+        return;
+    };
+    let ws = dir.path().join("ws");
+    let other = dir.path().join("other");
+    assert!(fs::create_dir_all(&ws).is_ok() && fs::create_dir_all(&other).is_ok());
+    let outside_py = other.join("outside.py");
+    assert!(fs::write(&outside_py, "eval(user_input)\n").is_ok());
+    let inside_py = ws.join("inside.py");
+    assert!(fs::write(&inside_py, "x = 1\n").is_ok());
+
+    let Some((child, mut stdin, mut reader)) = start_lsp_session(&ws) else {
+        return;
+    };
+    let outside_uri = path_to_file_uri(&outside_py);
+    assert!(send_lsp_frame(
+        &mut stdin,
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didOpen",
+            "params": { "textDocument": { "uri": outside_uri, "languageId": "python", "version": 1, "text": "eval(x)\n" } }
+        })
+    ));
+    did_change_ranged(
+        &mut stdin,
+        &outside_uri,
+        2,
+        &[json!({ "text": "eval(y)\n" })],
+    );
+    // Sentinel inside_uri proves neither outside didOpen nor didChange emitted diagnostics.
+    let sentinel = did_open_and_read(
+        &mut stdin,
+        &mut reader,
+        &path_to_file_uri(&inside_py),
+        "python",
+        "eval(z)\n",
+    );
+    assert_eq!(
+        sentinel
+            .as_ref()
+            .and_then(|v| v.pointer("/params/uri"))
+            .and_then(Value::as_str),
+        Some(path_to_file_uri(&inside_py).as_str())
+    );
+    finish_lsp_session(child, stdin, reader);
+}
+
+#[test]
+fn lsp_stdio_logs_warnings_and_republishes_open_docs_on_config_save() {
+    let Ok(dir) = TempDir::new() else {
+        return;
+    };
+    let root = dir.path();
+    let cfg_path = root.join("uirapia.toml");
+    let app_py = root.join("app.py");
+    assert!(fs::write(&cfg_path, "[scan]\nunknown_key = true\n").is_ok());
+    assert!(fs::write(&app_py, "eval(user_input)\n").is_ok());
+
+    let Some((child, mut stdin, mut reader)) = start_lsp_session(root) else {
+        return;
+    };
+    let app_uri = path_to_file_uri(&app_py);
+    assert!(send_lsp_frame(
+        &mut stdin,
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didOpen",
+            "params": { "textDocument": { "uri": app_uri, "languageId": "python", "version": 1, "text": "eval(user_input)\n" } }
+        })
+    ));
+    let open_diag = read_lsp_frame(&mut reader);
+    assert_eq!(diag_len(open_diag.as_ref()), Some(1));
+    let log_warn = read_lsp_frame(&mut reader);
+    assert_eq!(
+        log_warn.as_ref().and_then(|v| v.get("method")),
+        Some(&json!("window/logMessage"))
+    );
+    assert!(
+        log_warn
+            .as_ref()
+            .and_then(|v| v.pointer("/params/message"))
+            .and_then(Value::as_str)
+            .is_some_and(|m| m.contains("uirapia.toml"))
+    );
+
+    // Fix uirapia.toml to exclude app.py and save it -> open app.py republishes with 0 diagnostics!
+    assert!(fs::write(&cfg_path, "[scan]\nexclude = [\"app.py\"]\n").is_ok());
+    bump_mtime_future(&cfg_path, 2);
+    assert!(send_lsp_frame(
+        &mut stdin,
+        &json!({ "jsonrpc": "2.0", "method": "textDocument/didSave", "params": { "textDocument": { "uri": path_to_file_uri(&cfg_path) } } })
+    ));
+    let _cfg_diag = read_lsp_frame(&mut reader);
+    let republished = read_lsp_frame(&mut reader);
+    assert_eq!(
+        republished
+            .as_ref()
+            .and_then(|v| v.pointer("/params/uri"))
+            .and_then(Value::as_str),
+        Some(app_uri.as_str())
+    );
+    assert_eq!(diag_len(republished.as_ref()), Some(0));
+    finish_lsp_session(child, stdin, reader);
+}
+
+#[test]
+fn lsp_stdio_emits_enriched_diagnostics_with_code_description_and_data() {
+    let Ok(dir) = TempDir::new() else {
+        return;
+    };
+    let root = dir.path();
+    let app_py = root.join("app.py");
+    assert!(fs::write(&app_py, "eval(user_input)\n").is_ok());
+
+    let Some((child, mut stdin, mut reader)) = start_lsp_session(root) else {
+        return;
+    };
+    let diag_msg = did_open_and_read(
+        &mut stdin,
+        &mut reader,
+        &path_to_file_uri(&app_py),
+        "python",
+        "eval(user_input)\n",
+    );
+    let first = diag_msg
+        .as_ref()
+        .and_then(|v| v.pointer("/params/diagnostics/0"));
+    assert!(first.is_some_and(|d| {
+        d.pointer("/codeDescription/href")
+            .and_then(Value::as_str)
+            .is_some_and(|h| h.starts_with("https://cwe.mitre.org/data/definitions/"))
+            && d.pointer("/data/fingerprint")
+                .and_then(Value::as_str)
+                .is_some_and(|fp| fp.len() == 64)
+            && d.pointer("/data/severity").and_then(Value::as_str) == Some("high")
+            && d.pointer("/data/remediation")
+                .and_then(Value::as_str)
+                .is_some_and(|r| !r.is_empty())
+            && d.get("message")
+                .and_then(Value::as_str)
+                .is_some_and(|m| m.starts_with("[HIGH] ") && m.contains("\nRemediation: "))
+    }));
+    finish_lsp_session(child, stdin, reader);
+}
+
+#[test]
+fn lsp_stdio_enforces_premature_exit_code_one_and_invalid_request_error() {
+    let Ok(mut premature) = Command::new(uirapia_bin())
+        .arg("lsp")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+    else {
+        return;
+    };
+    if let Some(mut stdin) = premature.stdin.take() {
+        assert!(send_lsp_frame(
+            &mut stdin,
+            &json!({ "jsonrpc": "2.0", "method": "exit" })
+        ));
+    }
+    assert!(premature.wait().is_ok_and(|s| s.code() == Some(1)));
+
+    let Ok(dir) = TempDir::new() else {
+        return;
+    };
+    let Some((child, mut stdin, mut reader)) = start_lsp_session(dir.path()) else {
+        return;
+    };
+    assert!(send_lsp_frame(
+        &mut stdin,
+        &json!({ "jsonrpc": "2.0", "id": 77 })
+    ));
+    let err_resp = read_lsp_frame(&mut reader);
+    assert_eq!(
+        err_resp.as_ref().and_then(|v| v.get("id")),
+        Some(&json!(77))
+    );
+    assert_eq!(
+        err_resp.as_ref().and_then(|v| v.pointer("/error/code")),
+        Some(&json!(-32600))
+    );
+    finish_lsp_session(child, stdin, reader);
+}
+
+#[test]
+fn lsp_stdio_handles_dynamic_didchange_workspace_folders() {
+    let Ok(dir) = TempDir::new() else {
+        return;
+    };
+    let ws1 = dir.path().join("ws1");
+    let ws2 = dir.path().join("ws2");
+    assert!(fs::create_dir_all(&ws1).is_ok() && fs::create_dir_all(&ws2).is_ok());
+    let doc2 = ws2.join("added.py");
+    assert!(fs::write(&doc2, "eval(user_input)\n").is_ok());
+
+    let Some((child, mut stdin, mut reader)) = start_lsp_session(&ws1) else {
+        return;
+    };
+    assert!(send_lsp_frame(
+        &mut stdin,
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "workspace/didChangeWorkspaceFolders",
+            "params": {
+                "event": {
+                    "added": [{ "uri": path_to_file_uri(&ws2), "name": "ws2" }],
+                    "removed": []
+                }
+            }
+        })
+    ));
+    let doc2_uri = path_to_file_uri(&doc2);
+    let added_diag = did_open_and_read(&mut stdin, &mut reader, &doc2_uri, "python", "eval(x)\n");
+    assert_eq!(diag_len(added_diag.as_ref()), Some(1));
+
+    assert!(send_lsp_frame(
+        &mut stdin,
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "workspace/didChangeWorkspaceFolders",
+            "params": {
+                "event": {
+                    "added": [],
+                    "removed": [{ "uri": path_to_file_uri(&ws2), "name": "ws2" }]
+                }
+            }
+        })
+    ));
+    let cleared = read_lsp_frame(&mut reader);
+    assert_eq!(
+        cleared
+            .as_ref()
+            .and_then(|v| v.pointer("/params/uri"))
+            .and_then(Value::as_str),
+        Some(doc2_uri.as_str())
+    );
+    assert_eq!(diag_len(cleared.as_ref()), Some(0));
     finish_lsp_session(child, stdin, reader);
 }

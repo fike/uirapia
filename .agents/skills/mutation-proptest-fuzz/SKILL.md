@@ -28,11 +28,12 @@ license: Apache-2.0
 
 | Subsystem / Input Boundary | Target in `fuzz/fuzz_targets/` |
 | :--- | :--- |
-| Core text/paths, UTF-16 LSP `didChange` ranges, unquoted secret matching | `fuzz_core_text_and_paths.rs` |
+| Core text/paths, UTF-16 LSP `didChange` ranges, unquoted secret matching, `.git` history diff parsing | `fuzz_core_text_and_paths.rs` |
+| Native C/C++ Tree-sitter SAST parsers (all 10 languages / 11 grammars + custom YAML rules + taint tracking) | `fuzz_sast_tree_sitter.rs` |
 | Lockfiles (`bun.lock`, `pnpm`, `yarn`), OSV/CVSS vectors, `AdvisoryEntry` ranges, JS/TS import reachability, tar layers | `fuzz_lockfiles_and_tar.rs` |
-| JSONC / MCP manifests, K8s/Helm/Terraform IaC, Sumex `.sumex/pipeline.ts`, OCI config | `fuzz_iac_and_oci.rs` |
+| JSONC / MCP manifests, agent markdown (`AGENTS.md`, `CLAUDE.md`, `.cursorrules`, `copilot-instructions.md`), K8s/Helm templates, Terraform IaC, Sumex `.sumex/pipeline.ts`, OCI config | `fuzz_iac_and_oci.rs` |
 | `SARIF 2.1.0` (`merge_sarif_logs`, `level`), `CycloneDX 1.6`, `OpenVEX v0.2.0`, PURL matching | `fuzz_sarif_vex_sbom.rs` |
-| LSP framing, UTF-16 `didChange`, and MCP JSON-RPC tool dispatch (`uirapia-lsp`, `uirapia-mcp`) | `fuzz_lsp_and_mcp.rs` |
+| Multi-frame stateful LSP sessions, UTF-16 `didChange`, and MCP JSON-RPC tool dispatch across all 9 tools (`uirapia-lsp`, `uirapia-mcp`) | `fuzz_lsp_and_mcp.rs` |
 
 ## Steps
 

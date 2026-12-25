@@ -23,6 +23,10 @@ fuzz_target!(|data: &[u8]| {
 
     for rel in [
         "deployment.yaml",
+        "charts/app/templates/deployment.yaml",
+        "templates/rbac.yaml",
+        "charts/app/Chart.yaml",
+        "charts/app/values.yaml",
         "main.tf",
         "Dockerfile",
         ".github/workflows/ci.yml",
@@ -32,6 +36,11 @@ fuzz_target!(|data: &[u8]| {
         "opencode.jsonc",
         "claude_desktop_config.json",
         "SKILL.md",
+        "AGENTS.md",
+        "CLAUDE.md",
+        ".cursorrules",
+        ".cursor/rules/agent.mdc",
+        ".github/copilot-instructions.md",
         ".sumex/pipeline.ts",
     ] {
         let file = ScannedFile {

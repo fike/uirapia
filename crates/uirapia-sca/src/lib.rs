@@ -24,22 +24,29 @@ use uirapia_core::{
     SbomVulnerability, ScannedFile, Severity, build_purl, compute_fingerprint,
 };
 
+#[doc(hidden)]
+pub use advisories::fuzz_advisory_entries_json;
 pub use advisories::{
     AdvisoryDbStatus, AdvisoryEntry, AdvisoryVersionRange, DEFAULT_STALE_CACHE_THRESHOLD_SECS,
     builtin_advisories, compare_ecosystem_versions, evaluate_scan_advisories_status,
-    evaluate_scan_advisories_status_with_entries, fuzz_advisory_entries_json,
-    inspect_advisory_cache, inspect_advisory_cache_with_max_age, is_ecosystem_version_vulnerable,
-    is_version_vulnerable, parse_semver_tuple,
+    evaluate_scan_advisories_status_with_entries, inspect_advisory_cache,
+    inspect_advisory_cache_with_max_age, is_ecosystem_version_vulnerable, is_version_vulnerable,
+    parse_semver_tuple,
 };
 pub use cvss::parse_cvss_base_score;
 pub use epss_kev_sync::{AdvisorySyncOptions, DEFAULT_EPSS_API_URL, DEFAULT_KEV_FEED_URL};
 pub use lockfiles::is_lockfile_path;
 pub use oci_image::{ImageScanReport, scan_oci_image_archive_with_visitor};
+#[doc(hidden)]
+pub use osv_sync::fuzz_osv_vuln_json;
 pub use osv_sync::{
-    DEFAULT_OSV_API_URL, OsvSyncReport, fuzz_osv_vuln_json, sync_image_osv_advisories,
+    DEFAULT_OSV_API_URL, OsvSyncReport, sync_image_osv_advisories,
     sync_image_osv_advisories_with_options, sync_osv_advisories, sync_osv_advisories_with_options,
 };
-pub use reachability::{fuzz_js_ts_imports, record_file_imports};
+#[doc(hidden)]
+pub use reachability::fuzz_js_ts_imports;
+pub use reachability::record_file_imports;
+#[doc(hidden)]
 pub use tar_stream::fuzz_tar_stream_bytes;
 
 use advisories::{AdvisoryIndex, load_advisories};

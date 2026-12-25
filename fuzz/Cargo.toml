@@ -13,6 +13,7 @@ cargo-fuzz = true
 
 [dependencies]
 libfuzzer-sys = "0.4"
+serde_json = "1"
 uirapia-core = { path = "../crates/uirapia-core" }
 uirapia-iac = { path = "../crates/uirapia-iac" }
 uirapia-lsp = { path = "../crates/uirapia-lsp" }
@@ -53,6 +54,13 @@ bench = false
 [[bin]]
 name = "fuzz_lsp_and_mcp"
 path = "fuzz_targets/fuzz_lsp_and_mcp.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "fuzz_sast_tree_sitter"
+path = "fuzz_targets/fuzz_sast_tree_sitter.rs"
 test = false
 doc = false
 bench = false

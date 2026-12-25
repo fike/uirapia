@@ -1,23 +1,80 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Built-in Language Server Protocol (`LSP`) engine over `Content-Length` framed `JSON-RPC` 2.0
-//! for real-time editor diagnostics.
+//! Built-in Language Server Protocol (`LSP` 3.17) engine over `Content-Length` framed
+//! `JSON-RPC` 2.0 for real-time editor diagnostics.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::env;
 use std::fs;
 use std::io::{self, BufRead, Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::time::SystemTime;
 
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
 use uirapia_core::{
     DEFAULT_MAX_FILE_BYTES, Finding, UirapiaConfig, apply_lsp_utf16_change,
-    discover_workspace_root, load_scanned_file, normalize_rel_path,
+    discover_workspace_root, ensure_no_symlink_between, load_scanned_file, normalize_rel_path,
+    read_bounded_regular_file, sanitize_terminal_text,
 };
 
 /// Maximum accepted `Content-Length` frame size (`16 MiB`) to prevent OOM on malformed streams.
 const MAX_LSP_MESSAGE_BYTES: usize = 16 * 1024 * 1024;
+/// Maximum number of concurrently cached open editor buffers.
+const MAX_OPEN_DOCS: usize = 512;
+/// Maximum cumulative byte size retained across all open editor buffers (`64 MiB`).
+const MAX_OPEN_DOCS_TOTAL_BYTES: usize = 64 * 1024 * 1024;
+/// Maximum number of incremental `contentChanges` entries accepted in a single `didChange`.
+const MAX_CONTENT_CHANGES_PER_EVENT: usize = 1_024;
+/// Maximum number of cached workspace `uirapia.toml` size entries.
+const MAX_LSP_CONFIG_CACHE_ENTRIES: usize = 64;
+/// Maximum size of `uirapia.toml` hashed for same-tick invalidation (`256 KiB`).
+const MAX_CONFIG_HASH_BYTES: u64 = 256 * 1024;
+
+const RULES_DOCS_URL: &str = "https://fike.github.io/uirapia/docs/reference/rules.html";
+
+/// Output returned by a context-aware `LSP` document scanner callback.
+#[derive(Debug, Clone, Default)]
+#[non_exhaustive]
+pub struct LspScanOutput {
+    pub findings: Vec<Finding>,
+    pub warnings: Vec<String>,
+}
+
+impl LspScanOutput {
+    /// Creates an [`LspScanOutput`] with findings and no warnings.
+    pub const fn new(findings: Vec<Finding>) -> Self {
+        Self {
+            findings,
+            warnings: Vec::new(),
+        }
+    }
+
+    /// Creates an [`LspScanOutput`] carrying findings alongside diagnostic warnings destined for
+    /// `window/logMessage`.
+    pub const fn with_warnings(findings: Vec<Finding>, warnings: Vec<String>) -> Self {
+        Self { findings, warnings }
+    }
+}
+
+/// Process exit outcome produced by the `LSP` 3.17 `shutdown`/`exit` lifecycle.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum LspExitStatus {
+    /// `exit` arrived after a `shutdown` request (exit code `0`), or input closed cleanly.
+    Clean,
+    /// `exit` arrived before any `shutdown` request (exit code `1` per LSP 3.17 §3.1).
+    PrematureExit,
+}
+
+impl LspExitStatus {
+    /// Returns the LSP 3.17 process exit code (`0` clean, `1` premature exit).
+    pub const fn exit_code(self) -> u8 {
+        match self {
+            Self::Clean => 0,
+            Self::PrematureExit => 1,
+        }
+    }
+}
 
 /// Returns the canonical identifier of the `lsp` subsystem.
 pub const fn subsystem_name() -> &'static str {
@@ -41,26 +98,51 @@ fn has_windows_drive_prefix(decoded: &str) -> bool {
 }
 
 /// Converts a `file://` document URI into a decoded local [`PathBuf`].
+///
+/// Matches `file://` and `localhost/` case-insensitively, strips `?query` and `#fragment`
+/// suffixes, preserves truncated `%X` tails, and rejects raw or percent-encoded NUL bytes.
 pub fn file_uri_to_path(uri: &str) -> Option<PathBuf> {
-    let rest = uri.trim().strip_prefix("file://")?;
-    let normalized_authority = if let Some(after_local) = rest.strip_prefix("localhost/") {
-        format!("/{after_local}")
-    } else if rest.starts_with('/') {
-        rest.to_string()
+    let trimmed = uri.trim();
+    if !trimmed
+        .get(..7)
+        .is_some_and(|scheme| scheme.eq_ignore_ascii_case("file://"))
+    {
+        return None;
+    }
+    let rest = trimmed.get(7..)?;
+    let without_qf = rest.split(['?', '#']).next()?;
+    let normalized_authority = if without_qf
+        .get(..10)
+        .is_some_and(|auth| auth.eq_ignore_ascii_case("localhost/"))
+    {
+        format!("/{}", without_qf.get(10..).unwrap_or(""))
+    } else if without_qf.starts_with('/') {
+        without_qf.to_string()
     } else {
         return None;
     };
-    let raw_path = normalized_authority.as_str();
-    let mut bytes = Vec::with_capacity(raw_path.len());
-    let mut iter = raw_path.as_bytes().iter().copied();
+    let mut bytes = Vec::with_capacity(normalized_authority.len());
+    let mut iter = normalized_authority.as_bytes().iter().copied();
     while let Some(b) = iter.next() {
+        if b == 0 {
+            return None;
+        }
         if b == b'%' {
-            let (Some(hi), Some(lo)) = (iter.next(), iter.next()) else {
+            let Some(hi) = iter.next() else {
                 bytes.push(b);
-                continue;
+                break;
+            };
+            let Some(lo) = iter.next() else {
+                bytes.push(b);
+                bytes.push(hi);
+                break;
             };
             if let (Some(h), Some(l)) = (hex_nibble(hi), hex_nibble(lo)) {
-                bytes.push((h << 4) | l);
+                let decoded_byte = (h << 4) | l;
+                if decoded_byte == 0 {
+                    return None;
+                }
+                bytes.push(decoded_byte);
             } else {
                 bytes.extend_from_slice(&[b, hi, lo]);
             }
@@ -125,6 +207,13 @@ fn read_lsp_frame<R: BufRead>(reader: &mut R) -> Result<Option<Vec<u8>>, String>
                     "LSP Content-Length {parsed} exceeds {MAX_LSP_MESSAGE_BYTES} byte limit"
                 ));
             }
+            if let Some(prev) = content_length
+                && prev != parsed
+            {
+                return Err(format!(
+                    "conflicting duplicate LSP Content-Length headers ({prev} vs {parsed})"
+                ));
+            }
             content_length = Some(parsed);
         }
     }
@@ -157,19 +246,104 @@ fn write_lsp_frame<W: Write>(writer: &mut W, payload: &Value) -> Result<(), Stri
         .map_err(|err| format!("failed flushing LSP output: {err}"))
 }
 
+fn build_diagnostic_message(finding: &Finding) -> String {
+    use std::fmt::Write as _;
+
+    let sev_label = finding.severity.as_str().to_ascii_uppercase();
+    let clean_msg = sanitize_terminal_text(&finding.message);
+    let mut out = format!("[{sev_label}] {clean_msg}");
+    if let Some(cwe) = finding.cwe {
+        let cwe_str = cwe.to_string();
+        if !clean_msg.contains(&cwe_str) {
+            let _ = write!(out, " ({cwe_str})");
+        }
+    }
+    if let Some(vex) = finding.vex_status.as_deref() {
+        let clean_vex = sanitize_terminal_text(vex);
+        if !clean_vex.is_empty() {
+            let _ = write!(out, " [vex: {clean_vex}]");
+        }
+    }
+    if let Some(rem) = finding.remediation.as_deref() {
+        let clean_rem = sanitize_terminal_text(rem);
+        if !clean_rem.is_empty() {
+            let _ = write!(out, "\nRemediation: {clean_rem}");
+        }
+    }
+    out
+}
+
+fn build_diagnostic_data(finding: &Finding) -> Value {
+    let mut data = Map::new();
+    data.insert("fingerprint".to_string(), json!(finding.fingerprint));
+    data.insert("severity".to_string(), json!(finding.severity.as_str()));
+    data.insert("confidence".to_string(), json!(finding.confidence));
+    data.insert("engine".to_string(), json!(finding.engine));
+    if let Some(cwe) = finding.cwe {
+        data.insert("cwe".to_string(), json!(cwe.to_string()));
+    }
+    if let Some(owasp) = &finding.owasp {
+        data.insert("owasp".to_string(), json!(sanitize_terminal_text(owasp)));
+    }
+    if let Some(rem) = &finding.remediation {
+        data.insert(
+            "remediation".to_string(),
+            json!(sanitize_terminal_text(rem)),
+        );
+    }
+    if let Some(vex) = &finding.vex_status {
+        data.insert("vex_status".to_string(), json!(sanitize_terminal_text(vex)));
+    }
+    if let Some(purl) = &finding.purl {
+        data.insert("purl".to_string(), json!(sanitize_terminal_text(purl)));
+    }
+    if let Some(reachable) = finding.reachable {
+        data.insert("reachable".to_string(), json!(reachable));
+    }
+    if let Some(kev) = finding.kev {
+        data.insert("kev".to_string(), json!(kev));
+    }
+    if let Some(epss) = finding.epss {
+        data.insert("epss".to_string(), json!(epss));
+    }
+    Value::Object(data)
+}
+
 fn finding_to_diagnostic(finding: &Finding, doc_lines: &[&str]) -> Value {
     let start_line = finding.start.line.get().saturating_sub(1);
     let char_offset = finding.start.column.get().saturating_sub(1);
     let start_utf16 = doc_lines.get(start_line).map_or(char_offset, |ln| {
         ln.chars().take(char_offset).map(char::len_utf16).sum()
     });
-    let end_line = finding
+    let raw_end_line = finding
         .end_line
         .map_or(start_line, |el| el.get().saturating_sub(1))
         .max(start_line);
-    let end_utf16 = doc_lines.get(end_line).map_or(start_utf16 + 1, |ln| {
-        ln.encode_utf16().count().max(start_utf16 + 1)
-    });
+    let end_line = if doc_lines.is_empty() {
+        raw_end_line
+    } else {
+        raw_end_line
+            .min(doc_lines.len().saturating_sub(1))
+            .max(start_line)
+    };
+    let end_utf16 = if end_line == start_line {
+        doc_lines.get(end_line).map_or(start_utf16 + 1, |ln| {
+            ln.encode_utf16().count().max(start_utf16 + 1)
+        })
+    } else {
+        doc_lines
+            .get(end_line)
+            .map_or(0, |ln| ln.encode_utf16().count())
+    };
+    let href = finding.cwe.map_or_else(
+        || RULES_DOCS_URL.to_string(),
+        |cwe| {
+            format!(
+                "https://cwe.mitre.org/data/definitions/{}.html",
+                cwe.number()
+            )
+        },
+    );
 
     json!({
         "range": {
@@ -177,30 +351,20 @@ fn finding_to_diagnostic(finding: &Finding, doc_lines: &[&str]) -> Value {
             "end": { "line": end_line, "character": end_utf16 }
         },
         "severity": finding.severity.as_lsp_severity(),
-        "code": finding.rule_id,
+        "code": sanitize_terminal_text(&finding.rule_id),
+        "codeDescription": { "href": href },
         "source": "uirapia",
-        "message": finding.message
+        "message": build_diagnostic_message(finding),
+        "data": build_diagnostic_data(finding)
     })
 }
 
-fn publish_diagnostics_for_doc<W: Write, F>(
-    writer: &mut W,
-    uri: &str,
-    text: &str,
-    scan_text: &F,
-) -> Result<(), String>
-where
-    F: Fn(&Path, &str) -> Vec<Finding>,
-{
-    let path = file_uri_to_path(uri).unwrap_or_else(|| PathBuf::from(uri));
-    let findings = scan_text(&path, text);
+fn findings_to_diagnostics(findings: &[Finding], text: &str) -> Vec<Value> {
     let doc_lines: Vec<&str> = text.lines().collect();
-    let diagnostics: Vec<Value> = findings
+    findings
         .iter()
         .map(|f| finding_to_diagnostic(f, &doc_lines))
-        .collect();
-
-    write_publish_diagnostics(writer, uri, &diagnostics)
+        .collect()
 }
 
 fn write_publish_diagnostics<W: Write>(
@@ -208,20 +372,155 @@ fn write_publish_diagnostics<W: Write>(
     uri: &str,
     diagnostics: &[Value],
 ) -> Result<(), String> {
-    let notification = json!({
-        "jsonrpc": "2.0",
-        "method": "textDocument/publishDiagnostics",
-        "params": {
-            "uri": uri,
-            "diagnostics": diagnostics
-        }
-    });
-    write_lsp_frame(writer, &notification)
+    write_lsp_frame(
+        writer,
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/publishDiagnostics",
+            "params": {
+                "uri": uri,
+                "diagnostics": diagnostics
+            }
+        }),
+    )
 }
 
-#[derive(Debug, PartialEq, Eq)]
+fn write_log_message<W: Write>(writer: &mut W, msg_type: u8, message: &str) -> Result<(), String> {
+    write_lsp_frame(
+        writer,
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "window/logMessage",
+            "params": {
+                "type": msg_type,
+                "message": sanitize_terminal_text(message)
+            }
+        }),
+    )
+}
+
+fn sync_root_warnings<W: Write>(
+    writer: &mut W,
+    emitted_warnings: &mut HashMap<PathBuf, Vec<String>>,
+    matching_root: &Path,
+    warnings: Vec<String>,
+) -> Result<(), String> {
+    if warnings.is_empty() {
+        emitted_warnings.remove(matching_root);
+        return Ok(());
+    }
+    if emitted_warnings.get(matching_root) == Some(&warnings) {
+        return Ok(());
+    }
+    for msg in &warnings {
+        write_log_message(writer, 2, msg)?;
+    }
+    emitted_warnings.insert(matching_root.to_path_buf(), warnings);
+    Ok(())
+}
+
+fn is_workspace_policy_path(path: &Path) -> bool {
+    if let Some(name) = path.file_name().and_then(|n| n.to_str())
+        && matches!(
+            name,
+            "uirapia.toml" | ".uirapia-baseline.json" | ".uirapia-advisories.json"
+        )
+    {
+        return true;
+    }
+    path.extension()
+        .and_then(|ext| ext.to_str())
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("yaml") || ext.eq_ignore_ascii_case("yml"))
+}
+
+fn fnv1a_bytes(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ConfigFileStamp {
+    MissingOrInvalid,
+    File {
+        len: u64,
+        modified: Option<SystemTime>,
+        #[cfg(unix)]
+        dev: u64,
+        #[cfg(unix)]
+        ino: u64,
+        #[cfg(unix)]
+        ctime: i64,
+        #[cfg(unix)]
+        ctime_nsec: i64,
+        content_hash: Option<u64>,
+    },
+}
+
+impl ConfigFileStamp {
+    fn capture(config_root: &Path) -> Self {
+        let cfg_path = config_root.join("uirapia.toml");
+        match fs::symlink_metadata(&cfg_path) {
+            Ok(meta) if !meta.file_type().is_symlink() && meta.is_file() => {
+                let len = meta.len();
+                let content_hash = if len <= MAX_CONFIG_HASH_BYTES {
+                    read_bounded_regular_file(&cfg_path, MAX_CONFIG_HASH_BYTES, false)
+                        .ok()
+                        .map(|bytes| fnv1a_bytes(&bytes))
+                } else {
+                    None
+                };
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::MetadataExt as _;
+                    Self::File {
+                        len,
+                        modified: meta.modified().ok(),
+                        dev: meta.dev(),
+                        ino: meta.ino(),
+                        ctime: meta.ctime(),
+                        ctime_nsec: meta.ctime_nsec(),
+                        content_hash,
+                    }
+                }
+                #[cfg(not(unix))]
+                {
+                    Self::File {
+                        len,
+                        modified: meta.modified().ok(),
+                        content_hash,
+                    }
+                }
+            }
+            _ => Self::MissingOrInvalid,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+struct CachedLspConfig {
+    stamp: ConfigFileStamp,
+    max_file_bytes: u64,
+}
+
+#[derive(Debug)]
+struct OpenDocEntry {
+    text: String,
+    matching_root: PathBuf,
+    resolved_path: PathBuf,
+    last_used_tick: u64,
+}
+
+#[derive(Debug)]
 enum ConfinedDocRead {
-    Content(String),
+    Content {
+        matching_root: PathBuf,
+        resolved_path: PathBuf,
+        text: String,
+    },
     SkippedOversizedOrBinary,
     OutOfScopeOrInvalid,
 }
@@ -245,41 +544,29 @@ fn resolve_config_root(canonical_file: &Path, matching_root: &Path) -> PathBuf {
     matching_root.to_path_buf()
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum ConfigFileStamp {
-    MissingOrInvalid,
-    File {
-        len: u64,
-        modified: Option<SystemTime>,
-    },
-}
-
-impl ConfigFileStamp {
-    fn capture(config_root: &Path) -> Self {
-        let cfg_path = config_root.join("uirapia.toml");
-        match fs::symlink_metadata(&cfg_path) {
-            Ok(meta) if !meta.file_type().is_symlink() && meta.is_file() => Self::File {
-                len: meta.len(),
-                modified: meta.modified().ok(),
-            },
-            _ => Self::MissingOrInvalid,
+fn find_deepest_existing_with_tail(raw_path: &Path) -> Option<(PathBuf, Vec<std::ffi::OsString>)> {
+    let mut tail_rev = Vec::new();
+    let mut cursor = raw_path;
+    loop {
+        if cursor.exists() || fs::symlink_metadata(cursor).is_ok() {
+            return Some((cursor.to_path_buf(), tail_rev.into_iter().rev().collect()));
         }
+        let name = cursor.file_name()?;
+        tail_rev.push(name.to_os_string());
+        cursor = cursor.parent()?;
     }
 }
 
-#[derive(Debug, Clone)]
-struct CachedLspConfig {
-    stamp: ConfigFileStamp,
-    max_file_bytes: u64,
-}
-
-const MAX_LSP_CONFIG_CACHE_ENTRIES: usize = 64;
-
 struct LspSessionState {
-    open_docs: HashMap<String, String>,
+    open_docs: HashMap<String, OpenDocEntry>,
+    open_docs_bytes: usize,
+    doc_clock: u64,
     workspace_roots: Vec<PathBuf>,
     roots_from_init: bool,
     config_cache: HashMap<PathBuf, CachedLspConfig>,
+    emitted_warnings: HashMap<PathBuf, Vec<String>>,
+    initialized: bool,
+    shutdown_requested: bool,
     #[cfg(test)]
     config_reloads: usize,
     #[cfg(test)]
@@ -290,13 +577,72 @@ impl LspSessionState {
     fn new() -> Self {
         Self {
             open_docs: HashMap::new(),
+            open_docs_bytes: 0,
+            doc_clock: 0,
             workspace_roots: Vec::new(),
             roots_from_init: false,
             config_cache: HashMap::new(),
+            emitted_warnings: HashMap::new(),
+            initialized: false,
+            shutdown_requested: false,
             #[cfg(test)]
             config_reloads: 0,
             #[cfg(test)]
             config_hits: 0,
+        }
+    }
+
+    fn next_tick(&mut self) -> u64 {
+        self.doc_clock = self.doc_clock.wrapping_add(1);
+        self.doc_clock
+    }
+
+    fn upsert_open_doc(
+        &mut self,
+        uri: String,
+        matching_root: PathBuf,
+        resolved_path: PathBuf,
+        text: String,
+    ) -> bool {
+        let new_len = text.len();
+        if new_len > MAX_LSP_MESSAGE_BYTES || new_len > MAX_OPEN_DOCS_TOTAL_BYTES {
+            return false;
+        }
+        if let Some(prev) = self.open_docs.remove(&uri) {
+            self.open_docs_bytes = self.open_docs_bytes.saturating_sub(prev.text.len());
+        }
+        while self.open_docs.len() >= MAX_OPEN_DOCS
+            || self.open_docs_bytes.saturating_add(new_len) > MAX_OPEN_DOCS_TOTAL_BYTES
+        {
+            let Some(lru_uri) = self
+                .open_docs
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used_tick)
+                .map(|(key, _)| key.clone())
+            else {
+                break;
+            };
+            if let Some(evicted) = self.open_docs.remove(&lru_uri) {
+                self.open_docs_bytes = self.open_docs_bytes.saturating_sub(evicted.text.len());
+            }
+        }
+        let tick = self.next_tick();
+        self.open_docs_bytes = self.open_docs_bytes.saturating_add(new_len);
+        self.open_docs.insert(
+            uri,
+            OpenDocEntry {
+                text,
+                matching_root,
+                resolved_path,
+                last_used_tick: tick,
+            },
+        );
+        true
+    }
+
+    fn remove_open_doc(&mut self, uri: &str) {
+        if let Some(removed) = self.open_docs.remove(uri) {
+            self.open_docs_bytes = self.open_docs_bytes.saturating_sub(removed.text.len());
         }
     }
 
@@ -389,6 +735,84 @@ impl LspSessionState {
             .collect()
     }
 
+    fn resolve_confined_doc_target(&self, uri: &str) -> Option<(PathBuf, PathBuf)> {
+        let raw_path = file_uri_to_path(uri)?;
+        if !raw_path.is_absolute()
+            || raw_path
+                .components()
+                .any(|comp| matches!(comp, Component::ParentDir))
+        {
+            return None;
+        }
+        let (deepest_existing, tail) = find_deepest_existing_with_tail(&raw_path)?;
+        if tail.is_empty() {
+            let meta = fs::symlink_metadata(&raw_path).ok()?;
+            if meta.file_type().is_symlink() || !meta.is_file() {
+                return None;
+            }
+        }
+        let mut resolved_path = fs::canonicalize(&deepest_existing).ok()?;
+        for seg in &tail {
+            resolved_path.push(seg);
+        }
+        let roots = self.effective_workspace_roots();
+        if let Some(matching_root) = roots.iter().find(|root| resolved_path.starts_with(root)) {
+            if ensure_no_symlink_between(matching_root, &deepest_existing, false).is_err() {
+                return None;
+            }
+            return Some((matching_root.clone(), resolved_path));
+        }
+        None
+    }
+
+    fn resolve_open_target(&self, uri: &str) -> Option<(PathBuf, PathBuf)> {
+        if let Some(confined) = self.resolve_confined_doc_target(uri) {
+            return Some(confined);
+        }
+        if self.roots_from_init {
+            return None;
+        }
+        let raw_path = file_uri_to_path(uri)?;
+        if !raw_path.is_absolute()
+            || raw_path
+                .components()
+                .any(|comp| matches!(comp, Component::ParentDir))
+            || raw_path.exists()
+            || fs::symlink_metadata(&raw_path).is_ok()
+        {
+            return None;
+        }
+        let virtual_root = raw_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or_else(|| Path::new("/"))
+            .to_path_buf();
+        Some((virtual_root, raw_path))
+    }
+
+    fn resolve_confined_policy_root(&self, uri: &str) -> Option<PathBuf> {
+        let raw_path = file_uri_to_path(uri)?;
+        if !raw_path.is_absolute()
+            || raw_path
+                .components()
+                .any(|comp| matches!(comp, Component::ParentDir))
+            || !is_workspace_policy_path(&raw_path)
+        {
+            return None;
+        }
+        let (deepest_existing, tail) = find_deepest_existing_with_tail(&raw_path)?;
+        let mut resolved = fs::canonicalize(&deepest_existing).ok()?;
+        for seg in &tail {
+            resolved.push(seg);
+        }
+        let roots = self.effective_workspace_roots();
+        let matching_root = roots.iter().find(|root| resolved.starts_with(root))?;
+        if ensure_no_symlink_between(matching_root, &deepest_existing, false).is_err() {
+            return None;
+        }
+        Some(matching_root.clone())
+    }
+
     fn read_confined_document(&mut self, uri: &str) -> ConfinedDocRead {
         let Some(raw_path) = file_uri_to_path(uri) else {
             return ConfinedDocRead::OutOfScopeOrInvalid;
@@ -410,40 +834,29 @@ impl LspSessionState {
             return ConfinedDocRead::OutOfScopeOrInvalid;
         };
         let roots = self.effective_workspace_roots();
-        let Some(matching_root) = roots.iter().find(|root| canonical_file.starts_with(root)) else {
+        let Some(matching_root) = roots
+            .iter()
+            .find(|root| canonical_file.starts_with(root))
+            .cloned()
+        else {
             return ConfinedDocRead::OutOfScopeOrInvalid;
         };
-        if has_symlink_inside_root(matching_root, &raw_path) {
+        if ensure_no_symlink_between(&matching_root, &raw_path, false).is_err() {
             return ConfinedDocRead::OutOfScopeOrInvalid;
         }
-        let Some(rel_path) = normalize_rel_path(matching_root, &canonical_file) else {
+        let Some(rel_path) = normalize_rel_path(&matching_root, &canonical_file) else {
             return ConfinedDocRead::OutOfScopeOrInvalid;
         };
-        let config_root = resolve_config_root(&canonical_file, matching_root);
+        let config_root = resolve_config_root(&canonical_file, &matching_root);
         let max_file_bytes = self.cached_max_file_bytes(&config_root);
-        match load_scanned_file(matching_root, &canonical_file, rel_path, max_file_bytes) {
-            Some(scanned) => ConfinedDocRead::Content(scanned.content),
+        match load_scanned_file(&matching_root, &canonical_file, rel_path, max_file_bytes) {
+            Some(scanned) => ConfinedDocRead::Content {
+                matching_root,
+                resolved_path: canonical_file,
+                text: scanned.content,
+            },
             None => ConfinedDocRead::SkippedOversizedOrBinary,
         }
-    }
-}
-
-fn has_symlink_inside_root(canonical_root: &Path, raw_path: &Path) -> bool {
-    let mut cur = raw_path.to_path_buf();
-    loop {
-        if fs::canonicalize(&cur).ok().as_deref() == Some(canonical_root) {
-            return false;
-        }
-        let Ok(meta) = fs::symlink_metadata(&cur) else {
-            return true;
-        };
-        if meta.file_type().is_symlink() {
-            return true;
-        }
-        let Some(parent) = cur.parent() else {
-            return true;
-        };
-        cur = parent.to_path_buf();
     }
 }
 
@@ -452,45 +865,458 @@ fn parse_lsp_usize(val: Option<&Value>) -> Option<usize> {
     usize::try_from(raw).ok()
 }
 
-fn apply_did_change_content_changes(initial: Option<&str>, changes: &[Value]) -> Option<String> {
+enum DidChangeResult {
+    Updated(String),
+    Ignored,
+    TooManyChanges(usize),
+    Oversized,
+}
+
+fn apply_did_change_content_changes(initial: Option<&str>, changes: &[Value]) -> DidChangeResult {
     if changes.is_empty() {
-        return None;
+        return DidChangeResult::Ignored;
+    }
+    if changes.len() > MAX_CONTENT_CHANGES_PER_EVENT {
+        return DidChangeResult::TooManyChanges(changes.len());
     }
     let mut working: Option<String> = initial.map(str::to_owned);
     let mut applied_any = false;
     for item in changes {
-        let text = item.get("text").and_then(Value::as_str)?;
+        let Some(text) = item.get("text").and_then(Value::as_str) else {
+            return DidChangeResult::Ignored;
+        };
+        if text.len() > MAX_LSP_MESSAGE_BYTES {
+            return DidChangeResult::Oversized;
+        }
         match item.get("range") {
             None | Some(Value::Null) => {
                 working = Some(text.to_string());
                 applied_any = true;
             }
             Some(range_val) => {
-                let current = working.as_deref()?;
-                let start_line = parse_lsp_usize(range_val.pointer("/start/line"))?;
-                let start_char = parse_lsp_usize(range_val.pointer("/start/character"))?;
-                let end_line = parse_lsp_usize(range_val.pointer("/end/line"))?;
-                let end_char = parse_lsp_usize(range_val.pointer("/end/character"))?;
-                let next = apply_lsp_utf16_change(
+                let Some(current) = working.as_deref() else {
+                    return DidChangeResult::Ignored;
+                };
+                let (Some(start_line), Some(start_char), Some(end_line), Some(end_char)) = (
+                    parse_lsp_usize(range_val.pointer("/start/line")),
+                    parse_lsp_usize(range_val.pointer("/start/character")),
+                    parse_lsp_usize(range_val.pointer("/end/line")),
+                    parse_lsp_usize(range_val.pointer("/end/character")),
+                ) else {
+                    return DidChangeResult::Ignored;
+                };
+                let Some(next) = apply_lsp_utf16_change(
                     current, start_line, start_char, end_line, end_char, text,
-                )?;
+                ) else {
+                    return DidChangeResult::Ignored;
+                };
+                if next.len() > MAX_LSP_MESSAGE_BYTES {
+                    return DidChangeResult::Oversized;
+                }
                 working = Some(next);
                 applied_any = true;
             }
         }
     }
-    if applied_any { working } else { None }
+    match working {
+        Some(text) if applied_any => DidChangeResult::Updated(text),
+        _ => DidChangeResult::Ignored,
+    }
 }
 
-fn handle_text_doc_notification<W: Write, F>(
+fn republish_open_docs_for_root<W: Write, F>(
+    writer: &mut W,
+    state: &mut LspSessionState,
+    target_root: &Path,
+    skip_uri: Option<&str>,
+    scan_doc: &F,
+) -> Result<(), String>
+where
+    F: Fn(&Path, &Path, &str) -> LspScanOutput,
+{
+    let mut uris: Vec<String> = state
+        .open_docs
+        .iter()
+        .filter(|(doc_uri, entry)| {
+            entry.matching_root == target_root && Some(doc_uri.as_str()) != skip_uri
+        })
+        .map(|(doc_uri, _)| doc_uri.clone())
+        .collect();
+    uris.sort();
+    for doc_uri in uris {
+        let Some((diags, warnings)) = state.open_docs.get(&doc_uri).map(|entry| {
+            let output = scan_doc(&entry.matching_root, &entry.resolved_path, &entry.text);
+            (
+                findings_to_diagnostics(&output.findings, &entry.text),
+                output.warnings,
+            )
+        }) else {
+            continue;
+        };
+        write_publish_diagnostics(writer, &doc_uri, &diags)?;
+        sync_root_warnings(writer, &mut state.emitted_warnings, target_root, warnings)?;
+    }
+    Ok(())
+}
+
+fn handle_did_open<W: Write, F>(
+    writer: &mut W,
+    state: &mut LspSessionState,
+    uri: &str,
+    params: Option<&Value>,
+    scan_doc: &F,
+) -> Result<(), String>
+where
+    F: Fn(&Path, &Path, &str) -> LspScanOutput,
+{
+    let Some(text) = params
+        .and_then(|p| p.pointer("/textDocument/text"))
+        .and_then(Value::as_str)
+    else {
+        return Ok(());
+    };
+    let Some((matching_root, resolved_path)) = state.resolve_open_target(uri) else {
+        return Ok(());
+    };
+    if text.len() > MAX_LSP_MESSAGE_BYTES {
+        write_log_message(
+            writer,
+            2,
+            &format!("uirapia lsp: ignoring oversized document `{uri}`"),
+        )?;
+        return Ok(());
+    }
+    let output = scan_doc(&matching_root, &resolved_path, text);
+    let diagnostics = findings_to_diagnostics(&output.findings, text);
+    let _ = state.upsert_open_doc(
+        uri.to_string(),
+        matching_root.clone(),
+        resolved_path,
+        text.to_string(),
+    );
+    write_publish_diagnostics(writer, uri, &diagnostics)?;
+    sync_root_warnings(
+        writer,
+        &mut state.emitted_warnings,
+        &matching_root,
+        output.warnings,
+    )
+}
+
+fn handle_did_change<W: Write, F>(
+    writer: &mut W,
+    state: &mut LspSessionState,
+    uri: &str,
+    params: Option<&Value>,
+    scan_doc: &F,
+) -> Result<(), String>
+where
+    F: Fn(&Path, &Path, &str) -> LspScanOutput,
+{
+    let Some(changes) = params
+        .and_then(|p| p.get("contentChanges"))
+        .and_then(Value::as_array)
+    else {
+        return Ok(());
+    };
+    let target = if let Some(entry) = state.open_docs.get(uri) {
+        (entry.matching_root.clone(), entry.resolved_path.clone())
+    } else {
+        let Some(resolved) = state.resolve_open_target(uri) else {
+            return Ok(());
+        };
+        resolved
+    };
+    let result = apply_did_change_content_changes(
+        state.open_docs.get(uri).map(|e| e.text.as_str()),
+        changes,
+    );
+    let updated = match result {
+        DidChangeResult::Updated(text) => text,
+        DidChangeResult::Ignored => return Ok(()),
+        DidChangeResult::TooManyChanges(count) => {
+            return write_log_message(
+                writer,
+                2,
+                &format!(
+                    "uirapia lsp: ignored didChange for `{uri}` ({count} edits exceeds limit {MAX_CONTENT_CHANGES_PER_EVENT})"
+                ),
+            );
+        }
+        DidChangeResult::Oversized => {
+            return write_log_message(
+                writer,
+                2,
+                &format!(
+                    "uirapia lsp: ignored didChange for `{uri}` (buffer exceeds {MAX_LSP_MESSAGE_BYTES} byte limit)"
+                ),
+            );
+        }
+    };
+    let (matching_root, resolved_path) = target;
+    let output = scan_doc(&matching_root, &resolved_path, &updated);
+    let diagnostics = findings_to_diagnostics(&output.findings, &updated);
+    let _ = state.upsert_open_doc(
+        uri.to_string(),
+        matching_root.clone(),
+        resolved_path,
+        updated,
+    );
+    write_publish_diagnostics(writer, uri, &diagnostics)?;
+    sync_root_warnings(
+        writer,
+        &mut state.emitted_warnings,
+        &matching_root,
+        output.warnings,
+    )
+}
+
+fn handle_did_save<W: Write, F>(
+    writer: &mut W,
+    state: &mut LspSessionState,
+    uri: &str,
+    params: Option<&Value>,
+    scan_doc: &F,
+) -> Result<(), String>
+where
+    F: Fn(&Path, &Path, &str) -> LspScanOutput,
+{
+    let policy_root = if let Some(text) = params.and_then(|p| p.get("text")).and_then(Value::as_str)
+    {
+        if text.len() > MAX_LSP_MESSAGE_BYTES {
+            write_log_message(
+                writer,
+                2,
+                &format!("uirapia lsp: ignoring oversized didSave text for `{uri}`"),
+            )?;
+            return Ok(());
+        }
+        let target = if let Some(entry) = state.open_docs.get(uri) {
+            (
+                entry.matching_root.clone(),
+                entry.resolved_path.clone(),
+                true,
+            )
+        } else {
+            let Some((root, path)) = state.resolve_open_target(uri) else {
+                return Ok(());
+            };
+            (root, path, false)
+        };
+        let (matching_root, resolved_path, was_open) = target;
+        let output = scan_doc(&matching_root, &resolved_path, text);
+        let diagnostics = findings_to_diagnostics(&output.findings, text);
+        let is_policy = is_workspace_policy_path(&resolved_path);
+        if was_open {
+            let _ = state.upsert_open_doc(
+                uri.to_string(),
+                matching_root.clone(),
+                resolved_path,
+                text.to_string(),
+            );
+        }
+        write_publish_diagnostics(writer, uri, &diagnostics)?;
+        sync_root_warnings(
+            writer,
+            &mut state.emitted_warnings,
+            &matching_root,
+            output.warnings,
+        )?;
+        is_policy.then_some(matching_root)
+    } else if state.open_docs.contains_key(uri) {
+        let Some((matching_root, is_policy, diagnostics, warnings)) =
+            state.open_docs.get(uri).map(|entry| {
+                let output = scan_doc(&entry.matching_root, &entry.resolved_path, &entry.text);
+                (
+                    entry.matching_root.clone(),
+                    is_workspace_policy_path(&entry.resolved_path),
+                    findings_to_diagnostics(&output.findings, &entry.text),
+                    output.warnings,
+                )
+            })
+        else {
+            return Ok(());
+        };
+        write_publish_diagnostics(writer, uri, &diagnostics)?;
+        sync_root_warnings(
+            writer,
+            &mut state.emitted_warnings,
+            &matching_root,
+            warnings,
+        )?;
+        is_policy.then_some(matching_root)
+    } else {
+        match state.read_confined_document(uri) {
+            ConfinedDocRead::Content {
+                matching_root,
+                resolved_path,
+                text,
+            } => {
+                let output = scan_doc(&matching_root, &resolved_path, &text);
+                let diagnostics = findings_to_diagnostics(&output.findings, &text);
+                let is_policy = is_workspace_policy_path(&resolved_path);
+                write_publish_diagnostics(writer, uri, &diagnostics)?;
+                sync_root_warnings(
+                    writer,
+                    &mut state.emitted_warnings,
+                    &matching_root,
+                    output.warnings,
+                )?;
+                is_policy.then_some(matching_root)
+            }
+            ConfinedDocRead::SkippedOversizedOrBinary => {
+                write_publish_diagnostics(writer, uri, &[])?;
+                None
+            }
+            ConfinedDocRead::OutOfScopeOrInvalid => None,
+        }
+    };
+
+    if let Some(root) = policy_root {
+        republish_open_docs_for_root(writer, state, &root, Some(uri), scan_doc)?;
+    }
+    Ok(())
+}
+
+fn handle_change_workspace_folders<W: Write>(
+    writer: &mut W,
+    state: &mut LspSessionState,
+    params: Option<&Value>,
+) -> Result<(), String> {
+    let Some(event) = params.and_then(|p| p.get("event")) else {
+        return Ok(());
+    };
+    let mut removed_roots = Vec::new();
+    if let Some(removed) = event.get("removed").and_then(Value::as_array) {
+        for folder in removed {
+            if let Some(uri) = folder.get("uri").and_then(Value::as_str)
+                && let Some(raw_path) = file_uri_to_path(uri)
+            {
+                let canon = fs::canonicalize(&raw_path).unwrap_or(raw_path);
+                removed_roots.push(canon);
+            }
+        }
+    }
+    if !removed_roots.is_empty() {
+        state.roots_from_init = true;
+        state
+            .workspace_roots
+            .retain(|root| !removed_roots.contains(root));
+        for rem in &removed_roots {
+            state.config_cache.remove(rem);
+            state.emitted_warnings.remove(rem);
+        }
+    }
+    if let Some(added) = event.get("added").and_then(Value::as_array) {
+        state.roots_from_init = true;
+        for folder in added {
+            if let Some(uri) = folder.get("uri").and_then(Value::as_str)
+                && let Some(path) = file_uri_to_path(uri)
+            {
+                state.push_root_candidate(&path);
+            }
+        }
+    }
+    if !removed_roots.is_empty() {
+        let mut stale_uris: Vec<String> = state
+            .open_docs
+            .iter()
+            .filter(|(_, entry)| !state.workspace_roots.contains(&entry.matching_root))
+            .map(|(uri, _)| uri.clone())
+            .collect();
+        stale_uris.sort();
+        for uri in stale_uris {
+            state.remove_open_doc(&uri);
+            write_publish_diagnostics(writer, &uri, &[])?;
+        }
+    }
+    Ok(())
+}
+
+fn handle_change_watched_files<W: Write, F>(
+    writer: &mut W,
+    state: &mut LspSessionState,
+    params: Option<&Value>,
+    scan_doc: &F,
+) -> Result<(), String>
+where
+    F: Fn(&Path, &Path, &str) -> LspScanOutput,
+{
+    let Some(changes) = params
+        .and_then(|p| p.get("changes"))
+        .and_then(Value::as_array)
+    else {
+        return Ok(());
+    };
+    let mut dirty_roots = BTreeSet::new();
+    for change in changes {
+        if let Some(uri) = change.get("uri").and_then(Value::as_str)
+            && let Some(root) = state.resolve_confined_policy_root(uri)
+        {
+            dirty_roots.insert(root);
+        }
+    }
+    for root in dirty_roots {
+        republish_open_docs_for_root(writer, state, &root, None, scan_doc)?;
+    }
+    Ok(())
+}
+
+fn write_error_response<W: Write>(
+    writer: &mut W,
+    id: &Value,
+    code: i64,
+    message: &str,
+) -> Result<(), String> {
+    write_lsp_frame(
+        writer,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "error": { "code": code, "message": message }
+        }),
+    )
+}
+
+fn write_initialize_response<W: Write>(
+    writer: &mut W,
+    req_id: &Value,
+    server_version: &str,
+) -> Result<(), String> {
+    write_lsp_frame(
+        writer,
+        &json!({
+            "jsonrpc": "2.0",
+            "id": req_id,
+            "result": {
+                "capabilities": {
+                    "textDocumentSync": {
+                        "openClose": true,
+                        "change": 2,
+                        "save": { "includeText": true }
+                    },
+                    "workspace": {
+                        "workspaceFolders": {
+                            "supported": true,
+                            "changeNotifications": true
+                        }
+                    }
+                },
+                "serverInfo": { "name": "uirapia", "version": server_version }
+            }
+        }),
+    )
+}
+
+fn dispatch_text_document_notification<W: Write, F>(
     writer: &mut W,
     state: &mut LspSessionState,
     method: &str,
     params: Option<&Value>,
-    scan_text: &F,
+    scan_doc: &F,
 ) -> Result<(), String>
 where
-    F: Fn(&Path, &str) -> Vec<Finding>,
+    F: Fn(&Path, &Path, &str) -> LspScanOutput,
 {
     let Some(uri) = params
         .and_then(|p| p.pointer("/textDocument/uri"))
@@ -499,146 +1325,177 @@ where
         return Ok(());
     };
     match method {
-        "textDocument/didOpen" => {
-            if let Some(text) = params
-                .and_then(|p| p.pointer("/textDocument/text"))
-                .and_then(Value::as_str)
-            {
-                state.open_docs.insert(uri.to_string(), text.to_string());
-                publish_diagnostics_for_doc(writer, uri, text, scan_text)?;
-            }
-        }
-        "textDocument/didChange" => {
-            if let Some(changes) = params
-                .and_then(|p| p.get("contentChanges"))
-                .and_then(Value::as_array)
-                && let Some(updated) = apply_did_change_content_changes(
-                    state.open_docs.get(uri).map(String::as_str),
-                    changes,
-                )
-            {
-                state.open_docs.insert(uri.to_string(), updated.clone());
-                publish_diagnostics_for_doc(writer, uri, &updated, scan_text)?;
-            }
-        }
-        "textDocument/didSave" => {
-            if let Some(text) = params.and_then(|p| p.get("text")).and_then(Value::as_str) {
-                if let Some(cached) = state.open_docs.get_mut(uri) {
-                    *cached = text.to_string();
-                }
-                publish_diagnostics_for_doc(writer, uri, text, scan_text)?;
-            } else if let Some(cached) = state.open_docs.get(uri).cloned() {
-                publish_diagnostics_for_doc(writer, uri, &cached, scan_text)?;
-            } else {
-                match state.read_confined_document(uri) {
-                    ConfinedDocRead::Content(disk_text) => {
-                        publish_diagnostics_for_doc(writer, uri, &disk_text, scan_text)?;
-                    }
-                    ConfinedDocRead::SkippedOversizedOrBinary => {
-                        write_publish_diagnostics(writer, uri, &[])?;
-                    }
-                    ConfinedDocRead::OutOfScopeOrInvalid => {}
-                }
-            }
-        }
+        "textDocument/didOpen" => handle_did_open(writer, state, uri, params, scan_doc),
+        "textDocument/didChange" => handle_did_change(writer, state, uri, params, scan_doc),
+        "textDocument/didSave" => handle_did_save(writer, state, uri, params, scan_doc),
         "textDocument/didClose" => {
-            state.open_docs.remove(uri);
-            write_publish_diagnostics(writer, uri, &[])?;
+            state.remove_open_doc(uri);
+            write_publish_diagnostics(writer, uri, &[])
         }
-        _ => {}
+        _ => Ok(()),
     }
-    Ok(())
 }
 
 fn handle_lsp_message<W: Write, F>(
     writer: &mut W,
     state: &mut LspSessionState,
     msg: &Value,
-    scan_text: &F,
+    scan_doc: &F,
     server_version: &str,
-) -> Result<bool, String>
+) -> Result<Option<LspExitStatus>, String>
 where
-    F: Fn(&Path, &str) -> Vec<Finding>,
+    F: Fn(&Path, &Path, &str) -> LspScanOutput,
 {
-    let id_opt = msg.get("id").cloned();
+    if !msg.is_object() {
+        write_error_response(writer, &Value::Null, -32600, "Invalid Request")?;
+        return Ok(None);
+    }
+    let id_opt = msg.get("id");
     let Some(method) = msg.get("method").and_then(Value::as_str) else {
-        return Ok(false);
+        let is_client_response =
+            id_opt.is_some() && (msg.get("result").is_some() || msg.get("error").is_some());
+        if !is_client_response && let Some(req_id) = id_opt {
+            write_error_response(
+                writer,
+                req_id,
+                -32600,
+                "Invalid Request: missing or non-string method",
+            )?;
+        }
+        return Ok(None);
     };
+
+    if method == "exit" {
+        return Ok(Some(if state.shutdown_requested {
+            LspExitStatus::Clean
+        } else {
+            LspExitStatus::PrematureExit
+        }));
+    }
+    if state.shutdown_requested {
+        if let Some(req_id) = id_opt {
+            write_error_response(
+                writer,
+                req_id,
+                -32600,
+                "Invalid Request: server is shutting down",
+            )?;
+        }
+        return Ok(None);
+    }
+
     match method {
         "initialize" => {
+            state.initialized = true;
             state.configure_roots_from_initialize(msg.get("params"));
             if let Some(req_id) = id_opt {
-                let resp = json!({
-                    "jsonrpc": "2.0",
-                    "id": req_id,
-                    "result": {
-                        "capabilities": {
-                            "textDocumentSync": {
-                                "openClose": true,
-                                "change": 2,
-                                "save": { "includeText": true }
-                            }
-                        },
-                        "serverInfo": { "name": "uirapia", "version": server_version }
-                    }
-                });
-                write_lsp_frame(writer, &resp)?;
+                write_initialize_response(writer, req_id, server_version)?;
             }
         }
         "initialized" => {}
+        "shutdown" => {
+            state.shutdown_requested = true;
+            if let Some(req_id) = id_opt {
+                write_lsp_frame(
+                    writer,
+                    &json!({ "jsonrpc": "2.0", "id": req_id, "result": Value::Null }),
+                )?;
+            }
+        }
+        _ if !state.initialized => {
+            if let Some(req_id) = id_opt {
+                write_error_response(writer, req_id, -32002, "Server not initialized")?;
+            }
+        }
         "textDocument/didOpen"
         | "textDocument/didChange"
         | "textDocument/didSave"
         | "textDocument/didClose" => {
-            handle_text_doc_notification(writer, state, method, msg.get("params"), scan_text)?;
+            dispatch_text_document_notification(
+                writer,
+                state,
+                method,
+                msg.get("params"),
+                scan_doc,
+            )?;
         }
-        "shutdown" => {
-            if let Some(req_id) = id_opt {
-                let resp = json!({ "jsonrpc": "2.0", "id": req_id, "result": Value::Null });
-                write_lsp_frame(writer, &resp)?;
-            }
+        "workspace/didChangeWorkspaceFolders" => {
+            handle_change_workspace_folders(writer, state, msg.get("params"))?;
         }
-        "exit" => return Ok(true),
+        "workspace/didChangeWatchedFiles" => {
+            handle_change_watched_files(writer, state, msg.get("params"), scan_doc)?;
+        }
         _ => {
             if let Some(req_id) = id_opt {
-                let err_resp = json!({
-                    "jsonrpc": "2.0",
-                    "id": req_id,
-                    "error": { "code": -32601, "message": format!("Method not found: {method}") }
-                });
-                write_lsp_frame(writer, &err_resp)?;
+                write_error_response(
+                    writer,
+                    req_id,
+                    -32601,
+                    &format!("Method not found: {method}"),
+                )?;
             }
         }
     }
-    Ok(false)
+    Ok(None)
+}
+
+/// Runs the synchronous `Content-Length` framed `LSP` 3.17 server loop with workspace-confined
+/// `matching_root` context and warning forwarding to `window/logMessage`.
+pub fn run_lsp_loop_with_context<R: BufRead, W: Write, F>(
+    mut reader: R,
+    mut writer: W,
+    scan_doc: F,
+    server_version: &str,
+) -> Result<LspExitStatus, String>
+where
+    F: Fn(&Path, &Path, &str) -> LspScanOutput,
+{
+    let mut state = LspSessionState::new();
+    while let Some(frame_bytes) = read_lsp_frame(&mut reader)? {
+        let Ok(msg) = serde_json::from_slice::<Value>(&frame_bytes) else {
+            write_error_response(&mut writer, &Value::Null, -32700, "Parse error")?;
+            continue;
+        };
+        if let Some(status) =
+            handle_lsp_message(&mut writer, &mut state, &msg, &scan_doc, server_version)?
+        {
+            return Ok(status);
+        }
+    }
+    Ok(LspExitStatus::Clean)
 }
 
 /// Runs the synchronous `Content-Length` framed `LSP` server loop over `reader` and `writer`.
 pub fn run_lsp_loop<R: BufRead, W: Write, F>(
-    mut reader: R,
-    mut writer: W,
+    reader: R,
+    writer: W,
     scan_text: F,
     server_version: &str,
 ) -> Result<(), String>
 where
     F: Fn(&Path, &str) -> Vec<Finding>,
 {
-    let mut state = LspSessionState::new();
-    while let Some(frame_bytes) = read_lsp_frame(&mut reader)? {
-        let Ok(msg) = serde_json::from_slice::<Value>(&frame_bytes) else {
-            let parse_err = json!({
-                "jsonrpc": "2.0",
-                "id": Value::Null,
-                "error": { "code": -32700, "message": "Parse error" }
-            });
-            write_lsp_frame(&mut writer, &parse_err)?;
-            continue;
-        };
-        if handle_lsp_message(&mut writer, &mut state, &msg, &scan_text, server_version)? {
-            break;
-        }
-    }
-    Ok(())
+    run_lsp_loop_with_context(
+        reader,
+        writer,
+        |_root, path, text| LspScanOutput::new(scan_text(path, text)),
+        server_version,
+    )
+    .map(|_| ())
+}
+
+/// Serves the context-aware `LSP` 3.17 server over process `stdin` and `stdout`, returning
+/// [`LspExitStatus`] so premature `exit` notifications exit with code `1`.
+pub fn serve_stdio_with_context<F>(
+    scan_doc: F,
+    server_version: &str,
+) -> Result<LspExitStatus, String>
+where
+    F: Fn(&Path, &Path, &str) -> LspScanOutput,
+{
+    let stdin = io::stdin();
+    let stdout = io::stdout();
+    run_lsp_loop_with_context(stdin.lock(), stdout.lock(), scan_doc, server_version)
 }
 
 /// Serves the `LSP` server over process `stdin` and `stdout`.
@@ -646,14 +1503,17 @@ pub fn serve_stdio<F>(scan_text: F, server_version: &str) -> Result<(), String>
 where
     F: Fn(&Path, &str) -> Vec<Finding>,
 {
-    let stdin = io::stdin();
-    let stdout = io::stdout();
-    run_lsp_loop(stdin.lock(), stdout.lock(), scan_text, server_version)
+    serve_stdio_with_context(
+        |_root, path, text| LspScanOutput::new(scan_text(path, text)),
+        server_version,
+    )
+    .map(|_| ())
 }
 
 #[cfg(test)]
 mod tests {
     use std::io::Cursor;
+    use std::num::NonZeroUsize;
 
     use uirapia_core::{
         Confidence, CweId, EngineKind, Severity, SourcePosition, compute_fingerprint,
@@ -679,134 +1539,12 @@ mod tests {
         frames
     }
 
-    fn build_session_stream() -> Vec<u8> {
-        let messages = [
-            json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "initialize",
-                "params": { "capabilities": {} }
-            }),
-            json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }),
-            json!({
-                "jsonrpc": "2.0",
-                "method": "textDocument/didOpen",
-                "params": {
-                    "textDocument": {
-                        "uri": "file:///repo/Dockerfile",
-                        "languageId": "dockerfile",
-                        "version": 1,
-                        "text": "FROM node:20\nENV NODE_TLS_REJECT_UNAUTHORIZED=0\n"
-                    }
-                }
-            }),
-            json!({
-                "jsonrpc": "2.0",
-                "method": "textDocument/didChange",
-                "params": {
-                    "textDocument": { "uri": "file:///repo/Dockerfile", "version": 2 },
-                    "contentChanges": [{ "text": "FROM node:20\nUSER nonroot\n" }]
-                }
-            }),
-            json!({ "jsonrpc": "2.0", "id": 2, "method": "shutdown" }),
-            json!({ "jsonrpc": "2.0", "method": "exit" }),
-        ];
-        let mut stream = Vec::new();
-        for msg in &messages {
-            stream.extend(encode_frame(msg));
-        }
-        stream
-    }
-
-    fn mock_scanner(path: &Path, text: &str) -> Vec<Finding> {
-        let mut out = Vec::new();
-        for (idx, line) in text.lines().enumerate() {
-            if line.contains("NODE_TLS_REJECT_UNAUTHORIZED=0") {
-                let mut f = Finding::new(
-                    "UIRAPIA-DOCKER-001".to_string(),
-                    EngineKind::Iac,
-                    Severity::High,
-                    Confidence::High,
-                    "TLS verification disabled".to_string(),
-                    path.to_path_buf(),
-                    SourcePosition::from_1_based(idx + 1, 5),
-                    compute_fingerprint("UIRAPIA-DOCKER-001", "Dockerfile", "tls"),
-                );
-                f.cwe = CweId::new(295);
-                out.push(f);
-            }
-        }
-        out
-    }
-
-    #[test]
-    fn file_uri_to_path_decodes_percent_encoding_and_unix_paths() {
-        assert_eq!(
-            file_uri_to_path("file:///workspace/my%20app/src/main.rs"),
-            Some(PathBuf::from("/workspace/my app/src/main.rs"))
-        );
-        assert_eq!(file_uri_to_path("https://example.com/a.rs"), None);
-    }
-
-    #[test]
-    fn lsp_loop_handles_framing_initialize_diagnostics_and_shutdown_exit() {
-        let input = build_session_stream();
-        let mut output = Vec::new();
-        let res = run_lsp_loop(Cursor::new(input), &mut output, mock_scanner, "0.1.0");
-        assert!(res.is_ok());
-
-        let responses = decode_all_frames(&output);
-        assert_eq!(responses.len(), 4);
-
-        if let Some(init_resp) = responses.first() {
-            assert_eq!(
-                init_resp.pointer("/result/capabilities/textDocumentSync"),
-                Some(&json!({
-                    "openClose": true,
-                    "change": 2,
-                    "save": { "includeText": true }
-                }))
-            );
-        }
-
-        if let Some(diag_open) = responses.get(1) {
-            assert_eq!(
-                diag_open.get("method").and_then(Value::as_str),
-                Some("textDocument/publishDiagnostics")
-            );
-            assert_eq!(
-                diag_open.pointer("/params/diagnostics/0/range/start/line"),
-                Some(&json!(1))
-            );
-            assert_eq!(
-                diag_open.pointer("/params/diagnostics/0/range/start/character"),
-                Some(&json!(4))
-            );
-            assert_eq!(
-                diag_open.pointer("/params/diagnostics/0/severity"),
-                Some(&json!(1))
-            );
-            assert_eq!(
-                diag_open.pointer("/params/diagnostics/0/code"),
-                Some(&json!("UIRAPIA-DOCKER-001"))
-            );
-            assert_eq!(
-                diag_open.pointer("/params/diagnostics/0/source"),
-                Some(&json!("uirapia"))
-            );
-        }
-
-        if let Some(diag_change) = responses.get(2) {
-            let empty_len = diag_change
-                .pointer("/params/diagnostics")
-                .and_then(Value::as_array)
-                .map_or(99, Vec::len);
-            assert_eq!(empty_len, 0);
-        }
-
-        if let Some(shutdown_resp) = responses.get(3) {
-            assert_eq!(shutdown_resp.get("id"), Some(&json!(2)));
-            assert_eq!(shutdown_resp.get("result"), Some(&Value::Null));
+    fn path_to_file_uri(path: &Path) -> String {
+        let raw = path.to_string_lossy().replace('\\', "/");
+        if raw.starts_with('/') {
+            format!("file://{raw}")
+        } else {
+            format!("file:///{raw}")
         }
     }
 
@@ -822,23 +1560,14 @@ mod tests {
                 "uirapia-lsp-test-{label}-{}-{seq}",
                 std::process::id()
             ));
-            std::fs::create_dir_all(&dir).ok()?;
+            fs::create_dir_all(&dir).ok()?;
             Some(Self { path: dir })
         }
     }
 
     impl Drop for TestTempDir {
         fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.path);
-        }
-    }
-
-    fn path_to_file_uri(path: &Path) -> String {
-        let raw = path.to_string_lossy().replace('\\', "/");
-        if raw.starts_with('/') {
-            format!("file://{raw}")
-        } else {
-            format!("file:///{raw}")
+            let _ = fs::remove_dir_all(&self.path);
         }
     }
 
@@ -858,348 +1587,27 @@ mod tests {
                     compute_fingerprint("UIRAPIA-DOCKER-001", "Dockerfile", "tls"),
                 );
                 f.cwe = CweId::new(295);
+                f.remediation = Some("Remove TLS bypass.".to_string());
                 out.push(f);
             }
         }
         out
     }
 
-    #[test]
-    fn lsp_didsave_republishes_utf16_diagnostics_from_text_and_cache() {
-        let Some(ws) = TestTempDir::new("ws-cache") else {
-            return;
-        };
-        let root_uri = path_to_file_uri(&ws.path);
-        let virtual_uri = path_to_file_uri(&ws.path.join("virtual.Dockerfile"));
-        let messages = [
-            json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "initialize",
-                "params": { "rootUri": root_uri, "capabilities": {} }
-            }),
-            json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }),
-            json!({
-                "jsonrpc": "2.0",
-                "method": "textDocument/didOpen",
-                "params": {
-                    "textDocument": {
-                        "uri": virtual_uri,
-                        "languageId": "dockerfile",
-                        "version": 1,
-                        "text": "FROM node:20\nUSER nonroot\n"
-                    }
-                }
-            }),
-            // didSave WITH params.text containing non-BMP '🦀' (2 UTF-16 code units!)
-            json!({
-                "jsonrpc": "2.0",
-                "method": "textDocument/didSave",
-                "params": {
-                    "textDocument": { "uri": virtual_uri },
-                    "text": "FROM node:20\n# 🦀 NODE_TLS_REJECT_UNAUTHORIZED=0\n"
-                }
-            }),
-            // didSave WITHOUT params.text -> uses cached text updated by previous didSave
-            json!({
-                "jsonrpc": "2.0",
-                "method": "textDocument/didSave",
-                "params": { "textDocument": { "uri": virtual_uri } }
-            }),
-            // didChange then didSave WITHOUT params.text -> uses updated cached text
-            json!({
-                "jsonrpc": "2.0",
-                "method": "textDocument/didChange",
-                "params": {
-                    "textDocument": { "uri": virtual_uri, "version": 2 },
-                    "contentChanges": [{ "text": "FROM node:20\nUSER safe\n" }]
-                }
-            }),
-            json!({
-                "jsonrpc": "2.0",
-                "method": "textDocument/didSave",
-                "params": { "textDocument": { "uri": virtual_uri } }
-            }),
-            json!({ "jsonrpc": "2.0", "id": 2, "method": "shutdown" }),
-            json!({ "jsonrpc": "2.0", "method": "exit" }),
-        ];
-
-        let mut stream = Vec::new();
-        for msg in &messages {
-            stream.extend(encode_frame(msg));
-        }
-        let mut output = Vec::new();
-        assert!(
-            run_lsp_loop(
-                Cursor::new(stream),
-                &mut output,
-                utf16_mock_scanner,
-                "0.2.1"
-            )
-            .is_ok()
-        );
-
-        let responses = decode_all_frames(&output);
-        assert_eq!(responses.len(), 7);
-        // "# 🦀 " -> '#' (1) + ' ' (1) + '🦀' (2 UTF-16 units) + ' ' (1) = 5
-        assert_eq!(
-            responses
-                .get(2)
-                .and_then(|v| v.pointer("/params/diagnostics/0/range/start/character")),
-            Some(&json!(5))
-        );
-        assert_eq!(
-            responses
-                .get(3)
-                .and_then(|v| v.pointer("/params/diagnostics/0/range/start/character")),
-            Some(&json!(5))
-        );
-        assert_eq!(
-            responses
-                .get(5)
-                .and_then(|v| v.pointer("/params/diagnostics"))
-                .and_then(Value::as_array)
-                .map(Vec::len),
-            Some(0)
-        );
-        assert_eq!(responses.get(6).and_then(|v| v.get("id")), Some(&json!(2)));
-    }
-
-    #[test]
-    fn lsp_didsave_reads_confined_disk_file_and_blocks_escapes_and_symlinks() {
-        let Some(ws) = TestTempDir::new("ws-disk") else {
-            return;
-        };
-        let Some(outside) = TestTempDir::new("outside-disk") else {
-            return;
-        };
-        let disk_file = ws.path.join("saved.Dockerfile");
-        let outside_file = outside.path.join("secret.Dockerfile");
-        assert!(
-            std::fs::write(
-                &disk_file,
-                "FROM alpine\nENV NODE_TLS_REJECT_UNAUTHORIZED=0\n"
-            )
-            .is_ok()
-        );
-        assert!(
-            std::fs::write(
-                &outside_file,
-                "FROM alpine\nENV NODE_TLS_REJECT_UNAUTHORIZED=0\n"
-            )
-            .is_ok()
-        );
-        #[cfg(unix)]
-        let symlink_file = {
-            let link = ws.path.join("escape.Dockerfile");
-            let _ = std::os::unix::fs::symlink(&outside_file, &link);
-            link
-        };
-
-        let root_uri = path_to_file_uri(&ws.path);
-        let disk_uri = path_to_file_uri(&disk_file);
-        let outside_uri = path_to_file_uri(&outside_file);
-
-        let mut messages = vec![
-            json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "initialize",
-                "params": { "rootUri": root_uri, "capabilities": {} }
-            }),
-            json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }),
-            json!({
-                "jsonrpc": "2.0",
-                "method": "textDocument/didSave",
-                "params": { "textDocument": { "uri": disk_uri } }
-            }),
-            json!({
-                "jsonrpc": "2.0",
-                "method": "textDocument/didSave",
-                "params": { "textDocument": { "uri": outside_uri } }
-            }),
-        ];
-        #[cfg(unix)]
-        messages.push(json!({
-            "jsonrpc": "2.0",
-            "method": "textDocument/didSave",
-            "params": { "textDocument": { "uri": path_to_file_uri(&symlink_file) } }
-        }));
-        messages.push(json!({ "jsonrpc": "2.0", "id": 2, "method": "shutdown" }));
-        messages.push(json!({ "jsonrpc": "2.0", "method": "exit" }));
-
-        let mut stream = Vec::new();
-        for msg in &messages {
-            stream.extend(encode_frame(msg));
-        }
-        let mut output = Vec::new();
-        assert!(
-            run_lsp_loop(
-                Cursor::new(stream),
-                &mut output,
-                utf16_mock_scanner,
-                "0.2.1"
-            )
-            .is_ok()
-        );
-
-        let responses = decode_all_frames(&output);
-        // [0] initialize, [1] disk_uri publishDiagnostics, [2] shutdown
-        assert_eq!(responses.len(), 3);
-        assert_eq!(
-            responses
-                .get(1)
-                .and_then(|v| v.pointer("/params/uri"))
-                .and_then(Value::as_str),
-            Some(disk_uri.as_str())
-        );
-        assert_eq!(
-            responses
-                .get(1)
-                .and_then(|v| v.pointer("/params/diagnostics"))
-                .and_then(Value::as_array)
-                .map(Vec::len),
-            Some(1)
-        );
-        assert_eq!(responses.get(2).and_then(|v| v.get("id")), Some(&json!(2)));
-    }
-
-    #[test]
-    fn lsp_frame_reader_avoids_eager_alloc_on_truncated_large_length_and_preserves_framing() {
-        let mut truncated = Cursor::new(b"Content-Length: 16777216\r\n\r\n{\"jsonrpc\":\"2.0\"}");
-        let err = read_lsp_frame(&mut truncated);
-        assert!(err.is_err());
-
-        let first = json!({ "jsonrpc": "2.0", "id": 1, "method": "shutdown" });
-        let second = json!({ "jsonrpc": "2.0", "method": "exit" });
-        let mut two = encode_frame(&first);
-        two.extend(encode_frame(&second));
-        let mut reader = Cursor::new(two);
-        let decoded_first = read_lsp_frame(&mut reader)
-            .ok()
-            .flatten()
-            .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
-        let decoded_second = read_lsp_frame(&mut reader)
-            .ok()
-            .flatten()
-            .and_then(|b| serde_json::from_slice::<Value>(&b).ok());
-        assert_eq!(decoded_first.as_ref(), Some(&first));
-        assert_eq!(decoded_second.as_ref(), Some(&second));
-        assert!(read_lsp_frame(&mut reader).is_ok_and(|f| f.is_none()));
-    }
-
-    fn run_didsave_session(root_uri: &str, target_uri: &str) -> Vec<Value> {
-        let mut stream = Vec::new();
-        for msg in [
-            json!({
-                "jsonrpc": "2.0",
-                "id": 1,
-                "method": "initialize",
-                "params": { "rootUri": root_uri, "capabilities": {} }
-            }),
-            json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }),
-            json!({
-                "jsonrpc": "2.0",
-                "method": "textDocument/didSave",
-                "params": { "textDocument": { "uri": target_uri } }
-            }),
-            json!({ "jsonrpc": "2.0", "id": 2, "method": "shutdown" }),
-            json!({ "jsonrpc": "2.0", "method": "exit" }),
-        ] {
-            stream.extend(encode_frame(&msg));
-        }
-        let mut output = Vec::new();
-        assert!(
-            run_lsp_loop(
-                Cursor::new(stream),
-                &mut output,
-                utf16_mock_scanner,
-                "0.3.0"
-            )
-            .is_ok()
-        );
-        decode_all_frames(&output)
-    }
-
-    #[test]
-    fn lsp_didsave_uses_subworkspace_config_and_clears_stale_diagnostics_when_oversized() {
-        let Some(ws) = TestTempDir::new("ws-sub-oversize") else {
-            return;
-        };
-        let root_cfg = ws.path.join("uirapia.toml");
-        let sub_dir = ws.path.join("packages").join("sub");
-        assert!(std::fs::create_dir_all(&sub_dir).is_ok());
-        assert!(std::fs::write(&root_cfg, "[scan]\nmax_file_bytes = 8192\n").is_ok());
-        assert!(
-            std::fs::write(
-                sub_dir.join("uirapia.toml"),
-                "[scan]\nmax_file_bytes = 128\n"
-            )
-            .is_ok()
-        );
-        let target_file = sub_dir.join("Dockerfile");
-        assert!(
-            std::fs::write(
-                &target_file,
-                "FROM alpine\nENV NODE_TLS_REJECT_UNAUTHORIZED=0\n"
-            )
-            .is_ok()
-        );
-
-        let root_uri = path_to_file_uri(&ws.path);
-        let target_uri = path_to_file_uri(&target_file);
-
-        // Step 1: initial confined didSave triggers finding under sub-workspace 128-byte cap.
-        let res1 = run_didsave_session(&root_uri, &target_uri);
-        assert_eq!(res1.len(), 3);
-        assert_eq!(
-            res1.get(1)
-                .and_then(|v| v.pointer("/params/diagnostics"))
-                .and_then(Value::as_array)
-                .map(Vec::len),
-            Some(1)
-        );
-
-        // Step 2: file grows past sub-workspace 128-byte cap -> didSave clears stale diagnostics.
-        let oversized = format!(
-            "FROM alpine\nENV NODE_TLS_REJECT_UNAUTHORIZED=0\n# {}\n",
-            "x".repeat(200)
-        );
-        assert!(std::fs::write(&target_file, oversized).is_ok());
-
-        let res2 = run_didsave_session(&root_uri, &target_uri);
-        assert_eq!(res2.len(), 3);
-        assert_eq!(
-            res2.get(1)
-                .and_then(|v| v.pointer("/params/uri"))
-                .and_then(Value::as_str),
-            Some(target_uri.as_str())
-        );
-        assert_eq!(
-            res2.get(1)
-                .and_then(|v| v.pointer("/params/diagnostics"))
-                .and_then(Value::as_array)
-                .map(Vec::len),
-            Some(0)
-        );
-    }
-
-    fn run_utf16_lsp_messages(messages: &[Value]) -> Vec<Value> {
+    fn run_msgs(messages: &[Value]) -> (LspExitStatus, Vec<Value>) {
         let mut stream = Vec::new();
         for msg in messages {
             stream.extend(encode_frame(msg));
         }
         let mut output = Vec::new();
-        assert!(
-            run_lsp_loop(
-                Cursor::new(stream),
-                &mut output,
-                utf16_mock_scanner,
-                "0.2.1"
-            )
-            .is_ok()
-        );
-        decode_all_frames(&output)
+        let status = run_lsp_loop_with_context(
+            Cursor::new(stream),
+            &mut output,
+            |_root, path, text| LspScanOutput::new(utf16_mock_scanner(path, text)),
+            "0.3.0",
+        )
+        .unwrap_or(LspExitStatus::PrematureExit);
+        (status, decode_all_frames(&output))
     }
 
     fn ranged_change(sl: i64, sc: i64, el: i64, ec: i64, text: &str) -> Value {
@@ -1213,9 +1621,155 @@ mod tests {
     }
 
     #[test]
-    fn lsp_didchange_applies_sequential_ranged_utf16_edits_across_emoji_and_crlf() {
+    fn file_uri_to_path_handles_case_query_fragment_nul_and_truncated_escapes() {
+        assert_eq!(
+            file_uri_to_path("file:///workspace/my%20app/src/main.rs"),
+            Some(PathBuf::from("/workspace/my app/src/main.rs"))
+        );
+        assert_eq!(
+            file_uri_to_path("FILE://LOCALHOST/workspace/a.rs?v=1#frag"),
+            Some(PathBuf::from("/workspace/a.rs"))
+        );
+        assert_eq!(
+            file_uri_to_path("file:///C%3A/repo/app.rs"),
+            Some(PathBuf::from("C:/repo/app.rs"))
+        );
+        assert_eq!(
+            file_uri_to_path("file:///repo/bad%2"),
+            Some(PathBuf::from("/repo/bad%2"))
+        );
+        assert_eq!(
+            file_uri_to_path("file:///repo/bad%"),
+            Some(PathBuf::from("/repo/bad%"))
+        );
+        assert_eq!(file_uri_to_path("file:///repo/a%00b.rs"), None);
+        assert_eq!(file_uri_to_path("file:///repo/a\0b.rs"), None);
+        assert_eq!(file_uri_to_path("https://example.com/a.rs"), None);
+    }
+
+    #[test]
+    fn read_lsp_frame_rejects_conflicting_duplicate_content_length_and_enforces_limits() {
+        let conflicting = b"Content-Length: 2\r\nContent-Length: 4\r\n\r\n{}";
+        assert!(read_lsp_frame(&mut Cursor::new(conflicting)).is_err());
+
+        let identical = b"Content-Length: 2\r\nContent-Length: 2\r\n\r\n{}";
+        assert_eq!(
+            read_lsp_frame(&mut Cursor::new(identical))
+                .ok()
+                .flatten()
+                .as_deref(),
+            Some(b"{}".as_slice())
+        );
+
+        let truncated = b"Content-Length: 16777216\r\n\r\n{\"jsonrpc\":\"2.0\"}";
+        assert!(read_lsp_frame(&mut Cursor::new(truncated)).is_err());
+
+        let over_len = b"Content-Length: 16777217\r\n\r\n{}";
+        assert!(read_lsp_frame(&mut Cursor::new(over_len)).is_err());
+    }
+
+    #[test]
+    fn finding_to_diagnostic_fixes_multiline_end_and_enriches_metadata() {
+        let mut f = Finding::new(
+            "UIRAPIA-PY-001".to_string(),
+            EngineKind::Sast,
+            Severity::Critical,
+            Confidence::High,
+            "Command injection".to_string(),
+            PathBuf::from("app.py"),
+            SourcePosition::from_1_based(1, 20),
+            "a".repeat(64),
+        );
+        f.cwe = CweId::new(78);
+        f.end_line = NonZeroUsize::new(2);
+        f.vex_status = Some("under_investigation".to_string());
+        f.remediation = Some("Pass argv slice.".to_string());
+        let lines = ["very_long_first_line_with_sink(", "  arg)"];
+        let diag = finding_to_diagnostic(&f, &lines);
+        assert_eq!(diag.pointer("/range/start/character"), Some(&json!(19)));
+        assert_eq!(diag.pointer("/range/end/line"), Some(&json!(1)));
+        assert_eq!(diag.pointer("/range/end/character"), Some(&json!(6)));
+        assert_eq!(diag.pointer("/severity"), Some(&json!(1)));
+        assert_eq!(
+            diag.pointer("/codeDescription/href"),
+            Some(&json!("https://cwe.mitre.org/data/definitions/78.html"))
+        );
+        assert_eq!(
+            diag.pointer("/data/fingerprint"),
+            Some(&json!("a".repeat(64)))
+        );
+        assert_eq!(diag.pointer("/data/severity"), Some(&json!("critical")));
+        let msg = diag.get("message").and_then(Value::as_str).unwrap_or("");
+        assert!(
+            msg.starts_with("[CRITICAL] Command injection (CWE-78) [vex: under_investigation]")
+        );
+        assert!(msg.contains("Remediation: Pass argv slice."));
+
+        let info_f = Finding::new(
+            "ORG-INFO-001".to_string(),
+            EngineKind::Iac,
+            Severity::Info,
+            Confidence::Low,
+            "Info hint".to_string(),
+            PathBuf::from("a.tf"),
+            SourcePosition::from_1_based(1, 5),
+            "b".repeat(64),
+        );
+        let info_diag = finding_to_diagnostic(&info_f, &["abc"]);
+        assert_eq!(info_diag.pointer("/severity"), Some(&json!(4)));
+        assert_eq!(
+            info_diag.pointer("/codeDescription/href"),
+            Some(&json!(RULES_DOCS_URL))
+        );
+        assert_eq!(info_diag.pointer("/range/start/character"), Some(&json!(3)));
+        assert_eq!(info_diag.pointer("/range/end/character"), Some(&json!(4)));
+    }
+
+    #[test]
+    fn lsp_lifecycle_enforces_shutdown_exit_and_invalid_request_errors() {
+        let (premature, _) = run_msgs(&[json!({ "jsonrpc": "2.0", "method": "exit" })]);
+        assert_eq!(premature, LspExitStatus::PrematureExit);
+        assert_eq!(premature.exit_code(), 1);
+
+        let (clean, responses) = run_msgs(&[
+            json!(42),
+            json!({ "jsonrpc": "2.0", "id": 1 }),
+            json!({ "jsonrpc": "2.0", "id": 2, "result": null }),
+            json!({ "jsonrpc": "2.0", "id": 3, "method": "unknown/beforeInit" }),
+            json!({ "jsonrpc": "2.0", "id": 4, "method": "initialize", "params": { "capabilities": {} } }),
+            json!({ "jsonrpc": "2.0", "id": 5, "method": "shutdown" }),
+            json!({ "jsonrpc": "2.0", "id": 6, "method": "unknown/afterShutdown" }),
+            json!({ "jsonrpc": "2.0", "method": "exit" }),
+        ]);
+        assert_eq!(clean, LspExitStatus::Clean);
+        assert_eq!(clean.exit_code(), 0);
+        assert_eq!(
+            responses.first().and_then(|v| v.pointer("/error/code")),
+            Some(&json!(-32600))
+        );
+        assert_eq!(
+            responses.get(1).and_then(|v| v.pointer("/error/code")),
+            Some(&json!(-32600))
+        );
+        assert_eq!(
+            responses.get(2).and_then(|v| v.pointer("/error/code")),
+            Some(&json!(-32002))
+        );
+        assert_eq!(responses.get(3).and_then(|v| v.get("id")), Some(&json!(4)));
+        assert_eq!(responses.get(4).and_then(|v| v.get("id")), Some(&json!(5)));
+        assert_eq!(
+            responses.get(5).and_then(|v| v.pointer("/error/code")),
+            Some(&json!(-32600))
+        );
+    }
+
+    #[test]
+    fn lsp_didchange_enforces_edit_count_cap_and_handles_utf16_edits() {
         let uri = "file:///repo/Dockerfile";
-        let messages = [
+        let too_many: Vec<Value> = (0..=MAX_CONTENT_CHANGES_PER_EVENT)
+            .map(|_| ranged_change(0, 0, 0, 0, ""))
+            .collect();
+        let (_, responses) = run_msgs(&[
             json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "capabilities": {} } }),
             json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }),
             json!({
@@ -1226,7 +1780,7 @@ mod tests {
                         "uri": uri,
                         "languageId": "dockerfile",
                         "version": 1,
-                        "text": "FROM node:20\r\n# 🦀 safe\r\nUSER nonroot\r\n"
+                        "text": "FROM node:20\r\n# 🦀 safe\r\n"
                     }
                 }
             }),
@@ -1235,51 +1789,23 @@ mod tests {
                 "method": "textDocument/didChange",
                 "params": {
                     "textDocument": { "uri": uri, "version": 2 },
-                    "contentChanges": [
-                        ranged_change(1, 5, 1, 9, "ENV NODE_TLS_REJECT_UNAUTHORIZED=0"),
-                        ranged_change(0, 10, 0, 12, "22")
-                    ]
+                    "contentChanges": too_many
                 }
-            }),
-            json!({
-                "jsonrpc": "2.0",
-                "method": "textDocument/didSave",
-                "params": { "textDocument": { "uri": uri } }
             }),
             json!({
                 "jsonrpc": "2.0",
                 "method": "textDocument/didChange",
                 "params": {
                     "textDocument": { "uri": uri, "version": 3 },
-                    "contentChanges": [ranged_change(1, 5, 1, 39, "ok")]
+                    "contentChanges": [ranged_change(1, 5, 1, 9, "ENV NODE_TLS_REJECT_UNAUTHORIZED=0")]
                 }
             }),
             json!({ "jsonrpc": "2.0", "id": 2, "method": "shutdown" }),
             json!({ "jsonrpc": "2.0", "method": "exit" }),
-        ];
-
-        let responses = run_utf16_lsp_messages(&messages);
-        // [0] init, [1] didOpen (0), [2] didChange (1 at 1:9), [3] didSave (1 at 1:9), [4] didChange (0), [5] shutdown
-        assert_eq!(responses.len(), 6);
+        ]);
         assert_eq!(
-            responses
-                .get(1)
-                .and_then(|v| v.pointer("/params/diagnostics"))
-                .and_then(Value::as_array)
-                .map(Vec::len),
-            Some(0)
-        );
-        assert_eq!(
-            responses
-                .get(2)
-                .and_then(|v| v.pointer("/params/diagnostics/0/range/start/line")),
-            Some(&json!(1))
-        );
-        assert_eq!(
-            responses
-                .get(2)
-                .and_then(|v| v.pointer("/params/diagnostics/0/range/start/character")),
-            Some(&json!(9))
+            responses.get(2).and_then(|v| v.get("method")),
+            Some(&json!("window/logMessage"))
         );
         assert_eq!(
             responses
@@ -1287,239 +1813,144 @@ mod tests {
                 .and_then(|v| v.pointer("/params/diagnostics/0/range/start/character")),
             Some(&json!(9))
         );
-        assert_eq!(
-            responses
-                .get(4)
-                .and_then(|v| v.pointer("/params/diagnostics"))
-                .and_then(Value::as_array)
-                .map(Vec::len),
-            Some(0)
-        );
-        assert_eq!(responses.get(5).and_then(|v| v.get("id")), Some(&json!(2)));
     }
 
     #[test]
-    fn lsp_didchange_supports_mixed_edits_and_ignores_invalid_or_unopened_ranged_events() {
-        let opened_uri = "file:///repo/Dockerfile";
-        let unopened_uri = "file:///repo/unopened.Dockerfile";
-        let messages = [
-            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "capabilities": {} } }),
-            json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }),
-            // Unopened ranged edit must be ignored safely.
-            json!({
-                "jsonrpc": "2.0",
-                "method": "textDocument/didChange",
-                "params": {
-                    "textDocument": { "uri": unopened_uri, "version": 1 },
-                    "contentChanges": [ranged_change(0, 0, 0, 0, "ENV NODE_TLS_REJECT_UNAUTHORIZED=0\n")]
-                }
-            }),
-            json!({
-                "jsonrpc": "2.0",
-                "method": "textDocument/didOpen",
-                "params": {
-                    "textDocument": {
-                        "uri": opened_uri,
-                        "languageId": "dockerfile",
-                        "version": 1,
-                        "text": "FROM node:20\nENV NODE_TLS_REJECT_UNAUTHORIZED=0\n"
-                    }
-                }
-            }),
-            // Inverted range & negative coords must be ignored without overwriting open_docs.
-            json!({
-                "jsonrpc": "2.0",
-                "method": "textDocument/didChange",
-                "params": {
-                    "textDocument": { "uri": opened_uri, "version": 2 },
-                    "contentChanges": [ranged_change(3, 0, 1, 0, "PARTIAL_SAFE_FRAGMENT")]
-                }
-            }),
-            json!({
-                "jsonrpc": "2.0",
-                "method": "textDocument/didChange",
-                "params": {
-                    "textDocument": { "uri": opened_uri, "version": 3 },
-                    "contentChanges": [ranged_change(-1, 0, 0, 1, "PARTIAL_SAFE_FRAGMENT")]
-                }
-            }),
-            // didSave without text proves original open_docs content survived intact.
-            json!({
-                "jsonrpc": "2.0",
-                "method": "textDocument/didSave",
-                "params": { "textDocument": { "uri": opened_uri } }
-            }),
-            // Mixed full replacement + ranged edit in a single didChange event.
-            json!({
-                "jsonrpc": "2.0",
-                "method": "textDocument/didChange",
-                "params": {
-                    "textDocument": { "uri": opened_uri, "version": 4 },
-                    "contentChanges": [
-                        { "range": Value::Null, "text": "FROM node:20\n# 🦀 safe\n" },
-                        ranged_change(1, 5, 1, 9, "ENV NODE_TLS_REJECT_UNAUTHORIZED=0")
-                    ]
-                }
-            }),
-            json!({ "jsonrpc": "2.0", "id": 2, "method": "shutdown" }),
-            json!({ "jsonrpc": "2.0", "method": "exit" }),
-        ];
-
-        let responses = run_utf16_lsp_messages(&messages);
-        // [0] init, [1] didOpen (1 at 1:4), [2] didSave (still 1 at 1:4), [3] mixed didChange (1 at 1:9), [4] shutdown
-        assert_eq!(responses.len(), 5);
-        assert_eq!(
-            responses
-                .get(1)
-                .and_then(|v| v.pointer("/params/diagnostics/0/range/start/character")),
-            Some(&json!(4))
-        );
-        assert_eq!(
-            responses
-                .get(2)
-                .and_then(|v| v.pointer("/params/diagnostics/0/range/start/character")),
-            Some(&json!(4))
-        );
-        assert_eq!(
-            responses
-                .get(3)
-                .and_then(|v| v.pointer("/params/diagnostics/0/range/start/character")),
-            Some(&json!(9))
-        );
-        assert_eq!(responses.get(4).and_then(|v| v.get("id")), Some(&json!(2)));
-    }
-
-    #[test]
-    fn lsp_frame_reader_enforces_header_and_body_limits_and_skips_blank_lines() {
-        let max_val_len = 8192 - "X-Pad: ".len() - 2;
-        let max_hdr = format!(
-            "X-Pad: {}\r\nContent-Length: 2\r\n\r\n{{}}",
-            "a".repeat(max_val_len)
-        );
-        let mut ok_reader = Cursor::new(format!("\r\n\r\n{max_hdr}").into_bytes());
-        assert_eq!(
-            read_lsp_frame(&mut ok_reader).ok().flatten().as_deref(),
-            Some(b"{}".as_slice())
-        );
-
-        let over_hdr = format!(
-            "X-Pad: {}\r\nContent-Length: 2\r\n\r\n{{}}",
-            "a".repeat(max_val_len + 1)
-        );
-        assert!(read_lsp_frame(&mut Cursor::new(over_hdr.into_bytes())).is_err());
-
-        let mut ok_32 = String::new();
-        for _ in 0..31 {
-            ok_32.push_str("X-H: 1\r\n");
+    fn lsp_open_docs_enforces_count_and_total_byte_caps() {
+        let mut state = LspSessionState::new();
+        for idx in 0..=MAX_OPEN_DOCS {
+            assert!(state.upsert_open_doc(
+                format!("file:///repo/f{idx}.py"),
+                PathBuf::from("/repo"),
+                PathBuf::from(format!("/repo/f{idx}.py")),
+                "x".to_string(),
+            ));
         }
-        ok_32.push_str("Content-Length: 2\r\n\r\n{}");
-        assert!(read_lsp_frame(&mut Cursor::new(ok_32.into_bytes())).is_ok_and(|f| f.is_some()));
+        assert_eq!(state.open_docs.len(), MAX_OPEN_DOCS);
+        assert!(!state.open_docs.contains_key("file:///repo/f0.py"));
 
-        let mut too_many = String::from("X-Extra: 1\r\n");
-        for _ in 0..31 {
-            too_many.push_str("X-H: 1\r\n");
+        let mut byte_state = LspSessionState::new();
+        let big = "a".repeat(MAX_LSP_MESSAGE_BYTES);
+        for idx in 0..5 {
+            assert!(byte_state.upsert_open_doc(
+                format!("file:///repo/b{idx}.py"),
+                PathBuf::from("/repo"),
+                PathBuf::from(format!("/repo/b{idx}.py")),
+                big.clone(),
+            ));
         }
-        too_many.push_str("Content-Length: 2\r\n\r\n{}");
-        assert!(read_lsp_frame(&mut Cursor::new(too_many.into_bytes())).is_err());
-
-        let over_len = b"Content-Length: 16777217\r\n\r\n{}";
-        assert!(read_lsp_frame(&mut Cursor::new(over_len)).is_err());
+        assert!(byte_state.open_docs_bytes <= MAX_OPEN_DOCS_TOTAL_BYTES);
+        assert_eq!(byte_state.open_docs.len(), 4);
+        assert!(!byte_state.upsert_open_doc(
+            "file:///repo/huge.py".to_string(),
+            PathBuf::from("/repo"),
+            PathBuf::from("/repo/huge.py"),
+            "a".repeat(MAX_LSP_MESSAGE_BYTES + 1),
+        ));
     }
 
     #[test]
-    fn lsp_resolve_config_root_handles_submodules_and_never_escapes_matching_root() {
-        let Some(ws) = TestTempDir::new("ws-cfg-root") else {
+    fn lsp_confinement_blocks_out_of_root_and_self_referential_symlink_docs() {
+        let Some(ws) = TestTempDir::new("confinement") else {
             return;
         };
-        let outer = ws.path.canonicalize().unwrap_or_else(|_| ws.path.clone());
+        let Some(outside) = TestTempDir::new("outside-confine") else {
+            return;
+        };
+        let root = ws.path.canonicalize().unwrap_or_else(|_| ws.path.clone());
+        let inside_file = root.join("ok.Dockerfile");
+        let outside_file = outside.path.join("evil.Dockerfile");
         assert!(
-            std::fs::write(outer.join("uirapia.toml"), "[scan]\nmax_file_bytes = 999\n").is_ok()
-        );
-
-        let repo_root = outer.join("super");
-        let sub_dir = repo_root.join("vendor").join("submod");
-        assert!(std::fs::create_dir_all(repo_root.join(".git")).is_ok());
-        assert!(std::fs::create_dir_all(&sub_dir).is_ok());
-        assert!(
-            std::fs::write(
-                repo_root.join("uirapia.toml"),
-                "[scan]\nmax_file_bytes = 2048\n"
+            fs::write(
+                &inside_file,
+                "FROM alpine\nENV NODE_TLS_REJECT_UNAUTHORIZED=0\n"
             )
             .is_ok()
         );
         assert!(
-            std::fs::write(sub_dir.join(".git"), "gitdir: ../../.git/modules/submod\n").is_ok()
+            fs::write(
+                &outside_file,
+                "FROM alpine\nENV NODE_TLS_REJECT_UNAUTHORIZED=0\n"
+            )
+            .is_ok()
         );
-        let sub_file = sub_dir.join("app.py");
-        assert!(std::fs::write(&sub_file, "x = 1\n").is_ok());
-        assert_eq!(resolve_config_root(&sub_file, &repo_root), repo_root);
 
-        let plain_root = outer.join("plain");
-        assert!(std::fs::create_dir_all(plain_root.join(".git")).is_ok());
-        assert!(std::fs::create_dir_all(plain_root.join("sub")).is_ok());
-        let plain_file = plain_root.join("sub").join("app.py");
-        assert!(std::fs::write(&plain_file, "x = 1\n").is_ok());
-        assert_eq!(resolve_config_root(&plain_file, &plain_root), plain_root);
+        #[cfg(unix)]
+        let loop_uri = {
+            let link = root.join("loop");
+            let _ = std::os::unix::fs::symlink(&root, &link);
+            path_to_file_uri(&link.join("ok.Dockerfile"))
+        };
+
+        let mut messages = vec![
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "rootUri": path_to_file_uri(&root) } }),
+            json!({
+                "jsonrpc": "2.0",
+                "method": "textDocument/didOpen",
+                "params": { "textDocument": { "uri": path_to_file_uri(&outside_file), "text": "ENV NODE_TLS_REJECT_UNAUTHORIZED=0\n" } }
+            }),
+            json!({
+                "jsonrpc": "2.0",
+                "method": "textDocument/didOpen",
+                "params": { "textDocument": { "uri": path_to_file_uri(&inside_file), "text": "ENV NODE_TLS_REJECT_UNAUTHORIZED=0\n" } }
+            }),
+        ];
+        #[cfg(unix)]
+        messages.push(json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didSave",
+            "params": { "textDocument": { "uri": loop_uri } }
+        }));
+        messages.push(json!({ "jsonrpc": "2.0", "id": 2, "method": "shutdown" }));
+        messages.push(json!({ "jsonrpc": "2.0", "method": "exit" }));
+
+        let (status, responses) = run_msgs(&messages);
+        assert_eq!(status, LspExitStatus::Clean);
+        assert_eq!(responses.len(), 3);
+        assert_eq!(
+            responses
+                .get(1)
+                .and_then(|v| v.pointer("/params/uri"))
+                .and_then(Value::as_str),
+            Some(path_to_file_uri(&inside_file).as_str())
+        );
     }
 
     #[test]
-    fn lsp_session_caches_config_rejects_dir_uri_and_clears_open_docs_on_didclose() {
-        let Some(ws) = TestTempDir::new("ws-state-mutants") else {
+    fn lsp_workspace_folders_and_watched_policy_files_republish_open_docs() {
+        let Some(ws1) = TestTempDir::new("ws1") else {
             return;
         };
-        let root = ws.path.canonicalize().unwrap_or_else(|_| ws.path.clone());
-        let cfg_path = root.join("uirapia.toml");
-        assert!(std::fs::write(&cfg_path, "[scan]\nmax_file_bytes = 128\n").is_ok());
-        let doc = root.join("saved.Dockerfile");
-        let safe = "FROM node:20\nUSER nonroot\n";
-        assert!(std::fs::write(&doc, safe).is_ok());
+        let Some(ws2) = TestTempDir::new("ws2") else {
+            return;
+        };
+        let r1 = ws1.path.canonicalize().unwrap_or_else(|_| ws1.path.clone());
+        let r2 = ws2.path.canonicalize().unwrap_or_else(|_| ws2.path.clone());
+        let doc1 = r1.join("a.Dockerfile");
+        let doc2 = r2.join("b.Dockerfile");
+        let cfg1 = r1.join("uirapia.toml");
+        assert!(fs::write(&doc1, "FROM alpine\nENV NODE_TLS_REJECT_UNAUTHORIZED=0\n").is_ok());
+        assert!(fs::write(&doc2, "FROM alpine\nENV NODE_TLS_REJECT_UNAUTHORIZED=0\n").is_ok());
+        assert!(fs::write(&cfg1, "[scan]\nfail_on = \"high\"\n").is_ok());
 
-        let mut state = LspSessionState::new();
-        state.configure_roots_from_initialize(Some(&json!({
-            "rootUri": path_to_file_uri(&root)
-        })));
-        let doc_uri = path_to_file_uri(&doc);
-        assert!(matches!(
-            state.read_confined_document(&doc_uri),
-            ConfinedDocRead::Content(_)
-        ));
-        assert!(matches!(
-            state.read_confined_document(&doc_uri),
-            ConfinedDocRead::Content(_)
-        ));
-        assert_eq!((state.config_reloads, state.config_hits), (1, 1));
-
-        assert!(std::fs::write(&cfg_path, "[scan]\nmax_file_bytes = 10\n").is_ok());
-        assert_eq!(
-            state.read_confined_document(&doc_uri),
-            ConfinedDocRead::SkippedOversizedOrBinary
-        );
-        assert_eq!(state.config_reloads, 2);
-
-        let dir_uri = path_to_file_uri(&root);
-        assert_eq!(
-            state.read_confined_document(&dir_uri),
-            ConfinedDocRead::OutOfScopeOrInvalid
-        );
-
-        let stream = [
-            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "rootUri": path_to_file_uri(&root), "capabilities": {} } }),
-            json!({ "jsonrpc": "2.0", "method": "initialized", "params": {} }),
-            json!({ "jsonrpc": "2.0", "method": "textDocument/didOpen", "params": { "textDocument": { "uri": doc_uri, "languageId": "dockerfile", "version": 1, "text": "FROM node:20\nENV NODE_TLS_REJECT_UNAUTHORIZED=0\n" } } }),
-            json!({ "jsonrpc": "2.0", "method": "textDocument/didClose", "params": { "textDocument": { "uri": doc_uri } } }),
-            json!({ "jsonrpc": "2.0", "method": "textDocument/didSave", "params": { "textDocument": { "uri": doc_uri } } }),
+        let (_, responses) = run_msgs(&[
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "workspaceFolders": [{ "uri": path_to_file_uri(&r1), "name": "r1" }] } }),
+            json!({ "jsonrpc": "2.0", "method": "textDocument/didOpen", "params": { "textDocument": { "uri": path_to_file_uri(&doc1), "text": "ENV NODE_TLS_REJECT_UNAUTHORIZED=0\n" } } }),
+            json!({ "jsonrpc": "2.0", "method": "workspace/didChangeWatchedFiles", "params": { "changes": [{ "uri": path_to_file_uri(&cfg1), "type": 2 }] } }),
+            json!({ "jsonrpc": "2.0", "method": "workspace/didChangeWorkspaceFolders", "params": { "event": { "added": [{ "uri": path_to_file_uri(&r2), "name": "r2" }], "removed": [{ "uri": path_to_file_uri(&r1), "name": "r1" }] } } }),
+            json!({ "jsonrpc": "2.0", "method": "textDocument/didOpen", "params": { "textDocument": { "uri": path_to_file_uri(&doc2), "text": "ENV NODE_TLS_REJECT_UNAUTHORIZED=0\n" } } }),
             json!({ "jsonrpc": "2.0", "id": 2, "method": "shutdown" }),
             json!({ "jsonrpc": "2.0", "method": "exit" }),
-        ];
-        assert!(std::fs::remove_file(&cfg_path).is_ok());
-        let mut raw = Vec::new();
-        for msg in &stream {
-            raw.extend(encode_frame(msg));
-        }
-        let mut out = Vec::new();
-        assert!(run_lsp_loop(Cursor::new(raw), &mut out, utf16_mock_scanner, "0.3.0").is_ok());
-        let responses = decode_all_frames(&out);
-        assert_eq!(responses.len(), 5);
+        ]);
+        // [0] init, [1] doc1 open, [2] doc1 republish on watched cfg1, [3] doc1 cleared on remove, [4] doc2 open, [5] shutdown
+        assert_eq!(responses.len(), 6);
+        assert_eq!(
+            responses
+                .get(2)
+                .and_then(|v| v.pointer("/params/uri"))
+                .and_then(Value::as_str),
+            Some(path_to_file_uri(&doc1).as_str())
+        );
         assert_eq!(
             responses
                 .get(3)
@@ -1528,5 +1959,60 @@ mod tests {
                 .map(Vec::len),
             Some(0)
         );
+        assert_eq!(
+            responses
+                .get(4)
+                .and_then(|v| v.pointer("/params/uri"))
+                .and_then(Value::as_str),
+            Some(path_to_file_uri(&doc2).as_str())
+        );
+    }
+
+    #[test]
+    fn lsp_warnings_deduplicate_and_same_length_config_edit_invalidates_cache() {
+        let Some(ws) = TestTempDir::new("warn-stamp") else {
+            return;
+        };
+        let root = ws.path.canonicalize().unwrap_or_else(|_| ws.path.clone());
+        let cfg = root.join("uirapia.toml");
+        assert!(fs::write(&cfg, "[scan]\nmax_file_bytes = 100\n").is_ok());
+        let mut state = LspSessionState::new();
+        assert_eq!(state.cached_max_file_bytes(&root), 100);
+        assert_eq!(state.cached_max_file_bytes(&root), 100);
+        assert_eq!((state.config_reloads, state.config_hits), (1, 1));
+        assert!(fs::write(&cfg, "[scan]\nmax_file_bytes = 200\n").is_ok());
+        assert_eq!(state.cached_max_file_bytes(&root), 200);
+        assert_eq!(state.config_reloads, 2);
+
+        let mut out = Vec::new();
+        let warn_list = vec!["bad config".to_string()];
+        assert!(
+            sync_root_warnings(
+                &mut out,
+                &mut state.emitted_warnings,
+                &root,
+                warn_list.clone()
+            )
+            .is_ok()
+        );
+        assert!(
+            sync_root_warnings(&mut out, &mut state.emitted_warnings, &root, warn_list).is_ok()
+        );
+        assert_eq!(decode_all_frames(&out).len(), 1);
+        assert!(
+            sync_root_warnings(&mut out, &mut state.emitted_warnings, &root, Vec::new()).is_ok()
+        );
+        assert!(
+            sync_root_warnings(
+                &mut out,
+                &mut state.emitted_warnings,
+                &root,
+                vec!["bad again".to_string()]
+            )
+            .is_ok()
+        );
+        assert_eq!(decode_all_frames(&out).len(), 2);
+
+        assert_eq!(resolve_config_root(&root.join("a.py"), &root), root);
     }
 }

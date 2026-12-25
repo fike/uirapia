@@ -40,12 +40,26 @@ impl Severity {
         }
     }
 
-    /// Maps severity to LSP `DiagnosticSeverity` (`1` Error, `2` Warning, `3` Information).
+    /// Maps severity to LSP 3.17 `DiagnosticSeverity` (`1` Error, `2` Warning, `3` Information,
+    /// `4` Hint).
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use uirapia_core::Severity;
+    ///
+    /// assert_eq!(Severity::Critical.as_lsp_severity(), 1);
+    /// assert_eq!(Severity::High.as_lsp_severity(), 1);
+    /// assert_eq!(Severity::Medium.as_lsp_severity(), 2);
+    /// assert_eq!(Severity::Low.as_lsp_severity(), 3);
+    /// assert_eq!(Severity::Info.as_lsp_severity(), 4);
+    /// ```
     pub const fn as_lsp_severity(self) -> u8 {
         match self {
             Self::Critical | Self::High => 1,
             Self::Medium => 2,
-            Self::Low | Self::Info => 3,
+            Self::Low => 3,
+            Self::Info => 4,
         }
     }
 

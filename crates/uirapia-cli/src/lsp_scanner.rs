@@ -10,9 +10,12 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::SystemTime;
 
 use uirapia_core::{
-    Baseline, DEFAULT_MAX_FILE_BYTES, Finding, LineIndex, MAX_BASELINE_BYTES, RuleMetadata,
-    ScannedFile, UirapiaConfig, discover_workspace_root, normalize_rel_path,
+    Baseline, DEFAULT_MAX_FILE_BYTES, LineIndex, MAX_BASELINE_BYTES, RuleMetadata, ScannedFile,
+    UirapiaConfig, normalize_rel_path, read_bounded_regular_file,
 };
+#[cfg(test)]
+use uirapia_core::{Finding, discover_workspace_root};
+use uirapia_lsp::LspScanOutput;
 
 use crate::scan_engine::finalize_findings;
 use crate::workspace_ctx::{
@@ -23,6 +26,16 @@ use crate::workspace_ctx::{
 const MAX_CACHED_LSP_WORKSPACES: usize = 16;
 const MAX_WATCHED_RULE_DIR_DEPTH: usize = 8;
 const MAX_LSP_ADVISORY_CACHE_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_STAMP_HASH_BYTES: u64 = 256 * 1024;
+
+fn fnv1a_bytes(bytes: &[u8]) -> u64 {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
+    }
+    hash
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum EntryStamp {
@@ -30,6 +43,15 @@ enum EntryStamp {
     File {
         len: u64,
         modified: Option<SystemTime>,
+        #[cfg(unix)]
+        dev: u64,
+        #[cfg(unix)]
+        ino: u64,
+        #[cfg(unix)]
+        ctime: i64,
+        #[cfg(unix)]
+        ctime_nsec: i64,
+        content_hash: Option<u64>,
     },
     Dir {
         modified: Option<SystemTime>,
@@ -46,9 +68,34 @@ impl EntryStamp {
         if meta.file_type().is_symlink() {
             Self::Other
         } else if meta.is_file() {
-            Self::File {
-                len: meta.len(),
-                modified,
+            let len = meta.len();
+            let content_hash = if len <= MAX_STAMP_HASH_BYTES {
+                read_bounded_regular_file(path, MAX_STAMP_HASH_BYTES, false)
+                    .ok()
+                    .map(|bytes| fnv1a_bytes(&bytes))
+            } else {
+                None
+            };
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::MetadataExt as _;
+                Self::File {
+                    len,
+                    modified,
+                    dev: meta.dev(),
+                    ino: meta.ino(),
+                    ctime: meta.ctime(),
+                    ctime_nsec: meta.ctime_nsec(),
+                    content_hash,
+                }
+            }
+            #[cfg(not(unix))]
+            {
+                Self::File {
+                    len,
+                    modified,
+                    content_hash,
+                }
             }
         } else if meta.is_dir() {
             Self::Dir { modified }
@@ -148,6 +195,7 @@ pub(crate) struct LspWorkspaceSnapshot {
     pub(crate) active_rules: Vec<RuleMetadata>,
     pub(crate) baseline: Option<Baseline>,
     pub(crate) advisories: Arc<[uirapia_sca::AdvisoryEntry]>,
+    pub(crate) warnings: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -162,45 +210,130 @@ struct CachedWorkspaceEntry {
     snapshot: Arc<LspWorkspaceSnapshot>,
 }
 
+fn load_baseline_with_warnings(
+    path: &Path,
+    stamp: &EntryStamp,
+    warnings: &mut Vec<String>,
+) -> Option<Baseline> {
+    match stamp {
+        EntryStamp::Missing => None,
+        EntryStamp::Other | EntryStamp::Dir { .. } => {
+            warnings.push(format!(
+                "uirapia lsp: ignoring non-regular or symlinked baseline `{}`",
+                path.display()
+            ));
+            None
+        }
+        EntryStamp::File { len, .. } if *len > MAX_BASELINE_BYTES => {
+            warnings.push(format!(
+                "uirapia lsp: ignoring oversized baseline `{}` ({len} bytes > {MAX_BASELINE_BYTES})",
+                path.display()
+            ));
+            None
+        }
+        EntryStamp::File { .. } => match Baseline::load(path) {
+            Ok(bl) => Some(bl),
+            Err(err) => {
+                warnings.push(format!(
+                    "uirapia lsp: failed loading baseline `{}`: {err}",
+                    path.display()
+                ));
+                None
+            }
+        },
+    }
+}
+
+fn load_advisories_with_warnings(
+    path: &Path,
+    stamp: &EntryStamp,
+    warnings: &mut Vec<String>,
+) -> Vec<uirapia_sca::AdvisoryEntry> {
+    match stamp {
+        EntryStamp::Missing => uirapia_sca::builtin_advisories(),
+        EntryStamp::Other | EntryStamp::Dir { .. } => {
+            warnings.push(format!(
+                "uirapia lsp: ignoring non-regular or symlinked advisory cache `{}`; using built-in catalog",
+                path.display()
+            ));
+            uirapia_sca::builtin_advisories()
+        }
+        EntryStamp::File { len, .. } if *len > MAX_LSP_ADVISORY_CACHE_BYTES => {
+            warnings.push(format!(
+                "uirapia lsp: ignoring oversized advisory cache `{}` ({len} bytes > {MAX_LSP_ADVISORY_CACHE_BYTES}); using built-in catalog",
+                path.display()
+            ));
+            uirapia_sca::builtin_advisories()
+        }
+        EntryStamp::File { .. } => match uirapia_sca::load_advisory_entries(Some(path)) {
+            Ok(entries) => entries,
+            Err(err) => {
+                warnings.push(format!(
+                    "uirapia lsp: failed loading advisory cache `{}` ({err}); using built-in catalog",
+                    path.display()
+                ));
+                uirapia_sca::builtin_advisories()
+            }
+        },
+    }
+}
+
 impl CachedWorkspaceEntry {
     fn load(ws_root: &Path) -> Self {
+        let mut warnings = Vec::new();
         let config_path = ws_root.join("uirapia.toml");
         let config_stamp = EntryStamp::capture(&config_path);
-        let config = UirapiaConfig::load_from_root(ws_root).ok();
+        let config = match &config_stamp {
+            EntryStamp::Missing => None,
+            EntryStamp::Other | EntryStamp::Dir { .. } => {
+                warnings.push(format!(
+                    "uirapia lsp: refusing non-regular or symlinked config `{}`",
+                    config_path.display()
+                ));
+                None
+            }
+            EntryStamp::File { .. } => match UirapiaConfig::load_from_root(ws_root) {
+                Ok(cfg) => Some(cfg),
+                Err(err) => {
+                    warnings.push(format!(
+                        "uirapia lsp: failed loading `{}`: {err}",
+                        config_path.display()
+                    ));
+                    None
+                }
+            },
+        };
         let watched_entries = config
             .as_ref()
             .map(|cfg| collect_watched_rule_entries(ws_root, &cfg.rules.dirs))
             .unwrap_or_default();
-        let (custom_rules, active_rules) = config
-            .as_ref()
-            .and_then(|cfg| resolve_custom_rules(Some(ws_root), Some(cfg), &[]).ok())
-            .map_or_else(
-                || (None, all_builtin_rules()),
-                |(set, merged)| (Some(set), merged),
-            );
+        let (custom_rules, active_rules) = match config.as_ref() {
+            Some(cfg) => match resolve_custom_rules(Some(ws_root), Some(cfg), &[]) {
+                Ok((set, merged)) => (Some(set), merged),
+                Err(
+                    crate::workspace_ctx::ScanError::ConfigOrInput(msg)
+                    | crate::workspace_ctx::ScanError::Engine(msg),
+                ) => {
+                    warnings.push(format!("uirapia lsp: custom rules disabled: {msg}"));
+                    (None, all_builtin_rules())
+                }
+            },
+            None => (None, all_builtin_rules()),
+        };
         let baseline_path = ws_root.join(DEFAULT_BASELINE_FILENAME);
         let baseline_stamp = EntryStamp::capture(&baseline_path);
-        let baseline = match &baseline_stamp {
-            EntryStamp::File { len, .. } if *len <= MAX_BASELINE_BYTES => {
-                Baseline::load(&baseline_path).ok()
-            }
-            _ => None,
-        };
+        let baseline = load_baseline_with_warnings(&baseline_path, &baseline_stamp, &mut warnings);
         let advisories_path = ws_root.join(DEFAULT_ADVISORY_CACHE_FILENAME);
         let advisories_stamp = EntryStamp::capture(&advisories_path);
-        let advisories_vec = match &advisories_stamp {
-            EntryStamp::File { len, .. } if *len <= MAX_LSP_ADVISORY_CACHE_BYTES => {
-                uirapia_sca::load_advisory_entries(Some(&advisories_path))
-                    .unwrap_or_else(|_| uirapia_sca::builtin_advisories())
-            }
-            _ => uirapia_sca::builtin_advisories(),
-        };
+        let advisories_vec =
+            load_advisories_with_warnings(&advisories_path, &advisories_stamp, &mut warnings);
         let snapshot = Arc::new(LspWorkspaceSnapshot {
             config,
             custom_rules,
             active_rules,
             baseline,
             advisories: Arc::from(advisories_vec),
+            warnings,
         });
         Self {
             config_path,
@@ -339,24 +472,30 @@ impl LspDocumentScanner {
             .and_then(|slot| slot.entry.snapshot.config.clone())
     }
 
-    pub(crate) fn scan_document(&self, path: &Path, text: &str) -> Vec<Finding> {
-        let ws_root = discover_lsp_workspace_root(path);
-        let rel_path = resolve_lsp_rel_path(&ws_root, path);
-        let snapshot = self.workspace_snapshot(&ws_root);
+    pub(crate) fn scan_document_in_root(
+        &self,
+        matching_root: &Path,
+        path: &Path,
+        text: &str,
+    ) -> LspScanOutput {
+        let config_root = resolve_confined_config_root(matching_root, path);
+        let rel_path = resolve_lsp_rel_path(&config_root, path);
+        let snapshot = self.workspace_snapshot(&config_root);
+        let warnings = snapshot.warnings.clone();
         let max_file_bytes = snapshot
             .config
             .as_ref()
             .and_then(|cfg| cfg.scan.max_file_bytes)
             .unwrap_or(DEFAULT_MAX_FILE_BYTES);
         if (text.len() as u64) > max_file_bytes {
-            return Vec::new();
+            return LspScanOutput::with_warnings(Vec::new(), warnings);
         }
         if snapshot
             .config
             .as_ref()
             .is_some_and(|cfg| uirapia_core::is_path_excluded(&rel_path, &cfg.scan.exclude))
         {
-            return Vec::new();
+            return LspScanOutput::with_warnings(Vec::new(), warnings);
         }
         let file = ScannedFile {
             abs_path: path.to_path_buf(),
@@ -373,8 +512,37 @@ impl LspDocumentScanner {
                 &snapshot.advisories,
             ));
         }
-        finalize_findings(out, snapshot.baseline.as_ref()).findings
+        let finalized = finalize_findings(out, snapshot.baseline.as_ref()).findings;
+        LspScanOutput::with_warnings(finalized, warnings)
     }
+
+    #[cfg(test)]
+    pub(crate) fn scan_document(&self, path: &Path, text: &str) -> Vec<Finding> {
+        let ws_root = discover_lsp_workspace_root(path);
+        self.scan_document_in_root(&ws_root, path, text).findings
+    }
+}
+
+fn resolve_confined_config_root(matching_root: &Path, path: &Path) -> PathBuf {
+    let start = if path.is_dir() {
+        path
+    } else {
+        path.parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(matching_root)
+    };
+    for ancestor in start.ancestors() {
+        if !ancestor.starts_with(matching_root) {
+            break;
+        }
+        if fs::symlink_metadata(ancestor.join("uirapia.toml")).is_ok() {
+            return ancestor.to_path_buf();
+        }
+        if ancestor == matching_root {
+            break;
+        }
+    }
+    matching_root.to_path_buf()
 }
 
 fn resolve_lsp_rel_path(ws_root: &Path, path: &Path) -> PathBuf {
@@ -406,6 +574,7 @@ fn resolve_lsp_rel_path(ws_root: &Path, path: &Path) -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("document"))
 }
 
+#[cfg(test)]
 fn discover_lsp_workspace_root(path: &Path) -> PathBuf {
     let mut cur = if path.exists() {
         discover_workspace_root(path)
@@ -427,12 +596,16 @@ fn discover_lsp_workspace_root(path: &Path) -> PathBuf {
     cur
 }
 
-/// Scans an in-memory document (used by `uirapia lsp` on `didOpen`/`didChange`/`didSave`).
-pub(crate) fn scan_in_memory_document(path: &Path, text: &str) -> Vec<Finding> {
+/// Scans an in-memory document strictly confined to `matching_root` (used by `uirapia lsp`).
+pub(crate) fn scan_in_memory_document_in_root(
+    matching_root: &Path,
+    path: &Path,
+    text: &str,
+) -> LspScanOutput {
     static GLOBAL_LSP_SCANNER: OnceLock<LspDocumentScanner> = OnceLock::new();
     GLOBAL_LSP_SCANNER
         .get_or_init(LspDocumentScanner::new)
-        .scan_document(path, text)
+        .scan_document_in_root(matching_root, path, text)
 }
 
 #[cfg(test)]
@@ -763,5 +936,65 @@ query: |
         assert!(r3.iter().any(|r| r.id == "ACME-RULE-002"));
         assert!(!r3.iter().any(|r| r.id == "ACME-RULE-001"));
         assert_eq!(scanner.cache_stats().0, 2);
+    }
+
+    #[test]
+    fn lsp_scanner_confines_config_root_surfaces_warnings_and_hashes_same_len_edits() {
+        let Ok(dir) = TempDir::new() else {
+            return;
+        };
+        let outer = dir.path();
+        let inner = outer.join("ws");
+        assert!(fs::create_dir_all(&inner).is_ok());
+        assert!(fs::write(outer.join("uirapia.toml"), "[scan]\nfail_on = \"low\"\n").is_ok());
+        let app = inner.join("app.py");
+        assert!(fs::write(&app, "eval(x)\n").is_ok());
+
+        let scanner = LspDocumentScanner::new();
+        assert_eq!(resolve_confined_config_root(&inner, &app), inner);
+        let confined = scanner.scan_document_in_root(&inner, &app, "eval(x)\n");
+        assert_eq!(confined.warnings, Vec::<String>::new());
+        assert!(
+            confined
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "UIRAPIA-PY-003")
+        );
+
+        let cfg = inner.join("uirapia.toml");
+        assert!(fs::write(&cfg, "[scan]\nmax_file_bytes = 100\n").is_ok());
+        let _ = scanner.scan_document_in_root(&inner, &app, "eval(x)\n");
+        assert_eq!(
+            scanner
+                .cached_config(&inner)
+                .and_then(|c| c.scan.max_file_bytes),
+            Some(100)
+        );
+        // Same byte length edit invalidates immediately via content hash.
+        assert!(fs::write(&cfg, "[scan]\nmax_file_bytes = 200\n").is_ok());
+        let _ = scanner.scan_document_in_root(&inner, &app, "eval(x)\n");
+        assert_eq!(
+            scanner
+                .cached_config(&inner)
+                .and_then(|c| c.scan.max_file_bytes),
+            Some(200)
+        );
+
+        assert!(fs::write(&cfg, "[scan]\nunknown_key = 1\n").is_ok());
+        assert!(fs::write(inner.join(DEFAULT_BASELINE_FILENAME), "{bad").is_ok());
+        assert!(fs::write(inner.join(DEFAULT_ADVISORY_CACHE_FILENAME), "{bad").is_ok());
+        let warned = scanner.scan_document_in_root(&inner, &app, "eval(x)\n");
+        assert!(warned.warnings.iter().any(|w| w.contains("uirapia.toml")));
+        assert!(warned.warnings.iter().any(|w| w.contains("baseline")));
+        assert!(warned.warnings.iter().any(|w| w.contains("advisory cache")));
+
+        assert!(fs::write(&cfg, "[rules]\ndirs = [\"missing.yaml\"]\n").is_ok());
+        let rule_warn = scanner.scan_document_in_root(&inner, &app, "eval(x)\n");
+        assert!(
+            rule_warn
+                .warnings
+                .iter()
+                .any(|w| w.contains("custom rules"))
+        );
     }
 }

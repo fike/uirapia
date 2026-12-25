@@ -31,7 +31,7 @@ use cli_args::{
     take_value,
 };
 use io_out::{OutputDest, write_rendered_output};
-use lsp_scanner::scan_in_memory_document;
+use lsp_scanner::scan_in_memory_document_in_root;
 use mcp_backend::UirapiaMcpEngine;
 use scan_engine::{ScanInvocation, ScanReport, execute_scan};
 use uirapia_core::{
@@ -1122,8 +1122,8 @@ fn cmd_lsp(args: &[String]) -> Result<ExitCode, CliError> {
         return write_help(LSP_USAGE);
     }
     validate_no_args("lsp", args)?;
-    uirapia_lsp::serve_stdio(scan_in_memory_document, VERSION)
-        .map(|()| ExitCode::SUCCESS)
+    uirapia_lsp::serve_stdio_with_context(scan_in_memory_document_in_root, VERSION)
+        .map(|status| ExitCode::from(status.exit_code()))
         .map_err(CliError::Engine)
 }
 

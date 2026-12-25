@@ -177,7 +177,10 @@ impl McpBackend for UirapiaMcpEngine {
         let status = crate::advisories_cmd::compute_workspace_advisory_status(
             &canonical,
             custom_db.as_deref(),
-        )?;
+        )
+        .map_err(|err| match err {
+            ScanError::ConfigOrInput(m) | ScanError::Engine(m) => m,
+        })?;
         serde_json::to_string_pretty(&status)
             .map_err(|err| format!("failed serializing advisory status: {err}"))
     }

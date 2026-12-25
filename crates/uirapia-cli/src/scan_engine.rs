@@ -13,9 +13,10 @@ use uirapia_core::{
     discover_workspace_candidates, load_scanned_file, sort_findings_deterministic,
 };
 
+use crate::cli_args::{format_invalid_value, format_sync_hint_target};
 use crate::workspace_ctx::{
     DEFAULT_ADVISORY_CACHE_FILENAME, PreparedTarget, ScanError, prepare_target,
-    resolve_custom_rules, workspace_display_name,
+    rebase_exclude_prefixes, resolve_custom_rules, workspace_display_name,
 };
 
 /// Options controlling a full workspace or single-file scan.
@@ -73,8 +74,10 @@ impl SbomFormat {
         match raw.trim().to_ascii_lowercase().as_str() {
             "cyclonedx" | "cdx" => Ok(Self::CycloneDx),
             "openvex" | "vex" => Ok(Self::OpenVex),
-            other => Err(format!(
-                "unsupported SBOM format `{other}` (expected `cyclonedx` or `openvex`)"
+            _ => Err(format_invalid_value(
+                "--format",
+                raw,
+                &["cyclonedx", "cdx", "openvex", "vex"],
             )),
         }
     }
@@ -305,9 +308,10 @@ fn evaluate_scan_advisories_gate(
             max_age_hours,
         );
     if require_fresh && workspace_lockfiles > 0 && advisories_status.cache_state != "fresh" {
+        let sync_hint = format_sync_hint_target(&inv.target);
         let detail = match advisories_status.cache_state.as_str() {
             "missing" => format!(
-                "stale/missing advisory cache (`--require-fresh-advisories`): {workspace_lockfiles} lockfile(s) present but `{}` is missing; run `uirapia advisories sync .` first",
+                "stale/missing advisory cache (`--require-fresh-advisories`): {workspace_lockfiles} lockfile(s) present but `{}` is missing; run `uirapia advisories sync {sync_hint}` first",
                 status_cache_path.display()
             ),
             "stale" => {
@@ -323,7 +327,7 @@ fn evaluate_scan_advisories_gate(
                     ),
                 };
                 format!(
-                    "stale advisory cache (`--require-fresh-advisories`): `{}` {age_desc} for {workspace_lockfiles} lockfile(s)); run `uirapia advisories sync .` to refresh",
+                    "stale advisory cache (`--require-fresh-advisories`): `{}` {age_desc} for {workspace_lockfiles} lockfile(s)); run `uirapia advisories sync {sync_hint}` to refresh",
                     status_cache_path.display()
                 )
             }
@@ -332,7 +336,7 @@ fn evaluate_scan_advisories_gate(
                     .as_deref()
                     .unwrap_or("unreadable or corrupt JSON");
                 format!(
-                    "invalid advisory cache (`--require-fresh-advisories`): `{}` ({err_detail}); run `uirapia advisories sync .` to regenerate",
+                    "invalid advisory cache (`--require-fresh-advisories`): `{}` ({err_detail}); run `uirapia advisories sync {sync_hint}` to regenerate",
                     status_cache_path.display()
                 )
             }
@@ -420,6 +424,11 @@ pub(crate) fn execute_scan(inv: &ScanInvocation) -> Result<ScanReport, ScanError
         .fail_on_override
         .or(prep.repo_cfg.scan.fail_on)
         .unwrap_or(Severity::High);
+    let loaded_baseline = if let Some(bp) = &prep.resolved_baseline {
+        Some(Baseline::load(bp).map_err(|e| ScanError::ConfigOrInput(e.to_string()))?)
+    } else {
+        None
+    };
     let (custom_rules, active_rules) = resolve_custom_rules(
         Some(&prep.ws_root),
         Some(&prep.repo_cfg),
@@ -430,7 +439,11 @@ pub(crate) fn execute_scan(inv: &ScanInvocation) -> Result<ScanReport, ScanError
     let diff_reach_cfg = inv.diff_ref.is_some().then(|| {
         let mut cfg = WalkConfig::new();
         cfg.max_file_bytes = prep.max_file_bytes;
-        cfg.exclude_prefixes.clone_from(&prep.repo_cfg.scan.exclude);
+        cfg.exclude_prefixes = rebase_exclude_prefixes(
+            &prep.ws_root,
+            &prep.canonical_root,
+            &prep.repo_cfg.scan.exclude,
+        );
         cfg
     });
 
@@ -456,11 +469,6 @@ pub(crate) fn execute_scan(inv: &ScanInvocation) -> Result<ScanReport, ScanError
         )?;
     all_findings.extend(history_findings);
 
-    let loaded_baseline = if let Some(bp) = &prep.resolved_baseline {
-        Some(Baseline::load(bp).map_err(|e| ScanError::ConfigOrInput(e.to_string()))?)
-    } else {
-        None
-    };
     let finalized = finalize_findings(all_findings, loaded_baseline.as_ref());
 
     Ok(ScanReport {

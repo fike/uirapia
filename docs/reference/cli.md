@@ -10,13 +10,13 @@
 | `uirapia image <ARCHIVE>` | Stream an OCI / `docker save` container archive (`.tar`, `.tar.gz`, `.tar.zst`) without Docker (`apk`, `dpkg`, lockfiles, multi-layer secrets, `UIRAPIA-IMG-001..003`). |
 | `uirapia sbom [PATH\|--image TAR]` | Emit native `CycloneDX 1.6` SBOM (fast lockfile-only path) or `OpenVEX v0.2.0` JSON-LD (`--format\|-f cyclonedx\|cdx\|openvex\|vex`, `--with-vex`, `--advisory-db <FILE>`, `--baseline <FILE>`, `--output\|-o <FILE>`). |
 | `uirapia advisories sync [PATH\|--image TAR]` | Query `OSV.dev`, `FIRST.org` `EPSS` (`epss` + `epss_percentile`), and `CISA KEV` for lockfiles or OCI archives (`--api-url`, `--epss-url`, `--kev-url`, `--no-enrich`, `--output\|-o <FILE\|->`) into `.uirapia-advisories.json`. |
-| `uirapia advisories status [PATH] [--advisory-db <FILE>] [--format\|-f text\|json]` | Inspect offline built-in + cached advisory telemetry (`KEV`/`EPSS`, lockfiles, cache age, unified `168h` / `[advisories].max_age_hours` `sync_recommended` threshold, fail-closed future-`mtime` > `300s`) without network calls; exits `2` on corrupt/symlinked cache. |
+| `uirapia advisories status [PATH] [--advisory-db <FILE>] [--format\|-f text\|json]` | Inspect offline built-in + cached advisory telemetry (`KEV`/`EPSS`, lockfiles, cache age, unified `168h` / `[advisories].max_age_hours` `sync_recommended` threshold, fail-closed future-`mtime` > `300s`) without network calls; exits `2` with empty `stdout` on missing explicit `--advisory-db` or corrupt/symlinked cache. |
 | `uirapia plugin <list\|trust\|verify\|remove\|run>` | Manage and execute `SHA-256`-verified external subprocess plugins (`uirapia-<name>`) isolated from scanned repositories ([ADR 0009](../adr/0009-zero-trust-subprocess-plugin-dispatcher.md)). |
-| `uirapia rules [--format\|-f text\|json] [--rules <PATH>]` | List all [58 built-in rules](./rules.md) plus any workspace or `--rules` declarative YAML custom rules. |
-| `uirapia merge [--] <SARIF...>` | Preserve distinct per-driver `runs[]` (OASIS SARIF 2.1.0 §3.14), `codeFlows`, `relatedLocations`, `suppressions`, `invocations`, and unknown fields while normalizing cross-OS/percent-encoded URIs, supporting optional SARIF fields (`ruleIndex`, omitted `level`, `markdown` messages, logical locations), deduplicating fingerprinted findings, and keeping distinct unfingerprinted findings by message. |
+| `uirapia rules [explain <RULE_ID> \| OPTIONS]` | List all [58 built-in rules](./rules.md) plus workspace/`--rules` declarative YAML custom rules (`--engine`, `--severity`, `--language`, `--format\|-f text\|json`), or explain a single rule in full detail. |
+| `uirapia merge [-o\|--output <FILE\|->] [--] <SARIF...>` | Preserve distinct per-driver `runs[]` (OASIS SARIF 2.1.0 §3.14), `codeFlows`, `relatedLocations`, `suppressions`, `invocations`, and unknown fields while normalizing cross-OS/percent-encoded URIs, supporting optional SARIF fields (`ruleIndex`, omitted `level`, `markdown` messages, logical locations), deduplicating fingerprinted findings, and keeping distinct unfingerprinted findings by message. |
 | `uirapia mcp` | Start the JSON-RPC 2.0 Model Context Protocol (`2024-11-05`) server over `stdio` ([9 tools](#mcp-protocol-tools-uirapia-mcp); see [MCP Setup Guide](../how-to/ai-agents-and-ci.md#2-configure-the-model-context-protocol-mcp-server)). |
 | `uirapia lsp` | Start the JSON-RPC 2.0 Language Server Protocol (`Content-Length` stdio) server ([LSP Methods](#lsp-protocol-methods-uirapia-lsp)). |
-| `uirapia init [PATH] [--agents]` | Generate starter `uirapia.toml` and (with `--agents`) install the 6 Apache-2.0 AppSec skills (`.agents/skills/`) and read-only reviewer subagent (`.agents/subagents/uirapia-appsec-reviewer.md`). |
+| `uirapia init [PATH] [--agents] [--force]` | Generate starter `uirapia.toml` and (with `--agents`) install the 6 Apache-2.0 AppSec skills (`.agents/skills/`) and read-only reviewer subagent (`.agents/subagents/uirapia-appsec-reviewer.md`). Existing regular files are preserved with a `stderr` notice unless `--force` is passed. |
 | `uirapia version` (`-V`, `--version`) | Print `uirapia` version and exit `0`. |
 | `uirapia help` (`-h`, `--help`) | Print CLI usage help and exit `0`. |
 
@@ -24,40 +24,45 @@
 
 - `0`: Clean scan (or all findings below `--fail-on` threshold) / successful command.
 - `1`: One or more active security findings met or exceeded `--fail-on` (defaults to `uirapia.toml` `[scan].fail_on` or `high`), or `uirapia plugin verify` detected a digest mismatch.
-- `2`: Usage, CLI flag, configuration/input validation error (`uirapia.toml`, `--baseline`, `--diff`, corrupt advisory cache, invalid YAML rule, or `uirapia plugin run` SHA-256 verification failure).
-- `3`: Unexpected internal engine or I/O error.
+- `2`: Usage, CLI flag, conflicting option, invalid URL/archive/target, configuration/input validation error (`uirapia.toml`, `--baseline`, `--diff`, missing explicit `--advisory-db`, corrupt advisory cache, invalid YAML rule, `init` on a non-directory target, unknown `help <parent> <topic>`, or `uirapia plugin run` SHA-256 verification failure).
+- `3`: Unexpected internal engine, network/HTTP redirect, or I/O error.
 
 ## Scan Flags (`uirapia scan`)
 
-- `--format <text|json|sarif|cyclonedx|cdx|openvex|vex>` (or `-f`): Select output format (default `text`).
+All options accept both `--flag value` and `--flag=value` (plus `-f=value` and `-o=value`), and `--format` values are case-insensitive. Help detection skips values consumed by value-taking flags (for example, `--description -h` does not trigger `--help`). Unknown flags and invalid enum values include typo suggestions (`did you mean ...?`) and valid choices.
+
+- `--format <text|json|sarif|cyclonedx|cdx|openvex|vex>` (or `-f`): Select output format (default `text`, case-insensitive).
 - `--fail-on <info|low|medium|high|critical>`: Minimum finding severity triggering exit code `1` (defaults to `uirapia.toml` `[scan].fail_on` or `high`).
 - `--diff <GIT_REF>`: Restrict working-tree SAST, Secrets, and IaC scanning to tracked files changed relative to `<GIT_REF>` plus untracked non-ignored files (`git ls-files --others --exclude-standard`); when changed lockfiles introduce active SCA watches, untouched workspace source files are observed strictly for import reachability (without emitting non-diff SAST/Secrets/IaC findings), and when paired with `--git-history`, limits history traversal to `<GIT_REF>..HEAD`.
-- `--git-history[=<never|auto|always>]`: Stream `git log -p -U0` in bounded `64 KiB` / `256 KiB` buffers to detect secrets committed in past revisions (including deleted files). Bare `--git-history` defaults to `always` (exits `2` if `.git` is missing); `--git-history=auto` sweeps commit history when `.git` exists and emits a `stderr` note while completing the filesystem scan cleanly in `.git`-less CAS sandboxes or release tarballs.
+- `--git-history[=<never|auto|always>]` (or `--git-history <MODE>`): Stream `git log -p -U0` in bounded `64 KiB` / `256 KiB` buffers to detect secrets committed in past revisions (including deleted files). Bare `--git-history` defaults to `always` (exits `2` if `.git` is missing); `--git-history=auto` (or `--git-history auto`) sweeps commit history when `.git` exists and emits a `stderr` note while completing the filesystem scan cleanly in `.git`-less CAS sandboxes or release tarballs.
 - `--max-commits <N>`: Maximum commits inspected by `--git-history` (default `500`; `0` inspects full commit history).
-- `--baseline <FILE>`: Suppress findings via `.uirapia-baseline.json` (auto-discovered at repo root) or an `OpenVEX v0.2.0` JSON-LD document. Statuses `not_affected` and `fixed` suppress matching 64-hex fingerprints (matching canonical `uirapia/v2` structural/secret fingerprints for `SAST`/`Secrets`/`IaC` with automatic `uirapia/v1` legacy fallback for `v0.2.x` baselines, and exact `(type, namespace, name, version)` `purl` matches in `OpenVEX`); `under_investigation` and `affected` remain active and blocking with `vex_status` annotations.
+- `--baseline <FILE>`: Suppress findings via `.uirapia-baseline.json` (auto-discovered at repo root) or an `OpenVEX v0.2.0` JSON-LD document. Validated and loaded **before** scanning or running plugins (exits `2` immediately on missing/corrupt files). Statuses `not_affected` and `fixed` suppress matching 64-hex fingerprints (matching canonical `uirapia/v2` structural/secret fingerprints for `SAST`/`Secrets`/`IaC` with automatic `uirapia/v1` legacy fallback for `v0.2.x` baselines, and exact `(type, namespace, name, version)` `purl` matches in `OpenVEX`); `under_investigation` and `affected` remain active and blocking with `vex_status` annotations.
 - `--advisory-db <FILE>`: Load a custom offline OSV advisory JSON database.
-- `--require-fresh-advisories`: Fail closed with exit code `2` whenever workspace lockfiles exist without a valid, fresh advisory cache (emits a concise single-line `stderr` notice by default even without this gate; no-op when `0` lockfiles exist).
+- `--require-fresh-advisories`: Fail closed with exit code `2` whenever workspace lockfiles exist without a valid, fresh advisory cache (emits a concise single-line `stderr` notice referencing the scanned target path — `uirapia advisories sync <target>` — by default even without this gate; no-op when `0` lockfiles exist).
 - `--max-advisory-age-hours <HOURS>`: Maximum age in hours before `.uirapia-advisories.json` (or `--advisory-db <FILE>`) is treated as stale by `uirapia scan` (default `168` hours / 7 days; unified with `uirapia advisories status` and `[advisories].max_age_hours`).
 - `--rules <PATH>`: Load declarative YAML `Tree-sitter` custom SAST rule manifests from a `.yaml`/`.yml` file or directory (repeatable; runs on the shared single-pass CST alongside `[rules].dirs`; allows paths outside workspace root while rejecting symlinks).
+- `-o, --output <FILE|->`: Write rendered output atomically (creating missing parent directories without following symlinks) to `<FILE>`, or pass `-` to write to `stdout`.
+- `--color <auto|always|never>`: Control ANSI color badges in `text` output (default `auto`; disables ANSI when writing to a file, non-TTY, non-empty `NO_COLOR`, or case-insensitive `TERM=dumb`).
 - `--`: Explicit POSIX end-of-options separator (`scan`, `image`, `sbom`, `advisories sync|status`, `merge`, `init`, `rules`, `mcp`, `lsp`, `plugin list|trust|verify|remove|run`) so paths or subcommand arguments starting with `-` are never misinterpreted as flags.
 
 ## Container Image Flags (`uirapia image <ARCHIVE>`)
 
 - `<ARCHIVE>`: Path to `.tar`, `.tar.gz`, or `.tar.zst` OCI / `docker save` archive (streamed zero-disk in memory).
-- Supports `--format|-f <text|json|sarif|cyclonedx|cdx|openvex|vex>`, `--fail-on <SEVERITY>` (defaults to `uirapia.toml` `[scan].fail_on` or `high`), `--baseline <FILE>`, `--advisory-db <FILE>`, and `--output|-o <FILE>`.
+- Supports `--format|-f <text|json|sarif|cyclonedx|cdx|openvex|vex>`, `--fail-on <SEVERITY>` (defaults to `uirapia.toml` `[scan].fail_on` or `high`), `--baseline <FILE>` (validated before streaming layers), `--advisory-db <FILE>`, `--output|-o <FILE|->` (with atomic writes and parent-directory creation), and `--color <auto|always|never>`.
 
 ## SBOM & OpenVEX Flags (`uirapia sbom`)
 
-- `[PATH]` or `--image <ARCHIVE>`: Scan workspace lockfiles (default `.`) or a local OCI / `docker save` archive.
-- `--format|-f <cyclonedx|cdx|openvex|vex>`: Output `CycloneDX 1.6` (default) or `OpenVEX v0.2.0` JSON-LD.
+- `[PATH]` or `--image <ARCHIVE>`: Scan workspace lockfiles (default `.`) or a local OCI / `docker save` archive. Combining positional `[PATH]` with `--image` is rejected with exit `2`.
+- `--format|-f <cyclonedx|cdx|openvex|vex>`: Output `CycloneDX 1.6` (default) or `OpenVEX v0.2.0` JSON-LD (case-insensitive).
 - `--with-vex`: Run reachability analysis and embed VEX vulnerability triage statements inside `CycloneDX 1.6` output (always active for `--format openvex`).
-- `--advisory-db <FILE>`: Load a custom offline advisory JSON cache for VEX evaluation.
-- `--baseline <FILE>`: Apply baseline / OpenVEX suppressions to both `--format openvex` and `--format cyclonedx --with-vex` (when emitting `--format cyclonedx --with-vex`, suppressed vulnerabilities are omitted cleanly while full BOM components remain intact).
-- `--output|-o <FILE>`: Write output to `<FILE>` instead of `stdout`.
+- `--advisory-db <FILE>`: Load a custom offline advisory JSON cache for VEX evaluation (rejected with exit `2` unless `--with-vex` or `--format openvex` is set).
+- `--baseline <FILE>`: Apply baseline / OpenVEX suppressions to both `--format openvex` and `--format cyclonedx --with-vex` (rejected with exit `2` unless `--with-vex` or `--format openvex` is set; omits suppressed vulnerabilities cleanly while keeping full BOM components intact).
+- `--output|-o <FILE|->`: Write output atomically (creating missing parent directories) to `<FILE>`, or `-` for `stdout`.
 
 ## Advisory Sync & Status Flags (`uirapia advisories`)
 
 - `uirapia advisories sync [PATH|--image <ARCHIVE>]`:
+  - Combining positional `[PATH]` with `--image` is rejected with exit `2`; invalid/SSRF-refused URLs exit `2`, while network failures and HTTP redirects exit `3`.
   - `--api-url <URL>`: Override the `OSV.dev` batch query endpoint.
   - `--epss-url <URL>`: Override the `FIRST.org` EPSS lookup endpoint (`epss` + `epss_percentile`).
   - `--kev-url <URL>`: Override the `CISA KEV` Known Exploited Vulnerabilities JSON catalog endpoint.
@@ -65,18 +70,18 @@
   - `--output|-o <FILE|->`: Destination cache path (default `.uirapia-advisories.json`; pass `-` to stream JSON to `stdout`).
   - **Supported `OSV.dev` ecosystems:** Queries `OSV.dev` for `cargo`, `npm`, `pypi`, `go`, `maven`, `packagist`, and `rubygems` workspace lockfiles plus container `Alpine` (`apk`) and `Debian` (`deb`) packages (`--image`), while workspace C/C++ lockfiles (`conanfile.txt`, `vcpkg.json`) use built-in or custom `--advisory-db` advisories.
 - `uirapia advisories status [PATH]`:
-  - `--advisory-db <FILE>`: Inspect a specific offline advisory cache JSON instead of `.uirapia-advisories.json`.
-  - `--format|-f <text|json>`: Output human-readable summary or structured telemetry JSON (100% offline; exits `2` on corrupt cache JSON).
+  - `--advisory-db <FILE>`: Inspect a specific offline advisory cache JSON instead of `.uirapia-advisories.json` (exits `2` with empty `stdout` if the explicit file is missing).
+  - `--format|-f <text|json>`: Output human-readable summary or structured telemetry JSON (100% offline; case-insensitive; exits `2` with empty `stdout` on corrupt cache JSON).
 
 ## Zero-Trust Plugin Commands (`uirapia plugin`)
 
 Plugins live in `~/.uirapia/plugins/` by default (`0o700` directory and binaries, `0o600` `plugins.toml` on Unix; symlinked or group/world-writable `0o022` targets are refused), overridable via `--plugin-dir <DIR>` or the `UIRAPIA_PLUGIN_DIR` environment variable (must be an absolute path without `..`; empty or relative paths are rejected with exit `2`).
 
-- `uirapia plugin list [--plugin-dir <DIR>] [--format|-f text|json]`: Lists registered plugins and verifies pinned `SHA-256` digests against `plugins.toml` (100% offline).
+- `uirapia plugin list [--plugin-dir <DIR>] [--format|-f text|json]`: Lists registered plugins and verifies pinned `SHA-256` digests against `plugins.toml` (100% offline). When no plugins are registered in `text` mode, `stdout` stays empty and the notice prints to `stderr` (`json` emits `[]`).
 - `uirapia plugin trust <BINARY> [--name <NAME>] [--version <VER>] [--description <DESC>] [--plugin-dir <DIR>]`: Atomically installs a plugin binary (`0o700` on Unix) into the trusted user plugin directory (handling self-retrust without truncation) and pins its `SHA-256` digest in `plugins.toml` (`0o600`).
-- `uirapia plugin verify [<NAME>] [--plugin-dir <DIR>]`: Exits `0` if every pinned binary matches its `SHA-256` digest without symlink escapes, or `1` otherwise (100% offline).
-- `uirapia plugin remove <NAME> [--plugin-dir <DIR>]`: Removes a trusted plugin entry and unlinks its regular file or symlink executable without following symlinks.
-- `uirapia plugin run <NAME> [--plugin-dir <DIR>] [--format|-f text|json|sarif|cyclonedx|cdx|openvex|vex] [--fail-on <SEV>] [--baseline <FILE>] [--timeout-secs <N>] [-- <ARGS...>]`: Verifies `SHA-256` (exiting `2` on mismatch), executes `uirapia-<NAME>` cleanly via `stdio` (`--timeout-secs >= 1`, default `120`; `0` exits `2`), drains `stderr` safely under the shared deadline, ingests `SARIF 2.1.0` / `Finding` JSON, and scrubs ANSI/BiDi/secret strings across all finding fields (`rule_id`, `path`, `owasp`, `message`, `remediation`, `snippet`, `fingerprint`, `legacy_fingerprint`, `purl`, `vex_status`) and `stderr`.
+- `uirapia plugin verify [<NAME>] [--plugin-dir <DIR>]`: Writes `ok` / `FAIL` results to `stdout` (empty registry prints notice to `stderr`) and exits `0` if every pinned binary matches its `SHA-256` digest without symlink escapes, or `1` otherwise (100% offline).
+- `uirapia plugin remove <NAME> [--plugin-dir <DIR>]`: Removes a trusted plugin entry and unlinks its regular file or symlink executable (including dangling symlinks) without following symlinks.
+- `uirapia plugin run <NAME> [--plugin-dir <DIR>] [--format|-f text|json|sarif] [--fail-on <SEV>] [--baseline <FILE>] [--timeout-secs <N>] [-o|--output <FILE|->] [--color <auto|always|never>] [-- <ARGS...>]`: Validates `uirapia.toml` `[scan].fail_on` and `--baseline` **before** executing the plugin, verifies `SHA-256` (exiting `2` on mismatch), executes `uirapia-<NAME>` cleanly via `stdio` (`--timeout-secs >= 1`, default `120`; `0` exits `2`), drains `stderr` safely under the shared deadline, ingests `SARIF 2.1.0` / `Finding` JSON (rejecting `--format cyclonedx|openvex` with exit `2`), and scrubs ANSI/BiDi/secret strings across all finding fields (`rule_id`, `path`, `owasp`, `message`, `remediation`, `snippet`, `fingerprint`, `legacy_fingerprint`, `purl`, `vex_status`) and `stderr`.
 
 ## Configuration (`uirapia.toml`)
 
@@ -98,7 +103,7 @@ dirs = ["rules/custom"]
 
 - `uirapia init` generates a minimal starter `uirapia.toml` containing `fail_on`, `max_file_bytes`, and commented starter sections for `# git_history = "auto"`, `# [advisories]`, and `# [rules]`.
 - **Fail-closed schema & validation:** `uirapia.toml` enforces `#[serde(deny_unknown_fields)]` across the top-level document and `[scan]`, `[rules]`, and `[advisories]` sections, rejects symlinks/non-regular files and configs exceeding `1 MiB`, and requires `scan.max_file_bytes > 0` whenever specified (`exit 2` on unknown keys, `max_file_bytes = 0`, or malformed TOML).
-- `[scan].exclude` applies when scanning the workspace root (`canonical_target == workspace_root`); scanning an explicit subdirectory or single file bypasses root exclusions so targeted checks still work.
+- `[scan].exclude` entries normalize Windows `\` separators and `./` segments and rebase automatically when scanning a subdirectory (for example, `exclude = ["apps/api/gen"]` still excludes `apps/api/gen` when running `uirapia scan apps`), while explicitly targeting an excluded directory or single file bypasses that exclusion so targeted checks still work.
 - `[rules].dirs` accepts both directories and individual `.yaml`/`.yml` file paths strictly confined inside the workspace root with no symlink traversal.
 
 ## Declarative YAML Custom SAST Rules ([ADR 0011](../adr/0011-declarative-yaml-custom-sast-rules.md))
@@ -158,7 +163,7 @@ query: |
 
 ## Stream & Environment Discipline
 
-- Structured outputs (`--format sarif`, `--format json`, `--format cyclonedx`, `--format openvex`, and `text` findings) write strictly to `stdout`.
-- Scan summaries, progress notes, and error diagnostics write strictly to `stderr`.
-- `NO_COLOR=1` or `TERM=dumb` disables all ANSI color sequences.
+- Structured outputs (`--format sarif`, `--format json`, `--format cyclonedx`, `--format openvex`, `plugin verify`, and `text` findings) write strictly to `stdout`.
+- Scan summaries, empty-state notices (`plugin list` in `text` mode), progress notes, `init` status lines, and error diagnostics write strictly to `stderr`.
+- `NO_COLOR=1`, case-insensitive `TERM=dumb`, or `--color=never` disables all ANSI color sequences (`--color=always` forces ANSI badges), and untrusted `path`, `rule_id`, `vex_status`, `message`, and `snippet` text strips ANSI CSI/OSC escape sequences, control characters, and `BiDi` overrides regardless of color settings.
 - `UIRAPIA_PLUGIN_DIR` overrides the default `~/.uirapia/plugins` directory (must be an absolute path without `..`; empty or relative paths are rejected with exit `2`).

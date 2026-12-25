@@ -125,9 +125,10 @@ fn cli_and_mcp_surface_missing_advisory_cache_and_require_fresh_gate() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         let parsed: Value = serde_json::from_str(&stdout).unwrap_or(Value::Null);
         assert!(parsed.is_array(), "expected JSON array stdout: {stdout}");
+        let expected_hint = format!("uirapia advisories sync {}", root.display());
         assert!(
             stderr.contains("uirapia note: 2 lockfile(s) scanned with built-in catalog only")
-                && stderr.contains("uirapia advisories sync ."),
+                && stderr.contains(&expected_hint),
             "expected advisory cache notice on stderr, got: {stderr}"
         );
     }
@@ -159,8 +160,9 @@ fn cli_and_mcp_surface_missing_advisory_cache_and_require_fresh_gate() {
     );
     if let Ok(output) = &blocked_flag {
         let stderr = String::from_utf8_lossy(&output.stderr);
+        let expected_hint = format!("uirapia advisories sync {}", root.display());
         assert!(stderr.contains("stale/missing advisory cache"));
-        assert!(stderr.contains("uirapia advisories sync ."));
+        assert!(stderr.contains(&expected_hint));
     }
 
     assert!(
@@ -976,9 +978,9 @@ fn cli_advisories_sync_rejects_ssrf_urls_and_http_redirects() {
             .arg(root)
             .output();
         assert!(
-            out.as_ref().is_ok_and(|o| o.status.code() == Some(3)
+            out.as_ref().is_ok_and(|o| o.status.code() == Some(2)
                 && String::from_utf8_lossy(&o.stderr).contains("refusing")),
-            "expected exit code 3 and refusal message for {flag} {url}: {out:?}"
+            "expected exit code 2 and refusal message for {flag} {url}: {out:?}"
         );
         assert!(
             !cache_path.exists(),

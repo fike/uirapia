@@ -3,7 +3,6 @@
 //! Subcommand handler and streaming pipeline glue for `uirapia image`.
 
 use std::env;
-use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -12,11 +11,41 @@ use uirapia_core::{
     Baseline, LineIndex, ScannedFile, Severity, UirapiaConfig, discover_workspace_root,
 };
 
+use crate::cli_args::{
+    ColorChoice, format_invalid_value, format_unknown_option, has_help_flag, split_option_arg,
+    take_value,
+};
+use crate::io_out::{OutputDest, write_rendered_output};
 use crate::scan_engine::{ScanReport, finalize_findings};
 use crate::workspace_ctx::{
-    ScanError, all_builtin_rules, resolve_default_advisory_db, resolve_default_baseline,
+    ScanError, all_builtin_rules, classify_oci_image_error, resolve_default_advisory_db,
+    resolve_default_baseline,
 };
-use crate::{CliError, OutputFormat, render_scan_report, use_ansi_color};
+use crate::{CliError, OutputFormat, render_scan_report};
+
+const IMAGE_VALUE_FLAGS: &[&str] = &[
+    "--format",
+    "-f",
+    "--fail-on",
+    "--baseline",
+    "--advisory-db",
+    "--output",
+    "-o",
+    "--color",
+];
+
+const IMAGE_KNOWN_FLAGS: &[&str] = &[
+    "--format",
+    "-f",
+    "--fail-on",
+    "--baseline",
+    "--advisory-db",
+    "--output",
+    "-o",
+    "--color",
+    "--help",
+    "-h",
+];
 
 const IMAGE_USAGE: &str = "\
 Stream an OCI / Docker container archive without Docker.
@@ -29,7 +58,8 @@ OPTIONS:
     --fail-on <SEVERITY>       Exit 1 if findings >= info|low|medium|high|critical (default: uirapia.toml or high)
     --baseline <FILE>          Suppress findings via .uirapia-baseline.json or OpenVEX JSON
     --advisory-db <FILE>       Load additional SCA advisories from JSON <FILE>
-    -o, --output <FILE>        Write rendered output to <FILE> instead of stdout
+    -o, --output <FILE|->      Write rendered output to <FILE> or `-` for stdout
+    --color <MODE>             ANSI color output: auto, always, or never (default: auto)
     -h, --help                 Print this help message
 ";
 
@@ -77,6 +107,11 @@ pub(crate) fn execute_image_scan(inv: &ImageScanInvocation) -> Result<ImageCmdRe
     let repo_cfg = load_image_workspace_config(&inv.archive)?;
     let resolved_adv = resolve_default_advisory_db(&inv.archive, inv.advisory_db_path.as_deref());
     let resolved_bl = resolve_default_baseline(&inv.archive, inv.baseline_path.as_deref());
+    let loaded_baseline = if let Some(bp) = &resolved_bl {
+        Some(Baseline::load(bp).map_err(|e| ScanError::ConfigOrInput(e.to_string()))?)
+    } else {
+        None
+    };
 
     let report = uirapia_sca::scan_oci_image_archive_with_visitor(
         &inv.archive,
@@ -91,17 +126,7 @@ pub(crate) fn execute_image_scan(inv: &ImageScanInvocation) -> Result<ImageCmdRe
             uirapia_secrets::scan_file(&sf)
         },
     )
-    .map_err(|err| {
-        if err.contains("invalid ")
-            || err.contains("missing ")
-            || err.contains("advisory cache")
-            || err.contains("advisory database")
-        {
-            ScanError::ConfigOrInput(err)
-        } else {
-            ScanError::Engine(err)
-        }
-    })?;
+    .map_err(classify_oci_image_error)?;
 
     let mut all_findings = report.sca_findings;
     all_findings.extend(report.layer_secret_findings);
@@ -113,11 +138,6 @@ pub(crate) fn execute_image_scan(inv: &ImageScanInvocation) -> Result<ImageCmdRe
         ));
     }
 
-    let loaded_baseline = if let Some(bp) = &resolved_bl {
-        Some(Baseline::load(bp).map_err(|e| ScanError::ConfigOrInput(e.to_string()))?)
-    } else {
-        None
-    };
     let finalized = finalize_findings(all_findings, loaded_baseline.as_ref());
 
     let packages_inventoried = report.sbom_report.components.len();
@@ -151,7 +171,8 @@ struct ImageCliArgs {
     fail_on_override: Option<Severity>,
     baseline: Option<PathBuf>,
     advisory_db: Option<PathBuf>,
-    output: Option<PathBuf>,
+    output: OutputDest,
+    color: ColorChoice,
 }
 
 fn parse_image_args(args: &[String]) -> Result<ImageCliArgs, CliError> {
@@ -160,7 +181,8 @@ fn parse_image_args(args: &[String]) -> Result<ImageCliArgs, CliError> {
     let mut fail_on_override = None;
     let mut baseline = None;
     let mut advisory_db = None;
-    let mut output = None;
+    let mut output = OutputDest::Stdout;
+    let mut color = ColorChoice::Auto;
 
     let mut after_double_dash = false;
     let mut idx = 0usize;
@@ -173,55 +195,56 @@ fn parse_image_args(args: &[String]) -> Result<ImageCliArgs, CliError> {
             idx += 1;
             continue;
         }
-        match arg.as_str() {
-            "--" => after_double_dash = true,
+        if arg == "--" {
+            after_double_dash = true;
+            idx += 1;
+            continue;
+        }
+        let (flag, inline) = split_option_arg(arg);
+        match flag {
             "--format" | "-f" => {
-                idx += 1;
-                let val = args
-                    .get(idx)
-                    .ok_or_else(|| CliError::Usage("--format requires a value".to_string()))?;
+                let val = take_value(args, &mut idx, inline, "--format", "a format value")?;
                 fmt = OutputFormat::parse(val)?;
             }
             "--fail-on" => {
-                idx += 1;
-                let val = args
-                    .get(idx)
-                    .ok_or_else(|| CliError::Usage("--fail-on requires a severity".to_string()))?;
-                let parsed = Severity::parse(val)
-                    .ok_or_else(|| CliError::Usage(format!("invalid --fail-on `{val}`")))?;
+                let val = take_value(args, &mut idx, inline, "--fail-on", "a severity")?;
+                let parsed = Severity::parse(val).ok_or_else(|| {
+                    CliError::Usage(format_invalid_value(
+                        "--fail-on",
+                        val,
+                        &["info", "low", "medium", "high", "critical"],
+                    ))
+                })?;
                 fail_on_override = Some(parsed);
             }
             "--baseline" => {
-                idx += 1;
-                let val = args.get(idx).ok_or_else(|| {
-                    CliError::Usage("--baseline requires a file path".to_string())
-                })?;
+                let val = take_value(args, &mut idx, inline, "--baseline", "a file path")?;
                 baseline = Some(PathBuf::from(val));
             }
             "--advisory-db" => {
-                idx += 1;
-                let val = args.get(idx).ok_or_else(|| {
-                    CliError::Usage("--advisory-db requires a file path".to_string())
-                })?;
+                let val = take_value(args, &mut idx, inline, "--advisory-db", "a file path")?;
                 advisory_db = Some(PathBuf::from(val));
             }
             "--output" | "-o" => {
-                idx += 1;
-                let val = args
-                    .get(idx)
-                    .ok_or_else(|| CliError::Usage("--output requires a file path".to_string()))?;
-                output = Some(PathBuf::from(val));
+                let val = take_value(args, &mut idx, inline, "--output", "a file path or `-`")?;
+                output = OutputDest::from_option(Some(val))?;
             }
-            flag if flag.starts_with('-') => {
-                return Err(CliError::Usage(format!("unknown image option `{flag}`")));
+            "--color" => {
+                let val = take_value(args, &mut idx, inline, "--color", "auto, always, or never")?;
+                color = ColorChoice::parse(val)?;
             }
-            positional => {
+            other if other.starts_with('-') && other != "-" => {
+                return Err(CliError::Usage(format_unknown_option(
+                    "image option",
+                    other,
+                    IMAGE_KNOWN_FLAGS,
+                )));
+            }
+            _ => {
                 if archive.is_some() {
-                    return Err(CliError::Usage(format!(
-                        "unexpected extra archive `{positional}`"
-                    )));
+                    return Err(CliError::Usage(format!("unexpected extra archive `{arg}`")));
                 }
-                archive = Some(PathBuf::from(positional));
+                archive = Some(PathBuf::from(arg));
             }
         }
         idx += 1;
@@ -238,11 +261,12 @@ fn parse_image_args(args: &[String]) -> Result<ImageCliArgs, CliError> {
         baseline,
         advisory_db,
         output,
+        color,
     })
 }
 
 pub(crate) fn cmd_image(args: &[String]) -> Result<ExitCode, CliError> {
-    if crate::has_help_flag(args) {
+    if has_help_flag(args, IMAGE_VALUE_FLAGS) {
         return crate::write_help(IMAGE_USAGE);
     }
     let parsed = parse_image_args(args)?;
@@ -257,36 +281,9 @@ pub(crate) fn cmd_image(args: &[String]) -> Result<ExitCode, CliError> {
         ScanError::Engine(m) => CliError::Engine(m),
     })?;
 
-    let color = parsed.output.is_none() && use_ansi_color();
+    let color = parsed.color.should_color(parsed.output.is_stdout());
     let rendered = render_scan_report(parsed.fmt, &out.scan, color)?;
-
-    if let Some(dest) = &parsed.output {
-        if let Some(parent) = dest.parent()
-            && !parent.as_os_str().is_empty()
-        {
-            fs::create_dir_all(parent).map_err(|e| {
-                CliError::Engine(format!("failed creating `{}`: {e}", parent.display()))
-            })?;
-        }
-        let body = if rendered.is_empty() || rendered.ends_with('\n') {
-            rendered
-        } else {
-            format!("{rendered}\n")
-        };
-        fs::write(dest, body)
-            .map_err(|e| CliError::Engine(format!("failed writing {}: {e}", dest.display())))?;
-    } else if !rendered.is_empty() {
-        let mut stdout = io::stdout().lock();
-        write!(stdout, "{rendered}")
-            .and_then(|()| {
-                if rendered.ends_with('\n') {
-                    Ok(())
-                } else {
-                    writeln!(stdout)
-                }
-            })
-            .map_err(|e| CliError::Engine(format!("stdout error: {e}")))?;
-    }
+    write_rendered_output(&parsed.output, &rendered, true)?;
 
     let fail_on = out.scan.effective_fail_on;
     let blocking = out
@@ -314,27 +311,181 @@ pub(crate) fn cmd_image(args: &[String]) -> Result<ExitCode, CliError> {
 
 #[cfg(test)]
 mod tests {
+    use std::fs;
+
+    use tempfile::TempDir;
+
     use super::*;
 
+    fn owned(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_string()).collect()
+    }
+
+    fn build_ustar_tar(entries: &[(&str, &[u8])]) -> Vec<u8> {
+        let mut out = Vec::new();
+        for &(name, data) in entries {
+            let mut hdr = [0u8; 512];
+            let name_bytes = name.as_bytes();
+            let copy_len = name_bytes.len().min(100);
+            if let (Some(dst), Some(src)) = (hdr.get_mut(..copy_len), name_bytes.get(..copy_len)) {
+                dst.copy_from_slice(src);
+            }
+            if let Some(slot) = hdr.get_mut(100..108) {
+                slot.copy_from_slice(b"0000644\0");
+            }
+            let size_str = format!("{:011o}\0", data.len());
+            if let Some(slot) = hdr.get_mut(124..136) {
+                slot.copy_from_slice(size_str.as_bytes());
+            }
+            if let Some(slot) = hdr.get_mut(148..156) {
+                slot.copy_from_slice(b"        ");
+            }
+            if let Some(slot) = hdr.get_mut(156) {
+                *slot = b'0';
+            }
+            if let Some(slot) = hdr.get_mut(257..263) {
+                slot.copy_from_slice(b"ustar\0");
+            }
+            if let Some(slot) = hdr.get_mut(263..265) {
+                slot.copy_from_slice(b"00");
+            }
+            let sum: u32 = hdr.iter().map(|&b| u32::from(b)).sum();
+            let sum_str = format!("{sum:06o}\0 ");
+            if let Some(slot) = hdr.get_mut(148..156) {
+                slot.copy_from_slice(sum_str.as_bytes());
+            }
+            out.extend_from_slice(&hdr);
+            out.extend_from_slice(data);
+            let rem = data.len() % 512;
+            if rem != 0 {
+                out.resize(out.len() + (512 - rem), 0);
+            }
+        }
+        out.resize(out.len() + 1024, 0);
+        out
+    }
+
+    fn write_sample_image(path: &Path, user: &str) {
+        let layer = build_ustar_tar(&[("etc/os-release", b"ID=alpine\nVERSION_ID=3.18.0\n")]);
+        let cfg = format!("{{\"config\":{{\"User\":\"{user}\",\"Cmd\":[\"/app\"]}}}}");
+        let manifest = br#"[{"Config":"cfg.json","RepoTags":["demo:1.0"],"Layers":["l1.tar"]}]"#;
+        let archive = build_ustar_tar(&[
+            ("l1.tar", &layer),
+            ("cfg.json", cfg.as_bytes()),
+            ("manifest.json", manifest),
+        ]);
+        let _ = fs::write(path, archive);
+    }
+
     #[test]
-    fn parse_image_args_supports_double_dash_and_rejects_extra_archives() {
-        let args: Vec<String> = ["--format", "json", "--", "-archive.tar.gz"]
-            .into_iter()
-            .map(String::from)
-            .collect();
+    fn parse_image_args_supports_inline_flags_color_output_and_double_dash() {
+        let args = owned(&[
+            "--format=JSON",
+            "--fail-on=MEDIUM",
+            "--baseline=bl.json",
+            "--advisory-db=adv.json",
+            "-o=reports/img.json",
+            "--color=always",
+            "--",
+            "-archive.tar.gz",
+        ]);
         let parsed = parse_image_args(&args);
         assert!(parsed.is_ok());
         if let Ok(ok) = parsed {
             assert_eq!(ok.archive, PathBuf::from("-archive.tar.gz"));
             assert_eq!(ok.fmt, OutputFormat::Json);
+            assert_eq!(ok.fail_on_override, Some(Severity::Medium));
+            assert_eq!(ok.baseline, Some(PathBuf::from("bl.json")));
+            assert_eq!(ok.advisory_db, Some(PathBuf::from("adv.json")));
+            assert_eq!(
+                ok.output,
+                OutputDest::File(PathBuf::from("reports/img.json"))
+            );
+            assert_eq!(ok.color, ColorChoice::Always);
         }
 
-        let extra: Vec<String> = ["--", "-a.tar", "-b.tar"]
-            .into_iter()
-            .map(String::from)
-            .collect();
-        assert!(parse_image_args(&extra).is_err());
-        let missing: Vec<String> = ["--"].into_iter().map(String::from).collect();
-        assert!(parse_image_args(&missing).is_err());
+        assert!(
+            parse_image_args(&owned(&["-o", "-", "a.tar"])).is_ok_and(|p| p.output.is_stdout())
+        );
+        assert!(
+            parse_image_args(&owned(&["--formt=json", "a.tar"])).is_err_and(|e| matches!(
+                e,
+                CliError::Usage(m) if m.contains("did you mean `--format`?")
+            ))
+        );
+        for bad in [
+            vec!["--", "-a.tar", "-b.tar"],
+            vec!["--"],
+            vec!["--fail-on=extreme", "a.tar"],
+            vec!["--color=pink", "a.tar"],
+            vec!["--output=", "a.tar"],
+        ] {
+            assert!(
+                parse_image_args(&owned(&bad)).is_err(),
+                "expected err for {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn execute_image_scan_and_cmd_image_cover_errors_config_and_nested_output() {
+        let Ok(tmp) = TempDir::new() else {
+            return;
+        };
+        let ws = tmp.path();
+        assert!(matches!(
+            execute_image_scan(&ImageScanInvocation {
+                archive: ws.join("missing.tar"),
+                fail_on_override: None,
+                baseline_path: None,
+                advisory_db_path: None,
+            }),
+            Err(ScanError::ConfigOrInput(_))
+        ));
+
+        let invalid_tar = ws.join("invalid.tar");
+        assert!(fs::write(&invalid_tar, build_ustar_tar(&[("a.txt", b"hi")])).is_ok());
+        assert!(matches!(
+            execute_image_scan(&ImageScanInvocation {
+                archive: invalid_tar.clone(),
+                fail_on_override: None,
+                baseline_path: None,
+                advisory_db_path: None,
+            }),
+            Err(ScanError::ConfigOrInput(_))
+        ));
+        assert!(matches!(
+            execute_image_scan(&ImageScanInvocation {
+                archive: invalid_tar,
+                fail_on_override: None,
+                baseline_path: Some(ws.join("missing-bl.json")),
+                advisory_db_path: None,
+            }),
+            Err(ScanError::ConfigOrInput(m)) if m.contains("baseline") || m.contains("missing")
+        ));
+
+        let clean_tar = ws.join("clean.tar");
+        write_sample_image(&clean_tar, "65532");
+        let out_file = ws.join("nested/dir/image.json");
+        let clean_res = cmd_image(&owned(&[
+            clean_tar.to_string_lossy().as_ref(),
+            "--format=json",
+            "-o",
+            out_file.to_string_lossy().as_ref(),
+        ]));
+        assert!(clean_res.is_ok_and(|c| c == ExitCode::SUCCESS));
+        assert!(out_file.is_file());
+
+        let root_tar = ws.join("root.tar");
+        write_sample_image(&root_tar, "0");
+        assert!(fs::write(ws.join("uirapia.toml"), "[scan]\nfail_on = \"medium\"\n").is_ok());
+        let blocking_res = cmd_image(&owned(&[
+            root_tar.to_string_lossy().as_ref(),
+            "--format=text",
+            "--color=never",
+            "-o=-",
+        ]));
+        assert!(blocking_res.is_ok_and(|c| c == ExitCode::from(1)));
+        assert!(!ws.join("-").exists());
     }
 }

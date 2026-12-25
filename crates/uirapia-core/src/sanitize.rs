@@ -69,22 +69,47 @@ pub fn redact_secret(secret: &str) -> String {
     format!("{prefix}****{suffix}")
 }
 
-/// Strips ANSI escape sequences and ASCII/Unicode control characters from untrusted text,
-/// capping output length at `max_chars` visible characters and appending `"..."` only when
-/// additional visible characters are truncated.
+/// Strips ANSI CSI (`\x1b[...@-~`) and OSC (`\x1b]...\x07` / `\x1b]...\x1b\\`) escape sequences
+/// as well as ASCII/Unicode control and `BiDi` override characters from untrusted text, mapping
+/// tabs to spaces.
+///
+/// Caps output length at `max_chars` visible characters and appends `"..."` only when additional
+/// visible characters are truncated.
+///
+/// # Examples
+///
+/// ```
+/// let raw = "\x1b]8;;https://example.com\x07click\x1b]8;;\x07 \x1b[31merr\u{202E}\x1b[0m";
+/// assert_eq!(uirapia_core::sanitize_text_with_limit(raw, 64), "click err");
+/// ```
 pub fn sanitize_text_with_limit(raw: &str, max_chars: usize) -> String {
     let mut cleaned = String::with_capacity(raw.len().min(max_chars));
     let mut char_count = 0usize;
     let mut chars = raw.chars().peekable();
     while let Some(ch) = chars.next() {
         if ch == '\x1b' {
-            if chars.peek() == Some(&'[') {
-                let _ = chars.next();
-                for esc_ch in chars.by_ref() {
-                    if ('@'..='~').contains(&esc_ch) {
-                        break;
+            match chars.peek().copied() {
+                Some('[') => {
+                    let _ = chars.next();
+                    for esc_ch in chars.by_ref() {
+                        if ('@'..='~').contains(&esc_ch) {
+                            break;
+                        }
                     }
                 }
+                Some(']') => {
+                    let _ = chars.next();
+                    while let Some(osc_ch) = chars.next() {
+                        if osc_ch == '\x07' {
+                            break;
+                        }
+                        if osc_ch == '\x1b' && chars.peek() == Some(&'\\') {
+                            let _ = chars.next();
+                            break;
+                        }
+                    }
+                }
+                _ => {}
             }
             continue;
         }
@@ -103,6 +128,19 @@ pub fn sanitize_text_with_limit(raw: &str, max_chars: usize) -> String {
         char_count += 1;
     }
     cleaned
+}
+
+/// Strips ANSI CSI/OSC escape sequences, ASCII/Unicode control characters, and `BiDi` overrides
+/// for safe terminal output without truncating long paths or messages.
+///
+/// # Examples
+///
+/// ```
+/// let path = "src/\x1b[31mapp\x1b[0m\u{202E}.py";
+/// assert_eq!(uirapia_core::sanitize_terminal_text(path), "src/app.py");
+/// ```
+pub fn sanitize_terminal_text(raw: &str) -> String {
+    sanitize_text_with_limit(raw, usize::MAX)
 }
 
 /// Strips ANSI escape sequences and ASCII/Unicode control characters from untrusted code snippets,
@@ -130,6 +168,21 @@ mod tests {
         assert_eq!(redact_secret("short12chars"), "********");
         let sample_tok = concat!("sk-live-", "1234567890abcdef");
         assert_eq!(redact_secret(sample_tok), "sk-l****ef");
+    }
+
+    #[test]
+    fn sanitize_terminal_text_strips_osc_csi_bidi_without_truncating() {
+        let osc_bel =
+            "\x1b]8;;https://evil.example\x07src/\x1b[31mapp\x1b[0m\u{202E}.py\x1b]8;;\x07";
+        assert_eq!(sanitize_terminal_text(osc_bel), "src/app.py");
+        let osc_st = "\x1b]0;spoofed title\x1b\\ok\tline\n";
+        assert_eq!(sanitize_terminal_text(osc_st), "ok line");
+        let unterminated = "head\x1b]8;;never-ends";
+        assert_eq!(sanitize_terminal_text(unterminated), "head");
+        let long_path = format!("{}/app.rs", "dir/".repeat(90));
+        let sanitized = sanitize_terminal_text(&long_path);
+        assert_eq!(sanitized, long_path);
+        assert!(!sanitized.ends_with("..."));
     }
 
     #[test]

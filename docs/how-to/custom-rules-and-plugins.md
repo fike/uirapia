@@ -86,6 +86,7 @@ printf 'import hashlib\ndef digest(data):\n    return hashlib.md5(data).hexdiges
 printf 'import hashlib\n# hashlib.md5(data) is banned here\ndef digest(data):\n    return hashlib.sha256(data).hexdigest()\n' > tests/safe.py
 
 uirapia scan ./tests --rules .uirapia/rules --format text
+uirapia rules explain ORG-PY-001 --rules .uirapia/rules
 ```
 
 Expected output: `tests/unsafe.py` reports `1` `ORG-PY-001` finding and exits `1`, while `tests/safe.py` reports `0` findings.
@@ -114,14 +115,14 @@ uirapia plugin trust ./bin/uirapia-aws-cspm \
 uirapia plugin list
 uirapia plugin list --format json
 
-# Re-verify every pinned plugin (exits 0 if all digests match without symlinks, 1 on mismatch)
+# Re-verify every pinned plugin (writes ok/FAIL to stdout; exits 0 if all digests match without symlinks, 1 on mismatch)
 uirapia plugin verify
 uirapia plugin verify aws-cspm
 ```
 
 ### 2.2. Run a Verified Plugin (`uirapia plugin run`)
 
-Before spawning the subprocess, Uirapia re-verifies the binary's `SHA-256` digest against `plugins.toml` (exiting `2` on any mismatch, symlink, or group/world-writable mode), caps `stdout` (`32 MiB`) while draining `stderr` completely with `64 KiB` bounded retention, enforces `--timeout-secs >= 1` (default `120`s; `0` fails with exit `2`) across output reading and process exit without blocking on detached grandchildren, ingests `SARIF 2.1.0` or Uirapia `Finding` JSON, and runs cross-engine secret/ANSI/BiDi scrubbing across all finding string fields (`rule_id`, `path`, `owasp`, `message`, `remediation`, `snippet`, `fingerprint`, `legacy_fingerprint`, `purl`, `vex_status`) as well as `stderr`:
+Before spawning the subprocess, Uirapia loads `uirapia.toml` `[scan].fail_on` and `--baseline`, re-verifies the binary's `SHA-256` digest against `plugins.toml` (exiting `2` on any mismatch, symlink, or group/world-writable mode), caps `stdout` (`32 MiB`) while draining `stderr` completely with `64 KiB` bounded retention, enforces `--timeout-secs >= 1` (default `120`s; `0` fails with exit `2`) across output reading and process exit without blocking on detached grandchildren, ingests `SARIF 2.1.0` or Uirapia `Finding` JSON (supporting `--format text|json|sarif` and `-o/--output <FILE|->`), and runs cross-engine secret/ANSI/BiDi scrubbing across all finding string fields (`rule_id`, `path`, `owasp`, `message`, `remediation`, `snippet`, `fingerprint`, `legacy_fingerprint`, `purl`, `vex_status`) as well as `stderr`:
 
 ```bash
 # Execute the verified plugin and pass plugin-specific flags after `--`
@@ -129,7 +130,8 @@ uirapia plugin run aws-cspm \
   --format sarif \
   --fail-on high \
   --timeout-secs 90 \
-  -- --region us-east-1 > aws-cspm.sarif
+  -o aws-cspm.sarif \
+  -- --region us-east-1
 
 # Remove a plugin entry and executable when no longer needed
 uirapia plugin remove aws-cspm

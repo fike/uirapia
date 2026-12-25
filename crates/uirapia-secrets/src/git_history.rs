@@ -315,6 +315,31 @@ impl<'a> StreamState<'a> {
     }
 }
 
+/// Bounded fuzz entry point exercising `.git` history diff streaming, hunk header parsing,
+/// C-quoted path unquoting, and target path normalization across untrusted byte buffers.
+#[doc(hidden)]
+pub fn fuzz_git_history_diff(bytes: &[u8]) {
+    if bytes.len() > 256 * 1024 {
+        return;
+    }
+    let Some(scanner) = SCANNER.as_ref() else {
+        return;
+    };
+    let excludes = vec!["excluded".to_string()];
+    let mut reader = BufReader::new(std::io::Cursor::new(bytes));
+    let mut line_buf = Vec::new();
+    let mut state = StreamState::new(scanner, &excludes);
+    while read_bounded_line(&mut reader, &mut line_buf).unwrap_or(false) {
+        state.handle_line(&line_buf);
+    }
+    state.flush_hunk(false);
+    let _ = parse_hunk_header(bytes);
+    let head = bytes.get(..bytes.len().min(512)).unwrap_or(bytes);
+    let lossy = String::from_utf8_lossy(head);
+    let _ = unquote_git_c_path(lossy.as_ref());
+    let _ = normalize_diff_target_path(lossy.as_ref(), &excludes);
+}
+
 /// Returns `true` when `path` resides inside a `.git` working tree or bare repository without
 /// spawning a subprocess or invoking a shell.
 pub fn is_git_repository(path: &Path) -> bool {
@@ -1514,5 +1539,22 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn fuzz_git_history_diff_handles_combined_c_quoted_and_invalid_utf8() {
+        let mut raw = Vec::new();
+        raw.extend_from_slice(
+            b"\x1e0123456789abcdef\x1f2026-12-25T00:00:00Z\n\
+diff --cc \"a/dir\\303\\251/secret.env\"\n\
++++ \"b/dir\\303\\251/secret.env\"\n\
+@@@ -1,1 -1,1 +1,2 @@@\n\
+++API_KEY=\"",
+        );
+        raw.extend_from_slice(b"\xff\xfeinvalid");
+        raw.extend_from_slice(b"\"\n\\ No newline at end of file\n");
+        super::fuzz_git_history_diff(&raw);
+        super::fuzz_git_history_diff(b"");
+        super::fuzz_git_history_diff(&vec![b'a'; 256 * 1024 + 1]);
     }
 }

@@ -1182,6 +1182,7 @@ fn scan_js_ts_imports<F: FnMut(&str)>(content: &str, emit: &mut F) {
 
 /// Bounded fuzz entry point exercising anchored `JavaScript`/`TypeScript` import reachability
 /// scanning across untrusted UTF-8 inputs.
+#[doc(hidden)]
 pub fn fuzz_js_ts_imports(content: &str) {
     scan_js_ts_imports(content, &mut |_| {});
 }

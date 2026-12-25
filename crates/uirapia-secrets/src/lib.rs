@@ -18,6 +18,8 @@ use uirapia_core::{
 
 mod git_history;
 
+#[doc(hidden)]
+pub use git_history::fuzz_git_history_diff;
 pub use git_history::{
     DEFAULT_MAX_HISTORY_COMMITS, GitHistoryReport, GitHistoryScanConfig, is_git_repository,
     is_not_a_git_repository_error, scan_git_history,

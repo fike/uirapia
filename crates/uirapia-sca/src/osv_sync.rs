@@ -1125,6 +1125,7 @@ fn build_advisory_entry(target: &QueryTarget, vuln: &OsvVulnerability) -> Option
 
 /// Bounded fuzz entry point exercising `OSV` vulnerability JSON deserialization, `affected`
 /// package/ecosystem filtering, and interval matching across untrusted payloads.
+#[doc(hidden)]
 pub fn fuzz_osv_vuln_json(raw_json: &str) {
     let Ok(vuln) = serde_json::from_str::<OsvVulnerability>(raw_json) else {
         return;

@@ -20,6 +20,7 @@ fuzz_target!(|data: &[u8]| {
     if data.len() > 65_536 {
         return;
     }
+    uirapia_secrets::fuzz_git_history_diff(data);
     if let Some(decoded) = decode_text_bytes(data) {
         let index = LineIndex::lazy();
         let probe_offset = data.first().map_or(0, |b| usize::from(*b));

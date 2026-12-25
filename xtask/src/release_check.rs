@@ -877,9 +877,9 @@ fn check_fuzz_manifest_parity(root: &Path, expected_msrv: &str) -> Result<Vec<St
     }
 
     let targets = extract_fuzz_bin_targets(&fuzz_toml);
-    if targets.len() < 5 {
+    if targets.len() < 6 {
         return Err(format!(
-            "fuzz/Cargo.toml defines only {} fuzz target(s); expected at least 5",
+            "fuzz/Cargo.toml defines only {} fuzz target(s); expected at least 6",
             targets.len()
         ));
     }

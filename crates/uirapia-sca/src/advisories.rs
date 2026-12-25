@@ -1336,6 +1336,7 @@ impl AdvisoryIndex {
 
 /// Bounded fuzz entry point exercising [`AdvisoryEntry`] JSON deserialization and version
 /// interval evaluation across untrusted payloads.
+#[doc(hidden)]
 pub fn fuzz_advisory_entries_json(raw_json: &str) {
     let Ok(entries) = serde_json::from_str::<Vec<AdvisoryEntry>>(raw_json) else {
         return;

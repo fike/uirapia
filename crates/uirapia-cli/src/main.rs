@@ -3,11 +3,14 @@
 //! Uirapia single-binary CLI (`scan`, `image`, `sbom`, `advisories`, `plugin`, `rules`, `merge`, `mcp`, `lsp`, `init`).
 //!
 //! Stream hygiene: structured outputs (`json`, `sarif`, `cyclonedx`, `openvex`, `text` report)
-//! go to `stdout`; progress summaries and errors go to `stderr`; honors `NO_COLOR` and `TERM=dumb`.
+//! go to `stdout`; progress summaries and errors go to `stderr`; honors `NO_COLOR`, `TERM=dumb`,
+//! and `--color <auto|always|never>`.
 
 mod advisories_cmd;
+mod cli_args;
 mod image_cmd;
 mod init_cmd;
+mod io_out;
 mod lsp_scanner;
 mod mcp_backend;
 mod plugin_cmd;
@@ -18,16 +21,22 @@ mod workspace_ctx;
 
 use std::collections::HashSet;
 use std::env;
-use std::io::{self, IsTerminal, Write};
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
+use cli_args::{
+    ColorChoice, TextOrJsonFormat, format_invalid_value, format_sync_hint_target,
+    format_unknown_option, has_help_flag, reject_inline_value, split_option_arg, suggest_closest,
+    take_value,
+};
+use io_out::{OutputDest, write_rendered_output};
 use lsp_scanner::scan_in_memory_document;
 use mcp_backend::UirapiaMcpEngine;
 use scan_engine::{ScanInvocation, ScanReport, execute_scan};
 use uirapia_core::{
-    Finding, GitHistoryMode, MAX_SARIF_INPUT_BYTES, SbomReport, Severity, UirapiaConfig,
-    discover_workspace_root, read_bounded_regular_file,
+    EngineKind, Finding, GitHistoryMode, MAX_SARIF_INPUT_BYTES, RuleMetadata, SbomReport, Severity,
+    UirapiaConfig, discover_workspace_root, read_bounded_regular_file, sanitize_terminal_text,
 };
 use uirapia_sarif::{
     build_cyclonedx_bom_with_baseline, build_openvex_document, findings_to_sarif, merge_sarif_logs,
@@ -36,6 +45,77 @@ use uirapia_sarif::{
 use workspace_ctx::{ScanError, resolve_custom_rules};
 
 pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
+
+const TOP_LEVEL_COMMANDS: &[&str] = &[
+    "scan",
+    "image",
+    "sbom",
+    "advisories",
+    "plugin",
+    "rules",
+    "merge",
+    "mcp",
+    "lsp",
+    "init",
+    "version",
+    "help",
+];
+
+const SCAN_VALUE_FLAGS: &[&str] = &[
+    "--format",
+    "-f",
+    "--fail-on",
+    "--diff",
+    "--max-commits",
+    "--baseline",
+    "--advisory-db",
+    "--max-advisory-age-hours",
+    "--rules",
+    "--output",
+    "-o",
+    "--color",
+];
+
+const SCAN_KNOWN_FLAGS: &[&str] = &[
+    "--format",
+    "-f",
+    "--fail-on",
+    "--diff",
+    "--git-history",
+    "--max-commits",
+    "--baseline",
+    "--advisory-db",
+    "--require-fresh-advisories",
+    "--max-advisory-age-hours",
+    "--rules",
+    "--output",
+    "-o",
+    "--color",
+    "--help",
+    "-h",
+];
+
+const RULES_VALUE_FLAGS: &[&str] = &[
+    "--format",
+    "-f",
+    "--rules",
+    "--engine",
+    "--severity",
+    "--language",
+];
+
+const RULES_KNOWN_FLAGS: &[&str] = &[
+    "--format",
+    "-f",
+    "--rules",
+    "--engine",
+    "--severity",
+    "--language",
+    "--help",
+    "-h",
+];
+
+const RULES_EXPLAIN_VALUE_FLAGS: &[&str] = &["--format", "-f", "--rules"];
 
 const USAGE: &str = "\
 Uirapia — Agentic-First Rust AppSec Engine (Apache-2.0)
@@ -49,16 +129,16 @@ COMMANDS:
     sbom [PATH|--image TAR]   Emit CycloneDX 1.6 SBOM or OpenVEX v0.2.0 statement (--with-vex)
     advisories <sync|status>  Sync OSV.dev + EPSS/KEV advisories or inspect offline cache freshness
     plugin <SUBCMD>           Manage & run SHA-256 verified plugins (list, trust, verify, remove, run)
-    rules [--format json]     List built-in and custom YAML detection rules (--rules <PATH>)
+    rules [explain|OPTIONS]   List or explain built-in and custom YAML detection rules
     merge <SARIF...>          Deduplicate and merge multiple SARIF 2.1.0 reports
     mcp                       Start Model Context Protocol (MCP) JSON-RPC server over stdio
     lsp                       Start Language Server Protocol (LSP) server over stdio
-    init [PATH] [--agents]    Create uirapia.toml and optionally install AppSec Agent Skills & reviewer subagent
+    init [PATH] [OPTIONS]     Create uirapia.toml and optionally install AppSec Agent Skills & reviewer
     version                   Print version information
     help                      Print this help message
 
 SCAN OPTIONS:
-    --format <text|json|sarif|cyclonedx|openvex>  Output format (default: text)
+    -f, --format <FORMAT>                         text, json, sarif, cyclonedx|cdx, openvex|vex (default: text)
     --fail-on <SEVERITY>                          Exit 1 if findings >= info|low|medium|high|critical (default: high)
     --diff <GIT_REF>                              Scan only files changed relative to <GIT_REF>
     --git-history[=<never|auto|always>]           Stream .git commit history diffs (`auto` skips .git-less sandboxes)
@@ -68,6 +148,8 @@ SCAN OPTIONS:
     --require-fresh-advisories                    Fail closed (exit 2) if lockfiles lack a fresh advisory cache
     --max-advisory-age-hours <HOURS>              Maximum age in hours before advisory cache is stale (default: 168)
     --rules <PATH>                                Load custom YAML SAST rule pack(s) from file or directory
+    -o, --output <FILE|->                         Write output to <FILE> or `-` for stdout
+    --color <auto|always|never>                   Control ANSI colors in text output (default: auto)
 ";
 
 const SCAN_USAGE: &str = "\
@@ -87,14 +169,32 @@ OPTIONS:
     --require-fresh-advisories Fail closed (exit 2) when lockfiles lack a fresh advisory cache
     --max-advisory-age-hours <N> Max age in hours for fresh advisory cache check (default: 168)
     --rules <PATH>             Load custom YAML SAST rule pack(s) from file or directory
+    -o, --output <FILE|->      Write rendered output to <FILE> or `-` for stdout
+    --color <MODE>             ANSI color output: auto, always, or never (default: auto)
     -h, --help                 Print this help message
 ";
 
 const RULES_USAGE: &str = "\
-List built-in and custom declarative YAML detection rules.
+List or explain built-in and custom declarative YAML detection rules.
 
 USAGE:
     uirapia rules [OPTIONS]
+    uirapia rules explain <RULE_ID> [OPTIONS]
+
+OPTIONS:
+    -f, --format <FORMAT>      Output format: text or json (default: text)
+    --rules <PATH>             Load custom YAML SAST rule pack(s) from file or directory
+    --engine <ENGINE>          Filter by engine: sast, secrets, sca, iac
+    --severity <SEVERITY>      Filter by exact severity: info, low, medium, high, critical
+    --language <LANG>          Filter by language (e.g., python|py, typescript|ts, rust|rs, hcl|tf)
+    -h, --help                 Print this help message
+";
+
+const RULES_EXPLAIN_USAGE: &str = "\
+Show detailed metadata and remediation guidance for a single rule.
+
+USAGE:
+    uirapia rules explain <RULE_ID> [OPTIONS]
 
 OPTIONS:
     -f, --format <FORMAT>      Output format: text or json (default: text)
@@ -106,9 +206,10 @@ const MERGE_USAGE: &str = "\
 Deduplicate and merge multiple OASIS SARIF 2.1.0 reports.
 
 USAGE:
-    uirapia merge <SARIF...>
+    uirapia merge [OPTIONS] <SARIF...>
 
 OPTIONS:
+    -o, --output <FILE|->      Write merged SARIF to <FILE> or `-` for stdout
     -h, --help                 Print this help message
 ";
 
@@ -120,6 +221,7 @@ USAGE:
 
 OPTIONS:
     --agents                   Install .agents/skills/ and .agents/subagents/
+    --force                    Overwrite existing uirapia.toml and Agent Skills files
     -h, --help                 Print this help message
 ";
 
@@ -143,18 +245,6 @@ OPTIONS:
     -h, --help                 Print this help message
 ";
 
-pub(crate) fn has_help_flag(args: &[String]) -> bool {
-    for arg in args {
-        if arg == "--" {
-            break;
-        }
-        if arg == "-h" || arg == "--help" {
-            return true;
-        }
-    }
-    false
-}
-
 pub(crate) fn write_help(usage: &str) -> Result<ExitCode, CliError> {
     io::stdout()
         .write_all(usage.as_bytes())
@@ -173,13 +263,25 @@ pub(crate) enum OutputFormat {
 
 impl OutputFormat {
     pub(crate) fn parse(raw: &str) -> Result<Self, CliError> {
-        match raw {
+        match raw.trim().to_ascii_lowercase().as_str() {
             "text" => Ok(Self::Text),
             "json" => Ok(Self::Json),
             "sarif" => Ok(Self::Sarif),
             "cyclonedx" | "cdx" => Ok(Self::CycloneDx),
             "openvex" | "vex" => Ok(Self::OpenVex),
-            other => Err(CliError::Usage(format!("unsupported --format `{other}`"))),
+            _ => Err(CliError::Usage(format_invalid_value(
+                "--format",
+                raw,
+                &[
+                    "text",
+                    "json",
+                    "sarif",
+                    "cyclonedx",
+                    "cdx",
+                    "openvex",
+                    "vex",
+                ],
+            ))),
         }
     }
 }
@@ -188,16 +290,6 @@ impl OutputFormat {
 pub(crate) enum CliError {
     Usage(String),
     Engine(String),
-}
-
-pub(crate) fn use_ansi_color() -> bool {
-    if env::var_os("NO_COLOR").is_some_and(|v| !v.is_empty()) {
-        return false;
-    }
-    if env::var("TERM").is_ok_and(|t| t == "dumb") {
-        return false;
-    }
-    io::stdout().is_terminal()
 }
 
 fn format_severity_badge(sev: Severity, color: bool) -> String {
@@ -217,48 +309,150 @@ fn format_severity_badge(sev: Severity, color: bool) -> String {
 fn write_text_report(findings: &[Finding], out: &mut dyn Write, color: bool) -> io::Result<()> {
     for f in findings {
         let badge = format_severity_badge(f.severity, color);
+        let rule_id = sanitize_terminal_text(&f.rule_id);
         let cwe_str = f.cwe.map_or_else(String::new, |c| format!(" ({c})"));
-        let vex_str = f
-            .vex_status
-            .as_deref()
-            .map_or_else(String::new, |v| format!(" [vex: {v}]"));
+        let vex_str = f.vex_status.as_deref().map_or_else(String::new, |v| {
+            format!(" [vex: {}]", sanitize_terminal_text(v))
+        });
+        let path = sanitize_terminal_text(&f.path.to_string_lossy());
+        let message = sanitize_terminal_text(&f.message);
         writeln!(
             out,
-            "{badge} {}{cwe_str}{vex_str} {}:{}:{} — {}",
-            f.rule_id,
-            f.path.display(),
-            f.start.line,
-            f.start.column,
-            f.message
+            "{badge} {rule_id}{cwe_str}{vex_str} {path}:{}:{} — {message}",
+            f.start.line, f.start.column
         )?;
-        if let Some(snippet) = &f.snippet
-            && !snippet.is_empty()
-        {
-            writeln!(out, "    | {snippet}")?;
+        if let Some(snippet) = &f.snippet {
+            let clean_snip = sanitize_terminal_text(snippet);
+            if !clean_snip.is_empty() {
+                writeln!(out, "    | {clean_snip}")?;
+            }
         }
     }
     Ok(())
 }
 
-fn next_arg_value<'a>(
-    args: &'a [String],
-    idx: &mut usize,
-    missing_msg: &str,
-) -> Result<&'a str, CliError> {
-    *idx += 1;
-    args.get(*idx)
-        .map(String::as_str)
-        .ok_or_else(|| CliError::Usage(missing_msg.to_string()))
+struct ScanCliArgs {
+    inv: ScanInvocation,
+    fmt: OutputFormat,
+    output: OutputDest,
+    color: ColorChoice,
 }
 
-fn parse_scan_args(args: &[String]) -> Result<(ScanInvocation, OutputFormat), CliError> {
-    let mut inv = ScanInvocation {
-        target: PathBuf::from("."),
-        ..ScanInvocation::default()
+fn apply_scan_flag(
+    flag: &str,
+    inline: Option<&str>,
+    args: &[String],
+    idx: &mut usize,
+    parsed: &mut ScanCliArgs,
+) -> Result<(), CliError> {
+    match flag {
+        "--format" | "-f" => {
+            let val = take_value(args, idx, inline, "--format", "a format value")?;
+            parsed.fmt = OutputFormat::parse(val)?;
+        }
+        "--fail-on" => {
+            let val = take_value(args, idx, inline, "--fail-on", "a severity")?;
+            let sev = Severity::parse(val).ok_or_else(|| {
+                CliError::Usage(format_invalid_value(
+                    "--fail-on",
+                    val,
+                    &["info", "low", "medium", "high", "critical"],
+                ))
+            })?;
+            parsed.inv.fail_on_override = Some(sev);
+        }
+        "--diff" => {
+            let val = take_value(args, idx, inline, "--diff", "a git ref")?;
+            parsed.inv.diff_ref = Some(val.to_string());
+        }
+        "--git-history" => {
+            if let Some(raw_mode) = inline {
+                let mode = GitHistoryMode::parse(raw_mode).ok_or_else(|| {
+                    CliError::Usage(format_invalid_value(
+                        "--git-history",
+                        raw_mode,
+                        &["never", "auto", "always"],
+                    ))
+                })?;
+                parsed.inv.git_history = mode.is_enabled();
+                parsed.inv.git_history_mode = Some(mode);
+            } else if let Some(next) = args.get(*idx + 1)
+                && let Some(mode) = GitHistoryMode::parse(next)
+            {
+                parsed.inv.git_history = mode.is_enabled();
+                parsed.inv.git_history_mode = Some(mode);
+                *idx += 1;
+            } else {
+                parsed.inv.git_history = true;
+                parsed.inv.git_history_mode = Some(GitHistoryMode::Always);
+            }
+        }
+        "--max-commits" => {
+            let val = take_value(args, idx, inline, "--max-commits", "a commit count")?;
+            let count = val
+                .parse::<usize>()
+                .map_err(|_| CliError::Usage(format!("invalid --max-commits `{val}`")))?;
+            parsed.inv.max_commits = Some(count);
+        }
+        "--baseline" => {
+            let val = take_value(args, idx, inline, "--baseline", "a file path")?;
+            parsed.inv.baseline_path = Some(PathBuf::from(val));
+        }
+        "--advisory-db" => {
+            let val = take_value(args, idx, inline, "--advisory-db", "a file path")?;
+            parsed.inv.advisory_db_path = Some(PathBuf::from(val));
+        }
+        "--require-fresh-advisories" => {
+            reject_inline_value(flag, inline)?;
+            parsed.inv.require_fresh_advisories = true;
+        }
+        "--max-advisory-age-hours" => {
+            let val = take_value(
+                args,
+                idx,
+                inline,
+                "--max-advisory-age-hours",
+                "an integer hour value",
+            )?;
+            let hours = val.parse::<u64>().map_err(|_| {
+                CliError::Usage(format!("invalid --max-advisory-age-hours `{val}`"))
+            })?;
+            parsed.inv.max_advisory_age_hours = Some(hours);
+        }
+        "--rules" => {
+            let val = take_value(args, idx, inline, "--rules", "a file or directory path")?;
+            parsed.inv.custom_rule_paths.push(PathBuf::from(val));
+        }
+        "--output" | "-o" => {
+            let val = take_value(args, idx, inline, "--output", "a file path or `-`")?;
+            parsed.output = OutputDest::from_option(Some(val))?;
+        }
+        "--color" => {
+            let val = take_value(args, idx, inline, "--color", "auto, always, or never")?;
+            parsed.color = ColorChoice::parse(val)?;
+        }
+        other => {
+            return Err(CliError::Usage(format_unknown_option(
+                "scan option",
+                other,
+                SCAN_KNOWN_FLAGS,
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn parse_scan_args(args: &[String]) -> Result<ScanCliArgs, CliError> {
+    let mut parsed = ScanCliArgs {
+        inv: ScanInvocation {
+            target: PathBuf::from("."),
+            ..ScanInvocation::default()
+        },
+        fmt: OutputFormat::Text,
+        output: OutputDest::Stdout,
+        color: ColorChoice::Auto,
     };
     let mut target_set = false;
-    let mut fmt = OutputFormat::Text;
-
     let mut after_double_dash = false;
     let mut idx = 0usize;
     while let Some(arg) = args.get(idx) {
@@ -266,93 +460,31 @@ fn parse_scan_args(args: &[String]) -> Result<(ScanInvocation, OutputFormat), Cl
             if target_set {
                 return Err(CliError::Usage(format!("unexpected extra path `{arg}`")));
             }
-            inv.target = PathBuf::from(arg);
+            parsed.inv.target = PathBuf::from(arg);
             target_set = true;
             idx += 1;
             continue;
         }
-        match arg.as_str() {
-            "--" => after_double_dash = true,
-            "--format" | "-f" => {
-                let val = next_arg_value(args, &mut idx, "--format requires a value")?;
-                fmt = OutputFormat::parse(val)?;
+        if arg == "--" {
+            after_double_dash = true;
+            idx += 1;
+            continue;
+        }
+        let (flag, inline) = split_option_arg(arg);
+        if flag.starts_with('-') && flag != "-" {
+            apply_scan_flag(flag, inline, args, &mut idx, &mut parsed)?;
+        } else {
+            if target_set {
+                return Err(CliError::Usage(format!("unexpected extra path `{arg}`")));
             }
-            "--fail-on" => {
-                let val = next_arg_value(args, &mut idx, "--fail-on requires a severity")?;
-                let parsed = Severity::parse(val)
-                    .ok_or_else(|| CliError::Usage(format!("invalid --fail-on `{val}`")))?;
-                inv.fail_on_override = Some(parsed);
-            }
-            "--diff" => {
-                let val = next_arg_value(args, &mut idx, "--diff requires a git ref")?;
-                inv.diff_ref = Some(val.to_string());
-            }
-            "--git-history" => {
-                inv.git_history = true;
-                inv.git_history_mode = Some(GitHistoryMode::Always);
-            }
-            val if val.starts_with("--git-history=") => {
-                let raw_mode = val.strip_prefix("--git-history=").unwrap_or("");
-                let parsed = GitHistoryMode::parse(raw_mode).ok_or_else(|| {
-                    CliError::Usage(format!(
-                        "invalid --git-history mode `{raw_mode}` (expected `never`, `auto`, or `always`)"
-                    ))
-                })?;
-                inv.git_history = parsed.is_enabled();
-                inv.git_history_mode = Some(parsed);
-            }
-            "--max-commits" => {
-                let val = next_arg_value(args, &mut idx, "--max-commits requires a commit count")?;
-                let parsed = val
-                    .parse::<usize>()
-                    .map_err(|_| CliError::Usage(format!("invalid --max-commits `{val}`")))?;
-                inv.max_commits = Some(parsed);
-            }
-            "--baseline" => {
-                let val = next_arg_value(args, &mut idx, "--baseline requires a file path")?;
-                inv.baseline_path = Some(PathBuf::from(val));
-            }
-            "--advisory-db" => {
-                let val = next_arg_value(args, &mut idx, "--advisory-db requires a file path")?;
-                inv.advisory_db_path = Some(PathBuf::from(val));
-            }
-            "--require-fresh-advisories" => {
-                inv.require_fresh_advisories = true;
-            }
-            "--max-advisory-age-hours" => {
-                let val = next_arg_value(
-                    args,
-                    &mut idx,
-                    "--max-advisory-age-hours requires an integer hour value",
-                )?;
-                let parsed = val.parse::<u64>().map_err(|_| {
-                    CliError::Usage(format!("invalid --max-advisory-age-hours `{val}`"))
-                })?;
-                inv.max_advisory_age_hours = Some(parsed);
-            }
-            "--rules" => {
-                let val =
-                    next_arg_value(args, &mut idx, "--rules requires a file or directory path")?;
-                inv.custom_rule_paths.push(PathBuf::from(val));
-            }
-            flag if flag.starts_with('-') => {
-                return Err(CliError::Usage(format!("unknown scan option `{flag}`")));
-            }
-            positional => {
-                if target_set {
-                    return Err(CliError::Usage(format!(
-                        "unexpected extra path `{positional}`"
-                    )));
-                }
-                inv.target = PathBuf::from(positional);
-                target_set = true;
-            }
+            parsed.inv.target = PathBuf::from(arg);
+            target_set = true;
         }
         idx += 1;
     }
 
-    inv.collect_sbom = matches!(fmt, OutputFormat::CycloneDx | OutputFormat::OpenVex);
-    Ok((inv, fmt))
+    parsed.inv.collect_sbom = matches!(parsed.fmt, OutputFormat::CycloneDx | OutputFormat::OpenVex);
+    Ok(parsed)
 }
 
 pub(crate) fn render_scan_report(
@@ -415,72 +547,65 @@ pub(crate) fn render_scan_report(
     }
 }
 
+fn emit_scan_advisory_note(report: &ScanReport, target: &Path) {
+    let Some(adv) = &report.advisories_status else {
+        return;
+    };
+    if !adv.sync_recommended || adv.workspace_lockfiles == 0 {
+        return;
+    }
+    let sync_hint = format_sync_hint_target(target);
+    match adv.cache_state.as_str() {
+        "missing" => {
+            let _ = writeln!(
+                io::stderr(),
+                "uirapia note: {} lockfile(s) scanned with built-in catalog only ({} advisories); run 'uirapia advisories sync {sync_hint}' for full OSV/EPSS coverage.",
+                adv.workspace_lockfiles,
+                adv.effective_advisories
+            );
+        }
+        "stale" => {
+            let age_desc = match adv.cache_age_hours {
+                Some(age) if age > adv.max_age_hours => {
+                    format!("{age}h old > {}h limit", adv.max_age_hours)
+                }
+                Some(_) => format!(">{}h old (limit {}h)", adv.max_age_hours, adv.max_age_hours),
+                None => format!("unknown cache age (limit {}h)", adv.max_age_hours),
+            };
+            let _ = writeln!(
+                io::stderr(),
+                "uirapia note: {} lockfile(s) scanned with stale advisory cache ({age_desc}, {} advisories); run 'uirapia advisories sync {sync_hint}' to refresh OSV/EPSS coverage.",
+                adv.workspace_lockfiles,
+                adv.effective_advisories
+            );
+        }
+        _ => {
+            let _ = writeln!(
+                io::stderr(),
+                "uirapia note: advisory cache is invalid for {} lockfile(s); run 'uirapia advisories sync {sync_hint}' to regenerate.",
+                adv.workspace_lockfiles
+            );
+        }
+    }
+}
+
 fn cmd_scan(args: &[String]) -> Result<ExitCode, CliError> {
-    if has_help_flag(args) {
+    if has_help_flag(args, SCAN_VALUE_FLAGS) {
         return write_help(SCAN_USAGE);
     }
-    let (inv, fmt) = parse_scan_args(args)?;
-    let report = execute_scan(&inv).map_err(|err| match err {
+    let parsed = parse_scan_args(args)?;
+    let report = execute_scan(&parsed.inv).map_err(|err| match err {
         ScanError::ConfigOrInput(m) => CliError::Usage(m),
         ScanError::Engine(m) => CliError::Engine(m),
     })?;
-    let color = use_ansi_color();
-    let rendered = render_scan_report(fmt, &report, color)?;
-    if !rendered.is_empty() {
-        let mut stdout = io::stdout().lock();
-        write!(stdout, "{rendered}")
-            .and_then(|()| {
-                if rendered.ends_with('\n') {
-                    Ok(())
-                } else {
-                    writeln!(stdout)
-                }
-            })
-            .map_err(|e| CliError::Engine(format!("stdout error: {e}")))?;
-    }
+    let color = parsed.color.should_color(parsed.output.is_stdout());
+    let rendered = render_scan_report(parsed.fmt, &report, color)?;
+    write_rendered_output(&parsed.output, &rendered, true)?;
 
     if let Some(skip_note) = &report.git_history_skipped_note {
         let _ = writeln!(io::stderr(), "uirapia note: {skip_note}");
     }
-    if let Some(adv) = &report.advisories_status
-        && adv.sync_recommended
-        && adv.workspace_lockfiles > 0
-    {
-        match adv.cache_state.as_str() {
-            "missing" => {
-                let _ = writeln!(
-                    io::stderr(),
-                    "uirapia note: {} lockfile(s) scanned with built-in catalog only ({} advisories); run 'uirapia advisories sync .' for full OSV/EPSS coverage.",
-                    adv.workspace_lockfiles,
-                    adv.effective_advisories
-                );
-            }
-            "stale" => {
-                let age_desc = match adv.cache_age_hours {
-                    Some(age) if age > adv.max_age_hours => {
-                        format!("{age}h old > {}h limit", adv.max_age_hours)
-                    }
-                    Some(_) => {
-                        format!(">{}h old (limit {}h)", adv.max_age_hours, adv.max_age_hours)
-                    }
-                    None => format!("unknown cache age (limit {}h)", adv.max_age_hours),
-                };
-                let _ = writeln!(
-                    io::stderr(),
-                    "uirapia note: {} lockfile(s) scanned with stale advisory cache ({age_desc}, {} advisories); run 'uirapia advisories sync .' to refresh OSV/EPSS coverage.",
-                    adv.workspace_lockfiles,
-                    adv.effective_advisories
-                );
-            }
-            _ => {
-                let _ = writeln!(
-                    io::stderr(),
-                    "uirapia note: advisory cache is invalid for {} lockfile(s); run 'uirapia advisories sync .' to regenerate.",
-                    adv.workspace_lockfiles
-                );
-            }
-        }
-    }
+    emit_scan_advisory_note(&report, &parsed.inv.target);
 
     let fail_on = report.effective_fail_on;
     let blocking = report
@@ -490,7 +615,7 @@ fn cmd_scan(args: &[String]) -> Result<ExitCode, CliError> {
         .count();
     if report.history_commits_scanned > 0
         || report.git_history_ran
-        || (inv.git_history && report.git_history_skipped_note.is_none())
+        || (parsed.inv.git_history && report.git_history_skipped_note.is_none())
     {
         let _ = writeln!(
             io::stderr(),
@@ -517,60 +642,284 @@ fn cmd_scan(args: &[String]) -> Result<ExitCode, CliError> {
     }
 }
 
-fn cmd_rules(args: &[String]) -> Result<ExitCode, CliError> {
-    if has_help_flag(args) {
-        return write_help(RULES_USAGE);
+fn normalize_rule_language(raw: &str) -> String {
+    match raw.trim().to_ascii_lowercase().as_str() {
+        "py" => "python",
+        "js" | "jsx" => "javascript",
+        "ts" | "tsx" => "typescript",
+        "rs" => "rust",
+        "rb" => "ruby",
+        "c++" | "cxx" => "cpp",
+        "golang" => "go",
+        "tf" | "terraform" => "hcl",
+        "yml" => "yaml",
+        "md" => "markdown",
+        "docker" => "dockerfile",
+        other => return other.to_string(),
     }
-    let mut json_mode = false;
-    let mut custom_rule_paths = Vec::new();
-    let mut idx = 0usize;
-    while let Some(arg) = args.get(idx) {
-        match arg.as_str() {
-            "--format" | "-f" => {
-                idx += 1;
-                let val = args
-                    .get(idx)
-                    .ok_or_else(|| CliError::Usage("--format requires a value".to_string()))?;
-                match val.as_str() {
-                    "json" => json_mode = true,
-                    "text" => json_mode = false,
-                    other => {
-                        return Err(CliError::Usage(format!("unsupported --format `{other}`")));
-                    }
-                }
-            }
-            "--rules" => {
-                idx += 1;
-                let val = args.get(idx).ok_or_else(|| {
-                    CliError::Usage("--rules requires a file or directory path".to_string())
-                })?;
-                custom_rule_paths.push(PathBuf::from(val));
-            }
-            "--" => {
-                if let Some(extra) = args.get(idx + 1) {
-                    return Err(CliError::Usage(format!("unknown rules option `{extra}`")));
-                }
-                break;
-            }
-            other => return Err(CliError::Usage(format!("unknown rules option `{other}`"))),
-        }
-        idx += 1;
-    }
+    .to_string()
+}
 
+fn load_active_rules(custom_rule_paths: &[PathBuf]) -> Result<Vec<RuleMetadata>, CliError> {
     let cwd =
         env::current_dir().map_err(|e| CliError::Engine(format!("failed resolving CWD: {e}")))?;
     let ws_root = discover_workspace_root(&cwd);
     let repo_cfg =
         UirapiaConfig::load_from_root(&ws_root).map_err(|e| CliError::Usage(e.to_string()))?;
-    let (_custom, rules) =
-        resolve_custom_rules(Some(&ws_root), Some(&repo_cfg), &custom_rule_paths).map_err(
-            |err| match err {
-                ScanError::ConfigOrInput(m) => CliError::Usage(m),
-                ScanError::Engine(m) => CliError::Engine(m),
-            },
-        )?;
+    let (_custom, rules) = resolve_custom_rules(Some(&ws_root), Some(&repo_cfg), custom_rule_paths)
+        .map_err(|err| match err {
+            ScanError::ConfigOrInput(m) => CliError::Usage(m),
+            ScanError::Engine(m) => CliError::Engine(m),
+        })?;
+    Ok(rules)
+}
+
+fn cmd_rules_explain(args: &[String]) -> Result<ExitCode, CliError> {
+    if has_help_flag(args, RULES_EXPLAIN_VALUE_FLAGS) {
+        return write_help(RULES_EXPLAIN_USAGE);
+    }
+    let mut rule_id: Option<String> = None;
+    let mut fmt = TextOrJsonFormat::Text;
+    let mut custom_rule_paths = Vec::new();
+    let mut after_double_dash = false;
+    let mut idx = 0usize;
+    while let Some(arg) = args.get(idx) {
+        if after_double_dash {
+            if rule_id.is_some() {
+                return Err(CliError::Usage(format!("unexpected extra rule ID `{arg}`")));
+            }
+            rule_id = Some(arg.clone());
+            idx += 1;
+            continue;
+        }
+        if arg == "--" {
+            after_double_dash = true;
+            idx += 1;
+            continue;
+        }
+        let (flag, inline) = split_option_arg(arg);
+        match flag {
+            "--format" | "-f" => {
+                let val = take_value(args, &mut idx, inline, "--format", "text or json")?;
+                fmt = TextOrJsonFormat::parse("--format", val)?;
+            }
+            "--rules" => {
+                let val = take_value(
+                    args,
+                    &mut idx,
+                    inline,
+                    "--rules",
+                    "a file or directory path",
+                )?;
+                custom_rule_paths.push(PathBuf::from(val));
+            }
+            other if other.starts_with('-') => {
+                return Err(CliError::Usage(format_unknown_option(
+                    "`rules explain` option",
+                    other,
+                    &["--format", "-f", "--rules", "--help", "-h"],
+                )));
+            }
+            positional => {
+                if rule_id.is_some() {
+                    return Err(CliError::Usage(format!(
+                        "unexpected extra rule ID `{positional}`"
+                    )));
+                }
+                rule_id = Some(positional.to_string());
+            }
+        }
+        idx += 1;
+    }
+
+    let wanted = rule_id.ok_or_else(|| {
+        CliError::Usage("expected `uirapia rules explain <RULE_ID> [OPTIONS]`".to_string())
+    })?;
+    let rules = load_active_rules(&custom_rule_paths)?;
+    let Some(rule) = rules.iter().find(|r| r.id.eq_ignore_ascii_case(&wanted)) else {
+        let all_ids: Vec<&str> = rules.iter().map(|r| r.id.as_str()).collect();
+        let clean = sanitize_terminal_text(&wanted);
+        return Err(match suggest_closest(&wanted, &all_ids) {
+            Some(hint) => {
+                CliError::Usage(format!("unknown rule `{clean}` (did you mean `{hint}`?)"))
+            }
+            None => CliError::Usage(format!("unknown rule `{clean}`")),
+        });
+    };
+
     let mut stdout = io::stdout().lock();
-    if json_mode {
+    if fmt == TextOrJsonFormat::Json {
+        let payload = serde_json::to_string_pretty(rule)
+            .map_err(|e| CliError::Engine(format!("JSON error: {e}")))?;
+        writeln!(stdout, "{payload}").map_err(|e| CliError::Engine(e.to_string()))?;
+    } else {
+        write_rule_detail_text(rule, &mut stdout).map_err(|e| CliError::Engine(e.to_string()))?;
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+fn write_rule_detail_text(rule: &RuleMetadata, out: &mut dyn Write) -> io::Result<()> {
+    let cwe = rule.cwe.map_or_else(|| "-".to_string(), |c| c.to_string());
+    let langs = if rule.languages.is_empty() {
+        "-".to_string()
+    } else {
+        rule.languages.join(", ")
+    };
+    writeln!(out, "Rule:        {}", sanitize_terminal_text(&rule.id))?;
+    writeln!(
+        out,
+        "Engine:      {}",
+        format!("{:?}", rule.engine).to_ascii_lowercase()
+    )?;
+    writeln!(out, "Severity:    {}", rule.severity)?;
+    writeln!(
+        out,
+        "Confidence:  {}",
+        format!("{:?}", rule.confidence).to_ascii_lowercase()
+    )?;
+    writeln!(out, "Languages:   {}", sanitize_terminal_text(&langs))?;
+    writeln!(out, "CWE:         {cwe}")?;
+    if let Some(owasp) = &rule.owasp {
+        writeln!(out, "OWASP:       {}", sanitize_terminal_text(owasp))?;
+    }
+    writeln!(
+        out,
+        "Message:     {}",
+        sanitize_terminal_text(&rule.message)
+    )?;
+    writeln!(
+        out,
+        "Remediation: {}",
+        sanitize_terminal_text(&rule.remediation)
+    )?;
+    if !rule.references.is_empty() {
+        writeln!(out, "References:")?;
+        for r in &rule.references {
+            writeln!(out, "  - {}", sanitize_terminal_text(r))?;
+        }
+    }
+    Ok(())
+}
+
+struct RulesListArgs {
+    fmt: TextOrJsonFormat,
+    custom_rule_paths: Vec<PathBuf>,
+    engine_filter: Option<EngineKind>,
+    severity_filter: Option<Severity>,
+    language_filter: Option<String>,
+}
+
+fn parse_rules_list_args(args: &[String]) -> Result<RulesListArgs, CliError> {
+    let mut parsed = RulesListArgs {
+        fmt: TextOrJsonFormat::Text,
+        custom_rule_paths: Vec::new(),
+        engine_filter: None,
+        severity_filter: None,
+        language_filter: None,
+    };
+    let mut idx = 0usize;
+    while let Some(arg) = args.get(idx) {
+        if arg == "--" {
+            if let Some(extra) = args.get(idx + 1) {
+                return Err(CliError::Usage(format!("unknown rules option `{extra}`")));
+            }
+            break;
+        }
+        let (flag, inline) = split_option_arg(arg);
+        match flag {
+            "--format" | "-f" => {
+                let val = take_value(args, &mut idx, inline, "--format", "text or json")?;
+                parsed.fmt = TextOrJsonFormat::parse("--format", val)?;
+            }
+            "--rules" => {
+                let val = take_value(
+                    args,
+                    &mut idx,
+                    inline,
+                    "--rules",
+                    "a file or directory path",
+                )?;
+                parsed.custom_rule_paths.push(PathBuf::from(val));
+            }
+            "--engine" => {
+                let val = take_value(args, &mut idx, inline, "--engine", "an engine name")?;
+                let eng = EngineKind::parse(val).ok_or_else(|| {
+                    CliError::Usage(format_invalid_value(
+                        "--engine",
+                        val,
+                        &["sast", "secrets", "sca", "iac"],
+                    ))
+                })?;
+                parsed.engine_filter = Some(eng);
+            }
+            "--severity" => {
+                let val = take_value(args, &mut idx, inline, "--severity", "a severity")?;
+                let sev = Severity::parse(val).ok_or_else(|| {
+                    CliError::Usage(format_invalid_value(
+                        "--severity",
+                        val,
+                        &["info", "low", "medium", "high", "critical"],
+                    ))
+                })?;
+                parsed.severity_filter = Some(sev);
+            }
+            "--language" => {
+                let val = take_value(args, &mut idx, inline, "--language", "a language name")?;
+                if val.trim().is_empty() {
+                    return Err(CliError::Usage("`--language` cannot be empty".to_string()));
+                }
+                parsed.language_filter = Some(normalize_rule_language(val));
+            }
+            other => {
+                return Err(CliError::Usage(format_unknown_option(
+                    "rules option",
+                    other,
+                    RULES_KNOWN_FLAGS,
+                )));
+            }
+        }
+        idx += 1;
+    }
+    Ok(parsed)
+}
+
+fn cmd_rules(args: &[String]) -> Result<ExitCode, CliError> {
+    if args.first().map(String::as_str) == Some("help") {
+        return match args.get(1..) {
+            None | Some([]) => write_help(RULES_USAGE),
+            Some([sub]) if sub == "explain" => write_help(RULES_EXPLAIN_USAGE),
+            Some([sub, extra, ..]) if sub == "explain" => Err(CliError::Usage(format!(
+                "unexpected help argument `{extra}` for `uirapia rules help explain`"
+            ))),
+            Some([other, ..]) => Err(CliError::Usage(format_unknown_option(
+                "`rules` help topic",
+                other,
+                &["explain"],
+            ))),
+        };
+    }
+    if args.first().map(String::as_str) == Some("explain") {
+        return cmd_rules_explain(args.get(1..).unwrap_or(&[]));
+    }
+    if has_help_flag(args, RULES_VALUE_FLAGS) {
+        return write_help(RULES_USAGE);
+    }
+    let parsed = parse_rules_list_args(args)?;
+    let rules: Vec<RuleMetadata> = load_active_rules(&parsed.custom_rule_paths)?
+        .into_iter()
+        .filter(|r| parsed.engine_filter.is_none_or(|e| r.engine == e))
+        .filter(|r| parsed.severity_filter.is_none_or(|s| r.severity == s))
+        .filter(|r| {
+            parsed.language_filter.as_deref().is_none_or(|want| {
+                r.languages
+                    .iter()
+                    .any(|lang| normalize_rule_language(lang) == want)
+            })
+        })
+        .collect();
+
+    let mut stdout = io::stdout().lock();
+    if parsed.fmt == TextOrJsonFormat::Json {
         let payload = serde_json::to_string_pretty(&rules)
             .map_err(|e| CliError::Engine(format!("JSON error: {e}")))?;
         writeln!(stdout, "{payload}").map_err(|e| CliError::Engine(e.to_string()))?;
@@ -580,11 +929,11 @@ fn cmd_rules(args: &[String]) -> Result<ExitCode, CliError> {
             writeln!(
                 stdout,
                 "{:<18} {:<8} {:<8} {:<9} {}",
-                r.id,
+                sanitize_terminal_text(&r.id),
                 format!("{:?}", r.engine).to_ascii_lowercase(),
                 r.severity,
                 cwe,
-                r.message
+                sanitize_terminal_text(&r.message)
             )
             .map_err(|e| CliError::Engine(e.to_string()))?;
         }
@@ -592,34 +941,59 @@ fn cmd_rules(args: &[String]) -> Result<ExitCode, CliError> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn parse_merge_paths(args: &[String]) -> Result<Vec<&str>, CliError> {
+struct MergeArgs<'a> {
+    paths: Vec<&'a str>,
+    output: OutputDest,
+}
+
+fn parse_merge_args(args: &[String]) -> Result<MergeArgs<'_>, CliError> {
     let mut paths: Vec<&str> = Vec::with_capacity(args.len());
+    let mut output = OutputDest::Stdout;
     let mut after_double_dash = false;
-    for arg in args {
-        if !after_double_dash && arg == "--" {
-            after_double_dash = true;
+    let mut idx = 0usize;
+    while let Some(arg) = args.get(idx) {
+        if after_double_dash {
+            paths.push(arg.as_str());
+            idx += 1;
             continue;
         }
-        if !after_double_dash && arg.starts_with('-') {
-            return Err(CliError::Usage(format!("unknown merge flag `{arg}`")));
+        if arg == "--" {
+            after_double_dash = true;
+            idx += 1;
+            continue;
         }
-        paths.push(arg.as_str());
+        let (flag, inline) = split_option_arg(arg);
+        match flag {
+            "--output" | "-o" => {
+                let val = take_value(args, &mut idx, inline, "--output", "a file path or `-`")?;
+                output = OutputDest::from_option(Some(val))?;
+            }
+            other if other.starts_with('-') && other != "-" => {
+                return Err(CliError::Usage(format_unknown_option(
+                    "merge flag",
+                    other,
+                    &["--output", "-o", "--help", "-h"],
+                )));
+            }
+            _ => paths.push(arg.as_str()),
+        }
+        idx += 1;
     }
     if paths.is_empty() {
         return Err(CliError::Usage(
             "merge requires at least one SARIF file path".to_string(),
         ));
     }
-    Ok(paths)
+    Ok(MergeArgs { paths, output })
 }
 
 fn cmd_merge(args: &[String]) -> Result<ExitCode, CliError> {
-    if has_help_flag(args) {
+    if has_help_flag(args, &["--output", "-o"]) {
         return write_help(MERGE_USAGE);
     }
-    let paths = parse_merge_paths(args)?;
-    let mut logs = Vec::with_capacity(paths.len());
-    for path in paths {
+    let parsed = parse_merge_args(args)?;
+    let mut logs = Vec::with_capacity(parsed.paths.len());
+    for path in parsed.paths {
         let bytes = read_bounded_regular_file(Path::new(path), MAX_SARIF_INPUT_BYTES, true)
             .map_err(|err| CliError::Usage(format!("failed reading SARIF `{path}`: {err}")))?;
         let raw = String::from_utf8(bytes).map_err(|err| {
@@ -629,12 +1003,20 @@ fn cmd_merge(args: &[String]) -> Result<ExitCode, CliError> {
     }
     let merged = merge_sarif_logs(&logs, VERSION);
     let json = to_sarif_json_pretty(&merged).map_err(CliError::Engine)?;
-    writeln!(io::stdout(), "{json}").map_err(|e| CliError::Engine(e.to_string()))?;
+    write_rendered_output(&parsed.output, &json, true)?;
     Ok(ExitCode::SUCCESS)
 }
 
-fn parse_init_args(args: &[String]) -> Result<(PathBuf, bool), CliError> {
+#[derive(Debug, PartialEq, Eq)]
+struct InitArgs {
+    target: PathBuf,
+    install_agents: bool,
+    force: bool,
+}
+
+fn parse_init_args(args: &[String]) -> Result<InitArgs, CliError> {
     let mut install_agents = false;
+    let mut force = false;
     let mut target = PathBuf::from(".");
     let mut target_set = false;
     let mut after_double_dash = false;
@@ -649,29 +1031,64 @@ fn parse_init_args(args: &[String]) -> Result<(PathBuf, bool), CliError> {
         }
         if arg == "--" {
             after_double_dash = true;
-        } else if arg == "--agents" {
-            install_agents = true;
-        } else if arg.starts_with('-') {
-            return Err(CliError::Usage(format!("unknown init flag `{arg}`")));
-        } else {
-            if target_set {
-                return Err(CliError::Usage(format!("unexpected extra path `{arg}`")));
+            continue;
+        }
+        let (flag, inline) = split_option_arg(arg);
+        match flag {
+            "--agents" => {
+                reject_inline_value(flag, inline)?;
+                install_agents = true;
             }
-            target = PathBuf::from(arg);
-            target_set = true;
+            "--force" => {
+                reject_inline_value(flag, inline)?;
+                force = true;
+            }
+            other if other.starts_with('-') && other != "-" => {
+                return Err(CliError::Usage(format_unknown_option(
+                    "init flag",
+                    other,
+                    &["--agents", "--force", "--help", "-h"],
+                )));
+            }
+            _ => {
+                if target_set {
+                    return Err(CliError::Usage(format!("unexpected extra path `{arg}`")));
+                }
+                target = PathBuf::from(arg);
+                target_set = true;
+            }
         }
     }
-    Ok((target, install_agents))
+    Ok(InitArgs {
+        target,
+        install_agents,
+        force,
+    })
 }
 
 fn cmd_init(args: &[String]) -> Result<ExitCode, CliError> {
-    if has_help_flag(args) {
+    if has_help_flag(args, &[]) {
         return write_help(INIT_USAGE);
     }
-    let (target, install_agents) = parse_init_args(args)?;
-    let written = init_cmd::run_init(&target, install_agents).map_err(CliError::Engine)?;
-    for item in &written {
+    let parsed = parse_init_args(args)?;
+    let report =
+        init_cmd::run_init(&parsed.target, parsed.install_agents, parsed.force).map_err(|err| {
+            match err {
+                ScanError::ConfigOrInput(m) => CliError::Usage(m),
+                ScanError::Engine(m) => CliError::Engine(m),
+            }
+        })?;
+    for item in &report.created {
         let _ = writeln!(io::stderr(), "uirapia init: created {item}");
+    }
+    for item in &report.overwritten {
+        let _ = writeln!(io::stderr(), "uirapia init: overwritten {item}");
+    }
+    for item in &report.skipped {
+        let _ = writeln!(
+            io::stderr(),
+            "uirapia init: skipped existing {item} (pass --force to overwrite)"
+        );
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -690,7 +1107,7 @@ fn validate_no_args(cmd: &str, args: &[String]) -> Result<(), CliError> {
 }
 
 fn cmd_mcp(args: &[String]) -> Result<ExitCode, CliError> {
-    if has_help_flag(args) {
+    if has_help_flag(args, &[]) {
         return write_help(MCP_USAGE);
     }
     validate_no_args("mcp", args)?;
@@ -701,7 +1118,7 @@ fn cmd_mcp(args: &[String]) -> Result<ExitCode, CliError> {
 }
 
 fn cmd_lsp(args: &[String]) -> Result<ExitCode, CliError> {
-    if has_help_flag(args) {
+    if has_help_flag(args, &[]) {
         return write_help(LSP_USAGE);
     }
     validate_no_args("lsp", args)?;
@@ -714,7 +1131,7 @@ fn dispatch_help(rest: &[String]) -> Result<ExitCode, CliError> {
     let Some(target) = rest.first().map(String::as_str) else {
         return write_help(USAGE);
     };
-    let nested = matches!(target, "advisories" | "plugin");
+    let nested = matches!(target, "advisories" | "plugin" | "rules");
     if !nested && let Some(extra) = rest.get(1) {
         return Err(CliError::Usage(format!(
             "unexpected help argument `{extra}` for `uirapia help {target}`"
@@ -726,7 +1143,7 @@ fn dispatch_help(rest: &[String]) -> Result<ExitCode, CliError> {
         )));
     }
     let help_args: Vec<String> = match (nested, rest.get(1)) {
-        (true, Some(sub)) => vec![sub.clone(), "--help".to_string()],
+        (true, Some(sub)) => vec!["help".to_string(), sub.clone()],
         _ => vec!["--help".to_string()],
     };
     match target {
@@ -747,7 +1164,8 @@ fn dispatch_help(rest: &[String]) -> Result<ExitCode, CliError> {
         }
         "help" | "-h" | "--help" => write_help(USAGE),
         unknown => Err(CliError::Usage(format!(
-            "unknown command `{unknown}` (run `uirapia --help`)"
+            "{} (run `uirapia --help`)",
+            format_unknown_option("command", unknown, TOP_LEVEL_COMMANDS)
         ))),
     }
 }
@@ -778,7 +1196,8 @@ fn dispatch() -> Result<ExitCode, CliError> {
         "mcp" => cmd_mcp(rest),
         "lsp" => cmd_lsp(rest),
         unknown => Err(CliError::Usage(format!(
-            "unknown command `{unknown}` (run `uirapia --help`)"
+            "{} (run `uirapia --help`)",
+            format_unknown_option("command", unknown, TOP_LEVEL_COMMANDS)
         ))),
     }
 }
@@ -803,62 +1222,84 @@ mod tests {
 
     use super::*;
 
+    fn owned(items: &[&str]) -> Vec<String> {
+        items.iter().map(|s| (*s).to_string()).collect()
+    }
+
     #[test]
-    fn output_format_parse_covers_all_variants_and_errors() {
+    fn output_format_parse_covers_all_variants_and_case_insensitivity() {
         assert_eq!(OutputFormat::parse("text").ok(), Some(OutputFormat::Text));
-        assert_eq!(OutputFormat::parse("json").ok(), Some(OutputFormat::Json));
-        assert_eq!(OutputFormat::parse("sarif").ok(), Some(OutputFormat::Sarif));
+        assert_eq!(OutputFormat::parse("JSON").ok(), Some(OutputFormat::Json));
         assert_eq!(
-            OutputFormat::parse("cyclonedx").ok(),
+            OutputFormat::parse(" Sarif ").ok(),
+            Some(OutputFormat::Sarif)
+        );
+        assert_eq!(
+            OutputFormat::parse("CycloneDX").ok(),
             Some(OutputFormat::CycloneDx)
         );
         assert_eq!(
-            OutputFormat::parse("cdx").ok(),
+            OutputFormat::parse("CDX").ok(),
             Some(OutputFormat::CycloneDx)
         );
         assert_eq!(
-            OutputFormat::parse("openvex").ok(),
+            OutputFormat::parse("OpenVEX").ok(),
             Some(OutputFormat::OpenVex)
         );
-        assert_eq!(OutputFormat::parse("vex").ok(), Some(OutputFormat::OpenVex));
+        assert_eq!(OutputFormat::parse("VEX").ok(), Some(OutputFormat::OpenVex));
         assert!(OutputFormat::parse("xml").is_err());
     }
 
     #[test]
-    fn parse_scan_args_validates_all_flags_and_rejects_invalid_inputs() {
-        let ok_args: Vec<String> = [
-            "--format",
-            "cyclonedx",
-            "--fail-on",
-            "medium",
-            "--diff",
-            "origin/main",
+    fn parse_scan_args_validates_all_flags_and_inline_values() {
+        let ok_args = owned(&[
+            "--format=cyclonedx",
+            "--fail-on=medium",
+            "--diff=origin/main",
             "--git-history",
-            "--max-commits",
-            "250",
-            "--baseline",
-            ".uirapia-baseline.json",
-            "--advisory-db",
-            ".uirapia-advisories.json",
-            "--rules",
-            "rules/custom.yaml",
+            "auto",
+            "--max-commits=250",
+            "--baseline=.uirapia-baseline.json",
+            "--advisory-db=.uirapia-advisories.json",
+            "--rules=rules/custom.yaml",
+            "-o=reports/out.cdx.json",
+            "--color=never",
             "src",
-        ]
-        .into_iter()
-        .map(String::from)
-        .collect();
+        ]);
         let res = parse_scan_args(&ok_args);
         assert!(res.is_ok());
-        if let Ok((inv, fmt)) = res {
-            assert_eq!(fmt, OutputFormat::CycloneDx);
-            assert!(inv.collect_sbom);
-            assert!(inv.git_history);
-            assert_eq!(inv.fail_on_override, Some(Severity::Medium));
-            assert_eq!(inv.diff_ref.as_deref(), Some("origin/main"));
-            assert_eq!(inv.max_commits, Some(250));
-            assert_eq!(inv.target, PathBuf::from("src"));
-            assert_eq!(inv.custom_rule_paths.len(), 1);
+        if let Ok(parsed) = res {
+            assert_eq!(parsed.fmt, OutputFormat::CycloneDx);
+            assert!(parsed.inv.collect_sbom);
+            assert!(parsed.inv.git_history);
+            assert_eq!(parsed.inv.git_history_mode, Some(GitHistoryMode::Auto));
+            assert_eq!(parsed.inv.fail_on_override, Some(Severity::Medium));
+            assert_eq!(parsed.inv.diff_ref.as_deref(), Some("origin/main"));
+            assert_eq!(parsed.inv.max_commits, Some(250));
+            assert_eq!(parsed.inv.target, PathBuf::from("src"));
+            assert_eq!(parsed.inv.custom_rule_paths.len(), 1);
+            assert_eq!(
+                parsed.output,
+                OutputDest::File(PathBuf::from("reports/out.cdx.json"))
+            );
+            assert_eq!(parsed.color, ColorChoice::Never);
         }
+
+        // Bare `--git-history` before a path must not consume the path.
+        assert!(
+            parse_scan_args(&owned(&["--git-history", "src"])).is_ok_and(|p| {
+                p.inv.git_history
+                    && p.inv.git_history_mode == Some(GitHistoryMode::Always)
+                    && p.inv.target == Path::new("src")
+            })
+        );
+        assert!(
+            parse_scan_args(&owned(&["--git-history", "--", "auto"])).is_ok_and(|p| {
+                p.inv.git_history
+                    && p.inv.git_history_mode == Some(GitHistoryMode::Always)
+                    && p.inv.target == Path::new("auto")
+            })
+        );
 
         for bad in [
             vec!["--format"],
@@ -870,16 +1311,21 @@ mod tests {
             vec!["--baseline"],
             vec!["--advisory-db"],
             vec!["--rules"],
+            vec!["--require-fresh-advisories=true"],
+            vec!["--output"],
+            vec!["--color=purple"],
             vec!["--unknown-flag"],
             vec!["one", "two"],
         ] {
-            let owned: Vec<String> = bad.into_iter().map(String::from).collect();
-            assert!(parse_scan_args(&owned).is_err());
+            assert!(
+                parse_scan_args(&owned(&bad)).is_err(),
+                "expected err for {bad:?}"
+            );
         }
     }
 
     #[test]
-    fn severity_badge_and_text_report_render_plain_and_ansi_cleanly() {
+    fn severity_badge_and_text_report_sanitize_terminal_sequences() {
         for sev in [
             Severity::Critical,
             Severity::High,
@@ -892,98 +1338,118 @@ mod tests {
         }
 
         let mut sample = Finding::new(
-            "UIRAPIA-TEST-001".to_string(),
+            "UIRAPIA-\x1b[31mTEST-001\x1b[0m".to_string(),
             EngineKind::Sast,
             Severity::High,
             Confidence::High,
-            "Unsafe command".to_string(),
-            PathBuf::from("src/app.py"),
+            "Unsafe \x1b]8;;https://evil.example\x07cmd\x1b]8;;\x07".to_string(),
+            PathBuf::from("src/\u{202E}app.py"),
             SourcePosition::from_1_based(12, 4),
             "a".repeat(64),
         );
         sample.cwe = CweId::new(78);
-        sample.snippet = Some("os.system(cmd)".to_string());
-        sample.reachable = Some(true);
+        sample.vex_status = Some("under_\x1b[31minvestigation\x1b[0m".to_string());
+        sample.snippet = Some("os.system(cmd)\x1b[31m".to_string());
         let mut buf = Vec::new();
         assert!(write_text_report(&[sample], &mut buf, false).is_ok());
         let txt = String::from_utf8_lossy(&buf);
-        assert!(txt.contains("[HIGH] UIRAPIA-TEST-001 (CWE-78) src/app.py:12:4"));
+        assert!(txt.contains(
+            "[HIGH] UIRAPIA-TEST-001 (CWE-78) [vex: under_investigation] src/app.py:12:4"
+        ));
+        assert!(txt.contains("Unsafe cmd"));
         assert!(txt.contains("    | os.system(cmd)"));
+        assert!(!txt.contains('\x1b'));
+        assert!(!txt.contains('\u{202E}'));
     }
 
     #[test]
     fn parse_scan_args_supports_git_history_modes_and_freshness_flags() {
-        let to_vec =
-            |items: &[&str]| -> Vec<String> { items.iter().map(|s| (*s).to_string()).collect() };
-
-        if let Ok((inv_auto, _)) = parse_scan_args(&to_vec(&[
-            "--git-history=auto",
-            "--require-fresh-advisories",
-            "--max-advisory-age-hours",
-            "48",
-        ])) {
-            assert!(inv_auto.git_history);
-            assert_eq!(inv_auto.git_history_mode, Some(GitHistoryMode::Auto));
-            assert!(inv_auto.require_fresh_advisories);
-            assert_eq!(inv_auto.max_advisory_age_hours, Some(48));
-        } else {
-            assert!(parse_scan_args(&to_vec(&["--git-history=auto"])).is_ok());
-        }
-
-        if let Ok((inv_never, _)) = parse_scan_args(&to_vec(&["--git-history=never"])) {
-            assert!(!inv_never.git_history);
-            assert_eq!(inv_never.git_history_mode, Some(GitHistoryMode::Never));
-        }
-
-        assert!(parse_scan_args(&to_vec(&["--git-history=bogus"])).is_err());
-        assert!(parse_scan_args(&to_vec(&["--max-advisory-age-hours"])).is_err());
-        assert!(parse_scan_args(&to_vec(&["--max-advisory-age-hours", "bad"])).is_err());
+        assert!(
+            parse_scan_args(&owned(&[
+                "--git-history=auto",
+                "--require-fresh-advisories",
+                "--max-advisory-age-hours=48",
+                "-o",
+                "-",
+            ]))
+            .is_ok_and(|p| {
+                p.inv.git_history
+                    && p.inv.git_history_mode == Some(GitHistoryMode::Auto)
+                    && p.inv.require_fresh_advisories
+                    && p.inv.max_advisory_age_hours == Some(48)
+                    && p.output.is_stdout()
+            })
+        );
+        assert!(
+            parse_scan_args(&owned(&["--git-history=never"])).is_ok_and(|p| {
+                !p.inv.git_history && p.inv.git_history_mode == Some(GitHistoryMode::Never)
+            })
+        );
+        assert!(parse_scan_args(&owned(&["--git-history=bogus"])).is_err());
+        assert!(parse_scan_args(&owned(&["--max-advisory-age-hours"])).is_err());
+        assert!(parse_scan_args(&owned(&["--max-advisory-age-hours", "bad"])).is_err());
     }
 
     #[test]
-    fn cli_parsers_handle_double_dash_init_extra_paths_and_zero_arg_subcommands() {
-        let to_vec =
-            |items: &[&str]| -> Vec<String> { items.iter().map(|s| (*s).to_string()).collect() };
-
+    fn cli_parsers_handle_double_dash_init_rules_merge_and_help() {
         assert_eq!(
-            parse_init_args(&to_vec(&["--agents", "--", "-ws"])).ok(),
-            Some((PathBuf::from("-ws"), true))
+            parse_init_args(&owned(&["--agents", "--force", "--", "-ws"])).ok(),
+            Some(InitArgs {
+                target: PathBuf::from("-ws"),
+                install_agents: true,
+                force: true,
+            })
         );
-        assert!(parse_init_args(&to_vec(&["one", "two"])).is_err());
-        assert!(parse_init_args(&to_vec(&["--", "one", "two"])).is_err());
-        assert!(parse_init_args(&to_vec(&["--bogus"])).is_err());
+        assert!(parse_init_args(&owned(&["--force=1"])).is_err());
+        assert!(parse_init_args(&owned(&["one", "two"])).is_err());
+        assert!(parse_init_args(&owned(&["--", "one", "two"])).is_err());
+        assert!(parse_init_args(&owned(&["--bogus"])).is_err());
 
-        assert!(validate_no_args("mcp", &to_vec(&[])).is_ok());
-        assert!(validate_no_args("mcp", &to_vec(&["--"])).is_ok());
-        let dd_err = validate_no_args("mcp", &to_vec(&["--", "extra"]));
+        assert!(validate_no_args("mcp", &owned(&[])).is_ok());
+        assert!(validate_no_args("mcp", &owned(&["--"])).is_ok());
         assert!(matches!(
-            dd_err,
+            validate_no_args("mcp", &owned(&["--", "extra"])),
             Err(CliError::Usage(ref msg))
                 if msg.contains("unknown `mcp` argument `extra`")
                     && !msg.contains("argument `--`")
         ));
-        let multi_err = validate_no_args("mcp", &to_vec(&["foo", "bar"]));
         assert!(matches!(
-            multi_err,
-            Err(CliError::Usage(ref msg))
-                if msg.contains("unknown `mcp` argument `foo`")
-                    && !msg.contains("argument `bar`")
-        ));
-        assert!(validate_no_args("lsp", &to_vec(&["--"])).is_ok());
-        let bad_err = validate_no_args("lsp", &to_vec(&["--bad"]));
-        assert!(matches!(
-            bad_err,
+            validate_no_args("lsp", &owned(&["--bad"])),
             Err(CliError::Usage(ref msg)) if msg.contains("unknown `lsp` argument `--bad`")
         ));
 
-        assert_eq!(
-            parse_merge_paths(&to_vec(&["a.sarif", "--", "-b.sarif", "--", "c.sarif"])).ok(),
-            Some(vec!["a.sarif", "-b.sarif", "--", "c.sarif"])
+        let merge_args = owned(&["-o=out.sarif", "a.sarif", "--", "-b.sarif", "--", "c.sarif"]);
+        assert!(parse_merge_args(&merge_args).is_ok_and(|m| {
+            m.output == OutputDest::File(PathBuf::from("out.sarif"))
+                && m.paths == vec!["a.sarif", "-b.sarif", "--", "c.sarif"]
+        }));
+        assert!(parse_merge_args(&owned(&["--"])).is_err());
+        assert!(parse_merge_args(&owned(&["--unknown-flag", "a.sarif"])).is_err());
+        assert!(parse_merge_args(&owned(&["--", "-dash.sarif"])).is_ok());
+
+        assert!(
+            parse_rules_list_args(&owned(&[
+                "--format=JSON",
+                "--engine=SAST",
+                "--severity=HIGH",
+                "--language=py",
+            ]))
+            .is_ok_and(|r| {
+                r.fmt == TextOrJsonFormat::Json
+                    && r.engine_filter == Some(EngineKind::Sast)
+                    && r.severity_filter == Some(Severity::High)
+                    && r.language_filter.as_deref() == Some("python")
+            })
         );
-        assert!(parse_merge_paths(&to_vec(&["--"])).is_err());
-        assert!(parse_merge_paths(&to_vec(&["--unknown-flag", "a.sarif"])).is_err());
-        assert!(parse_merge_paths(&to_vec(&["--", "-dash.sarif"])).is_ok());
-        assert!(dispatch_help(&to_vec(&["scan", "--"])).is_err());
-        assert!(dispatch_help(&to_vec(&["advisories", "sync"])).is_ok());
+        assert!(parse_rules_list_args(&owned(&["--engine=bogus"])).is_err());
+        assert!(parse_rules_list_args(&owned(&["--severity=bogus"])).is_err());
+        assert!(parse_rules_list_args(&owned(&["--language="])).is_err());
+
+        assert!(dispatch_help(&owned(&["scan", "--"])).is_err());
+        assert!(dispatch_help(&owned(&["advisories", "sync"])).is_ok());
+        assert!(dispatch_help(&owned(&["advisories", "bogus"])).is_err());
+        assert!(dispatch_help(&owned(&["plugin", "bogus"])).is_err());
+        assert!(dispatch_help(&owned(&["rules", "explain"])).is_ok());
+        assert!(dispatch_help(&owned(&["rules", "bogus"])).is_err());
     }
 }

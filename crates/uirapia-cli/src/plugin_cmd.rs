@@ -14,15 +14,36 @@ use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use uirapia_core::{
-    Baseline, Finding, SbomReport, Severity, discover_workspace_root, open_regular_file_for_read,
-    read_bounded_regular_file, safe_write_file_atomic_no_symlink_with_mode, sanitize_snippet,
+    Baseline, Finding, SbomReport, Severity, UirapiaConfig, discover_workspace_root,
+    open_regular_file_for_read, read_bounded_regular_file,
+    safe_write_file_atomic_no_symlink_with_mode, sanitize_snippet, sanitize_terminal_text,
     sha256_file_hex, validate_plugin_name,
 };
 use uirapia_sarif::{parse_sarif_json, sarif_to_findings};
 
+use crate::cli_args::{
+    ColorChoice, TextOrJsonFormat, format_invalid_value, format_unknown_option, has_help_flag,
+    split_option_arg, take_value,
+};
+use crate::io_out::{OutputDest, write_rendered_output};
 use crate::scan_engine::{ScanReport, finalize_findings};
 use crate::workspace_ctx::{ScanError, all_builtin_rules, resolve_default_baseline};
-use crate::{CliError, OutputFormat, render_scan_report, use_ansi_color};
+use crate::{CliError, OutputFormat, render_scan_report};
+
+const PLUGIN_LIST_VALUE_FLAGS: &[&str] = &["--plugin-dir", "--format", "-f"];
+const PLUGIN_TRUST_VALUE_FLAGS: &[&str] = &["--name", "--version", "--description", "--plugin-dir"];
+const PLUGIN_TARGET_VALUE_FLAGS: &[&str] = &["--plugin-dir"];
+const PLUGIN_RUN_VALUE_FLAGS: &[&str] = &[
+    "--plugin-dir",
+    "--format",
+    "-f",
+    "--fail-on",
+    "--baseline",
+    "--timeout-secs",
+    "--output",
+    "-o",
+    "--color",
+];
 
 const REGISTRY_FILENAME: &str = "plugins.toml";
 const DEFAULT_PLUGIN_TIMEOUT_SECS: u64 = 120;
@@ -103,10 +124,12 @@ USAGE:
 
 OPTIONS:
     --plugin-dir <DIR>         Override trusted plugin directory (default: ~/.uirapia/plugins)
-    -f, --format <FORMAT>      Output format: text, json, sarif, cyclonedx|cdx, openvex|vex (default: text)
-    --fail-on <SEVERITY>       Exit 1 if findings >= info|low|medium|high|critical (default: high)
+    -f, --format <FORMAT>      Output format: text, json, or sarif (default: text)
+    --fail-on <SEVERITY>       Exit 1 if findings >= info|low|medium|high|critical (default: uirapia.toml or high)
     --baseline <FILE>          Suppress findings via .uirapia-baseline.json or OpenVEX JSON
     --timeout-secs <N>         Plugin execution timeout in seconds (>= 1, default: 120)
+    -o, --output <FILE|->      Write rendered output to <FILE> or `-` for stdout
+    --color <MODE>             ANSI color output: auto, always, or never (default: auto)
     -h, --help                 Print this help message
 ";
 
@@ -744,11 +767,21 @@ pub(crate) fn execute_verified_plugin(
     )))
 }
 
-fn take_opt_val(args: &[String], idx: &mut usize, flag: &str) -> Result<String, CliError> {
-    *idx += 1;
-    args.get(*idx)
-        .cloned()
-        .ok_or_else(|| CliError::Usage(format!("{flag} requires a value")))
+fn classify_plugin_error(err: String) -> CliError {
+    if err.contains("failed inspecting")
+        || err.contains("failed creating")
+        || err.contains("failed canonicalizing")
+        || err.contains("failed reading")
+        || err.contains("failed writing")
+        || err.contains("failed removing")
+        || err.contains("failed serializing")
+        || err.contains("failed installing")
+        || err.contains("failed chmod")
+    {
+        CliError::Engine(err)
+    } else {
+        CliError::Usage(err)
+    }
 }
 
 #[derive(Debug)]
@@ -768,26 +801,26 @@ fn parse_plugin_list_args(args: &[String]) -> Result<PluginListArgs, CliError> {
                 "unexpected `plugin list` argument `{arg}`"
             )));
         }
-        match arg.as_str() {
-            "--" => after_double_dash = true,
+        if arg == "--" {
+            after_double_dash = true;
+            idx += 1;
+            continue;
+        }
+        let (flag, inline) = split_option_arg(arg);
+        match flag {
             "--plugin-dir" => {
-                plugin_dir = Some(PathBuf::from(take_opt_val(args, &mut idx, "--plugin-dir")?));
+                let val = take_value(args, &mut idx, inline, "--plugin-dir", "a directory path")?;
+                plugin_dir = Some(PathBuf::from(val));
             }
             "--format" | "-f" => {
-                let val = take_opt_val(args, &mut idx, "--format")?;
-                match val.as_str() {
-                    "json" => json_fmt = true,
-                    "text" => json_fmt = false,
-                    other => {
-                        return Err(CliError::Usage(format!(
-                            "unsupported `plugin list --format` value `{other}`"
-                        )));
-                    }
-                }
+                let val = take_value(args, &mut idx, inline, "--format", "text or json")?;
+                json_fmt = TextOrJsonFormat::parse("--format", val)? == TextOrJsonFormat::Json;
             }
             other => {
-                return Err(CliError::Usage(format!(
-                    "unknown `plugin list` option `{other}`"
+                return Err(CliError::Usage(format_unknown_option(
+                    "`plugin list` option",
+                    other,
+                    &["--plugin-dir", "--format", "-f", "--help", "-h"],
                 )));
             }
         }
@@ -800,33 +833,35 @@ fn parse_plugin_list_args(args: &[String]) -> Result<PluginListArgs, CliError> {
 }
 
 fn cmd_plugin_list(args: &[String]) -> Result<ExitCode, CliError> {
-    if crate::has_help_flag(args) {
+    if has_help_flag(args, PLUGIN_LIST_VALUE_FLAGS) {
         return crate::write_help(PLUGIN_LIST_USAGE);
     }
     let parsed = parse_plugin_list_args(args)?;
 
     let plugin_dir =
-        resolve_trusted_plugin_dir(parsed.plugin_dir.as_deref()).map_err(CliError::Usage)?;
-    let items = list_registered_plugins(&plugin_dir).map_err(CliError::Usage)?;
-    let mut stdout = io::stdout().lock();
+        resolve_trusted_plugin_dir(parsed.plugin_dir.as_deref()).map_err(classify_plugin_error)?;
+    let items = list_registered_plugins(&plugin_dir).map_err(classify_plugin_error)?;
     if parsed.json_fmt {
+        let mut stdout = io::stdout().lock();
         let json = serde_json::to_string_pretty(&items)
             .map_err(|e| CliError::Engine(format!("JSON error: {e}")))?;
         writeln!(stdout, "{json}").map_err(|e| CliError::Engine(e.to_string()))?;
     } else if items.is_empty() {
-        writeln!(
-            stdout,
+        let _ = writeln!(
+            io::stderr(),
             "No trusted plugins registered in {}.",
             plugin_dir.display()
-        )
-        .map_err(|e| CliError::Engine(e.to_string()))?;
+        );
     } else {
+        let mut stdout = io::stdout().lock();
         for item in &items {
-            let ver = item.version.as_deref().unwrap_or("-");
+            let ver = sanitize_terminal_text(item.version.as_deref().unwrap_or("-"));
             writeln!(
                 stdout,
                 "{}\t{ver}\t{}\t{}",
-                item.name, item.sha256, item.status
+                sanitize_terminal_text(&item.name),
+                sanitize_terminal_text(&item.sha256),
+                sanitize_terminal_text(&item.status)
             )
             .map_err(|e| CliError::Engine(e.to_string()))?;
         }
@@ -871,26 +906,61 @@ fn parse_plugin_trust_args(args: &[String]) -> Result<PluginTrustArgs, CliError>
             idx += 1;
             continue;
         }
-        match arg.as_str() {
-            "--" => after_double_dash = true,
-            "--name" => name_override = Some(take_opt_val(args, &mut idx, "--name")?),
-            "--version" => version = Some(take_opt_val(args, &mut idx, "--version")?),
-            "--description" => description = Some(take_opt_val(args, &mut idx, "--description")?),
-            "--plugin-dir" => {
-                plugin_dir = Some(PathBuf::from(take_opt_val(args, &mut idx, "--plugin-dir")?));
+        if arg == "--" {
+            after_double_dash = true;
+            idx += 1;
+            continue;
+        }
+        let (flag, inline) = split_option_arg(arg);
+        match flag {
+            "--name" => {
+                name_override = Some(
+                    take_value(args, &mut idx, inline, "--name", "a plugin name")?.to_string(),
+                );
             }
-            flag if flag.starts_with('-') => {
-                return Err(CliError::Usage(format!(
-                    "unknown `plugin trust` option `{flag}`"
+            "--version" => {
+                version = Some(
+                    take_value(args, &mut idx, inline, "--version", "a version string")?
+                        .to_string(),
+                );
+            }
+            "--description" => {
+                description = Some(
+                    take_value(
+                        args,
+                        &mut idx,
+                        inline,
+                        "--description",
+                        "a description string",
+                    )?
+                    .to_string(),
+                );
+            }
+            "--plugin-dir" => {
+                let val = take_value(args, &mut idx, inline, "--plugin-dir", "a directory path")?;
+                plugin_dir = Some(PathBuf::from(val));
+            }
+            other if other.starts_with('-') && other != "-" => {
+                return Err(CliError::Usage(format_unknown_option(
+                    "`plugin trust` option",
+                    other,
+                    &[
+                        "--name",
+                        "--version",
+                        "--description",
+                        "--plugin-dir",
+                        "--help",
+                        "-h",
+                    ],
                 )));
             }
-            positional => {
+            _ => {
                 if source.is_some() {
                     return Err(CliError::Usage(format!(
-                        "unexpected extra binary path `{positional}`"
+                        "unexpected extra binary path `{arg}`"
                     )));
                 }
-                source = Some(PathBuf::from(positional));
+                source = Some(PathBuf::from(arg));
             }
         }
         idx += 1;
@@ -1043,7 +1113,7 @@ fn is_same_trust_file(src: &Path, src_meta: &fs::Metadata, dest: &Path) -> Resul
 }
 
 fn cmd_plugin_trust(args: &[String]) -> Result<ExitCode, CliError> {
-    if crate::has_help_flag(args) {
+    if has_help_flag(args, PLUGIN_TRUST_VALUE_FLAGS) {
         return crate::write_help(PLUGIN_TRUST_USAGE);
     }
     let parsed = parse_plugin_trust_args(args)?;
@@ -1068,9 +1138,10 @@ fn cmd_plugin_trust(args: &[String]) -> Result<ExitCode, CliError> {
         .map_err(|e| CliError::Usage(e.to_string()))?
         .to_string();
     let plugin_dir =
-        resolve_trusted_plugin_dir(parsed.plugin_dir.as_deref()).map_err(CliError::Usage)?;
-    let canonical_dir = ensure_or_validate_plugin_dir(&plugin_dir).map_err(CliError::Usage)?;
-    let mut reg = load_registry(&canonical_dir).map_err(CliError::Usage)?;
+        resolve_trusted_plugin_dir(parsed.plugin_dir.as_deref()).map_err(classify_plugin_error)?;
+    let canonical_dir =
+        ensure_or_validate_plugin_dir(&plugin_dir).map_err(classify_plugin_error)?;
+    let mut reg = load_registry(&canonical_dir).map_err(classify_plugin_error)?;
 
     let dest = canonical_dir.join(plugin_binary_filename(&valid_name));
     let same_file = is_same_trust_file(&src, &src_meta, &dest)?;
@@ -1138,24 +1209,32 @@ fn parse_plugin_target_args(args: &[String], subcmd: &str) -> Result<PluginTarge
             idx += 1;
             continue;
         }
-        match arg.as_str() {
-            "--" => after_double_dash = true,
+        if arg == "--" {
+            after_double_dash = true;
+            idx += 1;
+            continue;
+        }
+        let (flag, inline) = split_option_arg(arg);
+        match flag {
             "--plugin-dir" => {
-                plugin_dir = Some(PathBuf::from(take_opt_val(args, &mut idx, "--plugin-dir")?));
+                let val = take_value(args, &mut idx, inline, "--plugin-dir", "a directory path")?;
+                plugin_dir = Some(PathBuf::from(val));
             }
-            flag if flag.starts_with('-') => {
-                return Err(CliError::Usage(format!(
-                    "unknown `plugin {subcmd}` option `{flag}`"
+            other if other.starts_with('-') && other != "-" => {
+                return Err(CliError::Usage(format_unknown_option(
+                    &format!("`plugin {subcmd}` option"),
+                    other,
+                    &["--plugin-dir", "--help", "-h"],
                 )));
             }
-            positional => {
+            _ => {
                 if target_name.is_some() {
                     return Err(CliError::Usage(format!(
-                        "unexpected extra argument `{positional}`"
+                        "unexpected extra argument `{arg}`"
                     )));
                 }
                 target_name = Some(
-                    validate_plugin_name(positional)
+                    validate_plugin_name(arg)
                         .map_err(|e| CliError::Usage(e.to_string()))?
                         .to_string(),
                 );
@@ -1170,15 +1249,15 @@ fn parse_plugin_target_args(args: &[String], subcmd: &str) -> Result<PluginTarge
 }
 
 fn cmd_plugin_verify(args: &[String]) -> Result<ExitCode, CliError> {
-    if crate::has_help_flag(args) {
+    if has_help_flag(args, PLUGIN_TARGET_VALUE_FLAGS) {
         return crate::write_help(PLUGIN_VERIFY_USAGE);
     }
     let parsed = parse_plugin_target_args(args, "verify")?;
     let target_name = parsed.target_name;
 
     let plugin_dir =
-        resolve_trusted_plugin_dir(parsed.plugin_dir.as_deref()).map_err(CliError::Usage)?;
-    let reg = load_registry(&plugin_dir).map_err(CliError::Usage)?;
+        resolve_trusted_plugin_dir(parsed.plugin_dir.as_deref()).map_err(classify_plugin_error)?;
+    let reg = load_registry(&plugin_dir).map_err(classify_plugin_error)?;
     let entries: Vec<&TrustedPluginEntry> = reg
         .plugins
         .iter()
@@ -1192,16 +1271,36 @@ fn cmd_plugin_verify(args: &[String]) -> Result<ExitCode, CliError> {
             plugin_dir.display()
         )));
     }
+    if entries.is_empty() {
+        let _ = writeln!(
+            io::stderr(),
+            "No trusted plugins registered in {}.",
+            plugin_dir.display()
+        );
+        return Ok(ExitCode::SUCCESS);
+    }
 
+    let mut stdout = io::stdout().lock();
     let mut failed = false;
     for entry in &entries {
+        let clean_name = sanitize_terminal_text(&entry.name);
         match verify_plugin_binary(&plugin_dir, entry) {
             Ok(_) => {
-                let _ = writeln!(io::stderr(), "ok   {} ({})", entry.name, entry.sha256);
+                writeln!(
+                    stdout,
+                    "ok   {clean_name} ({})",
+                    sanitize_terminal_text(&entry.sha256)
+                )
+                .map_err(|e| CliError::Engine(format!("stdout error: {e}")))?;
             }
             Err(err) => {
                 failed = true;
-                let _ = writeln!(io::stderr(), "FAIL {}: {err}", entry.name);
+                writeln!(
+                    stdout,
+                    "FAIL {clean_name}: {}",
+                    sanitize_terminal_text(&err)
+                )
+                .map_err(|e| CliError::Engine(format!("stdout error: {e}")))?;
             }
         }
     }
@@ -1213,7 +1312,7 @@ fn cmd_plugin_verify(args: &[String]) -> Result<ExitCode, CliError> {
 }
 
 fn cmd_plugin_remove(args: &[String]) -> Result<ExitCode, CliError> {
-    if crate::has_help_flag(args) {
+    if has_help_flag(args, PLUGIN_TARGET_VALUE_FLAGS) {
         return crate::write_help(PLUGIN_REMOVE_USAGE);
     }
     let parsed = parse_plugin_target_args(args, "remove")?;
@@ -1221,8 +1320,8 @@ fn cmd_plugin_remove(args: &[String]) -> Result<ExitCode, CliError> {
         CliError::Usage("expected `uirapia plugin remove <NAME> [--plugin-dir <DIR>]`".to_string())
     })?;
     let plugin_dir =
-        resolve_trusted_plugin_dir(parsed.plugin_dir.as_deref()).map_err(CliError::Usage)?;
-    let mut reg = load_registry(&plugin_dir).map_err(CliError::Usage)?;
+        resolve_trusted_plugin_dir(parsed.plugin_dir.as_deref()).map_err(classify_plugin_error)?;
+    let mut reg = load_registry(&plugin_dir).map_err(classify_plugin_error)?;
     let before = reg.plugins.len();
     reg.plugins.retain(|p| p.name != name);
     if reg.plugins.len() == before {
@@ -1272,102 +1371,164 @@ struct PluginRunArgs {
     name: String,
     plugin_dir: Option<PathBuf>,
     fmt: OutputFormat,
-    fail_on: Severity,
+    fail_on_override: Option<Severity>,
     baseline: Option<PathBuf>,
     timeout_secs: u64,
+    output: OutputDest,
+    color: ColorChoice,
     passthrough: Vec<String>,
+}
+
+const PLUGIN_RUN_KNOWN_FLAGS: &[&str] = &[
+    "--plugin-dir",
+    "--format",
+    "-f",
+    "--fail-on",
+    "--baseline",
+    "--timeout-secs",
+    "--output",
+    "-o",
+    "--color",
+    "--help",
+    "-h",
+];
+
+fn apply_plugin_run_flag(
+    flag: &str,
+    inline: Option<&str>,
+    args: &[String],
+    idx: &mut usize,
+    parsed: &mut PluginRunArgs,
+) -> Result<(), CliError> {
+    match flag {
+        "--plugin-dir" => {
+            let val = take_value(args, idx, inline, "--plugin-dir", "a directory path")?;
+            parsed.plugin_dir = Some(PathBuf::from(val));
+        }
+        "--format" | "-f" => {
+            let val = take_value(args, idx, inline, "--format", "text, json, or sarif")?;
+            let parsed_fmt = OutputFormat::parse(val)?;
+            if matches!(parsed_fmt, OutputFormat::CycloneDx | OutputFormat::OpenVex) {
+                return Err(CliError::Usage(
+                    "`plugin run` supports `--format text|json|sarif` (plugins emit findings without SBOM components)".to_string(),
+                ));
+            }
+            parsed.fmt = parsed_fmt;
+        }
+        "--fail-on" => {
+            let val = take_value(args, idx, inline, "--fail-on", "a severity")?;
+            let parsed_sev = Severity::parse(val).ok_or_else(|| {
+                CliError::Usage(format_invalid_value(
+                    "--fail-on",
+                    val,
+                    &["info", "low", "medium", "high", "critical"],
+                ))
+            })?;
+            parsed.fail_on_override = Some(parsed_sev);
+        }
+        "--baseline" => {
+            let val = take_value(args, idx, inline, "--baseline", "a file path")?;
+            parsed.baseline = Some(PathBuf::from(val));
+        }
+        "--timeout-secs" => {
+            let val = take_value(args, idx, inline, "--timeout-secs", "seconds (>= 1)")?;
+            let parsed_timeout = val
+                .parse::<u64>()
+                .map_err(|_| CliError::Usage(format!("invalid --timeout-secs `{val}`")))?;
+            if parsed_timeout == 0 {
+                return Err(CliError::Usage("`--timeout-secs` must be >= 1".to_string()));
+            }
+            parsed.timeout_secs = parsed_timeout;
+        }
+        "--output" | "-o" => {
+            let val = take_value(args, idx, inline, "--output", "a file path or `-`")?;
+            parsed.output = OutputDest::from_option(Some(val))?;
+        }
+        "--color" => {
+            let val = take_value(args, idx, inline, "--color", "auto, always, or never")?;
+            parsed.color = ColorChoice::parse(val)?;
+        }
+        other => {
+            return Err(CliError::Usage(format_unknown_option(
+                "`plugin run` option",
+                other,
+                PLUGIN_RUN_KNOWN_FLAGS,
+            )));
+        }
+    }
+    Ok(())
 }
 
 fn parse_plugin_run_args(args: &[String]) -> Result<PluginRunArgs, CliError> {
     let mut name: Option<String> = None;
-    let mut plugin_dir: Option<PathBuf> = None;
-    let mut fmt = OutputFormat::Text;
-    let mut fail_on = Severity::High;
-    let mut baseline: Option<PathBuf> = None;
-    let mut timeout_secs = DEFAULT_PLUGIN_TIMEOUT_SECS;
-    let mut passthrough = Vec::new();
+    let mut parsed = PluginRunArgs {
+        name: String::new(),
+        plugin_dir: None,
+        fmt: OutputFormat::Text,
+        fail_on_override: None,
+        baseline: None,
+        timeout_secs: DEFAULT_PLUGIN_TIMEOUT_SECS,
+        output: OutputDest::Stdout,
+        color: ColorChoice::Auto,
+        passthrough: Vec::new(),
+    };
 
     let mut idx = 0usize;
     while let Some(arg) = args.get(idx) {
         if arg == "--" {
             if let Some(rest) = args.get(idx + 1..) {
-                passthrough.extend(rest.iter().cloned());
+                parsed.passthrough.extend(rest.iter().cloned());
             }
             break;
         }
-        match arg.as_str() {
-            "--plugin-dir" => {
-                plugin_dir = Some(PathBuf::from(take_opt_val(args, &mut idx, "--plugin-dir")?));
-            }
-            "--format" | "-f" => {
-                let val = take_opt_val(args, &mut idx, "--format")?;
-                fmt = OutputFormat::parse(&val)?;
-            }
-            "--fail-on" => {
-                let val = take_opt_val(args, &mut idx, "--fail-on")?;
-                fail_on = Severity::parse(&val)
-                    .ok_or_else(|| CliError::Usage(format!("invalid --fail-on `{val}`")))?;
-            }
-            "--baseline" => {
-                baseline = Some(PathBuf::from(take_opt_val(args, &mut idx, "--baseline")?));
-            }
-            "--timeout-secs" => {
-                let val = take_opt_val(args, &mut idx, "--timeout-secs")?;
-                let parsed_timeout = val
-                    .parse::<u64>()
-                    .map_err(|_| CliError::Usage(format!("invalid --timeout-secs `{val}`")))?;
-                if parsed_timeout == 0 {
-                    return Err(CliError::Usage("`--timeout-secs` must be >= 1".to_string()));
-                }
-                timeout_secs = parsed_timeout;
-            }
-            flag if flag.starts_with('-') => {
+        let (flag, inline) = split_option_arg(arg);
+        if flag.starts_with('-') && flag != "-" {
+            apply_plugin_run_flag(flag, inline, args, &mut idx, &mut parsed)?;
+        } else {
+            if name.is_some() {
                 return Err(CliError::Usage(format!(
-                    "unknown `plugin run` option `{flag}`"
+                    "unexpected extra argument `{arg}` (pass plugin flags after `--`)"
                 )));
             }
-            positional => {
-                if name.is_some() {
-                    return Err(CliError::Usage(format!(
-                        "unexpected extra argument `{positional}` (pass plugin flags after `--`)"
-                    )));
-                }
-                name = Some(
-                    validate_plugin_name(positional)
-                        .map_err(|e| CliError::Usage(e.to_string()))?
-                        .to_string(),
-                );
-            }
+            name = Some(
+                validate_plugin_name(arg)
+                    .map_err(|e| CliError::Usage(e.to_string()))?
+                    .to_string(),
+            );
         }
         idx += 1;
     }
 
-    let name = name.ok_or_else(|| {
+    parsed.name = name.ok_or_else(|| {
         CliError::Usage(
             "expected `uirapia plugin run <NAME> [--plugin-dir <DIR>] [-- <ARGS...>]`".to_string(),
         )
     })?;
-    Ok(PluginRunArgs {
-        name,
-        plugin_dir,
-        fmt,
-        fail_on,
-        baseline,
-        timeout_secs,
-        passthrough,
-    })
+    Ok(parsed)
 }
 
 fn cmd_plugin_run(args: &[String]) -> Result<ExitCode, CliError> {
-    if crate::has_help_flag(args) {
+    if has_help_flag(args, PLUGIN_RUN_VALUE_FLAGS) {
         return crate::write_help(PLUGIN_RUN_USAGE);
     }
     let parsed = parse_plugin_run_args(args)?;
     let plugin_dir =
-        resolve_trusted_plugin_dir(parsed.plugin_dir.as_deref()).map_err(CliError::Usage)?;
+        resolve_trusted_plugin_dir(parsed.plugin_dir.as_deref()).map_err(classify_plugin_error)?;
     let cwd =
         env::current_dir().map_err(|e| CliError::Engine(format!("failed resolving CWD: {e}")))?;
     let ws_root = discover_workspace_root(&cwd);
+    let repo_cfg =
+        UirapiaConfig::load_from_root(&ws_root).map_err(|e| CliError::Usage(e.to_string()))?;
+    let resolved_bl = resolve_default_baseline(&ws_root, parsed.baseline.as_deref());
+    let loaded_baseline = if let Some(bp) = resolved_bl {
+        Some(Baseline::load(&bp).map_err(|e| CliError::Usage(e.to_string()))?)
+    } else {
+        None
+    };
+    let effective_fail_on = parsed
+        .fail_on_override
+        .or(repo_cfg.scan.fail_on)
+        .unwrap_or(Severity::High);
 
     let raw_findings = execute_verified_plugin(
         &plugin_dir,
@@ -1377,16 +1538,10 @@ fn cmd_plugin_run(args: &[String]) -> Result<ExitCode, CliError> {
         parsed.timeout_secs,
     )
     .map_err(|err| match err {
-        ScanError::ConfigOrInput(m) => CliError::Usage(m),
+        ScanError::ConfigOrInput(m) => classify_plugin_error(m),
         ScanError::Engine(m) => CliError::Engine(m),
     })?;
 
-    let resolved_bl = resolve_default_baseline(&ws_root, parsed.baseline.as_deref());
-    let loaded_baseline = if let Some(bp) = resolved_bl {
-        Some(Baseline::load(&bp).map_err(|e| CliError::Usage(e.to_string()))?)
-    } else {
-        None
-    };
     let finalized = finalize_findings(raw_findings, loaded_baseline.as_ref());
 
     let report = ScanReport {
@@ -1394,7 +1549,7 @@ fn cmd_plugin_run(args: &[String]) -> Result<ExitCode, CliError> {
         files_scanned: 1,
         history_commits_scanned: 0,
         suppressed_count: finalized.suppressed_count,
-        effective_fail_on: parsed.fail_on,
+        effective_fail_on,
         workspace_name: parsed.name.clone(),
         sbom_report: SbomReport::default(),
         loaded_baseline,
@@ -1404,32 +1559,20 @@ fn cmd_plugin_run(args: &[String]) -> Result<ExitCode, CliError> {
         git_history_skipped_note: None,
     };
 
-    let color = use_ansi_color();
+    let color = parsed.color.should_color(parsed.output.is_stdout());
     let rendered = render_scan_report(parsed.fmt, &report, color)?;
-    if !rendered.is_empty() {
-        let mut stdout = io::stdout().lock();
-        write!(stdout, "{rendered}")
-            .and_then(|()| {
-                if rendered.ends_with('\n') {
-                    Ok(())
-                } else {
-                    writeln!(stdout)
-                }
-            })
-            .map_err(|e| CliError::Engine(format!("stdout error: {e}")))?;
-    }
+    write_rendered_output(&parsed.output, &rendered, true)?;
 
     let blocking = report
         .findings
         .iter()
-        .filter(|f| f.severity >= parsed.fail_on)
+        .filter(|f| f.severity >= effective_fail_on)
         .count();
     let _ = writeln!(
         io::stderr(),
-        "uirapia plugin `{}`: {} finding(s) ({blocking} >= {}, {} suppressed)",
+        "uirapia plugin `{}`: {} finding(s) ({blocking} >= {effective_fail_on}, {} suppressed)",
         parsed.name,
         report.findings.len(),
-        parsed.fail_on,
         report.suppressed_count
     );
 
@@ -1449,13 +1592,28 @@ pub(crate) fn cmd_plugin(args: &[String]) -> Result<ExitCode, CliError> {
     let rest = args.get(1..).unwrap_or(&[]);
     match subcmd {
         "-h" | "--help" => crate::write_help(PLUGIN_USAGE),
-        "help" => match rest.first().map(String::as_str) {
-            Some("list") => crate::write_help(PLUGIN_LIST_USAGE),
-            Some("trust") => crate::write_help(PLUGIN_TRUST_USAGE),
-            Some("verify") => crate::write_help(PLUGIN_VERIFY_USAGE),
-            Some("remove") => crate::write_help(PLUGIN_REMOVE_USAGE),
-            Some("run") => crate::write_help(PLUGIN_RUN_USAGE),
-            _ => crate::write_help(PLUGIN_USAGE),
+        "help" => match rest {
+            [] => crate::write_help(PLUGIN_USAGE),
+            [topic] if topic == "list" => crate::write_help(PLUGIN_LIST_USAGE),
+            [topic] if topic == "trust" => crate::write_help(PLUGIN_TRUST_USAGE),
+            [topic] if topic == "verify" => crate::write_help(PLUGIN_VERIFY_USAGE),
+            [topic] if topic == "remove" => crate::write_help(PLUGIN_REMOVE_USAGE),
+            [topic] if topic == "run" => crate::write_help(PLUGIN_RUN_USAGE),
+            [topic, extra, ..]
+                if matches!(
+                    topic.as_str(),
+                    "list" | "trust" | "verify" | "remove" | "run"
+                ) =>
+            {
+                Err(CliError::Usage(format!(
+                    "unexpected help argument `{extra}` for `uirapia plugin help {topic}`"
+                )))
+            }
+            [other, ..] => Err(CliError::Usage(format_unknown_option(
+                "`plugin` help topic",
+                other,
+                &["list", "trust", "verify", "remove", "run"],
+            ))),
         },
         "list" => cmd_plugin_list(rest),
         "trust" => cmd_plugin_trust(rest),
@@ -1463,7 +1621,12 @@ pub(crate) fn cmd_plugin(args: &[String]) -> Result<ExitCode, CliError> {
         "remove" => cmd_plugin_remove(rest),
         "run" => cmd_plugin_run(rest),
         unknown => Err(CliError::Usage(format!(
-            "unknown `plugin` subcommand `{unknown}` (expected `list`, `trust`, `verify`, `remove`, or `run`)"
+            "{} (expected `list`, `trust`, `verify`, `remove`, or `run`)",
+            format_unknown_option(
+                "`plugin` subcommand",
+                unknown,
+                &["list", "trust", "verify", "remove", "run"]
+            )
         ))),
     }
 }
@@ -1552,16 +1715,13 @@ mod tests {
     fn parse_plugin_run_and_all_cli_parsers_cover_flags_and_errors() {
         let run_ok = parse_plugin_run_args(&owned(&[
             "demo",
-            "--plugin-dir",
-            "pdir",
-            "-f",
-            "sarif",
-            "--fail-on",
-            "medium",
-            "--baseline",
-            "bl.json",
-            "--timeout-secs",
-            "15",
+            "--plugin-dir=pdir",
+            "-f=SARIF",
+            "--fail-on=MEDIUM",
+            "--baseline=bl.json",
+            "--timeout-secs=15",
+            "-o=out.sarif",
+            "--color=never",
             "--",
             "--region",
             "us-east-1",
@@ -1570,9 +1730,11 @@ mod tests {
             p.name == "demo"
                 && p.plugin_dir == Some(PathBuf::from("pdir"))
                 && p.fmt == OutputFormat::Sarif
-                && p.fail_on == Severity::Medium
+                && p.fail_on_override == Some(Severity::Medium)
                 && p.baseline == Some(PathBuf::from("bl.json"))
                 && p.timeout_secs == 15
+                && p.output == OutputDest::File(PathBuf::from("out.sarif"))
+                && p.color == ColorChoice::Never
                 && p.passthrough == owned(&["--region", "us-east-1"])
         }));
 
@@ -1583,10 +1745,17 @@ mod tests {
             vec!["demo", "--timeout-secs"],
             vec!["demo", "--fail-on", "bogus"],
             vec!["demo", "--format", "xml"],
+            vec!["demo", "--format", "cyclonedx"],
+            vec!["demo", "--format", "openvex"],
+            vec!["demo", "--color=rainbow"],
+            vec!["demo", "--output="],
             vec!["demo", "--unknown"],
             vec!["demo", "extra"],
         ] {
-            assert!(parse_plugin_run_args(&owned(&bad)).is_err());
+            assert!(
+                parse_plugin_run_args(&owned(&bad)).is_err(),
+                "expected err for {bad:?}"
+            );
         }
 
         assert!(parse_plugin_list_args(&owned(&["--format", "text"])).is_ok());

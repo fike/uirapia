@@ -102,6 +102,64 @@ pub(crate) fn workspace_display_name(ws_root: &Path, canonical_root: &Path) -> S
         )
 }
 
+fn normalize_rel_segments(raw: &str) -> String {
+    raw.trim()
+        .replace('\\', "/")
+        .split('/')
+        .filter(|seg| !seg.is_empty() && *seg != ".")
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// Rebases workspace-relative `[scan].exclude` entries against `target_dir`.
+///
+/// Entries equal to or above `target_dir` are dropped so explicitly scanning an excluded directory
+/// still works, while nested exclusions (including Windows `\` and `./` forms) remain active.
+pub(crate) fn rebase_exclude_prefixes(
+    ws_root: &Path,
+    target_dir: &Path,
+    excludes: &[String],
+) -> Vec<String> {
+    let target_rel = target_dir.strip_prefix(ws_root).map_or_else(
+        |_| String::new(),
+        |rel| normalize_rel_segments(&rel.to_string_lossy()),
+    );
+    if target_rel.is_empty() {
+        return excludes
+            .iter()
+            .map(|raw| normalize_rel_segments(raw))
+            .filter(|s| !s.is_empty())
+            .collect();
+    }
+    let target_prefix = format!("{target_rel}/");
+    excludes
+        .iter()
+        .filter_map(|raw| {
+            let clean = normalize_rel_segments(raw);
+            if clean.is_empty() {
+                return None;
+            }
+            clean.strip_prefix(&target_prefix).map(ToOwned::to_owned)
+        })
+        .collect()
+}
+
+/// Classifies OCI / Docker archive errors into configuration/input (`exit 2`) vs. engine (`exit 3`).
+pub(crate) fn classify_oci_image_error(err: String) -> ScanError {
+    if err.contains("invalid ")
+        || err.contains("missing ")
+        || err.contains("no readable OCI or Docker manifest")
+        || err.contains("advisory cache")
+        || err.contains("advisory database")
+        || err.contains("symlink")
+        || err.contains("does not exist")
+    {
+        ScanError::ConfigOrInput(err)
+    } else {
+        ScanError::Engine(err)
+    }
+}
+
 pub(crate) struct PreparedTarget {
     pub(crate) ws_root: PathBuf,
     pub(crate) canonical_root: PathBuf,
@@ -134,7 +192,6 @@ pub(crate) fn prepare_target(
         .max_file_bytes
         .unwrap_or(DEFAULT_MAX_FILE_BYTES);
     let canonical_target = fs::canonicalize(target).ok();
-    let scanning_root = canonical_target.as_deref() == Some(ws_root.as_path());
     let single_file_rel = if target.is_file() {
         canonical_target
             .as_deref()
@@ -142,10 +199,14 @@ pub(crate) fn prepare_target(
     } else {
         None
     };
-    let exclude_prefixes = if scanning_root {
-        repo_cfg.scan.exclude.clone()
-    } else {
+    let exclude_prefixes = if target.is_file() {
         Vec::new()
+    } else {
+        rebase_exclude_prefixes(
+            &ws_root,
+            canonical_target.as_deref().unwrap_or(&ws_root),
+            &repo_cfg.scan.exclude,
+        )
     };
     let mut walk_cfg = WalkConfig::new();
     walk_cfg.max_file_bytes = max_file_bytes;
@@ -179,4 +240,66 @@ pub(crate) fn prepare_target(
         resolved_advisory_db,
         resolved_baseline,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rebase_exclude_prefixes_handles_root_subdir_explicit_target_and_windows_paths() {
+        let root = Path::new("/repo");
+        let excludes = vec![
+            r"testdata\corpus\".to_string(),
+            "./apps/api/gen".to_string(),
+            "api".to_string(),
+            ".".to_string(),
+        ];
+        assert_eq!(
+            rebase_exclude_prefixes(root, root, &excludes),
+            vec!["testdata/corpus", "apps/api/gen", "api"]
+        );
+        assert_eq!(
+            rebase_exclude_prefixes(root, Path::new("/repo/testdata"), &excludes),
+            vec!["corpus"]
+        );
+        assert_eq!(
+            rebase_exclude_prefixes(root, Path::new("/repo/testdata/corpus"), &excludes),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            rebase_exclude_prefixes(root, Path::new("/repo/testdata/corpus/python"), &excludes),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            rebase_exclude_prefixes(root, Path::new("/repo/apps"), &excludes),
+            vec!["api/gen"]
+        );
+        assert_eq!(
+            rebase_exclude_prefixes(root, Path::new("/repo/other"), &excludes),
+            Vec::<String>::new()
+        );
+    }
+
+    #[test]
+    fn classify_oci_image_error_maps_input_and_engine_errors() {
+        assert!(matches!(
+            classify_oci_image_error("archive is missing a valid manifest".to_string()),
+            ScanError::ConfigOrInput(_)
+        ));
+        assert!(matches!(
+            classify_oci_image_error(
+                "image archive contains layers but no readable OCI or Docker manifest".to_string()
+            ),
+            ScanError::ConfigOrInput(_)
+        ));
+        assert!(matches!(
+            classify_oci_image_error("refusing symlink archive".to_string()),
+            ScanError::ConfigOrInput(_)
+        ));
+        assert!(matches!(
+            classify_oci_image_error("unexpected zlib stream failure".to_string()),
+            ScanError::Engine(_)
+        ));
+    }
 }

@@ -96,15 +96,42 @@ fn should_skip_dir(name: &str) -> bool {
     )
 }
 
+fn normalize_exclude_segments(raw: &str) -> String {
+    raw.trim()
+        .replace('\\', "/")
+        .split('/')
+        .filter(|seg| !seg.is_empty() && *seg != ".")
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
 /// Returns `true` when `rel_path` matches any configured exclude path prefix.
+///
+/// Both `rel_path` and each entry in `exclude_prefixes` are normalized by replacing Windows `\`
+/// separators with `/` and stripping empty or `.` path segments.
+///
+/// # Examples
+///
+/// ```
+/// use std::path::Path;
+/// use uirapia_core::is_path_excluded;
+///
+/// let excludes = vec![r"testdata\corpus\".to_string(), "./vendor//sub/".to_string()];
+/// assert!(is_path_excluded(Path::new("testdata/corpus/a.py"), &excludes));
+/// assert!(is_path_excluded(Path::new(r"vendor\sub\lib.js"), &excludes));
+/// assert!(!is_path_excluded(Path::new("vendor/sub2/lib.js"), &excludes));
+/// ```
 pub fn is_path_excluded(rel_path: &Path, exclude_prefixes: &[String]) -> bool {
-    let rel_str = rel_path.to_string_lossy().replace('\\', "/");
+    let rel_str = normalize_exclude_segments(&rel_path.to_string_lossy());
+    if rel_str.is_empty() {
+        return false;
+    }
     exclude_prefixes.iter().any(|prefix| {
-        let clean = prefix.trim().trim_matches('/');
+        let clean = normalize_exclude_segments(prefix);
         !clean.is_empty()
             && (rel_str == clean
                 || rel_str
-                    .strip_prefix(clean)
+                    .strip_prefix(&clean)
                     .is_some_and(|rest| rest.starts_with('/')))
     })
 }
@@ -498,5 +525,28 @@ mod tests {
             assert!(paths.contains(&PathBuf::from("new_nested.py")));
             assert!(!paths.contains(&PathBuf::from("new_root.py")));
         }
+    }
+
+    #[test]
+    fn is_path_excluded_normalizes_backslashes_and_dot_segments() {
+        let excludes = vec![
+            r"testdata\corpus\".to_string(),
+            "./vendor//sub/".to_string(),
+            ".".to_string(),
+            "   ".to_string(),
+        ];
+        assert!(is_path_excluded(
+            Path::new("testdata/corpus/python/unsafe.py"),
+            &excludes
+        ));
+        assert!(is_path_excluded(Path::new("testdata/corpus"), &excludes));
+        assert!(is_path_excluded(Path::new(r"vendor\sub\lib.js"), &excludes));
+        assert!(is_path_excluded(Path::new("./vendor//sub/a.js"), &excludes));
+        assert!(!is_path_excluded(
+            Path::new("vendor/sub2/lib.js"),
+            &excludes
+        ));
+        assert!(!is_path_excluded(Path::new("src/app.py"), &excludes));
+        assert!(!is_path_excluded(Path::new("."), &excludes));
     }
 }

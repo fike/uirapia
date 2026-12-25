@@ -20,6 +20,8 @@ AI coding assistants (Antigravity / Gemini CLI, Claude Code, Cursor, GitHub Copi
 
 ```bash
 uirapia init --agents
+# Re-run with --force to overwrite existing uirapia.toml or customized skills
+uirapia init --agents --force
 ```
 
 Core workflows installed into `.agents/skills/` and `.agents/subagents/`:

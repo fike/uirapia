@@ -2,7 +2,7 @@
 
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 
-Run `uirapia rules` (or `uirapia rules --format json`) to inspect all `58` built-in rules (`39` in `v0.1.0`, `10` Kubernetes/Helm/Terraform IaC rules in [ADR 0005](../adr/0005-zero-alloc-k8s-helm-terraform-iac.md), `3` OCI Container Image posture rules in [ADR 0008](../adr/0008-streaming-oci-container-image-inspection.md), `4` Sumex pipeline security rules, and `2` Rust TLS & cryptography rules). To add organization-specific `Tree-sitter` YAML SAST rules, see [Custom YAML SAST Rules & Zero-Trust Plugins](../how-to/custom-rules-and-plugins.md).
+Run `uirapia rules` (with optional `--engine <sast|secrets|sca|iac>`, `--severity <info|low|medium|high|critical>`, `--language <LANG>`, or `--format json`), or inspect a single rule with `uirapia rules explain <RULE_ID>`, to browse all `58` built-in rules (`39` in `v0.1.0`, `10` Kubernetes/Helm/Terraform IaC rules in [ADR 0005](../adr/0005-zero-alloc-k8s-helm-terraform-iac.md), `3` OCI Container Image posture rules in [ADR 0008](../adr/0008-streaming-oci-container-image-inspection.md), `4` Sumex pipeline security rules, and `2` Rust TLS & cryptography rules). To add organization-specific `Tree-sitter` YAML SAST rules, see [Custom YAML SAST Rules & Zero-Trust Plugins](../how-to/custom-rules-and-plugins.md).
 
 ## 1. Structural SAST (`uirapia-sast` — 29 Rules)
 

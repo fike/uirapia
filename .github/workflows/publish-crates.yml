@@ -4,6 +4,10 @@ name: Publish to crates.io
 on:
   workflow_dispatch:
 
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
 permissions:
   contents: read
 
@@ -68,6 +72,10 @@ jobs:
                 echo "crates.io new-crate rate limit reached; sleeping ${wait_sec}s before retrying ${crate}..."
                 rm -f "$out_file"
                 sleep "$wait_sec"
+              elif grep -qE "no matching package named|failed to select a version for the requirement|failed to verify package tarball" "$out_file"; then
+                echo "crates.io index propagation lag detected; sleeping 30s before retrying ${crate}..."
+                rm -f "$out_file"
+                sleep 30
               else
                 rm -f "$out_file"
                 exit 1

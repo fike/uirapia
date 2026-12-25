@@ -3,14 +3,16 @@
 //! Local `OpenSSF` Scorecard snapshot audit (`cargo xtask scorecard-local`).
 
 use std::collections::BTreeSet;
-use std::fs;
+use std::collections::hash_map::RandomState;
+use std::fs::{self, DirBuilder};
+use std::hash::BuildHasher;
 use std::io::{self, Write};
 #[cfg(unix)]
 use std::os::unix::fs as unix_fs;
 #[cfg(unix)]
-use std::os::unix::fs::PermissionsExt;
+use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 const SCORECARD_IMAGE: &str = "ghcr.io/ossf/scorecard@sha256:70b14bcf41b0a1dda48742257a95bf284f81a6dca866e5c96e3f533bb102666f";
@@ -56,12 +58,7 @@ pub(crate) fn run(root: &Path) -> Result<(), String> {
         );
     }
 
-    let nanos = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_nanos());
-    let tmp_root = env_temp_dir().join(format!("uirapia-scorecard-{}-{nanos}", std::process::id()));
-    fs::create_dir_all(&tmp_root)
-        .map_err(|err| format!("failed creating {}: {err}", tmp_root.display()))?;
+    let tmp_root = create_private_temp_dir(&env_temp_dir())?;
     let _guard = TempDirGuard(tmp_root.clone());
 
     let snap_dir = tmp_root.join("repo");
@@ -69,7 +66,7 @@ pub(crate) fn run(root: &Path) -> Result<(), String> {
         .map_err(|err| format!("failed creating {}: {err}", snap_dir.display()))?;
 
     stage_clean_snapshot(root, &snap_dir)?;
-    make_world_readable(&tmp_root)?;
+    make_world_readable(&snap_dir)?;
 
     let mount_arg = format!("{}:/repo:ro", snap_dir.display());
     let _ = writeln!(
@@ -89,16 +86,7 @@ pub(crate) fn run(root: &Path) -> Result<(), String> {
         .output()
         .map_err(|err| format!("failed spawning `docker run`: {err}"))?;
 
-    if output.stdout.is_empty() {
-        let stderr = String::from_utf8_lossy(&output.stderr);
-        return Err(format!(
-            "OpenSSF Scorecard container produced empty output ({}): {stderr}",
-            output.status
-        ));
-    }
-
-    let json = String::from_utf8(output.stdout)
-        .map_err(|err| format!("invalid UTF-8 from OpenSSF Scorecard: {err}"))?;
+    let json = check_docker_output(&output)?;
     let checks = parse_scorecard_checks(&json)?;
     if checks.is_empty() {
         return Err("OpenSSF Scorecard JSON contained zero checks".to_string());
@@ -127,6 +115,54 @@ fn env_temp_dir() -> PathBuf {
     std::env::temp_dir()
 }
 
+fn create_private_temp_dir(base: &Path) -> Result<PathBuf, String> {
+    for attempt in 0u32..16 {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let nonce = RandomState::new().hash_one((std::process::id(), nanos, attempt));
+        let candidate = base.join(format!(
+            "uirapia-scorecard-{}-{nonce:016x}-{attempt}",
+            std::process::id()
+        ));
+        let mut builder = DirBuilder::new();
+        #[cfg(unix)]
+        builder.mode(0o700);
+        match builder.create(&candidate) {
+            Ok(()) => return Ok(candidate),
+            Err(err) if err.kind() == io::ErrorKind::AlreadyExists => {}
+            Err(err) => {
+                return Err(format!(
+                    "failed creating private temp dir {}: {err}",
+                    candidate.display()
+                ));
+            }
+        }
+    }
+    Err("failed allocating unique private temp dir for scorecard-local".to_string())
+}
+
+fn check_docker_output(output: &Output) -> Result<String, String> {
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stdout_full = String::from_utf8_lossy(&output.stdout);
+        let stdout_head: String = stdout_full.chars().take(240).collect();
+        return Err(format!(
+            "OpenSSF Scorecard container failed ({}): stderr={stderr} stdout={stdout_head}",
+            output.status
+        ));
+    }
+    if output.stdout.is_empty() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(format!(
+            "OpenSSF Scorecard container produced empty output ({}): {stderr}",
+            output.status
+        ));
+    }
+    String::from_utf8(output.stdout.clone())
+        .map_err(|err| format!("invalid UTF-8 from OpenSSF Scorecard: {err}"))
+}
+
 fn stage_clean_snapshot(root: &Path, snap_dir: &Path) -> Result<(), String> {
     let mut rel_paths = BTreeSet::new();
     if root.join(".git").exists() {
@@ -146,10 +182,12 @@ fn stage_clean_snapshot(root: &Path, snap_dir: &Path) -> Result<(), String> {
                 .map_err(|err| format!("non-UTF-8 path in git index: {err}"))?;
             rel_paths.insert(rel);
         }
-        // Include untracked `.sumex/` pipeline definitions when testing pre-commit edits.
-        let sumex_dir = root.join(".sumex");
-        if sumex_dir.is_dir() {
-            collect_dir_rel_paths(root, &sumex_dir, &mut rel_paths)?;
+        // Include untracked `.sumex/` and `.github/` definitions when testing pre-commit edits.
+        for overlay in [".sumex", ".github"] {
+            let dir = root.join(overlay);
+            if dir.is_dir() {
+                collect_dir_rel_paths(root, &dir, &mut rel_paths)?;
+            }
         }
     } else {
         collect_dir_rel_paths(root, root, &mut rel_paths)?;
@@ -262,15 +300,13 @@ fn make_world_readable(_dir: &Path) -> Result<(), String> {
 }
 
 fn parse_scorecard_checks(json: &str) -> Result<Vec<ScorecardCheck>, String> {
-    let Some((_, after_key)) = json.split_once("\"checks\"") else {
-        return Err("missing `\"checks\"` array in Scorecard JSON".to_string());
-    };
-    let Some(arr_start) = after_key.find('[') else {
-        return Err("malformed `\"checks\"` array in Scorecard JSON".to_string());
-    };
-    let array_slice = after_key
-        .get(arr_start..)
-        .ok_or_else(|| "failed slicing `\"checks\"` array".to_string())?;
+    let val_start = find_top_level_value_start(json, "checks")
+        .ok_or_else(|| "missing top-level `\"checks\"` array in Scorecard JSON".to_string())?;
+    let array_slice = json
+        .get(val_start..)
+        .map(str::trim_start)
+        .filter(|s| s.starts_with('['))
+        .ok_or_else(|| "malformed top-level `\"checks\"` array in Scorecard JSON".to_string())?;
 
     let mut checks = Vec::new();
     let mut in_string = false;
@@ -458,11 +494,19 @@ fn evaluate_required_checks(checks: &[ScorecardCheck]) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
-    use super::{ScorecardCheck, evaluate_required_checks, parse_scorecard_checks};
+    use super::{
+        ScorecardCheck, TempDirGuard, check_docker_output, create_private_temp_dir,
+        evaluate_required_checks, parse_scorecard_checks, stage_clean_snapshot,
+    };
+    use std::fs;
+    #[cfg(unix)]
+    use std::os::unix::fs::PermissionsExt;
+    use std::process::{Command, Output};
 
     #[test]
     fn parses_scorecard_checks_and_enforces_thresholds() -> Result<(), String> {
         let sample = r#"{
+          "meta": { "note": "decoy \"checks\": [{\"name\":\"fake\",\"score\":0}]", "checks": [] },
           "score": 10.0,
           "checks": [
             {"details":null,"score":10,"reason":"no binaries found","name":"Binary-Artifacts","documentation":{"url":"https://example.invalid","short":"desc"}},
@@ -503,6 +547,62 @@ mod tests {
             .err()
             .ok_or_else(|| "expected threshold failure".to_string())?;
         assert!(err.contains("Pinned-Dependencies (7 < 10)"));
+        Ok(())
+    }
+
+    #[test]
+    fn scorecard_private_temp_docker_exit_and_github_staging() -> Result<(), String> {
+        let tmp_a = create_private_temp_dir(&std::env::temp_dir())?;
+        let _guard_a = TempDirGuard(tmp_a.clone());
+        let tmp_b = create_private_temp_dir(&std::env::temp_dir())?;
+        let _guard_b = TempDirGuard(tmp_b.clone());
+        assert_ne!(tmp_a, tmp_b);
+        #[cfg(unix)]
+        {
+            let mode = fs::metadata(&tmp_a)
+                .map_err(|e| e.to_string())?
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o700);
+        }
+
+        let fail_status = Command::new("false").status().map_err(|e| e.to_string())?;
+        let bad_out = Output {
+            status: fail_status,
+            stdout: br#"{"checks":[]}"#.to_vec(),
+            stderr: b"boom".to_vec(),
+        };
+        assert!(check_docker_output(&bad_out).is_err());
+
+        let repo = tmp_a.join("repo");
+        let snap = tmp_a.join("snap");
+        fs::create_dir_all(repo.join(".github/workflows")).map_err(|e| e.to_string())?;
+        fs::create_dir_all(repo.join(".sumex")).map_err(|e| e.to_string())?;
+        fs::create_dir_all(&snap).map_err(|e| e.to_string())?;
+        let init_ok = Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&repo)
+            .status()
+            .is_ok_and(|s| s.success());
+        if init_ok {
+            fs::write(repo.join("tracked.txt"), "ok").map_err(|e| e.to_string())?;
+            let _ = Command::new("git")
+                .args(["add", "tracked.txt"])
+                .current_dir(&repo)
+                .status();
+            fs::write(repo.join(".github/workflows/new.yml"), "name: new\n")
+                .map_err(|e| e.to_string())?;
+            fs::write(repo.join(".sumex/pipeline.ts"), "export default {};\n")
+                .map_err(|e| e.to_string())?;
+            fs::write(repo.join("untracked.tmp"), "ignore").map_err(|e| e.to_string())?;
+
+            stage_clean_snapshot(&repo, &snap)?;
+            assert!(snap.join("tracked.txt").is_file());
+            assert!(snap.join(".github/workflows/new.yml").is_file());
+            assert!(snap.join(".sumex/pipeline.ts").is_file());
+            assert!(!snap.join("untracked.tmp").exists());
+        }
         Ok(())
     }
 }

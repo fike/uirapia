@@ -849,14 +849,40 @@ fn check_spdx_headers(root: &Path) -> Result<(), String> {
     }
 
     let mut missing = Vec::new();
-    let mut stack = vec![root.join("crates"), root.join("xtask"), root.join(".sumex")];
+    let root_cargo = root.join("Cargo.toml");
+    if !root_cargo.is_file() {
+        return Err(format!("missing required {}", root_cargo.display()));
+    }
+    let root_cargo_text = fs::read_to_string(&root_cargo)
+        .map_err(|err| format!("failed reading {}: {err}", root_cargo.display()))?;
+    let root_head: String = root_cargo_text
+        .lines()
+        .take(5)
+        .collect::<Vec<_>>()
+        .join("\n");
+    if !root_head.contains("SPDX-License-Identifier: Apache-2.0") {
+        missing.push(root_cargo.display().to_string());
+    }
+
+    let mut stack = vec![
+        root.join("crates"),
+        root.join("xtask"),
+        root.join(".sumex"),
+        root.join("fuzz"),
+    ];
     while let Some(dir) = stack.pop() {
+        if !dir.exists() {
+            continue;
+        }
         let entries =
             fs::read_dir(&dir).map_err(|err| format!("failed reading {}: {err}", dir.display()))?;
         for entry in entries {
             let entry = entry.map_err(|err| err.to_string())?;
             let path = entry.path();
             if path.is_dir() {
+                if path.file_name().and_then(|n| n.to_str()) == Some("target") {
+                    continue;
+                }
                 stack.push(path);
                 continue;
             }
@@ -1134,7 +1160,98 @@ fn postprocess_mdbook_dir(docs_root: &Path, dir: &Path) -> Result<(), String> {
     Ok(())
 }
 
+const PROTECTED_SITE_DIRS: &[&str] = &[
+    ".git",
+    ".github",
+    ".agents",
+    ".claude",
+    ".cursor",
+    ".vscode",
+    ".sumex",
+    "crates",
+    "docs",
+    "site",
+    "rules",
+    "testdata",
+    "xtask",
+    "fuzz",
+    "integrations",
+    "changelog.d",
+    "presentations",
+];
+
+fn resolve_confined_site_out_dir(root: &Path, raw: &Path) -> Result<PathBuf, String> {
+    if raw.as_os_str().is_empty() {
+        return Err("`build-site --out` path cannot be empty".to_string());
+    }
+    for comp in raw.components() {
+        if matches!(comp, std::path::Component::ParentDir) {
+            return Err(format!(
+                "`build-site --out` `{}` must not contain `..` traversal",
+                raw.display()
+            ));
+        }
+    }
+    let resolved = if raw.is_absolute() {
+        if !raw.starts_with(root) {
+            return Err(format!(
+                "`build-site --out` `{}` must remain inside workspace root `{}`",
+                raw.display(),
+                root.display()
+            ));
+        }
+        raw.to_path_buf()
+    } else {
+        root.join(raw)
+    };
+    let rel = resolved
+        .strip_prefix(root)
+        .map_err(|_| "failed stripping workspace root from `build-site --out`".to_string())?;
+    let mut normalized = Vec::new();
+    let mut cursor = root.to_path_buf();
+    for comp in rel.components() {
+        match comp {
+            std::path::Component::CurDir => {}
+            std::path::Component::Normal(seg) => {
+                normalized.push(seg.to_os_string());
+                cursor.push(seg);
+                if let Ok(meta) = fs::symlink_metadata(&cursor)
+                    && meta.file_type().is_symlink()
+                {
+                    return Err(format!(
+                        "`build-site --out` component `{}` is a symlink (forbidden)",
+                        cursor.display()
+                    ));
+                }
+            }
+            _ => {
+                return Err(format!(
+                    "`build-site --out` `{}` contains unsupported path component",
+                    raw.display()
+                ));
+            }
+        }
+    }
+    let Some(first) = normalized.first() else {
+        return Err("`build-site --out` cannot target the workspace root".to_string());
+    };
+    if let Some(first_str) = first.to_str()
+        && PROTECTED_SITE_DIRS.contains(&first_str)
+    {
+        return Err(format!(
+            "`build-site --out` cannot target protected repository directory `{first_str}`"
+        ));
+    }
+    let mut final_path = root.to_path_buf();
+    for seg in normalized {
+        final_path.push(seg);
+    }
+    Ok(final_path)
+}
+
 fn build_site(root: &Path, out_dir: &Path) -> Result<(), String> {
+    let out_dir = resolve_confined_site_out_dir(root, out_dir)?;
+    let out_dir = out_dir.as_path();
     let site_dir = root.join("site");
     let mdbook_dir = site_dir.join("mdbook");
     if !mdbook_dir.join("book.toml").is_file() {
@@ -1245,39 +1362,59 @@ fn build_site(root: &Path, out_dir: &Path) -> Result<(), String> {
 
 fn parse_out_dir(root: &Path, args: &[String]) -> Result<PathBuf, String> {
     match args.get(1..) {
-        None | Some([]) => Ok(root.join(".site-dist")),
-        Some([flag, val]) if flag == "--out" => {
-            let path = PathBuf::from(val);
-            Ok(if path.is_absolute() {
-                path
-            } else {
-                root.join(path)
-            })
-        }
+        None | Some([]) => resolve_confined_site_out_dir(root, Path::new(".site-dist")),
+        Some([flag, val]) if flag == "--out" => resolve_confined_site_out_dir(root, Path::new(val)),
         Some([flag]) if flag == "--out" => Err("missing directory value after `--out`".to_string()),
         Some([other, ..]) => Err(format!("unknown argument for `build-site`: {other}")),
     }
+}
+
+fn parse_sync_agents_args(rest: &[String]) -> Result<bool, String> {
+    match rest {
+        [] => Ok(false),
+        [flag] if flag == "--check" => Ok(true),
+        [other, ..] => Err(format!(
+            "unknown argument for `sync-agents`: `{other}` (usage: cargo xtask sync-agents [--check])"
+        )),
+    }
+}
+
+fn ensure_no_extra_args(cmd: &str, rest: &[String]) -> Result<(), String> {
+    if let Some(extra) = rest.first() {
+        return Err(format!("unexpected argument `{extra}` for `{cmd}`"));
+    }
+    Ok(())
 }
 
 fn main() -> ExitCode {
     let result = (|| -> Result<(), String> {
         let root = workspace_root()?;
         let args: Vec<String> = env::args().skip(1).collect();
+        let rest = args.get(1..).unwrap_or(&[]);
         match args.first().map(String::as_str) {
             Some("sync-agents") => {
-                let check_only = args.iter().any(|a| a == "--check");
+                let check_only = parse_sync_agents_args(rest)?;
                 sync_agents(&root, check_only)
             }
             Some("changelog") => changelog::run(&root, &args),
-            Some("check-docs") => release_check::check_fast_repo_parity(&root),
-            Some("verify") => verify(&root),
+            Some("check-docs") => {
+                ensure_no_extra_args("check-docs", rest)?;
+                release_check::check_fast_repo_parity(&root)
+            }
+            Some("verify") => {
+                ensure_no_extra_args("verify", rest)?;
+                verify(&root)
+            }
             Some("release-check") => release_check::run(&root, &args),
             Some("release-macos") => release_macos::run(&root, &args),
             Some("build-site") => {
                 let out_dir = parse_out_dir(&root, &args)?;
                 build_site(&root, &out_dir)
             }
-            Some("scorecard-local") => scorecard::run(&root),
+            Some("scorecard-local") => {
+                ensure_no_extra_args("scorecard-local", rest)?;
+                scorecard::run(&root)
+            }
             _ => Err(
                 "usage: cargo xtask <sync-agents [--check] | changelog [--check | --version X.Y.Z [--date YYYY-MM-DD] [--dry-run]] | check-docs | verify | release-check [--tag vX.Y.Z] | release-macos [OPTIONS] | build-site [--out <dir>] | scorecard-local>"
                     .to_string(),
@@ -1297,7 +1434,8 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::{
-        check_spdx_headers, load_subagents_from, postprocess_mdbook_html, prune_orphaned_entries,
+        check_spdx_headers, ensure_no_extra_args, load_subagents_from, parse_out_dir,
+        parse_sync_agents_args, postprocess_mdbook_html, prune_orphaned_entries,
         validate_init_cmd_parity, validate_pack_subagents, validate_skills_dir,
     };
     use std::collections::BTreeSet;
@@ -1502,10 +1640,12 @@ mod tests {
     }
 
     #[test]
-    fn check_spdx_headers_covers_sumex_pipeline_ts() -> Result<(), String> {
+    fn check_spdx_headers_covers_root_cargo_sumex_and_fuzz_skipping_target() -> Result<(), String> {
         let root = temp_dir("uirapia-xtask-spdx")?;
         fs::create_dir_all(root.join("crates")).map_err(|e| e.to_string())?;
         fs::create_dir_all(root.join("xtask")).map_err(|e| e.to_string())?;
+        fs::create_dir_all(root.join("fuzz/fuzz_targets")).map_err(|e| e.to_string())?;
+        fs::create_dir_all(root.join("fuzz/target/debug")).map_err(|e| e.to_string())?;
         let _cleanup = Cleanup(root.clone());
 
         assert!(check_spdx_headers(&root).is_err());
@@ -1513,17 +1653,104 @@ mod tests {
         fs::create_dir_all(root.join(".sumex")).map_err(|e| e.to_string())?;
         let pipeline = root.join(".sumex/pipeline.ts");
         fs::write(&pipeline, "export default {};\n").map_err(|e| e.to_string())?;
-        let missing_err = check_spdx_headers(&root)
-            .err()
-            .ok_or_else(|| "expected missing SPDX error".to_string())?;
-        assert!(missing_err.contains("pipeline.ts"));
+        assert!(check_spdx_headers(&root).is_err());
 
         fs::write(
             &pipeline,
             "// SPDX-License-Identifier: Apache-2.0\nexport default {};\n",
         )
         .map_err(|e| e.to_string())?;
+        fs::write(root.join("Cargo.toml"), "[workspace]\n").map_err(|e| e.to_string())?;
+        assert!(
+            check_spdx_headers(&root)
+                .err()
+                .is_some_and(|e| e.contains("Cargo.toml"))
+        );
+
+        fs::write(
+            root.join("Cargo.toml"),
+            "# SPDX-License-Identifier: Apache-2.0\n[workspace]\n",
+        )
+        .map_err(|e| e.to_string())?;
+        fs::write(root.join("fuzz/Cargo.toml"), "[package]\n").map_err(|e| e.to_string())?;
+        fs::write(root.join("fuzz/target/debug/gen.rs"), "fn main() {}\n")
+            .map_err(|e| e.to_string())?;
+        assert!(
+            check_spdx_headers(&root)
+                .err()
+                .is_some_and(|e| e.contains("fuzz/Cargo.toml"))
+        );
+
+        fs::write(
+            root.join("fuzz/Cargo.toml"),
+            "# SPDX-License-Identifier: Apache-2.0\n[package]\n",
+        )
+        .map_err(|e| e.to_string())?;
+        fs::write(
+            root.join("fuzz/fuzz_targets/t.rs"),
+            "// SPDX-License-Identifier: Apache-2.0\n",
+        )
+        .map_err(|e| e.to_string())?;
         check_spdx_headers(&root)?;
+        Ok(())
+    }
+
+    #[test]
+    fn parse_sync_agents_and_build_site_out_dir_are_strict_and_confined() -> Result<(), String> {
+        assert!(!parse_sync_agents_args(&[])?);
+        assert!(parse_sync_agents_args(&["--check".to_string()])?);
+        assert!(parse_sync_agents_args(&["--chek".to_string()]).is_err());
+        assert!(parse_sync_agents_args(&["--check".to_string(), "extra".to_string()]).is_err());
+        assert!(ensure_no_extra_args("verify", &[]).is_ok());
+        assert!(ensure_no_extra_args("verify", &["extra".to_string()]).is_err());
+
+        let root = temp_dir("uirapia-xtask-out")?;
+        let _cleanup = Cleanup(root.clone());
+        assert_eq!(
+            parse_out_dir(&root, &["build-site".to_string()])?,
+            root.join(".site-dist")
+        );
+        assert_eq!(
+            parse_out_dir(
+                &root,
+                &[
+                    "build-site".to_string(),
+                    "--out".to_string(),
+                    "dist/site".to_string(),
+                ]
+            )?,
+            root.join("dist/site")
+        );
+        for bad in [".", "../escape", "/tmp/outside", "crates", ".git", ""] {
+            assert!(
+                parse_out_dir(
+                    &root,
+                    &[
+                        "build-site".to_string(),
+                        "--out".to_string(),
+                        bad.to_string(),
+                    ]
+                )
+                .is_err(),
+                "expected rejection for `{bad}`"
+            );
+        }
+        #[cfg(unix)]
+        {
+            let link = root.join("sym-out");
+            std::os::unix::fs::symlink("/tmp", &link).map_err(|e| e.to_string())?;
+            assert!(
+                parse_out_dir(
+                    &root,
+                    &[
+                        "build-site".to_string(),
+                        "--out".to_string(),
+                        "sym-out".to_string(),
+                    ]
+                )
+                .is_err()
+            );
+        }
         Ok(())
     }
 

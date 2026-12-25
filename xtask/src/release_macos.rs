@@ -55,6 +55,13 @@ impl MacosTarget {
         }
     }
 
+    const fn macho_cputype(self) -> u32 {
+        match self {
+            Self::Aarch64 => 0x0100_000c,
+            Self::X86_64 => 0x0100_0007,
+        }
+    }
+
     fn parse(raw: &str) -> Result<Vec<Self>, String> {
         match raw {
             "all" => Ok(Self::ALL.to_vec()),
@@ -555,21 +562,26 @@ fn resolve_osxcross_toolchain(
     })
 }
 
-fn build_prefixed_path(bin_dir: &Path) -> OsString {
-    match env::var_os("PATH") {
-        Some(existing) if !existing.is_empty() => {
-            let mut joined = bin_dir.as_os_str().to_os_string();
-            joined.push(":");
-            joined.push(existing);
-            joined
-        }
-        _ => bin_dir.as_os_str().to_os_string(),
+fn build_prefixed_path(bin_dir: &Path) -> Result<OsString, String> {
+    let mut paths = vec![bin_dir.to_path_buf()];
+    if let Some(existing) = env::var_os("PATH")
+        && !existing.is_empty()
+    {
+        paths.extend(env::split_paths(&existing));
     }
+    env::join_paths(paths)
+        .map_err(|err| format!("failed joining PATH with {}: {err}", bin_dir.display()))
 }
 
-fn validate_macho_release_binary(bin_path: &Path) -> Result<u64, String> {
-    let meta = fs::metadata(bin_path)
+fn validate_macho_release_binary(bin_path: &Path, target: MacosTarget) -> Result<u64, String> {
+    let meta = fs::symlink_metadata(bin_path)
         .map_err(|err| format!("failed stating {}: {err}", bin_path.display()))?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(format!(
+            "release binary `{}` must be a regular non-symlink file",
+            bin_path.display()
+        ));
+    }
     let size = meta.len();
     if check_release_binary_budget(bin_path, size)? == BinarySizeVerdict::Warn {
         let scaled_mib = (size.saturating_mul(100)) / (1024 * 1024);
@@ -584,30 +596,47 @@ fn validate_macho_release_binary(bin_path: &Path) -> Result<u64, String> {
 
     let mut file = File::open(bin_path)
         .map_err(|err| format!("failed opening {}: {err}", bin_path.display()))?;
-    let mut magic = [0u8; 4];
-    file.read_exact(&mut magic).map_err(|err| {
+    let mut header = [0u8; 8];
+    file.read_exact(&mut header).map_err(|err| {
         format!(
-            "failed reading Mach-O header from {}: {err}",
+            "failed reading 8-byte Mach-O header from {}: {err}",
             bin_path.display()
         )
     })?;
 
+    let magic = header.get(..4).unwrap_or(&[]);
     if magic == [0x7f, b'E', b'L', b'F'] {
         return Err(format!(
             "ELF binary detected at {} (host binary leaked instead of macOS Mach-O)",
             bin_path.display()
         ));
     }
-
-    let valid_macho = matches!(
-        magic,
-        [0xcf, 0xfa, 0xed, 0xfe] | [0xfe, 0xed, 0xfa, 0xcf] | [0xca, 0xfe, 0xba, 0xbe]
-    );
-    if !valid_macho {
+    if magic == [0xca, 0xfe, 0xba, 0xbe] {
         return Err(format!(
-            "invalid Mach-O magic bytes {:02x?} in {} (expected 64-bit Mach-O or Fat header)",
-            magic,
+            "ambiguous 0xCAFEBABE magic detected in {} (expected thin 64-bit little-endian Mach-O MH_MAGIC_64)",
             bin_path.display()
+        ));
+    }
+    if magic != [0xcf, 0xfa, 0xed, 0xfe] {
+        return Err(format!(
+            "invalid Mach-O magic bytes {magic:02x?} in {} (expected MH_MAGIC_64 [cf, fa, ed, fe])",
+            bin_path.display()
+        ));
+    }
+
+    let cpu_slice = header
+        .get(4..8)
+        .ok_or_else(|| "missing Mach-O cputype bytes".to_string())?;
+    let cpu_arr: [u8; 4] = cpu_slice
+        .try_into()
+        .map_err(|_| "invalid Mach-O cputype length".to_string())?;
+    let actual_cpu = u32::from_le_bytes(cpu_arr);
+    let expected_cpu = target.macho_cputype();
+    if actual_cpu != expected_cpu {
+        return Err(format!(
+            "Mach-O cputype mismatch in {} for `{}`: got 0x{actual_cpu:08x}, expected 0x{expected_cpu:08x}",
+            bin_path.display(),
+            target.triple()
         ));
     }
 
@@ -646,7 +675,7 @@ fn build_and_package_target(
         .env("SDKROOT", &tc.sdk_root)
         .env("MACOSX_DEPLOYMENT_TARGET", &tc.deployment_target)
         .env("OSXCROSS_NO_INCLUDE_PATH_WARNINGS", "1")
-        .env("PATH", build_prefixed_path(&tc.bin_dir))
+        .env("PATH", build_prefixed_path(&tc.bin_dir)?)
         .status()
         .map_err(|err| format!("failed spawning `cargo build` for `{triple}`: {err}"))?;
     if !status.success() {
@@ -655,11 +684,12 @@ fn build_and_package_target(
         ));
     }
 
-    let target_root = env::var_os("CARGO_TARGET_DIR")
-        .filter(|v| !v.is_empty())
-        .map_or_else(|| root.join("target"), PathBuf::from);
+    let target_root = crate::release_check::resolve_cargo_target_dir(
+        root,
+        env::var_os("CARGO_TARGET_DIR").as_deref(),
+    );
     let bin_path = target_root.join(triple).join("release/uirapia");
-    let size = validate_macho_release_binary(&bin_path)?;
+    let size = validate_macho_release_binary(&bin_path, tc.target)?;
     let _ = writeln!(
         io::stdout(),
         "xtask release-macos: verified Mach-O `{triple}` binary ({size} B < {MAX_RELEASE_BINARY_BYTES} B)"
@@ -684,6 +714,7 @@ fn build_and_package_target(
     let archive_name = format!("{stage_name}.tar.gz");
     let archive_path = out_dir.join(&archive_name);
     let tar_status = Command::new("tar")
+        .env("COPYFILE_DISABLE", "1")
         .args(["-C"])
         .arg(out_dir)
         .args(["-czf", &archive_name, &stage_name])
@@ -801,6 +832,88 @@ fn sign_manifest_cosign(root: &Path, manifest_path: &Path) -> Result<PathBuf, St
     Ok(bundle_path)
 }
 
+fn ensure_regular_non_symlink(path: &Path) -> Result<(), String> {
+    let meta = fs::symlink_metadata(path).map_err(|err| {
+        format!(
+            "`--upload-only` missing expected artifact `{}`: {err}",
+            path.display()
+        )
+    })?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(format!(
+            "`--upload-only` refuses symlink or non-regular artifact `{}`",
+            path.display()
+        ));
+    }
+    Ok(())
+}
+
+fn parse_sha256sums_manifest(body: &str) -> Result<BTreeMap<String, String>, String> {
+    let mut entries = BTreeMap::new();
+    for raw_line in body.lines() {
+        let line = raw_line.trim();
+        if line.is_empty() {
+            continue;
+        }
+        let mut parts = line.split_whitespace();
+        let Some(hex) = parts.next() else {
+            continue;
+        };
+        let Some(raw_name) = parts.next() else {
+            return Err(format!(
+                "malformed SHA256SUMS line (missing filename): `{line}`"
+            ));
+        };
+        if parts.next().is_some() || hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit())
+        {
+            return Err(format!("malformed SHA256SUMS line: `{line}`"));
+        }
+        let name = raw_name.strip_prefix('*').unwrap_or(raw_name);
+        entries.insert(name.to_string(), hex.to_ascii_lowercase());
+    }
+    Ok(entries)
+}
+
+fn verify_upload_only_artifacts(
+    root: &Path,
+    archives: &[PathBuf],
+    manifest_path: &Path,
+    sigstore_candidate: &Path,
+) -> Result<(), String> {
+    for path in archives
+        .iter()
+        .map(PathBuf::as_path)
+        .chain(std::iter::once(manifest_path))
+    {
+        ensure_regular_non_symlink(path)?;
+    }
+    if fs::symlink_metadata(sigstore_candidate).is_ok() {
+        ensure_regular_non_symlink(sigstore_candidate)?;
+    }
+    let manifest_body = fs::read_to_string(manifest_path)
+        .map_err(|err| format!("failed reading {}: {err}", manifest_path.display()))?;
+    let expected = parse_sha256sums_manifest(&manifest_body)?;
+    for archive in archives {
+        let name = archive
+            .file_name()
+            .and_then(|n| n.to_str())
+            .ok_or_else(|| format!("non-UTF-8 archive name: {}", archive.display()))?;
+        let Some(want) = expected.get(name) else {
+            return Err(format!(
+                "manifest `{}` missing checksum entry for `{name}`",
+                manifest_path.display()
+            ));
+        };
+        let actual = compute_sha256_hex(root, archive)?;
+        if actual != *want {
+            return Err(format!(
+                "SHA-256 mismatch for `{name}`: expected {want}, got {actual}"
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn run_upload_only(
     root: &Path,
     opts: &ReleaseMacosOptions,
@@ -830,14 +943,7 @@ fn run_upload_only(
         return Ok(());
     }
 
-    for path in archives.iter().chain(std::iter::once(&manifest_path)) {
-        if !path.is_file() {
-            return Err(format!(
-                "`--upload-only` missing expected artifact `{}`",
-                path.display()
-            ));
-        }
-    }
+    verify_upload_only_artifacts(root, &archives, &manifest_path, &sigstore_candidate)?;
 
     let sigstore_path = if opts.sign {
         Some(sign_manifest_cosign(root, &manifest_path)?)
@@ -856,6 +962,27 @@ fn run_upload_only(
     )
 }
 
+fn coordinate_release_upload<V, U, C>(view: V, upload: U, create: C) -> Result<(), String>
+where
+    V: Fn() -> Result<bool, String>,
+    U: Fn() -> Result<(), String>,
+    C: Fn() -> Result<(), String>,
+{
+    if view()? {
+        return upload();
+    }
+    match create() {
+        Ok(()) => Ok(()),
+        Err(create_err) => {
+            if view().unwrap_or(false) {
+                upload()
+            } else {
+                Err(create_err)
+            }
+        }
+    }
+}
+
 fn upload_macos_assets(
     root: &Path,
     tag: &str,
@@ -863,30 +990,40 @@ fn upload_macos_assets(
     manifest_path: &Path,
     sigstore_path: Option<&Path>,
 ) -> Result<(), String> {
-    let release_exists = Command::new("gh")
-        .args(["release", "view", tag])
-        .current_dir(root)
-        .output()
-        .map_err(|err| format!("failed spawning `gh release view`: {err}"))?
-        .status
-        .success();
-
     let mut asset_args: Vec<&Path> = archives.iter().map(PathBuf::as_path).collect();
     asset_args.push(manifest_path);
     if let Some(bundle) = sigstore_path {
         asset_args.push(bundle);
     }
 
-    let status = if release_exists {
+    let view = || {
+        Ok(Command::new("gh")
+            .args(["release", "view", tag])
+            .current_dir(root)
+            .output()
+            .map_err(|err| format!("failed spawning `gh release view`: {err}"))?
+            .status
+            .success())
+    };
+    let upload = || {
         let mut cmd = Command::new("gh");
         cmd.args(["release", "upload", tag, "--clobber"])
             .current_dir(root);
         for asset in &asset_args {
             cmd.arg(asset);
         }
-        cmd.status()
-            .map_err(|err| format!("failed spawning `gh release upload`: {err}"))?
-    } else {
+        let status = cmd
+            .status()
+            .map_err(|err| format!("failed spawning `gh release upload`: {err}"))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(format!(
+                "`gh release upload` for `{tag}` failed with {status}"
+            ))
+        }
+    };
+    let create = || {
         let mut cmd = Command::new("gh");
         cmd.args([
             "release",
@@ -900,15 +1037,19 @@ fn upload_macos_assets(
         for asset in &asset_args {
             cmd.arg(asset);
         }
-        cmd.status()
-            .map_err(|err| format!("failed spawning `gh release create`: {err}"))?
+        let status = cmd
+            .status()
+            .map_err(|err| format!("failed spawning `gh release create`: {err}"))?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(format!(
+                "`gh release create` for `{tag}` failed with {status}"
+            ))
+        }
     };
 
-    if !status.success() {
-        return Err(format!(
-            "`gh` release asset upload for `{tag}` failed with {status}"
-        ));
-    }
+    coordinate_release_upload(view, upload, create)?;
     let _ = writeln!(
         io::stdout(),
         "xtask release-macos: uploaded {} asset(s) to GitHub Release `{tag}`.",
@@ -957,10 +1098,12 @@ fn print_dry_run(
 #[cfg(test)]
 mod tests {
     use super::{
-        MacosTarget, ReleaseAction, format_sha256sums_manifest, parse_args, parse_sha256_line,
+        MacosTarget, ReleaseAction, build_prefixed_path, compute_sha256_hex,
+        coordinate_release_upload, format_sha256sums_manifest, parse_args, parse_sha256_line,
         resolve_confined_out_dir, resolve_osxcross_toolchain, resolve_sdk_root,
-        validate_macho_release_binary,
+        validate_macho_release_binary, verify_upload_only_artifacts,
     };
+    use std::cell::Cell;
     use std::collections::BTreeMap;
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -1018,6 +1161,9 @@ mod tests {
         assert!(custom.sign && custom.dry_run);
         assert_eq!(custom.deployment_target, "12.0");
 
+        assert!(parse_args(&["--tag".to_string(), "v0.4.0-rc.1".to_string()]).is_ok());
+        assert!(parse_args(&["--tag".to_string(), "v0.4.0-a/b".to_string()]).is_err());
+        assert!(parse_args(&["--tag".to_string(), "v0.4.0-../x".to_string()]).is_err());
         assert!(parse_args(&["--tag".to_string(), "0.4.0".to_string()]).is_err());
         assert!(parse_args(&["--target".to_string(), "unknown".to_string()]).is_err());
         assert!(parse_args(&["--upload".to_string(), "--upload-only".to_string()]).is_err());
@@ -1068,28 +1214,154 @@ mod tests {
     }
 
     #[test]
-    fn validate_macho_release_binary_accepts_macho64_and_rejects_elf_and_empty()
-    -> Result<(), String> {
+    fn validate_macho_release_binary_checks_magic_cputype_and_symlinks() -> Result<(), String> {
         let (dir, _cleanup) = temp_dir_case("macho")?;
 
-        let macho_arm = dir.join("uirapia-macho");
-        fs::write(&macho_arm, [0xcf, 0xfa, 0xed, 0xfe, 0x0c, 0x00]).map_err(|e| e.to_string())?;
-        assert_eq!(validate_macho_release_binary(&macho_arm)?, 6);
+        let macho_arm = dir.join("uirapia-arm64");
+        fs::write(&macho_arm, [0xcf, 0xfa, 0xed, 0xfe, 0x0c, 0x00, 0x00, 0x01])
+            .map_err(|e| e.to_string())?;
+        assert_eq!(
+            validate_macho_release_binary(&macho_arm, MacosTarget::Aarch64)?,
+            8
+        );
+        assert!(validate_macho_release_binary(&macho_arm, MacosTarget::X86_64).is_err());
 
-        let macho_fat = dir.join("uirapia-fat");
-        fs::write(&macho_fat, [0xca, 0xfe, 0xba, 0xbe, 0x00, 0x00]).map_err(|e| e.to_string())?;
-        assert_eq!(validate_macho_release_binary(&macho_fat)?, 6);
+        let macho_x64 = dir.join("uirapia-x64");
+        fs::write(&macho_x64, [0xcf, 0xfa, 0xed, 0xfe, 0x07, 0x00, 0x00, 0x01])
+            .map_err(|e| e.to_string())?;
+        assert_eq!(
+            validate_macho_release_binary(&macho_x64, MacosTarget::X86_64)?,
+            8
+        );
+        assert!(validate_macho_release_binary(&macho_x64, MacosTarget::Aarch64).is_err());
+
+        let java_magic = dir.join("uirapia-cafebabe");
+        fs::write(
+            &java_magic,
+            [0xca, 0xfe, 0xba, 0xbe, 0x00, 0x00, 0x00, 0x02],
+        )
+        .map_err(|e| e.to_string())?;
+        assert!(
+            validate_macho_release_binary(&java_magic, MacosTarget::Aarch64)
+                .err()
+                .is_some_and(|e| e.contains("0xCAFEBABE"))
+        );
 
         let elf_bin = dir.join("uirapia-elf");
-        fs::write(&elf_bin, [0x7f, b'E', b'L', b'F', 0x02]).map_err(|e| e.to_string())?;
-        let elf_err = validate_macho_release_binary(&elf_bin)
-            .err()
-            .ok_or_else(|| "expected ELF rejection".to_string())?;
-        assert!(elf_err.contains("ELF"));
+        fs::write(&elf_bin, [0x7f, b'E', b'L', b'F', 0x02, 0x01, 0x01, 0x00])
+            .map_err(|e| e.to_string())?;
+        assert!(
+            validate_macho_release_binary(&elf_bin, MacosTarget::Aarch64)
+                .err()
+                .is_some_and(|e| e.contains("ELF"))
+        );
 
-        let empty_bin = dir.join("uirapia-empty");
-        fs::write(&empty_bin, []).map_err(|e| e.to_string())?;
-        assert!(validate_macho_release_binary(&empty_bin).is_err());
+        let short_bin = dir.join("uirapia-short");
+        fs::write(&short_bin, [0xcf, 0xfa, 0xed, 0xfe]).map_err(|e| e.to_string())?;
+        assert!(validate_macho_release_binary(&short_bin, MacosTarget::Aarch64).is_err());
+
+        #[cfg(unix)]
+        {
+            let link = dir.join("uirapia-link");
+            std::os::unix::fs::symlink(&macho_arm, &link).map_err(|e| e.to_string())?;
+            assert!(validate_macho_release_binary(&link, MacosTarget::Aarch64).is_err());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn verify_upload_artifacts_path_helper_and_race_safe_coordination() -> Result<(), String> {
+        let (dir, _cleanup) = temp_dir_case("upload")?;
+        let archive = dir.join("uirapia-v0.4.0-aarch64-apple-darwin.tar.gz");
+        let manifest = dir.join("SHA256SUMS.macos.txt");
+        let sigstore = dir.join("SHA256SUMS.macos.txt.sigstore.json");
+        fs::write(&archive, b"archive-bytes").map_err(|e| e.to_string())?;
+        let digest = compute_sha256_hex(&dir, &archive)?;
+        fs::write(
+            &manifest,
+            format!("{digest}  uirapia-v0.4.0-aarch64-apple-darwin.tar.gz\n"),
+        )
+        .map_err(|e| e.to_string())?;
+        verify_upload_only_artifacts(&dir, std::slice::from_ref(&archive), &manifest, &sigstore)?;
+
+        fs::write(&archive, b"tampered-bytes").map_err(|e| e.to_string())?;
+        assert!(
+            verify_upload_only_artifacts(
+                &dir,
+                std::slice::from_ref(&archive),
+                &manifest,
+                &sigstore
+            )
+            .is_err()
+        );
+
+        fs::write(&manifest, format!("{digest}  other.tar.gz\n")).map_err(|e| e.to_string())?;
+        assert!(
+            verify_upload_only_artifacts(
+                &dir,
+                std::slice::from_ref(&archive),
+                &manifest,
+                &sigstore
+            )
+            .is_err()
+        );
+
+        #[cfg(unix)]
+        {
+            let link = dir.join("link.tar.gz");
+            std::os::unix::fs::symlink(&archive, &link).map_err(|e| e.to_string())?;
+            assert!(verify_upload_only_artifacts(&dir, &[link], &manifest, &sigstore).is_err());
+        }
+
+        let joined = build_prefixed_path(&dir)?;
+        assert_eq!(std::env::split_paths(&joined).next(), Some(dir));
+
+        let uploads = Cell::new(0u32);
+        coordinate_release_upload(
+            || Ok(true),
+            || {
+                uploads.set(uploads.get() + 1);
+                Ok(())
+            },
+            || Err("should not create".to_string()),
+        )?;
+        assert_eq!(uploads.get(), 1);
+
+        let creates = Cell::new(0u32);
+        coordinate_release_upload(
+            || Ok(false),
+            || Err("should not upload".to_string()),
+            || {
+                creates.set(creates.get() + 1);
+                Ok(())
+            },
+        )?;
+        assert_eq!(creates.get(), 1);
+
+        let race_views = Cell::new(0u32);
+        let race_uploads = Cell::new(0u32);
+        coordinate_release_upload(
+            || {
+                let n = race_views.get();
+                race_views.set(n + 1);
+                Ok(n >= 1)
+            },
+            || {
+                race_uploads.set(race_uploads.get() + 1);
+                Ok(())
+            },
+            || Err("already exists".to_string()),
+        )?;
+        assert_eq!(race_uploads.get(), 1);
+
+        assert!(
+            coordinate_release_upload(
+                || Ok(false),
+                || Ok(()),
+                || Err("permission denied".to_string()),
+            )
+            .is_err_and(|e| e.contains("permission denied"))
+        );
         Ok(())
     }
 

@@ -1,51 +1,76 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 360" role="img" aria-labelledby="bench-sca-title bench-sca-desc">
+<svg class="uirapia-svg-bench" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 360" role="img" aria-labelledby="bench-sca-title bench-sca-desc">
   <!-- SPDX-License-Identifier: Apache-2.0 -->
   <title id="bench-sca-title">Uirapia SCA Source Reachability Noise Reduction</title>
   <desc id="bench-sca-desc">Across 1,610 synced OSV.dev vulnerability matches on five 2025 repositories (nest, prometheus, uv, mastodon, spring-boot), Uirapia identifies 443 reachable findings and filters 1,167 unreachable transitive dependencies, reducing alert noise by 72.5%.</desc>
   <style>
-    :root {
-      --bg: #f2f3ed;
-      --surface: #fafbf7;
-      --surface-alt: #e6e8df;
-      --ink: #101915;
-      --ink-muted: #394841;
-      --rule: #c5cbbd;
-      --rule-strong: #16231d;
-      --emerald: #086646;
-      --emerald-tint: #ddeee7;
-      --hatch: #8d9a92;
+    .uirapia-svg-bench {
+      --s-bg: #f2f3ed;
+      --s-surface: #fafbf7;
+      --s-surface-alt: #e6e8df;
+      --s-ink: #101915;
+      --s-ink-muted: #394841;
+      --s-rule: #c5cbbd;
+      --s-rule-strong: #16231d;
+      --s-emerald: #086646;
+      --s-emerald-tint: #ddeee7;
+      --s-hatch: #5d6d64;
     }
     @media (prefers-color-scheme: dark) {
-      :root {
-        --bg: #0b0f0e;
-        --surface: #131a18;
-        --surface-alt: #1a2421;
-        --ink: #eef1ea;
-        --ink-muted: #a2b3aa;
-        --rule: #25332e;
-        --rule-strong: #cfd6c8;
-        --emerald: #3cd89f;
-        --emerald-tint: #112b21;
-        --hatch: #5b6d64;
+      :root:not(.light) .uirapia-svg-bench,
+      svg.uirapia-svg-bench:root {
+        --s-bg: #0b0f0e;
+        --s-surface: #131a18;
+        --s-surface-alt: #1a2421;
+        --s-ink: #eef1ea;
+        --s-ink-muted: #a2b3aa;
+        --s-rule: #25332e;
+        --s-rule-strong: #cfd6c8;
+        --s-emerald: #3cd89f;
+        --s-emerald-tint: #112b21;
+        --s-hatch: #6c8277;
       }
     }
-    .canvas { fill: var(--surface); stroke: var(--rule-strong); stroke-width: 1; }
-    .band { fill: var(--surface-alt); }
-    .rule { stroke: var(--rule); stroke-width: 1; }
-    .bar-reach { fill: var(--emerald); }
-    .bar-noise { fill: url(#noise-hatch); stroke: var(--rule-strong); stroke-width: 0.75; }
-    .badge-bg { fill: var(--emerald-tint); stroke: var(--emerald); stroke-width: 1; }
-    .mono { font: 600 11px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--ink); font-variant-numeric: tabular-nums; }
-    .mono-muted { font: 500 10.5px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--ink-muted); font-variant-numeric: tabular-nums; }
-    .mono-emerald { font: 700 11px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--emerald); font-variant-numeric: tabular-nums; }
-    .label { font: 600 12px "Work Sans", ui-sans-serif, system-ui, sans-serif; fill: var(--ink); }
-    .sublabel { font: 400 10.5px "Work Sans", ui-sans-serif, system-ui, sans-serif; fill: var(--ink-muted); }
+    :root.coal .uirapia-svg-bench {
+      --s-bg: #0b0f0e;
+      --s-surface: #131a18;
+      --s-surface-alt: #1a2421;
+      --s-ink: #eef1ea;
+      --s-ink-muted: #a2b3aa;
+      --s-rule: #25332e;
+      --s-rule-strong: #cfd6c8;
+      --s-emerald: #3cd89f;
+      --s-emerald-tint: #112b21;
+      --s-hatch: #6c8277;
+    }
+    :root.light .uirapia-svg-bench {
+      --s-bg: #f2f3ed;
+      --s-surface: #fafbf7;
+      --s-surface-alt: #e6e8df;
+      --s-ink: #101915;
+      --s-ink-muted: #394841;
+      --s-rule: #c5cbbd;
+      --s-rule-strong: #16231d;
+      --s-emerald: #086646;
+      --s-emerald-tint: #ddeee7;
+      --s-hatch: #5d6d64;
+    }
+    .canvas { fill: var(--s-surface); stroke: var(--s-rule-strong); stroke-width: 1; }
+    .band { fill: var(--s-surface-alt); }
+    .rule { stroke: var(--s-rule); stroke-width: 1; }
+    .bar-reach { fill: var(--s-emerald); }
+    .bar-noise { fill: url(#noise-hatch); stroke: var(--s-rule-strong); stroke-width: 0.75; }
+    .badge-bg { fill: var(--s-emerald-tint); stroke: var(--s-emerald); stroke-width: 1; }
+    .mono { font: 600 11px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-ink); font-variant-numeric: tabular-nums; }
+    .mono-muted { font: 500 10.5px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-ink-muted); font-variant-numeric: tabular-nums; }
+    .mono-emerald { font: 700 11px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-emerald); font-variant-numeric: tabular-nums; }
+    .label { font: 600 12px "Work Sans", ui-sans-serif, system-ui, sans-serif; fill: var(--s-ink); }
+    .sublabel { font: 400 10.5px "Work Sans", ui-sans-serif, system-ui, sans-serif; fill: var(--s-ink-muted); }
   </style>
 
   <defs>
     <pattern id="noise-hatch" width="8" height="8" patternUnits="userSpaceOnUse" patternTransform="rotate(45)">
-      <rect width="8" height="8" fill="var(--surface-alt)"/>
-      <line x1="0" y1="0" x2="0" y2="8" stroke="var(--hatch)" stroke-width="2"/>
+      <rect width="8" height="8" fill="var(--s-surface-alt)"/>
+      <line x1="0" y1="0" x2="0" y2="8" stroke="var(--s-hatch)" stroke-width="2"/>
     </pattern>
   </defs>
 

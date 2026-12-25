@@ -23,14 +23,14 @@
 ## Exit Codes
 
 - `0`: Clean scan (or all findings below `--fail-on` threshold) / successful command.
-- `1`: One or more active security findings met or exceeded `--fail-on` (default `high`), or `uirapia plugin verify` detected a digest mismatch.
+- `1`: One or more active security findings met or exceeded `--fail-on` (defaults to `uirapia.toml` `[scan].fail_on` or `high`), or `uirapia plugin verify` detected a digest mismatch.
 - `2`: Usage, CLI flag, configuration/input validation error (`uirapia.toml`, `--baseline`, `--diff`, corrupt advisory cache, invalid YAML rule, or `uirapia plugin run` SHA-256 verification failure).
 - `3`: Unexpected internal engine or I/O error.
 
 ## Scan Flags (`uirapia scan`)
 
 - `--format <text|json|sarif|cyclonedx|cdx|openvex|vex>` (or `-f`): Select output format (default `text`).
-- `--fail-on <info|low|medium|high|critical>`: Minimum finding severity triggering exit code `1` (default `high`).
+- `--fail-on <info|low|medium|high|critical>`: Minimum finding severity triggering exit code `1` (defaults to `uirapia.toml` `[scan].fail_on` or `high`).
 - `--diff <GIT_REF>`: Restrict working-tree SAST, Secrets, and IaC scanning to tracked files changed relative to `<GIT_REF>` plus untracked non-ignored files (`git ls-files --others --exclude-standard`); when changed lockfiles introduce active SCA watches, untouched workspace source files are observed strictly for import reachability (without emitting non-diff SAST/Secrets/IaC findings), and when paired with `--git-history`, limits history traversal to `<GIT_REF>..HEAD`.
 - `--git-history[=<never|auto|always>]`: Stream `git log -p -U0` in bounded `64 KiB` / `256 KiB` buffers to detect secrets committed in past revisions (including deleted files). Bare `--git-history` defaults to `always` (exits `2` if `.git` is missing); `--git-history=auto` sweeps commit history when `.git` exists and emits a `stderr` note while completing the filesystem scan cleanly in `.git`-less CAS sandboxes or release tarballs.
 - `--max-commits <N>`: Maximum commits inspected by `--git-history` (default `500`; `0` inspects full commit history).

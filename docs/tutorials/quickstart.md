@@ -17,6 +17,8 @@ curl -fsSL https://raw.githubusercontent.com/fike/uirapia/main/install.sh | sh
 uirapia --version
 ```
 
+> **Note (`PATH`):** By default, `install.sh` installs `uirapia` to `$HOME/.local/bin`. If `uirapia --version` reports `command not found`, add it to your shell `PATH` (`export PATH="$HOME/.local/bin:$PATH"`) or install directly into a system directory with `--dir /usr/local/bin`.
+
 *(Alternative channels—Cargo `cargo install uirapia --locked`, Windows `.zip` archives, source builds, and SLSA/Cosign signature verification—are documented in [Releases & Pre-Built Binaries](../reference/releases.md).)*
 
 ---

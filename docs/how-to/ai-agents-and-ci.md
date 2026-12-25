@@ -141,7 +141,7 @@ Example Neovim (`vim.lsp.start`) setup:
 
 ```lua
 vim.api.nvim_create_autocmd({ "FileType" }, {
-  pattern = { "rust", "python", "javascript", "typescript", "typescriptreact", "go", "java", "php", "c", "cpp", "ruby", "dockerfile", "yaml", "json" },
+  pattern = { "rust", "python", "javascript", "javascriptreact", "typescript", "typescriptreact", "go", "java", "php", "c", "cpp", "ruby", "dockerfile", "yaml", "helm", "terraform", "hcl", "json", "jsonc", "markdown" },
   callback = function()
     vim.lsp.start({
       name = "uirapia",
@@ -228,11 +228,11 @@ Deleting `.github/workflows/*.yml` outright would break OpenSSF Scorecard (`v5.7
 
 ### 5.2. Pipeline DAG Stages (`.sumex/pipeline.ts`)
 
-`.sumex/pipeline.ts` is evaluated deterministically inside Sumex's embedded `oxc` + `rquickjs` sandbox (zero Node.js runtime) and enforces strict AppSec hygiene: `// SPDX-License-Identifier: Apache-2.0` (verified by `cargo xtask verify`), explicit `inputs`, minimal `env_allowlist: ["CARGO_TARGET_DIR"]`, shell-free `command: [...]` arrays (zero `sh -c`), bounded `resources` (`vcpus`, `memory_mb`, `timeout_ms`) on every step, and `cache_policy: "disabled"` on `release` and `scheduled` stages:
+`.sumex/pipeline.ts` is evaluated deterministically inside Sumex's embedded `oxc` + `rquickjs` sandbox (zero Node.js runtime) and enforces strict AppSec hygiene: `// SPDX-License-Identifier: Apache-2.0` (verified by `cargo xtask verify`), explicit `inputs`, minimal `env_allowlist: ["CARGO_TARGET_DIR"]` for `pre_pr`/build steps (with release-only `OSXCROSS_ROOT`, `SDKROOT`, `UIRAPIA_RELEASE_TAG`, and `GH_TOKEN` isolated strictly to `stage: "release"` steps per [ADR 0013](../adr/0013-sumex-osxcross-macos-release-builds.md)), shell-free `command: [...]` arrays (zero `sh -c`), bounded `resources` (`vcpus`, `memory_mb`, `timeout_ms`) on every step, and `cache_policy: "disabled"` on `release` and `scheduled` stages:
 
 | Stage / Wave | Steps | Purpose |
 | :--- | :--- | :--- |
-| **`pre_pr` (Wave 1)** | `changelog-check`, `sync-agents-check`, `fmt`, `check`, `fuzz-clippy`, `deny` | Fast static parity, Rust AST early-cutoff check (`ast_early_cutoff`), fuzz target lints, and license/advisory gates |
+| **`pre_pr` (Wave 1)** | `changelog-check`, `sync-agents-check`, `docs-parity`, `fmt`, `check`, `fuzz-clippy`, `deny` | Fast static parity, Rust AST early-cutoff check (`ast_early_cutoff`), fuzz target lints, and license/advisory gates |
 | **`pre_pr` (Wave 2)** | `clippy`, `test-unit`, `test-integration` | Strict `-D warnings` lints plus workspace unit and integration suites |
 | **`pre_pr` (Wave 3)** | `coverage`, `sast-uirapia`, `verify-site` | `>= 80%` `cargo-llvm-cov`, self-scan (`--git-history=auto`), and `mdBook` site assembly |
 | **`release`** | `release-check`, `cross-build-macos`, `publish-macos-release` | Non-cached 7-gate pre-release check (`cache_policy: "disabled"`), Linux->macOS `osxcross` builds, and isolated `ephemeral_vm` release upload ([ADR 0013](../adr/0013-sumex-osxcross-macos-release-builds.md)) |

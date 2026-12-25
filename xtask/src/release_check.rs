@@ -309,10 +309,7 @@ fn extract_markdown_targets(markdown: &str) -> Vec<String> {
                 && !path_only.starts_with("http://")
                 && !path_only.starts_with("https://")
                 && !path_only.starts_with("mailto:")
-                && path_only
-                    .rsplit('.')
-                    .next()
-                    .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+                && !path_only.starts_with("data:")
             {
                 targets.push(path_only.to_string());
             }
@@ -602,9 +599,157 @@ fn check_site_source_html_hygiene(
     book_toml: &str,
 ) -> Result<(), String> {
     check_site_common_html_hygiene(index_html, not_found_html, book_css)?;
+    if !index_html.contains("property=\"og:url\"") {
+        return Err("site/index.html missing `og:url` metadata".to_string());
+    }
+    if !not_found_html.contains("name=\"robots\" content=\"noindex\"") {
+        return Err(
+            "site/404.html missing `<meta name=\"robots\" content=\"noindex\">`".to_string(),
+        );
+    }
     if !book_toml.contains("site-url = \"/uirapia/docs/\"") {
         return Err(
             "site/mdbook/book.toml missing `site-url = \"/uirapia/docs/\"` required for nested docs/404.html"
+                .to_string(),
+        );
+    }
+    if !book_toml.contains("description = \"") {
+        return Err("site/mdbook/book.toml missing `[book].description`".to_string());
+    }
+    if book_toml.contains("edit/main/docs/{path}") {
+        return Err(
+            "site/mdbook/book.toml `edit-url-template` must use `edit/main/site/mdbook/{path}` (avoids `/edit/main/docs/../../docs/` 404)"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+fn collect_html_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
+    let entries =
+        fs::read_dir(dir).map_err(|err| format!("failed reading {}: {err}", dir.display()))?;
+    for entry in entries {
+        let path = entry.map_err(|err| err.to_string())?.path();
+        if path.is_dir() {
+            collect_html_files(&path, out)?;
+        } else if path.extension().is_some_and(|ext| ext == "html") {
+            out.push(path);
+        }
+    }
+    Ok(())
+}
+
+fn check_single_built_doc_html(
+    docs_src: &Path,
+    html_path: &Path,
+    html: &str,
+) -> Result<usize, String> {
+    const EDIT_PREFIX: &str = "https://github.com/fike/uirapia/edit/main/docs/";
+    let file_name = html_path.file_name().and_then(|n| n.to_str()).unwrap_or("");
+    if html.contains("\"fonts/fonts") || html.contains("/fonts/fonts") {
+        return Err(format!(
+            "{} still references unused default mdBook `fonts/fonts*.css`",
+            html_path.display()
+        ));
+    }
+    if html.contains("<code class=\"language-mermaid\">") {
+        return Err(format!(
+            "{} contains an unrendered Mermaid code block",
+            html_path.display()
+        ));
+    }
+    for banned in [
+        "id=\"mdbook-theme-rust\"",
+        "id=\"mdbook-theme-navy\"",
+        "id=\"mdbook-theme-ayu\"",
+        "id=\"rust\"",
+        "id=\"navy\"",
+        "id=\"ayu\"",
+    ] {
+        if html.contains(banned) {
+            return Err(format!(
+                "{} still contains redundant theme button `{banned}`",
+                html_path.display()
+            ));
+        }
+    }
+    let mut edit_links_checked = 0usize;
+    let mut rest = html;
+    while let Some((_, after_edit)) = rest.split_once("rel=\"edit\"") {
+        let prefix = rest
+            .get(
+                ..rest
+                    .len()
+                    .saturating_sub(after_edit.len() + "rel=\"edit\"".len()),
+            )
+            .unwrap_or("");
+        if let Some((_, after_href)) = prefix.rsplit_once("href=\"")
+            && let Some((url, _)) = after_href.split_once('"')
+        {
+            if url.contains("..") {
+                return Err(format!(
+                    "{} has unnormalized `rel=\"edit\"` URL `{url}`",
+                    html_path.display()
+                ));
+            }
+            let Some(rel_doc) = url.strip_prefix(EDIT_PREFIX) else {
+                return Err(format!(
+                    "{} has unexpected `rel=\"edit\"` URL `{url}` (expected `{EDIT_PREFIX}...`)",
+                    html_path.display()
+                ));
+            };
+            if !docs_src.join(rel_doc).is_file() {
+                return Err(format!(
+                    "{} `rel=\"edit\"` points to missing source file `docs/{rel_doc}`",
+                    html_path.display()
+                ));
+            }
+            edit_links_checked += 1;
+        }
+        rest = after_edit;
+    }
+    if file_name != "toc.html" && file_name != "print.html" {
+        if html.matches("<h1").count() > 1 {
+            return Err(format!(
+                "{} contains multiple `<h1>` headings",
+                html_path.display()
+            ));
+        }
+        if !html.contains("class=\"uirapia-skip-link\"") {
+            return Err(format!(
+                "{} missing `.uirapia-skip-link`",
+                html_path.display()
+            ));
+        }
+        if !html.contains("class=\"uirapia-home-link\"") {
+            return Err(format!(
+                "{} missing zero-JS `.uirapia-home-link`",
+                html_path.display()
+            ));
+        }
+    }
+    Ok(edit_links_checked)
+}
+
+fn check_built_docs_html_parity(root: &Path, docs_dist: &Path) -> Result<(), String> {
+    if docs_dist.join("fonts").exists() {
+        return Err(
+            ".site-dist/docs/fonts must be stripped by `xtask build-site` (avoids shipping 512 KiB of unused default mdBook fonts)"
+                .to_string(),
+        );
+    }
+    let docs_src = root.join("docs");
+    let mut html_files = Vec::new();
+    collect_html_files(docs_dist, &mut html_files)?;
+    html_files.sort();
+    let mut edit_links_checked = 0usize;
+    for path in html_files {
+        let html = read_text(&path)?;
+        edit_links_checked += check_single_built_doc_html(&docs_src, &path, &html)?;
+    }
+    if edit_links_checked == 0 {
+        return Err(
+            ".site-dist/docs/ contains zero validated `rel=\"edit\"` links (check mdbook `output.html` deserialization and `edit-url-template`)"
                 .to_string(),
         );
     }
@@ -685,7 +830,8 @@ fn check_site_and_defensive_js(root: &Path) -> Result<(), String> {
         &not_found_html,
         &docs_not_found_html,
         &book_css,
-    )
+    )?;
+    check_built_docs_html_parity(root, &dist_dir.join("docs"))
 }
 
 fn extract_fuzz_bin_targets(fuzz_toml: &str) -> Vec<String> {
@@ -895,10 +1041,11 @@ fn check_semver_compatibility(
 #[cfg(test)]
 mod tests {
     use super::{
-        check_site_html_hygiene, check_site_source_html_hygiene, extract_fuzz_bin_targets,
-        extract_json_string_fields, extract_markdown_targets, extract_released_versions,
-        extract_rules_md_table_ids, extract_section_value, extract_workspace_internal_versions,
-        parse_release_tag_arg, parse_semver_triple, resolve_docs_relative_target,
+        check_built_docs_html_parity, check_single_built_doc_html, check_site_html_hygiene,
+        check_site_source_html_hygiene, extract_fuzz_bin_targets, extract_json_string_fields,
+        extract_markdown_targets, extract_released_versions, extract_rules_md_table_ids,
+        extract_section_value, extract_workspace_internal_versions, parse_release_tag_arg,
+        parse_semver_triple, resolve_docs_relative_target,
     };
     use std::path::PathBuf;
 
@@ -974,11 +1121,13 @@ path = "fuzz_targets/fuzz_iac_and_oci.rs"
 
     #[test]
     fn extracts_relative_markdown_targets_and_json_fields() -> Result<(), String> {
-        let md = "- [CLI](reference/cli.md#flags)\n- [External](https://example.com/a.md)\n- [Parent](../reference/rules.md)\n```md\n[Ignored](missing.md)\n```\n";
+        let md = "- [CLI](reference/cli.md#flags)\n- [Chart](../assets/benchmark-throughput-memory.svg)\n- [Workflow](../../.github/workflows/release.yml)\n- [External](https://example.com/a.md)\n- [Parent](../reference/rules.md)\n```md\n[Ignored](missing.md)\n```\n";
         assert_eq!(
             extract_markdown_targets(md),
             vec![
                 "reference/cli.md".to_string(),
+                "../assets/benchmark-throughput-memory.svg".to_string(),
+                "../../.github/workflows/release.yml".to_string(),
                 "../reference/rules.md".to_string(),
             ]
         );
@@ -986,8 +1135,22 @@ path = "fuzz_targets/fuzz_iac_and_oci.rs"
             resolve_docs_relative_target("explanation/roadmap.md", "../reference/releases.md")?,
             PathBuf::from("reference/releases.md")
         );
+        assert_eq!(
+            resolve_docs_relative_target(
+                "explanation/benchmarks-and-comparison.md",
+                "../assets/benchmark-throughput-memory.svg"
+            )?,
+            PathBuf::from("assets/benchmark-throughput-memory.svg")
+        );
         assert!(
             resolve_docs_relative_target("explanation/roadmap.md", "../../SECURITY.md").is_err()
+        );
+        assert!(
+            resolve_docs_relative_target(
+                "adr/0013-sumex-osxcross-macos-release-builds.md",
+                "../../.github/workflows/release.yml"
+            )
+            .is_err()
         );
 
         let rules_md =
@@ -1006,9 +1169,13 @@ path = "fuzz_targets/fuzz_iac_and_oci.rs"
             extract_json_string_fields(json, "path"),
             vec!["testdata/corpus/python/unsafe.py".to_string()]
         );
+        Ok(())
+    }
 
-        let good_index = r#"<table class="data-table"><caption id="c">Cap</caption></table><dialog><h2>Title</h2></dialog><code id="code-a">uirapia scan .</code>"#;
-        let good_404 = r##"<a class="skip-link" href="#main-content">Skip</a><link href="/uirapia/styles/main.css"><main id="main-content"></main>"##;
+    #[test]
+    fn checks_site_and_built_docs_html_parity() -> Result<(), String> {
+        let good_index = r#"<meta property="og:url" content="https://fike.github.io/uirapia/"><table class="data-table"><caption id="c">Cap</caption></table><dialog><h2>Title</h2></dialog><code id="code-a">uirapia scan .</code>"#;
+        let good_404 = r##"<meta name="robots" content="noindex"><a class="skip-link" href="#main-content">Skip</a><link href="/uirapia/styles/main.css"><main id="main-content"></main>"##;
         let good_docs_404 = r#"<head><base href="/uirapia/docs/"></head>"#;
         let good_css = ":root { --mono-font: var(--uirapia-font-mono); }";
         check_site_html_hygiene(good_index, good_404, good_docs_404, good_css)?;
@@ -1030,7 +1197,7 @@ path = "fuzz_targets/fuzz_iac_and_oci.rs"
             )
             .is_err()
         );
-        let good_book_toml = "site-url = \"/uirapia/docs/\"\n";
+        let good_book_toml = "description = \"Docs\"\nsite-url = \"/uirapia/docs/\"\nedit-url-template = \"https://github.com/fike/uirapia/edit/main/site/mdbook/{path}\"\n";
         check_site_source_html_hygiene(good_index, good_404, good_css, good_book_toml)?;
         assert!(
             check_site_source_html_hygiene(
@@ -1041,6 +1208,69 @@ path = "fuzz_targets/fuzz_iac_and_oci.rs"
             )
             .is_err()
         );
+        assert!(
+            check_site_source_html_hygiene(
+                good_index,
+                good_404,
+                good_css,
+                "description = \"Docs\"\nsite-url = \"/uirapia/docs/\"\nedit-url-template = \"https://github.com/fike/uirapia/edit/main/docs/{path}\"\n"
+            )
+            .is_err()
+        );
+        let tmp_docs = std::env::temp_dir().join(format!("uirapia-rc-docs-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&tmp_docs);
+        std::fs::create_dir_all(tmp_docs.join("docs")).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(tmp_docs.join("dist")).map_err(|e| e.to_string())?;
+        let docs_src = tmp_docs.join("docs");
+        let dist_dir = tmp_docs.join("dist");
+        std::fs::write(docs_src.join("README.md"), "# Hub\n").map_err(|e| e.to_string())?;
+        let html_path = dist_dir.join("index.html");
+        let valid_built = "<link rel=\"preload\" href=\"../assets/fonts/work-sans-latin.woff2\" as=\"font\"><a class=\"uirapia-skip-link\" href=\"#main-content\">Skip</a><a class=\"uirapia-home-link\" href=\"../\">Home</a><a href=\"https://github.com/fike/uirapia/edit/main/docs/README.md\" rel=\"edit\">Edit</a><h1>Hub</h1>";
+        assert_eq!(
+            check_single_built_doc_html(&docs_src, &html_path, valid_built)?,
+            1
+        );
+        assert!(
+            check_single_built_doc_html(
+                &docs_src,
+                &html_path,
+                "<link rel=\"stylesheet\" href=\"../fonts/fonts-9644e21d.css\">"
+            )
+            .is_err()
+        );
+        assert!(
+            check_single_built_doc_html(
+                &docs_src,
+                &html_path,
+                "<link rel=\"stylesheet\" href=\"fonts/fonts.css\">"
+            )
+            .is_err()
+        );
+        assert!(
+            check_single_built_doc_html(
+                &docs_src,
+                &html_path,
+                "<code class=\"language-mermaid\">flowchart LR</code>"
+            )
+            .is_err()
+        );
+        assert!(
+            check_single_built_doc_html(
+                &docs_src,
+                &html_path,
+                "<a href=\"https://github.com/fike/uirapia/edit/main/docs/../../docs/README.md\" rel=\"edit\">Edit</a>"
+            )
+            .is_err()
+        );
+        std::fs::write(
+            &html_path,
+            "<a class=\"uirapia-skip-link\" href=\"#main-content\">Skip</a><a class=\"uirapia-home-link\" href=\"../\">Home</a><h1>Hub</h1>",
+        )
+        .map_err(|e| e.to_string())?;
+        assert!(check_built_docs_html_parity(&tmp_docs, &dist_dir).is_err());
+        std::fs::write(&html_path, valid_built).map_err(|e| e.to_string())?;
+        check_built_docs_html_parity(&tmp_docs, &dist_dir)?;
+        let _ = std::fs::remove_dir_all(&tmp_docs);
         Ok(())
     }
 

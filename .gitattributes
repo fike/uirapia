@@ -6,3 +6,4 @@
 *.gz binary
 *.zst binary
 *.zip binary
+fuzz/corpus/** -text

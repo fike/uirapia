@@ -233,8 +233,8 @@ fn stage_clean_snapshot(root: &Path, snap_dir: &Path) -> Result<(), String> {
                 .map_err(|err| format!("non-UTF-8 path in git index: {err}"))?;
             rel_paths.insert(rel);
         }
-        // Include untracked `.sumex/` and `.github/` definitions when testing pre-commit edits.
-        for overlay in [".sumex", ".github"] {
+        // Include untracked `.sumex/`, `.github/`, and `fuzz/corpus/` when testing pre-commit edits.
+        for overlay in [".sumex", ".github", "fuzz/corpus"] {
             let dir = root.join(overlay);
             if dir.is_dir() {
                 collect_dir_rel_paths(root, &dir, &mut rel_paths)?;
@@ -648,12 +648,15 @@ mod tests {
                 .map_err(|e| e.to_string())?;
             fs::write(repo.join(".sumex/pipeline.ts"), "export default {};\n")
                 .map_err(|e| e.to_string())?;
+            fs::create_dir_all(repo.join("fuzz/corpus/demo")).map_err(|e| e.to_string())?;
+            fs::write(repo.join("fuzz/corpus/demo/seed"), "raw").map_err(|e| e.to_string())?;
             fs::write(repo.join("untracked.tmp"), "ignore").map_err(|e| e.to_string())?;
 
             stage_clean_snapshot(&repo, &snap)?;
             assert!(snap.join("tracked.txt").is_file());
             assert!(snap.join(".github/workflows/new.yml").is_file());
             assert!(snap.join(".sumex/pipeline.ts").is_file());
+            assert!(snap.join("fuzz/corpus/demo/seed").is_file());
             assert!(!snap.join("untracked.tmp").exists());
         }
         Ok(())

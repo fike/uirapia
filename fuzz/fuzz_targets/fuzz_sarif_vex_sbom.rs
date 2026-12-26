@@ -7,16 +7,18 @@ use std::path::PathBuf;
 
 use libfuzzer_sys::fuzz_target;
 use uirapia_core::{
-    Baseline, Confidence, CweId, EngineKind, Finding, SbomComponent, SbomComponentType,
-    SbomExternalReference, SbomHash, SbomModelCard, SbomProperty, SbomReport, SbomService,
-    SbomToolComponent, SbomVulnerability, Severity, SourcePosition, compute_artifact_digests_bytes,
-    compute_fingerprint, compute_fingerprint_v2, is_valid_omnibor_gitoid, normalize_structural_token,
-    parse_cpe23, parse_purl,
+    Baseline, ChainCorrelationConfig, Confidence, CweId, EngineKind, Finding, SbomComponent,
+    SbomComponentType, SbomExternalReference, SbomHash, SbomModelCard, SbomProperty, SbomReport,
+    SbomService, SbomToolComponent, SbomVulnerability, Severity, SourcePosition,
+    compute_artifact_digests_bytes, compute_fingerprint, compute_fingerprint_v2,
+    correlate_attack_chains, derive_workload_scope, is_valid_omnibor_gitoid,
+    normalize_structural_token, parse_cpe23, parse_purl,
 };
 use uirapia_sarif::{
-    build_cyclonedx_bom_with_baseline, build_openvex_document, merge_sarif_logs,
-    parse_csaf_vex_json, parse_cyclonedx_json, parse_cyclonedx_vex_json_scoped, parse_openvex_json,
-    parse_sarif_json, parse_vex_document_auto, sarif_to_findings, to_cyclonedx_json_pretty,
+    build_cyclonedx_bom_with_baseline, build_openvex_document, findings_to_sarif_with_chains,
+    merge_sarif_logs, parse_csaf_vex_json, parse_cyclonedx_json, parse_cyclonedx_vex_json_scoped,
+    parse_openvex_json, parse_sarif_json, parse_vex_document_auto, sarif_to_findings,
+    to_cyclonedx_json_pretty,
 };
 
 fuzz_target!(|data: &[u8]| {
@@ -42,7 +44,14 @@ fuzz_target!(|data: &[u8]| {
     let _ = is_valid_omnibor_gitoid(&digests.omnibor_gitoid);
     let _ = is_valid_omnibor_gitoid(raw);
     let _ = normalize_structural_token(raw);
+    let _ = derive_workload_scope(std::path::Path::new(raw));
     let _ = compute_fingerprint_v2("UIRAPIA-PY-001", "app.py", raw, raw, 0);
+    if let Ok(log) = parse_sarif_json(raw) {
+        let mut parsed_findings = sarif_to_findings(&log);
+        let chains =
+            correlate_attack_chains(&mut parsed_findings, ChainCorrelationConfig::default());
+        let _ = findings_to_sarif_with_chains(&parsed_findings, &[], &chains, &[], "0.3.0");
+    }
 
     if let Ok(baseline) = Baseline::from_json_str(raw) {
         for rule in &baseline.vex_rules {

@@ -15,8 +15,9 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use uirapia_core::{
-    Confidence, CweId, EngineKind, Finding, RuleMetadata, Severity, SourcePosition,
-    SuppressedFinding, compute_fingerprint, sanitize_snippet, sanitize_text_with_limit,
+    AttackChain, Confidence, CweId, EngineKind, Finding, MAX_RELATED_LOCATIONS_PER_RESULT,
+    RuleMetadata, Severity, SourcePosition, SuppressedFinding, compute_fingerprint,
+    sanitize_snippet, sanitize_text_with_limit,
 };
 
 pub use csaf::{
@@ -353,7 +354,66 @@ fn normalize_sarif_uri_for_key(raw: &str) -> String {
     }
 }
 
-fn finding_to_sarif_result(f: &Finding) -> SarifResult {
+fn build_related_locations(
+    finding: &Finding,
+    chains_by_id: &HashMap<&str, &AttackChain>,
+) -> Vec<SarifLocation> {
+    if finding.attack_chains.is_empty() {
+        return Vec::new();
+    }
+    let mut seen_peers: HashSet<(&str, &str)> = HashSet::new();
+    let mut related = Vec::new();
+    for summary in &finding.attack_chains {
+        let Some(chain) = chains_by_id.get(summary.attack_chain_id.as_str()) else {
+            continue;
+        };
+        for step in &chain.steps {
+            if step.fingerprint == finding.fingerprint {
+                continue;
+            }
+            if !seen_peers.insert((chain.attack_chain_id.as_str(), step.fingerprint.as_str())) {
+                continue;
+            }
+            if related.len() >= MAX_RELATED_LOCATIONS_PER_RESULT {
+                return related;
+            }
+            let msg = sanitize_text_with_limit(
+                &format!(
+                    "{} step {} ({}): {} ({})",
+                    chain.attack_chain_id,
+                    step.step_index,
+                    step.role.as_str(),
+                    step.rule_id,
+                    step.severity
+                ),
+                SARIF_NOTE_MAX_CHARS,
+            );
+            related.push(SarifLocation {
+                id: Some(related.len() + 1),
+                physical_location: Some(SarifPhysicalLocation {
+                    artifact_location: Some(SarifArtifactLocation {
+                        uri: Some(encode_sarif_uri(&step.path)),
+                        ..SarifArtifactLocation::default()
+                    }),
+                    region: Some(SarifRegion {
+                        start_line: Some(step.start.line.get()),
+                        start_column: Some(step.start.column.get()),
+                        ..SarifRegion::default()
+                    }),
+                    ..SarifPhysicalLocation::default()
+                }),
+                message: Some(SarifMessage::from_text(msg)),
+                ..SarifLocation::default()
+            });
+        }
+    }
+    related
+}
+
+fn finding_to_sarif_result_with_chains(
+    f: &Finding,
+    chains_by_id: &HashMap<&str, &AttackChain>,
+) -> SarifResult {
     let mut fingerprints = BTreeMap::new();
     fingerprints.insert("uirapia/v2".to_string(), f.fingerprint.clone());
     let v1_fp = f.legacy_fingerprint.as_ref().unwrap_or(&f.fingerprint);
@@ -411,6 +471,13 @@ fn finding_to_sarif_result(f: &Finding) -> SarifResult {
     if let Some(bod_sla) = f.bod_26_04_sla {
         props.insert("bod_26_04_sla".to_string(), serde_json::json!(bod_sla));
     }
+    if !f.attack_chains.is_empty() {
+        props.insert(
+            "attack_chains".to_string(),
+            serde_json::json!(f.attack_chains),
+        );
+    }
+    let related_locations = build_related_locations(f, chains_by_id);
 
     SarifResult {
         rule_id: Some(f.rule_id.clone()),
@@ -436,6 +503,7 @@ fn finding_to_sarif_result(f: &Finding) -> SarifResult {
             }),
             ..SarifLocation::default()
         }],
+        related_locations,
         partial_fingerprints: fingerprints,
         properties: props,
         ..SarifResult::default()
@@ -443,7 +511,7 @@ fn finding_to_sarif_result(f: &Finding) -> SarifResult {
 }
 
 fn suppressed_to_sarif_result(item: &SuppressedFinding) -> SarifResult {
-    let mut res = finding_to_sarif_result(&item.finding);
+    let mut res = finding_to_sarif_result_with_chains(&item.finding, &HashMap::new());
     let vex_status = item
         .finding
         .vex_status
@@ -473,12 +541,54 @@ fn suppressed_to_sarif_result(item: &SuppressedFinding) -> SarifResult {
     res
 }
 
-/// Converts active [`Finding`]s, `VEX`-suppressed [`SuppressedFinding`]s (as OASIS SARIF 2.1.0
-/// `suppressions[]`), and active [`RuleMetadata`] into a SARIF 2.1.0 document.
+/// Converts active [`Finding`]s, `VEX`-suppressed [`SuppressedFinding`]s, correlated
+/// [`AttackChain`]s (as OASIS SARIF 2.1.0 `relatedLocations[]` + `properties.attack_chains`),
+/// and active [`RuleMetadata`] into a SARIF 2.1.0 document.
+///
+/// # Examples
+///
+/// ```
+/// use std::path::PathBuf;
+/// use uirapia_core::{
+///     ChainCorrelationConfig, Confidence, CweId, EngineKind, Finding, Severity, SourcePosition,
+///     correlate_attack_chains,
+/// };
+/// use uirapia_sarif::{findings_to_sarif_with_chains, to_sarif_json_pretty};
+///
+/// let mut infra = Finding::new(
+///     "UIRAPIA-K8S-003".to_string(),
+///     EngineKind::Iac,
+///     Severity::Medium,
+///     Confidence::High,
+///     "Runs as root".to_string(),
+///     PathBuf::from("k8s/deploy.yaml"),
+///     SourcePosition::one(),
+///     "1".repeat(64),
+/// );
+/// infra.cwe = CweId::new(250);
+/// let mut sink = Finding::new(
+///     "UIRAPIA-RB-004".to_string(),
+///     EngineKind::Sast,
+///     Severity::Medium,
+///     Confidence::Medium,
+///     "Unescaped HTML".to_string(),
+///     PathBuf::from("app.rb"),
+///     SourcePosition::one(),
+///     "2".repeat(64),
+/// );
+/// sink.cwe = CweId::new(79);
+/// let mut findings = vec![infra, sink];
+/// let chains = correlate_attack_chains(&mut findings, ChainCorrelationConfig::default());
+/// let log = findings_to_sarif_with_chains(&findings, &[], &chains, &[], "0.3.0");
+/// let json = to_sarif_json_pretty(&log).expect("serialize SARIF");
+/// assert!(json.contains("\"relatedLocations\""));
+/// assert!(json.contains("UIRAPIA-CHAIN-001"));
+/// ```
 #[must_use]
-pub fn findings_to_sarif_with_suppressions(
+pub fn findings_to_sarif_with_chains(
     findings: &[Finding],
     suppressed: &[SuppressedFinding],
+    attack_chains: &[AttackChain],
     rules: &[RuleMetadata],
     tool_version: &str,
 ) -> SarifLog {
@@ -506,9 +616,25 @@ pub fn findings_to_sarif_with_suppressions(
         })
         .collect();
 
+    let chains_by_id: HashMap<&str, &AttackChain> = attack_chains
+        .iter()
+        .map(|c| (c.attack_chain_id.as_str(), c))
+        .collect();
     let mut results: Vec<SarifResult> = Vec::with_capacity(findings.len() + suppressed.len());
-    results.extend(findings.iter().map(finding_to_sarif_result));
+    results.extend(
+        findings
+            .iter()
+            .map(|f| finding_to_sarif_result_with_chains(f, &chains_by_id)),
+    );
     results.extend(suppressed.iter().map(suppressed_to_sarif_result));
+
+    let mut run_extra = BTreeMap::new();
+    if !attack_chains.is_empty() {
+        run_extra.insert(
+            "properties".to_string(),
+            serde_json::json!({ "attack_chains": attack_chains }),
+        );
+    }
 
     SarifLog {
         schema: SARIF_SCHEMA_URL.to_string(),
@@ -526,10 +652,22 @@ pub fn findings_to_sarif_with_suppressions(
             },
             results,
             invocations: Vec::new(),
-            extra: BTreeMap::new(),
+            extra: run_extra,
         }],
         extra: BTreeMap::new(),
     }
+}
+
+/// Converts active [`Finding`]s, `VEX`-suppressed [`SuppressedFinding`]s (as OASIS SARIF 2.1.0
+/// `suppressions[]`), and active [`RuleMetadata`] into a SARIF 2.1.0 document.
+#[must_use]
+pub fn findings_to_sarif_with_suppressions(
+    findings: &[Finding],
+    suppressed: &[SuppressedFinding],
+    rules: &[RuleMetadata],
+    tool_version: &str,
+) -> SarifLog {
+    findings_to_sarif_with_chains(findings, suppressed, &[], rules, tool_version)
 }
 
 /// Converts Uirapia [`Finding`]s and active [`RuleMetadata`] into a valid SARIF 2.1.0 document.
@@ -2611,5 +2749,128 @@ mod tests {
                 Some("Use parameterized queries")
             );
         }
+    }
+
+    #[test]
+    fn sarif_with_chains_emits_related_locations_properties_and_survives_merge() {
+        let mut infra = Finding::new(
+            "UIRAPIA-K8S-003".to_string(),
+            EngineKind::Iac,
+            Severity::Medium,
+            Confidence::High,
+            "Runs as root".to_string(),
+            PathBuf::from("k8s/deploy.yaml"),
+            SourcePosition::from_1_based(12, 3),
+            "1".repeat(64),
+        );
+        infra.cwe = CweId::new(250);
+        let mut sink = Finding::new(
+            "UIRAPIA-RB-004".to_string(),
+            EngineKind::Sast,
+            Severity::Medium,
+            Confidence::Medium,
+            "Unescaped HTML".to_string(),
+            PathBuf::from("app.rb"),
+            SourcePosition::from_1_based(4, 5),
+            "2".repeat(64),
+        );
+        sink.cwe = CweId::new(79);
+        let isolated = Finding::new(
+            "UIRAPIA-GO-003".to_string(),
+            EngineKind::Sast,
+            Severity::Medium,
+            Confidence::Low,
+            "Weak hash".to_string(),
+            PathBuf::from("services/other/hash.go"),
+            SourcePosition::one(),
+            "3".repeat(64),
+        );
+
+        let mut findings = vec![infra, sink, isolated];
+        let chains = uirapia_core::correlate_attack_chains(
+            &mut findings,
+            uirapia_core::ChainCorrelationConfig::default(),
+        );
+        assert_eq!(chains.len(), 1);
+
+        let log = findings_to_sarif_with_chains(&findings, &[], &chains, &[], "0.3.0");
+        let val: serde_json::Value = serde_json::to_value(&log).unwrap_or_default();
+        let rel = "/runs/0/results/0/relatedLocations/0";
+        assert_eq!(
+            val.pointer("/runs/0/properties/attack_chains")
+                .and_then(serde_json::Value::as_array)
+                .map(Vec::len),
+            Some(1)
+        );
+        assert_eq!(
+            val.pointer(&format!("{rel}/id"))
+                .and_then(serde_json::Value::as_u64),
+            Some(1)
+        );
+        assert_eq!(
+            val.pointer(&format!("{rel}/physicalLocation/artifactLocation/uri"))
+                .and_then(serde_json::Value::as_str),
+            Some("app.rb")
+        );
+        assert_eq!(
+            val.pointer(&format!("{rel}/physicalLocation/region/startLine"))
+                .and_then(serde_json::Value::as_u64),
+            Some(4)
+        );
+        assert_eq!(
+            val.pointer(&format!("{rel}/physicalLocation/region/startColumn"))
+                .and_then(serde_json::Value::as_u64),
+            Some(5)
+        );
+        assert!(
+            val.pointer(&format!("{rel}/message/text"))
+                .and_then(serde_json::Value::as_str)
+                .is_some_and(|msg| msg.contains("UIRAPIA-RB-004"))
+        );
+        assert_eq!(
+            val.pointer("/runs/0/results/0/properties/attack_chains")
+                .and_then(serde_json::Value::as_array)
+                .map(Vec::len),
+            Some(1)
+        );
+        assert!(val.pointer("/runs/0/results/2/relatedLocations").is_none());
+        assert!(
+            val.pointer("/runs/0/results/2/properties/attack_chains")
+                .is_none()
+        );
+
+        let merged = merge_sarif_logs(&[log], "0.3.0");
+        let merged_val: serde_json::Value = serde_json::to_value(&merged).unwrap_or_default();
+        assert_eq!(
+            merged_val
+                .pointer("/runs/0/results/0/relatedLocations")
+                .and_then(serde_json::Value::as_array)
+                .map(Vec::len),
+            Some(1)
+        );
+        assert_eq!(
+            merged_val
+                .pointer("/runs/0/properties/attack_chains")
+                .and_then(serde_json::Value::as_array)
+                .map(Vec::len),
+            Some(1)
+        );
+    }
+
+    #[test]
+    fn sarif_without_chains_omits_run_properties() {
+        let f = Finding::new(
+            "UIRAPIA-GO-003".to_string(),
+            EngineKind::Sast,
+            Severity::Medium,
+            Confidence::Low,
+            "Weak hash".to_string(),
+            PathBuf::from("hash.go"),
+            SourcePosition::one(),
+            "4".repeat(64),
+        );
+        let log = findings_to_sarif_with_chains(&[f], &[], &[], &[], "0.3.0");
+        let val: serde_json::Value = serde_json::to_value(&log).unwrap_or_default();
+        assert!(val.pointer("/runs/0/properties").is_none());
     }
 }

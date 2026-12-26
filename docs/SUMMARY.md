@@ -49,3 +49,4 @@
 - [ADR 0015: Deterministic SSVC v2.1 & CISA BOD 26-04 Engine](adr/0015-deterministic-ssvc-v2-1-and-cisa-bod-26-04-engine.md)
 - [ADR 0016: Multi-Source OASIS CSAF 2.0 (`csaf_vex`) & VEX Precedence](adr/0016-multi-source-oasis-csaf-2-0-vex-ingestion-and-precedence.md)
 - [ADR 0017: CycloneDX 1.6 AIBOM & OmniBOR (`gitoid:blob:sha256`) Hashes](adr/0017-cyclonedx-1-6-aibom-and-omnibor-artifact-hashes.md)
+- [ADR 0018: Deterministic Multi-Domain Attack-Chain Correlation](adr/0018-deterministic-multi-domain-attack-chain-correlation.md)

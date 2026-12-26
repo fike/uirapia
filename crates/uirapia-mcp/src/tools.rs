@@ -39,6 +39,7 @@ const ALLOWED_SCAN_KEYS: &[&str] = &[
     "rules_dir",
     "vex_paths",
     "ignore_vendor_vex",
+    "include_chains",
     "max_findings",
     "offset",
 ];
@@ -48,6 +49,7 @@ const ALLOWED_IMAGE_SCAN_KEYS: &[&str] = &[
     "path",
     "vex_paths",
     "ignore_vendor_vex",
+    "include_chains",
     "max_findings",
     "offset",
 ];
@@ -180,6 +182,16 @@ fn fence_finding(mut finding: Finding) -> Finding {
         .map(|alias| sanitize_mcp_field(&alias))
         .filter(|alias| !alias.is_empty())
         .collect();
+    for summary in &mut finding.attack_chains {
+        summary.attack_chain_id = sanitize_mcp_field(&summary.attack_chain_id);
+        summary.pattern_id = sanitize_mcp_field(&summary.pattern_id);
+        summary.related_fingerprints = summary
+            .related_fingerprints
+            .iter()
+            .map(|fp| sanitize_mcp_field(fp))
+            .filter(|fp| !fp.is_empty())
+            .collect();
+    }
     if let Some(raw_snippet) = finding.snippet.take() {
         finding.snippet = Some(wrap_untrusted_snippet(&raw_snippet));
     }
@@ -646,6 +658,7 @@ fn handle_scan<B: McpBackend>(
     let rules_dir = optional_string_arg(args, "rules_dir")?;
     let vex_paths = parse_vex_paths_arg(args)?;
     let ignore_vendor_vex = optional_bool_arg(args, "ignore_vendor_vex")?.unwrap_or(false);
+    let include_chains = optional_bool_arg(args, "include_chains")?.unwrap_or(true);
     let pagination = parse_pagination_args(args)?;
 
     let mut req = McpScanRequest::new(path);
@@ -655,10 +668,17 @@ fn handle_scan<B: McpBackend>(
     req.rules_dir = rules_dir;
     req.vex_paths = vex_paths;
     req.ignore_vendor_vex = ignore_vendor_vex;
+    req.include_chains = include_chains;
 
     match backend.scan(&req) {
         Ok(outcome) => {
             let mut extras = Vec::new();
+            if !outcome.attack_chains.is_empty()
+                && let Ok(mut val) = serde_json::to_value(outcome.attack_chains)
+            {
+                sanitize_json_value(&mut val);
+                extras.push(("attack_chains".to_string(), val));
+            }
             if let Some(status) = outcome.advisories_status
                 && let Ok(mut val) = serde_json::to_value(status)
             {
@@ -1603,6 +1623,125 @@ mod tests {
         assert_eq!(
             parsed.pointer("/vex_suppressions/vendor_csaf"),
             Some(&json!(2))
+        );
+    }
+
+    struct ChainStub(bool);
+
+    impl McpBackend for ChainStub {
+        fn scan(&self, req: &McpScanRequest) -> Result<crate::McpScanOutcome, String> {
+            assert_eq!(req.include_chains, self.0);
+            let mut outcome = crate::McpScanOutcome::new(Vec::new());
+            if req.include_chains {
+                let mut infra = Finding::new(
+                    "UIRAPIA-K8S-003".to_string(),
+                    EngineKind::Iac,
+                    Severity::Medium,
+                    uirapia_core::Confidence::High,
+                    "root".to_string(),
+                    std::path::PathBuf::from("k8s/deploy.yaml"),
+                    uirapia_core::SourcePosition::one(),
+                    "1".repeat(64),
+                );
+                infra.cwe = uirapia_core::CweId::new(250);
+                let mut sink = Finding::new(
+                    "UIRAPIA-RB-004".to_string(),
+                    EngineKind::Sast,
+                    Severity::Medium,
+                    uirapia_core::Confidence::Medium,
+                    "html_safe".to_string(),
+                    std::path::PathBuf::from("app.rb"),
+                    uirapia_core::SourcePosition::one(),
+                    "2".repeat(64),
+                );
+                sink.cwe = uirapia_core::CweId::new(79);
+                let mut findings = vec![infra, sink];
+                let mut chains = uirapia_core::correlate_attack_chains(
+                    &mut findings,
+                    uirapia_core::ChainCorrelationConfig::default(),
+                );
+                if let Some(ch) = chains.first_mut() {
+                    ch.title = "demo\x1b[31m<evil>".to_string();
+                }
+                if let Some(sum) = findings
+                    .first_mut()
+                    .and_then(|f| f.attack_chains.first_mut())
+                {
+                    sum.pattern_id = "UIRAPIA-CHAIN-001<x>".to_string();
+                    sum.related_fingerprints = vec![String::new(), "abc<x>".to_string()];
+                }
+                if let Some(first) = findings.first() {
+                    let fenced = fence_finding(first.clone());
+                    assert_eq!(
+                        fenced.attack_chains.first().map(|s| s.pattern_id.as_str()),
+                        Some("UIRAPIA-CHAIN-001&lt;x&gt;")
+                    );
+                    assert_eq!(
+                        fenced
+                            .attack_chains
+                            .first()
+                            .map(|s| s.related_fingerprints.as_slice()),
+                        Some(&["abc&lt;x&gt;".to_string()][..])
+                    );
+                }
+                outcome.findings = findings;
+                outcome.attack_chains = chains;
+            }
+            Ok(outcome)
+        }
+
+        fn sbom(&self, _req: &McpSbomRequest) -> Result<String, String> {
+            Ok("{}".to_string())
+        }
+
+        fn rules(&self) -> Vec<RuleMetadata> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn mcp_scan_supports_include_chains_validation_and_fencing() {
+        let resp_on = dispatch_tool_call(
+            &ChainStub(true),
+            Some(&json!({ "name": "uirapia_scan", "arguments": {} })),
+        )
+        .unwrap_or(Value::Null);
+        let text_on = resp_on
+            .pointer("/content/0/text")
+            .and_then(Value::as_str)
+            .unwrap_or("{}");
+        let parsed_on: Value = serde_json::from_str(text_on).unwrap_or(Value::Null);
+        assert_eq!(
+            parsed_on
+                .pointer("/attack_chains/0/title")
+                .and_then(Value::as_str),
+            Some("demo&lt;evil&gt;")
+        );
+
+        let resp_off = dispatch_tool_call(
+            &ChainStub(false),
+            Some(&json!({
+                "name": "uirapia_scan",
+                "arguments": { "include_chains": false }
+            })),
+        )
+        .unwrap_or(Value::Null);
+        let text_off = resp_off
+            .pointer("/content/0/text")
+            .and_then(Value::as_str)
+            .unwrap_or("{}");
+        let parsed_off: Value = serde_json::from_str(text_off).unwrap_or(Value::Null);
+        assert!(parsed_off.get("attack_chains").is_none());
+
+        assert!(
+            dispatch_tool_call(
+                &ChainStub(true),
+                Some(&json!({
+                    "name": "uirapia_scan",
+                    "arguments": { "include_chains": "yes" }
+                })),
+            )
+            .is_err()
         );
     }
 }

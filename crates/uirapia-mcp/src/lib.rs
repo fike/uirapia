@@ -10,7 +10,7 @@ use std::io::{self, BufRead, Read, Write};
 
 use serde_json::{Value, json};
 use uirapia_core::{
-    ContextSectionConfig, Finding, GitHistoryMode, RuleMetadata, ScanAdvisoriesStatus,
+    AttackChain, ContextSectionConfig, Finding, GitHistoryMode, RuleMetadata, ScanAdvisoriesStatus,
 };
 
 use schema::tools_manifest;
@@ -43,7 +43,7 @@ pub const MAX_MCP_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 /// assert_eq!(req.path, ".");
 /// assert!(req.diff_ref.is_none());
 /// ```
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 #[non_exhaustive]
 pub struct McpScanRequest {
     pub path: String,
@@ -53,10 +53,18 @@ pub struct McpScanRequest {
     pub rules_dir: Option<String>,
     pub vex_paths: Vec<String>,
     pub ignore_vendor_vex: bool,
+    pub include_chains: bool,
+}
+
+impl Default for McpScanRequest {
+    fn default() -> Self {
+        Self::new(String::new())
+    }
 }
 
 impl McpScanRequest {
-    /// Constructs an [`McpScanRequest`] targeting `path` with optional fields unset.
+    /// Constructs an [`McpScanRequest`] targeting `path` with optional fields unset and
+    /// `include_chains` enabled by default.
     #[must_use]
     pub const fn new(path: String) -> Self {
         Self {
@@ -67,6 +75,7 @@ impl McpScanRequest {
             rules_dir: None,
             vex_paths: Vec::new(),
             ignore_vendor_vex: false,
+            include_chains: true,
         }
     }
 }
@@ -86,6 +95,7 @@ impl McpScanRequest {
 #[non_exhaustive]
 pub struct McpScanOutcome {
     pub findings: Vec<Finding>,
+    pub attack_chains: Vec<AttackChain>,
     pub advisories_status: Option<ScanAdvisoriesStatus>,
     pub asset_context: Option<ContextSectionConfig>,
     pub vex_suppressions: BTreeMap<String, usize>,
@@ -99,6 +109,7 @@ impl McpScanOutcome {
     pub const fn new(findings: Vec<Finding>) -> Self {
         Self {
             findings,
+            attack_chains: Vec::new(),
             advisories_status: None,
             asset_context: None,
             vex_suppressions: BTreeMap::new(),

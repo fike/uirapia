@@ -58,7 +58,7 @@ fn scan_and_rule_tools() -> Vec<Value> {
     vec![
         tool_def(
             "uirapia_scan",
-            "Scan a file or workspace directory with Uirapia (SAST, Secrets, Reachable SCA, IaC/MCP), apply optional multi-source VEX overlays (OASIS CSAF 2.0, OpenVEX v0.2.0, CycloneDX 1.6 VEX), and evaluate CISA SSVC v2.1 + BOD 26-04 decisions using `[context]` in `uirapia.toml`.",
+            "Scan a file or workspace directory with Uirapia (SAST, Secrets, Reachable SCA, IaC/MCP), apply optional multi-source VEX overlays (OASIS CSAF 2.0, OpenVEX v0.2.0, CycloneDX 1.6 VEX), evaluate CISA SSVC v2.1 + BOD 26-04 decisions using `[context]` in `uirapia.toml`, and correlate deterministic multi-domain attack chains.",
             &json!({
                 "path": { "type": "string", "minLength": 1, "description": "Workspace-confined target path to scan (defaults to `.`)." },
                 "diff": { "type": "string", "minLength": 1, "description": "Optional Git revision for `--diff` incremental scanning." },
@@ -80,6 +80,10 @@ fn scan_and_rule_tools() -> Vec<Value> {
                 "ignore_vendor_vex": {
                     "type": "boolean",
                     "description": "Validate `vex_paths` fail-closed while ignoring upstream vendor/external VEX suppressions (local `.uirapia-baseline.json` still applies)."
+                },
+                "include_chains": {
+                    "type": "boolean",
+                    "description": "Correlate deterministic multi-domain attack chains across active post-VEX findings (defaults to true)."
                 },
                 "max_findings": { "type": "integer", "minimum": 0, "maximum": MAX_FINDINGS_PAGE_LIMIT, "description": "Maximum severity-sorted findings to return (default 200, max 1000; 0 returns summary metadata only)." },
                 "offset": { "type": "integer", "minimum": 0, "description": "0-based offset into severity-sorted findings for pagination (defaults to 0)." }

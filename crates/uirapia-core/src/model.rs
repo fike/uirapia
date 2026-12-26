@@ -609,6 +609,8 @@ pub struct Finding {
     pub ssvc_decision: Option<crate::ssvc::SsvcDecision>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub bod_26_04_sla: Option<crate::ssvc::Bod2604Sla>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub attack_chains: Vec<crate::chains::FindingChainSummary>,
 }
 
 impl Finding {
@@ -674,6 +676,7 @@ impl Finding {
             ssvc: None,
             ssvc_decision: None,
             bod_26_04_sla: None,
+            attack_chains: Vec::new(),
         }
     }
 }

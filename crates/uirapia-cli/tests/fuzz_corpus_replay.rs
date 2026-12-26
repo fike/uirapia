@@ -15,16 +15,17 @@ use std::sync::LazyLock;
 
 use serde_json::{Value, json};
 use uirapia_core::{
-    Baseline, Bod2604Sla, Confidence, CweId, EngineKind, Finding, GitHistoryMode, LineIndex,
-    MissionImpact, RuleMetadata, SbomComponent, SbomComponentType, SbomExternalReference, SbomHash,
-    SbomModelCard, SbomProperty, SbomReport, SbomService, SbomToolComponent, SbomVulnerability,
-    ScanAdvisoriesStatus, ScannedFile, Severity, SourcePosition, SsvcDecision,
-    apply_lsp_utf16_change, compute_artifact_digests_bytes, compute_fingerprint,
-    compute_fingerprint_v2, compute_secret_fingerprint_v2, decode_text_bytes,
-    discover_workspace_root, first_line_exceeding_bytes, is_probably_binary,
-    is_valid_omnibor_gitoid, normalize_rel_path, normalize_structural_token, parse_cpe23,
-    parse_purl, parse_uirapia_config_toml, redact_secret, sanitize_metadata_field,
-    sanitize_snippet, validate_finding_fingerprint, validate_git_ref, validate_plugin_name,
+    Baseline, Bod2604Sla, ChainCorrelationConfig, Confidence, CweId, EngineKind, Finding,
+    GitHistoryMode, LineIndex, MissionImpact, RuleMetadata, SbomComponent, SbomComponentType,
+    SbomExternalReference, SbomHash, SbomModelCard, SbomProperty, SbomReport, SbomService,
+    SbomToolComponent, SbomVulnerability, ScanAdvisoriesStatus, ScannedFile, Severity,
+    SourcePosition, SsvcDecision, apply_lsp_utf16_change, compute_artifact_digests_bytes,
+    compute_fingerprint, compute_fingerprint_v2, compute_secret_fingerprint_v2,
+    correlate_attack_chains, decode_text_bytes, derive_workload_scope, discover_workspace_root,
+    first_line_exceeding_bytes, is_probably_binary, is_valid_omnibor_gitoid, normalize_rel_path,
+    normalize_structural_token, parse_cpe23, parse_purl, parse_uirapia_config_toml, redact_secret,
+    sanitize_metadata_field, sanitize_snippet, validate_finding_fingerprint, validate_git_ref,
+    validate_plugin_name,
 };
 use uirapia_iac::{
     extract_aibom_from_file, sanitize_aibom_endpoint_url, scan_file as scan_iac_file,
@@ -36,9 +37,10 @@ use uirapia_mcp::{
     wrap_untrusted_snippet,
 };
 use uirapia_sarif::{
-    build_cyclonedx_bom_with_baseline, build_openvex_document, merge_sarif_logs,
-    parse_csaf_vex_json, parse_cyclonedx_json, parse_cyclonedx_vex_json_scoped, parse_openvex_json,
-    parse_sarif_json, parse_vex_document_auto, sarif_to_findings, to_cyclonedx_json_pretty,
+    build_cyclonedx_bom_with_baseline, build_openvex_document, findings_to_sarif_with_chains,
+    merge_sarif_logs, parse_csaf_vex_json, parse_cyclonedx_json, parse_cyclonedx_vex_json_scoped,
+    parse_openvex_json, parse_sarif_json, parse_vex_document_auto, sarif_to_findings,
+    to_cyclonedx_json_pretty,
 };
 use uirapia_sast::{CustomRuleSet, scan_file as scan_sast_file, scan_file_with_custom};
 use uirapia_sca::{
@@ -263,7 +265,14 @@ fn replay_sarif_vex_sbom(data: &[u8]) {
     let _ = is_valid_omnibor_gitoid(&digests.omnibor_gitoid);
     let _ = is_valid_omnibor_gitoid(raw);
     let _ = normalize_structural_token(raw);
+    let _ = derive_workload_scope(Path::new(raw));
     let _ = compute_fingerprint_v2("UIRAPIA-PY-001", "app.py", raw, raw, 0);
+    if let Ok(log) = parse_sarif_json(raw) {
+        let mut parsed_findings = sarif_to_findings(&log);
+        let chains =
+            correlate_attack_chains(&mut parsed_findings, ChainCorrelationConfig::default());
+        let _ = findings_to_sarif_with_chains(&parsed_findings, &[], &chains, &[], "0.3.0");
+    }
 
     if let Ok(baseline) = Baseline::from_json_str(raw) {
         replay_baseline_sbom_matrix(&baseline, data);

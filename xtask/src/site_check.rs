@@ -587,21 +587,24 @@ pub(crate) fn validate_svg_markup(path: &Path, svg: &str) -> Result<(), String> 
         .iter()
         .find(|tag| tag.name == "svg")
         .ok_or_else(|| format!("{} missing parseable `<svg>` opening tag", path.display()))?;
-    let viewbox_raw = root_svg
-        .attr("viewbox")
-        .ok_or_else(|| format!("{} missing `viewBox` attribute", path.display()))?;
-    let (min_x, min_y, width, height) =
-        parse_viewbox(viewbox_raw).map_err(|err| format!("{}: {err}", path.display()))?;
-
-    if root_svg.attr("role") == Some("img") {
-        let has_title = tags.iter().any(|tag| tag.name == "title");
-        if !has_title {
+    let is_svg_webfont = tags.iter().any(|tag| tag.name == "font-face")
+        && !tags.iter().any(|tag| tag.name == "text");
+    let viewbox = if is_svg_webfont {
+        None
+    } else {
+        let viewbox_raw = root_svg
+            .attr("viewbox")
+            .ok_or_else(|| format!("{} missing `viewBox` attribute", path.display()))?;
+        let parsed =
+            parse_viewbox(viewbox_raw).map_err(|err| format!("{}: {err}", path.display()))?;
+        if root_svg.attr("role") == Some("img") && !tags.iter().any(|tag| tag.name == "title") {
             return Err(format!(
                 "{} sets `role=\"img\"` without a `<title>` element",
                 path.display()
             ));
         }
-    }
+        Some(parsed)
+    };
 
     let mut seen_ids = BTreeSet::new();
     let has_group_transform = tags
@@ -618,7 +621,8 @@ pub(crate) fn validate_svg_markup(path: &Path, svg: &str) -> Result<(), String> 
                 id_val.trim()
             ));
         }
-        if tag.name == "text"
+        if let Some((min_x, min_y, width, height)) = viewbox
+            && tag.name == "text"
             && !has_group_transform
             && tag.attr("transform").is_none()
             && let Some(pos_x) = tag.attr("x").and_then(|v| v.trim().parse::<f64>().ok())
@@ -841,7 +845,9 @@ mod tests {
         let _cleanup = TempCleanup(dir.clone());
         let good = r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 50" role="img"><title id="t">Ok</title><text x="20" y="30">Label</text></svg>"#;
         write_rel(&dir, "ok.svg", good)?;
-        assert_eq!(check_svg_dir(&dir)?, 1);
+        let webfont = r#"<svg xmlns="http://www.w3.org/2000/svg"><defs><font id="fa"><font-face font-family="FontAwesome"/><glyph unicode="a"/></font></defs></svg>"#;
+        write_rel(&dir, "webfont.svg", webfont)?;
+        assert_eq!(check_svg_dir(&dir)?, 2);
 
         for bad in [
             "<svg></svg>",
@@ -851,6 +857,8 @@ mod tests {
             r#"<svg viewBox="0 0 100 50" role="img"><rect/></svg>"#,
             r#"<svg viewBox="0 0 100 50"><rect id="a"/><rect id="a"/></svg>"#,
             r#"<svg viewBox="0 0 100 50"><text x="120" y="20">Clip</text></svg>"#,
+            r#"<svg><defs><font id="f"><font-face font-family="X"/><script>bad()</script></font></defs></svg>"#,
+            r#"<svg><defs><font id="f"><font-face font-family="X"/><glyph id="f"/></font></defs></svg>"#,
         ] {
             assert!(
                 validate_svg_markup(Path::new("bad.svg"), bad).is_err(),

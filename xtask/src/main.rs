@@ -1052,6 +1052,28 @@ fn stamp_html_asset_hashes(dir: &Path, replacements: &[(&str, &str)]) -> Result<
     Ok(())
 }
 
+fn find_opening_body_tag_end(html: &str) -> Option<usize> {
+    let bytes = html.as_bytes();
+    let needle = b"<body";
+    let end_limit = bytes.len().checked_sub(needle.len())?;
+    let mut pos = 0usize;
+    while pos <= end_limit {
+        let candidate = bytes.get(pos..pos + needle.len())?;
+        if candidate.eq_ignore_ascii_case(needle)
+            && bytes
+                .get(pos + needle.len())
+                .is_some_and(|&next| next == b'>' || next.is_ascii_whitespace())
+            && let Some(rel_close) = bytes
+                .get(pos + needle.len()..)
+                .and_then(|tail| tail.iter().position(|&ch| ch == b'>'))
+        {
+            return Some(pos + needle.len() + rel_close + 1);
+        }
+        pos += 1;
+    }
+    None
+}
+
 fn postprocess_mdbook_html(html: &str, rel_to_site_root: &str, is_toc: bool) -> String {
     const EDIT_BAD: &str = "https://github.com/fike/uirapia/edit/main/site/mdbook/../../docs/";
     const EDIT_GOOD: &str = "https://github.com/fike/uirapia/edit/main/docs/";
@@ -1103,9 +1125,8 @@ fn postprocess_mdbook_html(html: &str, rel_to_site_root: &str, is_toc: bool) -> 
     }
     if !is_toc {
         if !out.contains("class=\"uirapia-skip-link\"")
-            && let Some(pos) = out.find("<body>")
+            && let Some(insert_at) = find_opening_body_tag_end(&out)
         {
-            let insert_at = pos + "<body>".len();
             out.insert_str(
                 insert_at,
                 "\n    <a class=\"uirapia-skip-link\" href=\"#main-content\">Skip to main content</a>",
@@ -1864,7 +1885,7 @@ mod tests {
 
         let v04 = "\
 <link rel=\"stylesheet\" href=\"fonts/fonts.css\">\n\
-<body>\n\
+<body class=\"sidebar-visible no-js\">\n\
 <ul id=\"theme-list\">\n\
   <li role=\"none\"><button role=\"menuitem\" class=\"theme\" id=\"rust\">Rust</button></li>\n\
   <li role=\"none\"><button role=\"menuitem\" class=\"theme\" id=\"navy\">Navy</button></li>\n\
@@ -1872,7 +1893,9 @@ mod tests {
   <li role=\"none\"><button role=\"menuitem\" class=\"theme\" id=\"coal\">Coal</button></li>\n\
 </ul>\n\
 <h1 class=\"menu-title\">Uirapia Documentation</h1>\n\
-<div class=\"right-buttons\"></div>\n\
+<div class=\"right-buttons\">\n\
+  <a href=\"https://github.com/fike/uirapia/edit/main/site/mdbook/../../docs/README.md\" title=\"Suggest an edit\" aria-label=\"Suggest an edit\"></a>\n\
+</div>\n\
 <main><h1>Page</h1></main>\n";
         let out_v04 = postprocess_mdbook_html(v04, "../../", false);
         assert!(!out_v04.contains("fonts/fonts.css"));
@@ -1880,7 +1903,11 @@ mod tests {
         assert!(!out_v04.contains("id=\"navy\""));
         assert!(!out_v04.contains("id=\"ayu\""));
         assert!(out_v04.contains("id=\"coal\""));
+        assert!(out_v04.contains(
+            "<body class=\"sidebar-visible no-js\">\n    <a class=\"uirapia-skip-link\" href=\"#main-content\">Skip to main content</a>"
+        ));
         assert!(out_v04.contains("class=\"uirapia-home-link\" href=\"../../\""));
+        assert!(out_v04.contains("https://github.com/fike/uirapia/edit/main/docs/README.md"));
         assert_eq!(out_v04.matches("<h1").count(), 1);
 
         let toc_out = postprocess_mdbook_html(

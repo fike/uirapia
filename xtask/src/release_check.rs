@@ -811,38 +811,38 @@ fn check_single_built_doc_html(
     }
     let mut edit_links_checked = 0usize;
     let mut rest = html;
-    while let Some((_, after_edit)) = rest.split_once("rel=\"edit\"") {
-        let prefix = rest
-            .get(
-                ..rest
-                    .len()
-                    .saturating_sub(after_edit.len() + "rel=\"edit\"".len()),
-            )
-            .unwrap_or("");
-        if let Some((_, after_href)) = prefix.rsplit_once("href=\"")
+    while let Some((_, after_a)) = rest.split_once("<a ") {
+        let Some((attrs, tail)) = after_a.split_once('>') else {
+            break;
+        };
+        if (attrs.contains("rel=\"edit\"") || attrs.contains("title=\"Suggest an edit\""))
+            && let Some((_, after_href)) = attrs
+                .strip_prefix("href=\"")
+                .map(|r| ("", r))
+                .or_else(|| attrs.split_once(" href=\""))
             && let Some((url, _)) = after_href.split_once('"')
         {
             if url.contains("..") {
                 return Err(format!(
-                    "{} has unnormalized `rel=\"edit\"` URL `{url}`",
+                    "{} has unnormalized edit URL `{url}`",
                     html_path.display()
                 ));
             }
             let Some(rel_doc) = url.strip_prefix(EDIT_PREFIX) else {
                 return Err(format!(
-                    "{} has unexpected `rel=\"edit\"` URL `{url}` (expected `{EDIT_PREFIX}...`)",
+                    "{} has unexpected edit URL `{url}` (expected `{EDIT_PREFIX}...`)",
                     html_path.display()
                 ));
             };
             if !docs_src.join(rel_doc).is_file() {
                 return Err(format!(
-                    "{} `rel=\"edit\"` points to missing source file `docs/{rel_doc}`",
+                    "{} edit link points to missing source file `docs/{rel_doc}`",
                     html_path.display()
                 ));
             }
             edit_links_checked += 1;
         }
-        rest = after_edit;
+        rest = tail;
     }
     if file_name != "toc.html" && file_name != "print.html" {
         if html.matches("<h1").count() > 1 {
@@ -1432,6 +1432,34 @@ path = "fuzz_targets/fuzz_iac_and_oci.rs"
         std::fs::write(&html_path, valid_built).map_err(|e| e.to_string())?;
         check_built_docs_html_parity(&tmp_docs, &dist_dir)?;
         let _ = std::fs::remove_dir_all(&tmp_docs);
+        Ok(())
+    }
+
+    #[test]
+    fn checks_built_docs_edit_links_for_v04_and_v05() -> Result<(), String> {
+        let tmp_docs = mk_tmp("uirapia-rc-edit")?;
+        let _cleanup = TempCleanup(tmp_docs.clone());
+        write_rel(&tmp_docs, "docs/README.md", "# Hub\n")?;
+        let docs_src = tmp_docs.join("docs");
+        let html_path = tmp_docs.join("index.html");
+        let v04_valid = "<a class=\"uirapia-skip-link\" href=\"#main-content\">Skip</a><a class=\"uirapia-home-link\" href=\"../\">Home</a><a href=\"https://github.com/fike/uirapia/edit/main/docs/README.md\" title=\"Suggest an edit\" aria-label=\"Suggest an edit\">Edit</a><h1>Hub</h1>";
+        assert_eq!(
+            check_single_built_doc_html(&docs_src, &html_path, v04_valid)?,
+            1
+        );
+        let both_attrs = "<a class=\"uirapia-skip-link\" href=\"#main-content\">Skip</a><a class=\"uirapia-home-link\" href=\"../\">Home</a><a href=\"https://github.com/fike/uirapia/edit/main/docs/README.md\" title=\"Suggest an edit\" rel=\"edit\">Edit</a><h1>Hub</h1>";
+        assert_eq!(
+            check_single_built_doc_html(&docs_src, &html_path, both_attrs)?,
+            1
+        );
+        assert!(
+            check_single_built_doc_html(
+                &docs_src,
+                &html_path,
+                "<a href=\"https://github.com/fike/uirapia/edit/main/docs/../../docs/README.md\" title=\"Suggest an edit\">Edit</a>"
+            )
+            .is_err()
+        );
         Ok(())
     }
 

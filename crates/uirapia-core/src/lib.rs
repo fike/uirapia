@@ -9,6 +9,7 @@ mod error;
 mod fingerprint;
 mod fs_safe;
 mod model;
+mod omnibor;
 mod purl;
 mod sanitize;
 mod sbom;
@@ -39,14 +40,20 @@ pub use fingerprint::{
     disambiguate_v2_fingerprints, normalize_structural_token, validate_finding_fingerprint,
 };
 pub use fs_safe::{
-    create_dir_all_no_symlink, ensure_no_symlink_between, has_symlink_between,
-    open_regular_file_for_read, read_bounded_regular_file, safe_write_file_atomic_no_symlink,
-    safe_write_file_atomic_no_symlink_with_mode, sha256_file_hex,
+    compute_file_artifact_digests, create_dir_all_no_symlink, ensure_no_symlink_between,
+    has_symlink_between, open_regular_file_for_read, read_bounded_regular_file,
+    safe_write_file_atomic_no_symlink, safe_write_file_atomic_no_symlink_with_mode,
+    sha256_file_hex,
 };
 pub use model::{
     Confidence, CweId, EngineKind, Finding, RuleMetadata, ScanAdvisoriesStatus, Severity,
     SourcePosition, SsvcAutomatable, SsvcExploitation, SsvcSignals, SsvcTechnicalImpact,
     sort_findings_deterministic,
+};
+pub use omnibor::{
+    ArtifactDigests, OMNIBOR_GITOID_SHA256_PREFIX, StreamingArtifactHasher,
+    compute_artifact_digests_bytes, compute_omnibor_gitoid_bytes, compute_sha256_hex_bytes,
+    is_valid_omnibor_gitoid,
 };
 pub use purl::{ParsedCpe, ParsedPurl, build_purl, parse_cpe23, parse_purl};
 pub use sanitize::{
@@ -54,8 +61,9 @@ pub use sanitize::{
     sanitize_terminal_text, sanitize_text_with_limit, validate_plugin_name,
 };
 pub use sbom::{
-    ReachabilityProvenance, SbomComponent, SbomComponentType, SbomDependencyEdge, SbomHash,
-    SbomReport, SbomVulnerability, current_utc_rfc3339, format_unix_utc_rfc3339,
+    ReachabilityProvenance, SbomComponent, SbomComponentType, SbomDependencyEdge,
+    SbomExternalReference, SbomHash, SbomModelCard, SbomProperty, SbomReport, SbomService,
+    SbomToolComponent, SbomVulnerability, current_utc_rfc3339, format_unix_utc_rfc3339,
 };
 pub use ssvc::{
     Bod2604Sla, SsvcAssessment, SsvcDecision, apply_ssvc_assessment, apply_ssvc_assessments,

@@ -14,8 +14,9 @@ use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use uirapia_core::{
-    Baseline, Finding, SbomReport, Severity, UirapiaConfig, discover_workspace_root,
-    open_regular_file_for_read, read_bounded_regular_file,
+    ArtifactDigests, Baseline, Finding, SbomExternalReference, SbomHash, SbomProperty, SbomReport,
+    SbomToolComponent, Severity, UirapiaConfig, compute_file_artifact_digests,
+    discover_workspace_root, open_regular_file_for_read, read_bounded_regular_file,
     safe_write_file_atomic_no_symlink_with_mode, sanitize_snippet, sanitize_terminal_text,
     sha256_file_hex, validate_plugin_name,
 };
@@ -381,7 +382,10 @@ fn save_registry(plugin_dir: &Path, reg: &PluginRegistry) -> Result<(), String> 
         .map_err(String::from)
 }
 
-fn verify_plugin_binary(plugin_dir: &Path, entry: &TrustedPluginEntry) -> Result<PathBuf, String> {
+fn verify_plugin_binary_with_digests(
+    plugin_dir: &Path,
+    entry: &TrustedPluginEntry,
+) -> Result<(PathBuf, ArtifactDigests), String> {
     let valid_name = validate_plugin_name(&entry.name)?;
     if !is_valid_sha256_hex(&entry.sha256) {
         return Err(format!(
@@ -430,14 +434,71 @@ fn verify_plugin_binary(plugin_dir: &Path, entry: &TrustedPluginEntry) -> Result
             canonical_dir.display()
         ));
     }
-    let actual_sha256 = sha256_file_hex(&canonical_bin)?;
-    if !actual_sha256.eq_ignore_ascii_case(&entry.sha256) {
+    let digests = compute_file_artifact_digests(&canonical_bin, None, true)
+        .map_err(|err| format!("failed hashing plugin `{valid_name}`: {err}"))?;
+    if !digests.sha256.eq_ignore_ascii_case(&entry.sha256) {
         return Err(format!(
-            "SHA-256 mismatch for plugin `{valid_name}`: expected {}, got {actual_sha256}",
-            entry.sha256.to_ascii_lowercase()
+            "SHA-256 mismatch for plugin `{valid_name}`: expected {}, got {}",
+            entry.sha256.to_ascii_lowercase(),
+            digests.sha256
         ));
     }
-    Ok(canonical_bin)
+    Ok((canonical_bin, digests))
+}
+
+fn verify_plugin_binary(plugin_dir: &Path, entry: &TrustedPluginEntry) -> Result<PathBuf, String> {
+    verify_plugin_binary_with_digests(plugin_dir, entry).map(|(path, _)| path)
+}
+
+pub(crate) fn collect_verified_plugin_tool_components(
+    plugin_dir: &Path,
+    require_dir_exists: bool,
+) -> Result<Vec<SbomToolComponent>, String> {
+    match fs::symlink_metadata(plugin_dir) {
+        Err(err) if err.kind() == io::ErrorKind::NotFound => {
+            if require_dir_exists {
+                return Err(format!(
+                    "plugin directory does not exist: {}",
+                    plugin_dir.display()
+                ));
+            }
+            return Ok(Vec::new());
+        }
+        Err(err) => {
+            return Err(format!(
+                "failed inspecting plugin directory `{}`: {err}",
+                plugin_dir.display()
+            ));
+        }
+        Ok(_) => {
+            validate_existing_plugin_dir(plugin_dir)?;
+        }
+    }
+    let reg = load_registry(plugin_dir)?;
+    let mut tools = Vec::with_capacity(reg.plugins.len());
+    for entry in reg.plugins {
+        let (_canonical_bin, digests) = verify_plugin_binary_with_digests(plugin_dir, &entry)?;
+        let mut tool = SbomToolComponent::new(entry.name.clone());
+        tool.version = entry.version;
+        tool.description = entry.description;
+        tool.hashes
+            .push(SbomHash::new("SHA-256".to_string(), digests.sha256.clone()));
+        tool.omnibor_gitoid = Some(digests.omnibor_gitoid.clone());
+        let mut ext_ref =
+            SbomExternalReference::new("build-meta".to_string(), digests.omnibor_gitoid);
+        ext_ref.comment = Some(format!("Verified plugin binary: uirapia-{}", entry.name));
+        ext_ref
+            .hashes
+            .push(SbomHash::new("SHA-256".to_string(), digests.sha256));
+        tool.external_references.push(ext_ref);
+        tool.properties.push(SbomProperty::new(
+            "uirapia:plugin_verified".to_string(),
+            "true".to_string(),
+        ));
+        tools.push(tool);
+    }
+    tools.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(tools)
 }
 
 pub(crate) fn list_registered_plugins(plugin_dir: &Path) -> Result<Vec<PluginListItem>, String> {
@@ -2494,5 +2555,29 @@ mod tests {
         assert!(list_registered_plugins(&pdir).is_ok_and(|items| {
             !items.iter().any(|i| i.name == "alpha") && items.iter().any(|i| i.name == "beta")
         }));
+    }
+
+    #[test]
+    fn collect_verified_plugin_tool_components_handles_missing_and_invalid_dirs() {
+        let Ok(tmp) = tempfile::TempDir::new() else {
+            return;
+        };
+        let missing = tmp.path().join("does-not-exist");
+        assert_eq!(
+            collect_verified_plugin_tool_components(&missing, false),
+            Ok(Vec::new())
+        );
+        assert!(
+            collect_verified_plugin_tool_components(&missing, true)
+                .is_err_and(|msg| msg.contains("plugin directory does not exist"))
+        );
+
+        let reg_file = tmp.path().join("regular-file");
+        assert!(fs::write(&reg_file, b"not a dir").is_ok());
+        let child_under_file = reg_file.join("child");
+        assert!(
+            collect_verified_plugin_tool_components(&child_under_file, false)
+                .is_err_and(|msg| msg.contains("failed inspecting plugin directory"))
+        );
     }
 }

@@ -7,9 +7,11 @@ use std::path::PathBuf;
 
 use libfuzzer_sys::fuzz_target;
 use uirapia_core::{
-    Baseline, Confidence, CweId, EngineKind, Finding, SbomComponent, SbomReport, SbomVulnerability,
-    Severity, SourcePosition, compute_fingerprint, compute_fingerprint_v2,
-    normalize_structural_token, parse_cpe23, parse_purl,
+    Baseline, Confidence, CweId, EngineKind, Finding, SbomComponent, SbomComponentType,
+    SbomExternalReference, SbomHash, SbomModelCard, SbomProperty, SbomReport, SbomService,
+    SbomToolComponent, SbomVulnerability, Severity, SourcePosition, compute_artifact_digests_bytes,
+    compute_fingerprint, compute_fingerprint_v2, is_valid_omnibor_gitoid, normalize_structural_token,
+    parse_cpe23, parse_purl,
 };
 use uirapia_sarif::{
     build_cyclonedx_bom_with_baseline, build_openvex_document, merge_sarif_logs,
@@ -36,6 +38,9 @@ fuzz_target!(|data: &[u8]| {
     let _ = parse_openvex_json(raw);
     let _ = parse_purl(raw);
     let _ = parse_cpe23(raw);
+    let digests = compute_artifact_digests_bytes(data);
+    let _ = is_valid_omnibor_gitoid(&digests.omnibor_gitoid);
+    let _ = is_valid_omnibor_gitoid(raw);
     let _ = normalize_structural_token(raw);
     let _ = compute_fingerprint_v2("UIRAPIA-PY-001", "app.py", raw, raw, 0);
 
@@ -118,7 +123,7 @@ fuzz_target!(|data: &[u8]| {
         );
         vuln_auth.cwe = CweId::new(1395);
 
-        let report = SbomReport::new(
+        let mut report = SbomReport::new(
             vec![
                 SbomComponent::new(
                     "openssl".to_string(),
@@ -131,6 +136,42 @@ fuzz_target!(|data: &[u8]| {
             ],
             vec![vuln_openssl, vuln_auth],
         );
+        let mut model = SbomComponent::new(
+            "demo-model".to_string(),
+            "sha256:000000000000".to_string(),
+            "huggingface".to_string(),
+            "pkg:generic/huggingface/demo-model".to_string(),
+            vec!["models/config.json".to_string()],
+        );
+        model.component_type = SbomComponentType::MachineLearningModel;
+        model
+            .hashes
+            .push(SbomHash::new("SHA-256".to_string(), digests.sha256.clone()));
+        model.omnibor_gitoid = Some(digests.omnibor_gitoid.clone());
+        let mut card = SbomModelCard::default();
+        card.architecture_family = Some("llama".to_string());
+        model.model_card = Some(card);
+        model.properties.push(SbomProperty::new(
+            "uirapia:aibom_kind".to_string(),
+            "model-config".to_string(),
+        ));
+        let mut ext_ref =
+            SbomExternalReference::new("build-meta".to_string(), digests.omnibor_gitoid.clone());
+        ext_ref
+            .hashes
+            .push(SbomHash::new("SHA-256".to_string(), digests.sha256));
+        model.external_references.push(ext_ref.clone());
+        report.components.push(model);
+        let mut svc = SbomService::new(
+            "urn:uirapia:mcp-service:mcp:demo:01020304".to_string(),
+            "demo".to_string(),
+        );
+        svc.external_references.push(ext_ref.clone());
+        report.services.push(svc);
+        report.root_external_references.push(ext_ref);
+        let mut tool = SbomToolComponent::new("demo-plugin".to_string());
+        tool.omnibor_gitoid = Some(digests.omnibor_gitoid);
+        report.tool_components.push(tool);
         let bom = build_cyclonedx_bom_with_baseline(
             "fuzz",
             &report,

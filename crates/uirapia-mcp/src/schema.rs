@@ -137,11 +137,12 @@ fn supply_chain_and_plugin_tools() -> Vec<Value> {
     vec![
         tool_def(
             "uirapia_sbom",
-            "Generate a native CycloneDX 1.6 SBOM or OpenVEX v0.2.0 vulnerability document from workspace lockfiles.",
+            "Generate a native CycloneDX 1.6 SBOM/AIBOM (with OmniBOR gitoid:blob:sha256 hashes) or OpenVEX v0.2.0 vulnerability document from workspace lockfiles and AI/MCP manifests.",
             &json!({
                 "path": { "type": "string", "minLength": 1, "description": "Workspace-confined target path (defaults to `.`)." },
                 "format": { "type": "string", "enum": ["cyclonedx", "openvex"], "description": "BOM/VEX output format (defaults to `cyclonedx`)." },
-                "with_vex": { "type": "boolean", "description": "Include reachable SCA vulnerability triage statements (default `false` for CycloneDX inventory, always enabled for OpenVEX)." }
+                "with_vex": { "type": "boolean", "description": "Include reachable SCA vulnerability triage statements (default `false` for CycloneDX inventory, always enabled for OpenVEX)." },
+                "include_aibom": { "type": "boolean", "description": "Include redacted AI models, MCP services, agent skills, and AI/ML SDK tags (defaults to `true`)." }
             }),
             &[],
             ToolProfile::ReadOnlyLocal,

@@ -76,21 +76,38 @@ uirapia scan . --fail-on-ssvc act
 
 ---
 
-## 3. Generate `CycloneDX 1.6` SBOMs (Fast Inventory vs. `--with-vex`)
+## 3. Generate `CycloneDX 1.6` SBOM/AIBOM & `OmniBOR` Hashes
+
+By default, `uirapia sbom` emits a unified **`CycloneDX 1.6` SBOM + AIBOM** with cryptographic **`SHA-256`** and **`OmniBOR` (`gitoid:blob:sha256`)** hashes ([ADR 0017](../adr/0017-cyclonedx-1-6-aibom-and-omnibor-artifact-hashes.md)):
 
 ```bash
-# 1. Fast lockfile-only CycloneDX 1.6 SBOM (skips source-tree walk; always exits 0)
+# 1. Fast lockfile + AI manifest CycloneDX 1.6 SBOM/AIBOM (skips full source walk; always exits 0)
 uirapia sbom . --output bom.cdx.json
 
-# 2. Full CycloneDX 1.6 SBOM + embedded reachability-backed VEX assessments
+# 2. Pure software SBOM without AIBOM components, MCP services, or AI SDK tags
+uirapia sbom . --no-aibom --output sbom-only.cdx.json
+
+# 3. Full CycloneDX 1.6 SBOM/AIBOM + embedded reachability-backed VEX assessments
 uirapia sbom . --with-vex --output bom-vex.cdx.json
 
-# 3. Equivalent `uirapia sbom` with embedded VEX + baseline filtering (applies to CycloneDX `--with-vex` too)
+# 4. Include SHA-256 verified external plugins under metadata.tools.components[]
+uirapia sbom . --include-plugins --output bom-with-tools.cdx.json
+
+# 5. Equivalent `uirapia sbom` with embedded VEX + baseline filtering (applies to CycloneDX `--with-vex` too)
 uirapia sbom . --with-vex --baseline .uirapia-baseline.json --output bom-filtered.cdx.json
 
-# 4. Same via `uirapia scan` (filters both findings and CycloneDX vulnerabilities)
+# 6. Same via `uirapia scan` (preserves services[], externalReferences, and filtered vulnerabilities)
 uirapia scan . --format cyclonedx --baseline .uirapia-baseline.json > bom-filtered.cdx.json
 ```
+
+| Artifact Source | CycloneDX 1.6 Representation | Hashing & Redaction Guarantees |
+| :--- | :--- | :--- |
+| **Lockfiles** (16 formats) | `metadata.component.externalReferences[]` & `components[].externalReferences[]` (`type: "build-meta"`) | `SHA-256` + `gitoid:blob:sha256` over raw lockfile bytes. |
+| **AI/ML SDK Packages** | `components[]` (`uirapia:aibom_kind = "ai-sdk"`, `uirapia:ai_category`) | Classifies `llm-sdk`, `ml-framework`, `inference-runtime`, `agent-framework`, `mcp-sdk` (omitted with `--no-aibom`). |
+| **AI Models** | `components[]` (`type: "machine-learning-model"`, `modelCard`) | Extracts allowlisted metadata from HuggingFace `config.json`, Ollama `Modelfile` (ignoring `SYSTEM`/`MESSAGE`), `opencode.json*` (ignoring `options`/`apiKey`), and `.safetensors`/`.gguf`/`.onnx` weights (`unhashed` above `max_file_bytes`; symlinks rejected). |
+| **MCP Servers** | `services[]` (`bom-ref`, `endpoints[]`, `authenticated`, `properties[]`) | Strictly drops `env`/`headers` values, raw `args`, URL credentials/queries/fragments, private hosts, and secret path segments; preserves `localhost`/`127.0.0.1`/`[::1]`. |
+| **Agent Skills & Instructions** | `components[]` (`type: "file"`, `hashes`, `omniborId`) | Hashes `SKILL.md`, `AGENTS.md`, `CLAUDE.md`, `.cursorrules`, `.cursor/rules/*.mdc`; reads bounded `name`/`license` frontmatter only (never raw Markdown body). |
+| **OCI Layers & Verified Plugins** | `components[]` (`type: "container"`) / `metadata.tools.components[]` | Streaming RAM layer digests (`uirapia sbom --image`); opt-in verified plugins (`--include-plugins` / `--plugin-dir`). |
 
 *(Note: `uirapia sbom` accepts `--advisory-db <FILE>` and `--baseline <FILE>`, applying `--baseline` across both `--format openvex` and `--format cyclonedx --with-vex` to omit suppressed vulnerabilities cleanly.)*
 

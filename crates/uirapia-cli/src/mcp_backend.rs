@@ -19,7 +19,7 @@ use uirapia_sarif::{
 
 use crate::lsp_scanner::LspDocumentScanner;
 use crate::scan_engine::{
-    SbomFormat, ScanInvocation, execute_scan, finalize_findings, generate_workspace_sbom,
+    AibomMode, SbomFormat, ScanInvocation, execute_scan, finalize_findings, generate_workspace_sbom,
 };
 use crate::workspace_ctx::{DEFAULT_BASELINE_FILENAME, ScanError, resolve_custom_rules};
 
@@ -150,11 +150,16 @@ impl McpBackend for UirapiaMcpEngine {
         let canonical = self.resolve_confined_path(&req.path)?;
         let fmt = SbomFormat::parse(&req.format)?;
         let effective_vex = req.with_vex || fmt == SbomFormat::OpenVex;
-        let out = generate_workspace_sbom(&canonical, effective_vex, None, None).map_err(
-            |err| match err {
-                ScanError::ConfigOrInput(m) | ScanError::Engine(m) => m,
-            },
-        )?;
+        let out = generate_workspace_sbom(
+            &canonical,
+            effective_vex,
+            AibomMode::from_include_flag(req.include_aibom),
+            None,
+            None,
+        )
+        .map_err(|err| match err {
+            ScanError::ConfigOrInput(m) | ScanError::Engine(m) => m,
+        })?;
         match fmt {
             SbomFormat::CycloneDx => {
                 let bom = build_cyclonedx_bom_with_baseline(
@@ -428,5 +433,44 @@ query: |
 
         assert!(engine.rules_with_dir(None).is_ok_and(|r| !r.is_empty()));
         assert!(engine.rules_with_dir(Some("bad-rules")).is_err());
+    }
+
+    #[test]
+    fn sbom_cyclonedx_with_vex_false_omits_vulnerabilities_while_openvex_includes_them() {
+        let Ok(tmp) = TempDir::new() else { return };
+        let root = tmp.path();
+        assert!(
+            fs::write(
+                root.join("Cargo.lock"),
+                "version = 3\n\n[[package]]\nname = \"openssl\"\nversion = \"0.10.50\"\n",
+            )
+            .is_ok()
+        );
+        let engine = UirapiaMcpEngine::from_root(root.to_path_buf());
+        let cdx = engine.sbom(&McpSbomRequest::new(
+            ".".to_string(),
+            "cyclonedx".to_string(),
+            false,
+        ));
+        assert!(cdx.is_ok(), "cyclonedx sbom failed: {cdx:?}");
+        if let Ok(raw) = cdx {
+            let parsed: Result<serde_json::Value, _> = serde_json::from_str(&raw);
+            assert!(parsed.is_ok_and(|v| v.get("vulnerabilities").is_none()));
+        }
+
+        let openvex = engine.sbom(&McpSbomRequest::new(
+            ".".to_string(),
+            "openvex".to_string(),
+            false,
+        ));
+        assert!(openvex.is_ok(), "openvex sbom failed: {openvex:?}");
+        if let Ok(raw) = openvex {
+            let parsed: Result<serde_json::Value, _> = serde_json::from_str(&raw);
+            assert!(parsed.is_ok_and(|v| {
+                v.get("statements")
+                    .and_then(serde_json::Value::as_array)
+                    .is_some_and(|arr| !arr.is_empty())
+            }));
+        }
     }
 }

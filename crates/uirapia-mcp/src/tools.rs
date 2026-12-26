@@ -51,7 +51,7 @@ const ALLOWED_IMAGE_SCAN_KEYS: &[&str] = &[
     "max_findings",
     "offset",
 ];
-const ALLOWED_SBOM_KEYS: &[&str] = &["path", "format", "with_vex"];
+const ALLOWED_SBOM_KEYS: &[&str] = &["path", "format", "with_vex", "include_aibom"];
 const ALLOWED_ADVISORIES_KEYS: &[&str] = &["path", "advisory_db"];
 const ALLOWED_TRIAGE_VEX_KEYS: &[&str] = &[
     "fingerprint",
@@ -845,8 +845,10 @@ fn handle_sbom<B: McpBackend>(
         },
     };
     let with_vex = optional_bool_arg(args, "with_vex")?.unwrap_or(false);
+    let include_aibom = optional_bool_arg(args, "include_aibom")?.unwrap_or(true);
 
-    let req = McpSbomRequest::new(path, format, with_vex);
+    let mut req = McpSbomRequest::new(path, format, with_vex);
+    req.include_aibom = include_aibom;
     match backend.sbom(&req) {
         Ok(bom_json) => match sanitize_bounded_json_response(&bom_json, "sbom") {
             Ok(sanitized) => Ok(sbom_call_result(&sanitized)),

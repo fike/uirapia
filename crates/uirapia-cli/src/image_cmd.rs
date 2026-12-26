@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use uirapia_core::{
-    Baseline, LineIndex, ScannedFile, Severity, UirapiaConfig, discover_workspace_root,
+    Baseline, LineIndex, SbomComponentType, ScannedFile, Severity, UirapiaConfig,
+    discover_workspace_root,
 };
 use uirapia_sarif::discover_vex_files;
 
@@ -122,7 +123,7 @@ pub(crate) fn execute_image_scan(inv: &ImageScanInvocation) -> Result<ImageCmdRe
     };
     let vex_files = discover_vex_files(&inv.vex_paths).map_err(ScanError::ConfigOrInput)?;
 
-    let report = uirapia_sca::scan_oci_image_archive_with_visitor(
+    let mut report = uirapia_sca::scan_oci_image_archive_with_visitor(
         &inv.archive,
         resolved_adv.as_deref(),
         |_layer_id, rel_path, content| {
@@ -136,6 +137,7 @@ pub(crate) fn execute_image_scan(inv: &ImageScanInvocation) -> Result<ImageCmdRe
         },
     )
     .map_err(classify_oci_image_error)?;
+    uirapia_sca::annotate_ai_ml_sdk_components(&mut report.sbom_report.components);
 
     let mut all_findings = report.sca_findings;
     all_findings.extend(report.layer_secret_findings);
@@ -156,7 +158,12 @@ pub(crate) fn execute_image_scan(inv: &ImageScanInvocation) -> Result<ImageCmdRe
         repo_cfg.context,
     )?;
 
-    let packages_inventoried = report.sbom_report.components.len();
+    let packages_inventoried = report
+        .sbom_report
+        .components
+        .iter()
+        .filter(|c| c.component_type != SbomComponentType::Container)
+        .count();
     let effective_fail_on = inv
         .fail_on_override
         .or(repo_cfg.scan.fail_on)
@@ -580,5 +587,43 @@ mod tests {
             }),
             Err(ScanError::ConfigOrInput(m)) if m.contains("VEX") || m.contains("CSAF")
         ));
+    }
+
+    #[test]
+    fn execute_image_scan_files_scanned_excludes_container_layers() {
+        let Ok(tmp) = TempDir::new() else { return };
+        let tar_path = tmp.path().join("two-layers.tar");
+        let layer1 = build_ustar_tar(&[
+            ("etc/os-release", b"ID=alpine\nVERSION_ID=3.20.0\n"),
+            ("lib/apk/db/installed", b"P:zlib\nV:1.3.1-r1\n\n"),
+        ]);
+        let layer2 = build_ustar_tar(&[("opt/hello.txt", b"world")]);
+        let cfg = br#"{"config":{"User":"65532","Cmd":["/app"]}}"#;
+        let manifest =
+            br#"[{"Config":"cfg.json","RepoTags":["two:1.0"],"Layers":["l1.tar","l2.tar"]}]"#;
+        assert!(
+            fs::write(
+                &tar_path,
+                build_ustar_tar(&[
+                    ("l1.tar", &layer1),
+                    ("l2.tar", &layer2),
+                    ("cfg.json", cfg),
+                    ("manifest.json", manifest),
+                ])
+            )
+            .is_ok()
+        );
+        let res = execute_image_scan(&ImageScanInvocation {
+            archive: tar_path,
+            fail_on_override: None,
+            baseline_path: None,
+            vex_paths: Vec::new(),
+            ignore_vendor_vex: false,
+            advisory_db_path: None,
+        });
+        assert!(res.is_ok(), "image scan failed: {res:?}");
+        if let Ok(report) = res {
+            assert_eq!(report.scan.files_scanned, 1);
+        }
     }
 }

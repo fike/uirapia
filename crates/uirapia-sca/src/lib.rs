@@ -25,8 +25,9 @@ pub use uirapia_core::{
     evaluate_cisa_ssvc_table, evaluate_finding_ssvc,
 };
 use uirapia_core::{
-    Confidence, CweId, EngineKind, Finding, RuleMetadata, SbomComponent, SbomReport,
-    SbomVulnerability, ScannedFile, Severity, build_purl, compute_fingerprint,
+    Confidence, CweId, EngineKind, Finding, RuleMetadata, SbomComponent, SbomExternalReference,
+    SbomHash, SbomProperty, SbomReport, SbomVulnerability, ScannedFile, Severity, build_purl,
+    compute_artifact_digests_bytes, compute_fingerprint,
 };
 
 #[doc(hidden)]
@@ -259,6 +260,7 @@ pub struct ScaWatchBuilder {
     active_ecosystems_mask: u8,
     pending_hits: Vec<PendingScaHit>,
     sbom_components: Option<BTreeMap<String, SbomComponent>>,
+    sbom_root_ext_refs: Option<BTreeMap<(String, String), SbomExternalReference>>,
 }
 
 impl ScaWatchBuilder {
@@ -280,6 +282,7 @@ impl ScaWatchBuilder {
             active_ecosystems_mask: 0,
             pending_hits: Vec::new(),
             sbom_components: collect_inventory.then(BTreeMap::new),
+            sbom_root_ext_refs: collect_inventory.then(BTreeMap::new),
         })
     }
 
@@ -295,6 +298,7 @@ impl ScaWatchBuilder {
             active_ecosystems_mask: 0,
             pending_hits: Vec::new(),
             sbom_components: collect_inventory.then(BTreeMap::new),
+            sbom_root_ext_refs: collect_inventory.then(BTreeMap::new),
         }
     }
 
@@ -327,8 +331,12 @@ impl ScaWatchBuilder {
         }
         let rel_str = file.rel_path_str();
         if let Some(inventory) = &mut self.sbom_components {
+            let ext_ref = lockfile_external_reference(&rel_str, file.content.as_bytes());
             for dep in &deps {
-                record_component_entry(inventory, dep, &rel_str);
+                record_component_entry_with_ref(inventory, dep, &rel_str, Some(&ext_ref));
+            }
+            if let Some(root_refs) = &mut self.sbom_root_ext_refs {
+                insert_root_ext_ref(root_refs, ext_ref);
             }
         }
         let mut matched: Vec<(ParsedDependency, AdvisoryEntry)> = Vec::new();
@@ -366,6 +374,9 @@ impl ScaWatchBuilder {
         let sbom_components = self
             .sbom_components
             .map(|map| map.into_values().collect::<Vec<_>>());
+        let sbom_root_ext_refs = self
+            .sbom_root_ext_refs
+            .map(|map| map.into_values().collect::<Vec<_>>());
         ScaWatchPlan {
             watch_ident_to_slots: self.watch_ident_to_slots,
             active_ecosystems_mask: self.active_ecosystems_mask,
@@ -373,14 +384,47 @@ impl ScaWatchBuilder {
             remaining_slots: AtomicUsize::new(slot_count),
             pending_hits: self.pending_hits,
             sbom_components,
+            sbom_root_ext_refs,
         }
     }
 }
 
-fn record_component_entry(
+pub(crate) fn lockfile_external_reference(rel_path: &str, bytes: &[u8]) -> SbomExternalReference {
+    let digests = compute_artifact_digests_bytes(bytes);
+    let mut ext_ref = SbomExternalReference::new("build-meta".to_string(), digests.omnibor_gitoid);
+    ext_ref.comment = Some(format!("Source lockfile: {rel_path}"));
+    ext_ref
+        .hashes
+        .push(SbomHash::new("SHA-256".to_string(), digests.sha256));
+    ext_ref
+}
+
+fn insert_root_ext_ref(
+    root_refs: &mut BTreeMap<(String, String), SbomExternalReference>,
+    ext_ref: SbomExternalReference,
+) {
+    let key = (
+        ext_ref.url.clone(),
+        ext_ref.comment.clone().unwrap_or_default(),
+    );
+    root_refs.entry(key).or_insert(ext_ref);
+}
+
+fn push_unique_ext_ref(target: &mut Vec<SbomExternalReference>, ext_ref: &SbomExternalReference) {
+    if !target.iter().any(|existing| {
+        existing.kind == ext_ref.kind
+            && existing.url == ext_ref.url
+            && existing.comment == ext_ref.comment
+    }) {
+        target.push(ext_ref.clone());
+    }
+}
+
+fn record_component_entry_with_ref(
     inventory: &mut BTreeMap<String, SbomComponent>,
     dep: &ParsedDependency,
     rel_path: &str,
+    ext_ref: Option<&SbomExternalReference>,
 ) {
     let (group, comp_name, purl) = build_purl(
         dep.ecosystem,
@@ -403,6 +447,55 @@ fn record_component_entry(
     if !entry.manifest_paths.iter().any(|p| p == rel_path) {
         entry.manifest_paths.push(rel_path.to_string());
     }
+    if let Some(r) = ext_ref {
+        push_unique_ext_ref(&mut entry.external_references, r);
+    }
+}
+
+/// Parses `lockfiles` in one `O(L)` pass without loading advisories or scanning source files,
+/// returning a deterministic [`SbomReport`] containing components and lockfile `OmniBOR`
+/// `external_references`.
+///
+/// # Examples
+///
+/// ```
+/// use std::path::PathBuf;
+/// use uirapia_core::{LineIndex, ScannedFile, is_valid_omnibor_gitoid};
+/// use uirapia_sca::collect_lockfile_sbom_report;
+///
+/// let raw = "version = 3\n\n[[package]]\nname = \"openssl\"\nversion = \"0.10.50\"\n";
+/// let lock = ScannedFile {
+///     abs_path: PathBuf::from("Cargo.lock"),
+///     rel_path: PathBuf::from("Cargo.lock"),
+///     line_index: LineIndex::new(raw),
+///     content: raw.to_string(),
+/// };
+/// let report = collect_lockfile_sbom_report(&[lock]);
+/// assert_eq!(report.components.len(), 1);
+/// assert!(report.root_external_references.iter().any(|r| is_valid_omnibor_gitoid(&r.url)));
+/// ```
+#[must_use]
+pub fn collect_lockfile_sbom_report(lockfiles: &[ScannedFile]) -> SbomReport {
+    let mut inventory = BTreeMap::new();
+    let mut root_refs = BTreeMap::new();
+    for file in lockfiles {
+        if !is_lockfile(file) {
+            continue;
+        }
+        let deps = parse_lockfile(file);
+        if deps.is_empty() {
+            continue;
+        }
+        let rel_str = file.rel_path_str();
+        let ext_ref = lockfile_external_reference(&rel_str, file.content.as_bytes());
+        for dep in &deps {
+            record_component_entry_with_ref(&mut inventory, dep, &rel_str, Some(&ext_ref));
+        }
+        insert_root_ext_ref(&mut root_refs, ext_ref);
+    }
+    let mut report = SbomReport::new(inventory.into_values().collect(), Vec::new());
+    report.root_external_references = root_refs.into_values().collect();
+    report
 }
 
 /// Parses `lockfiles` in one `O(L)` pass without loading advisories or scanning source files,
@@ -428,17 +521,140 @@ fn record_component_entry(
 /// assert_eq!(components.first().map(|c| c.version.as_str()), Some("0.10.50"));
 /// ```
 pub fn collect_lockfile_components(lockfiles: &[ScannedFile]) -> Vec<SbomComponent> {
-    let mut inventory = BTreeMap::new();
-    for file in lockfiles {
-        if !is_lockfile(file) {
-            continue;
-        }
-        let rel_str = file.rel_path_str();
-        for dep in parse_lockfile(file) {
-            record_component_entry(&mut inventory, &dep, &rel_str);
+    collect_lockfile_sbom_report(lockfiles).components
+}
+
+/// Classifies known AI/ML, LLM, inference, agent, and `MCP` SDK packages into `AIBOM` categories.
+///
+/// Scopes ambiguous package name `"ai"` strictly to `ecosystem == "npm"`.
+///
+/// # Examples
+///
+/// ```
+/// use uirapia_sca::classify_ai_ml_sdk;
+///
+/// assert_eq!(classify_ai_ml_sdk("pypi", "openai"), Some("llm-sdk"));
+/// assert_eq!(classify_ai_ml_sdk("npm", "@modelcontextprotocol/sdk"), Some("mcp-sdk"));
+/// assert_eq!(classify_ai_ml_sdk("npm", "ai"), Some("llm-sdk"));
+/// assert_eq!(classify_ai_ml_sdk("pypi", "ai"), None);
+/// ```
+#[must_use]
+pub fn classify_ai_ml_sdk(ecosystem: &str, name: &str) -> Option<&'static str> {
+    let eco = ecosystem.trim().to_ascii_lowercase();
+    let mut norm = name.trim().to_ascii_lowercase();
+    if eco == "pypi" {
+        norm = norm.replace('_', "-");
+    }
+    if norm == "ai" {
+        return (eco == "npm").then_some("llm-sdk");
+    }
+    if norm == "@modelcontextprotocol/sdk"
+        || norm == "mcp"
+        || norm == "fastmcp"
+        || norm == "rmcp"
+        || norm == "modelcontextprotocol"
+    {
+        return Some("mcp-sdk");
+    }
+    if matches!(
+        norm.as_str(),
+        "openai"
+            | "anthropic"
+            | "google-genai"
+            | "google-generativeai"
+            | "cohere"
+            | "mistralai"
+            | "groq"
+            | "litellm"
+            | "tiktoken"
+            | "tokenizers"
+            | "@anthropic-ai/sdk"
+            | "@google/genai"
+            | "@google/generative-ai"
+            | "async-openai"
+    ) {
+        return Some("llm-sdk");
+    }
+    if matches!(
+        norm.as_str(),
+        "transformers"
+            | "torch"
+            | "pytorch"
+            | "tensorflow"
+            | "jax"
+            | "diffusers"
+            | "accelerate"
+            | "peft"
+            | "safetensors"
+            | "onnxruntime"
+            | "onnx"
+            | "sentence-transformers"
+            | "candle-core"
+            | "burn"
+            | "ort"
+    ) {
+        return Some("ml-framework");
+    }
+    if matches!(
+        norm.as_str(),
+        "vllm"
+            | "llama-cpp-python"
+            | "ctranslate2"
+            | "tgi"
+            | "ollama"
+            | "tensorrt-llm"
+            | "sglang"
+            | "mlx-lm"
+    ) {
+        return Some("inference-runtime");
+    }
+    if matches!(
+        norm.as_str(),
+        "langchain"
+            | "langchain-core"
+            | "langchain-openai"
+            | "langchain-anthropic"
+            | "langgraph"
+            | "llama-index"
+            | "llamaindex"
+            | "crewai"
+            | "autogen"
+            | "pyautogen"
+            | "smolagents"
+            | "pydantic-ai"
+            | "@langchain/core"
+            | "@langchain/openai"
+    ) {
+        return Some("agent-framework");
+    }
+    None
+}
+
+fn push_unique_sbom_prop(props: &mut Vec<SbomProperty>, name: &str, value: &str) {
+    if !props.iter().any(|p| p.name == name && p.value == value) {
+        props.push(SbomProperty::new(name.to_string(), value.to_string()));
+    }
+}
+
+/// Annotates recognized AI/ML, LLM, inference, agent, and `MCP` SDK components with
+/// `uirapia:aibom_kind` and `uirapia:ai_category` metadata properties (idempotent).
+pub fn annotate_ai_ml_sdk_components(components: &mut [SbomComponent]) {
+    for comp in components {
+        let lookup = comp.group.as_deref().map_or_else(
+            || comp.name.clone(),
+            |grp| {
+                if grp.starts_with('@') {
+                    format!("{grp}/{}", comp.name)
+                } else {
+                    comp.name.clone()
+                }
+            },
+        );
+        if let Some(category) = classify_ai_ml_sdk(&comp.ecosystem, &lookup) {
+            push_unique_sbom_prop(&mut comp.properties, "uirapia:aibom_kind", "ai-sdk");
+            push_unique_sbom_prop(&mut comp.properties, "uirapia:ai_category", category);
         }
     }
-    inventory.into_values().collect()
 }
 
 /// Thread-safe, zero-allocation reachability watch plan shared across streaming source workers.
@@ -450,6 +666,7 @@ pub struct ScaWatchPlan {
     remaining_slots: AtomicUsize,
     pending_hits: Vec<PendingScaHit>,
     sbom_components: Option<Vec<SbomComponent>>,
+    sbom_root_ext_refs: Option<Vec<SbomExternalReference>>,
 }
 
 impl ScaWatchPlan {
@@ -557,7 +774,8 @@ impl ScaWatchPlan {
                 findings.push(finding);
             }
         }
-        let report = SbomReport::new(self.sbom_components.unwrap_or_default(), vulns);
+        let mut report = SbomReport::new(self.sbom_components.unwrap_or_default(), vulns);
+        report.root_external_references = self.sbom_root_ext_refs.unwrap_or_default();
         (findings, report)
     }
 }
@@ -1765,5 +1983,85 @@ end
         got.sort();
         want.sort();
         assert_eq!(got, want);
+    }
+
+    #[test]
+    fn aibom_sdk_classification_and_dedup_helpers() {
+        let mut er = SbomExternalReference::new("build-meta".to_string(), "u1".to_string());
+        er.comment = Some("c1".to_string());
+        let mut refs = Vec::new();
+        push_unique_ext_ref(&mut refs, &er);
+        push_unique_ext_ref(&mut refs, &er);
+        let mut diff_kind = er.clone();
+        diff_kind.kind = "evidence".to_string();
+        let mut diff_url = er.clone();
+        diff_url.url = "u2".to_string();
+        let mut diff_comment = er.clone();
+        diff_comment.comment = Some("c2".to_string());
+        push_unique_ext_ref(&mut refs, &diff_kind);
+        push_unique_ext_ref(&mut refs, &diff_url);
+        push_unique_ext_ref(&mut refs, &diff_comment);
+        assert_eq!(refs, vec![er, diff_kind, diff_url, diff_comment]);
+
+        assert_eq!(
+            classify_ai_ml_sdk("pypi", "llama_cpp_python"),
+            Some("inference-runtime")
+        );
+        assert_eq!(classify_ai_ml_sdk("npm", "llama_cpp_python"), None);
+        for mcp_pkg in [
+            "@modelcontextprotocol/sdk",
+            "mcp",
+            "fastmcp",
+            "rmcp",
+            "modelcontextprotocol",
+        ] {
+            assert_eq!(classify_ai_ml_sdk("npm", mcp_pkg), Some("mcp-sdk"));
+        }
+
+        let mut props = Vec::new();
+        push_unique_sbom_prop(&mut props, "k1", "v1");
+        push_unique_sbom_prop(&mut props, "k1", "v1");
+        push_unique_sbom_prop(&mut props, "k1", "v2");
+        push_unique_sbom_prop(&mut props, "k2", "v1");
+        assert_eq!(props.len(), 3);
+
+        let mut mcp_comp = SbomComponent::new(
+            "sdk".to_string(),
+            "1.0.0".to_string(),
+            "npm".to_string(),
+            "pkg:npm/%40modelcontextprotocol/sdk@1.0.0".to_string(),
+            Vec::new(),
+        );
+        mcp_comp.group = Some("@modelcontextprotocol".to_string());
+        let openai_comp = SbomComponent::new(
+            "openai".to_string(),
+            "1.0.0".to_string(),
+            "pypi".to_string(),
+            "pkg:pypi/openai@1.0.0".to_string(),
+            Vec::new(),
+        );
+        let serde_comp = SbomComponent::new(
+            "serde".to_string(),
+            "1.0.0".to_string(),
+            "cargo".to_string(),
+            "pkg:cargo/serde@1.0.0".to_string(),
+            Vec::new(),
+        );
+        let mut comps = vec![mcp_comp, openai_comp, serde_comp];
+        annotate_ai_ml_sdk_components(&mut comps);
+        annotate_ai_ml_sdk_components(&mut comps);
+        assert_eq!(comps.first().map(|c| c.properties.len()), Some(2));
+        assert!(comps.first().is_some_and(|c| {
+            c.properties
+                .iter()
+                .any(|p| p.name == "uirapia:ai_category" && p.value == "mcp-sdk")
+        }));
+        assert_eq!(comps.get(1).map(|c| c.properties.len()), Some(2));
+        assert!(comps.get(1).is_some_and(|c| {
+            c.properties
+                .iter()
+                .any(|p| p.name == "uirapia:ai_category" && p.value == "llm-sdk")
+        }));
+        assert_eq!(comps.get(2).map(|c| c.properties.len()), Some(0));
     }
 }

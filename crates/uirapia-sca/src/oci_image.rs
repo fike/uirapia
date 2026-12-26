@@ -9,8 +9,10 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::Value;
 use uirapia_core::{
-    Finding, LineIndex, ReachabilityProvenance, SbomComponent, SbomReport, ScannedFile,
-    SourcePosition, build_purl, compute_fingerprint, decode_text_bytes,
+    ArtifactDigests, Finding, LineIndex, ReachabilityProvenance, SbomComponent, SbomComponentType,
+    SbomExternalReference, SbomHash, SbomProperty, SbomReport, ScannedFile, SourcePosition,
+    StreamingArtifactHasher, build_purl, compute_artifact_digests_bytes, compute_fingerprint,
+    decode_text_bytes,
 };
 
 use crate::advisories::{AdvisoryEntry, AdvisoryIndex, is_os_ecosystem, load_advisories};
@@ -62,6 +64,8 @@ struct LayerSummary {
     opaque_dirs: HashSet<String>,
     os_release_distro: Option<String>,
     secret_findings: Vec<Finding>,
+    layer_digests: Option<ArtifactDigests>,
+    lockfile_digests: BTreeMap<String, ArtifactDigests>,
 }
 
 #[derive(Debug, Clone)]
@@ -161,6 +165,16 @@ impl LayerMemoryBudget {
             .saturating_sub(Self::batch_cost(path, deps));
     }
 
+    fn add_lockfile_digest(&mut self, path: &str) -> Result<(), String> {
+        self.charge_bytes(path.len().saturating_add(220))
+    }
+
+    fn refund_lockfile_digest(&mut self, path: &str) {
+        self.estimated_bytes = self
+            .estimated_bytes
+            .saturating_sub(path.len().saturating_add(220));
+    }
+
     fn add_secrets(&mut self, findings: &[Finding]) -> Result<(), String> {
         self.secret_findings = self.secret_findings.saturating_add(findings.len());
         if self.secret_findings > self.max_secret_findings {
@@ -203,11 +217,79 @@ impl<R: Read> Read for PrefixBlockReader<R> {
     }
 }
 
+struct HashingReader<'a, R> {
+    inner: R,
+    hasher: &'a mut StreamingArtifactHasher,
+}
+
+impl<R: Read> Read for HashingReader<'_, R> {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        if let Some(chunk) = buf.get(..n) {
+            self.hasher.update(chunk);
+        }
+        Ok(n)
+    }
+}
+
+fn ensure_layer_capacity(
+    layers: &HashMap<String, LayerSummary>,
+    entry_path: &str,
+) -> Result<(), String> {
+    if !layers.contains_key(entry_path) && layers.len() >= MAX_SCANNED_LAYERS {
+        return Err(format!(
+            "image archive exceeded maximum supported layer limit ({MAX_SCANNED_LAYERS})"
+        ));
+    }
+    Ok(())
+}
+
+fn finish_layer_digest<R: Read>(
+    payload: &mut R,
+    layer_hasher: &mut StreamingArtifactHasher,
+    entry_path: &str,
+) -> Result<ArtifactDigests, String> {
+    drain_into_hasher(payload, layer_hasher)?;
+    let hasher = std::mem::replace(layer_hasher, StreamingArtifactHasher::new(0));
+    hasher
+        .finish()
+        .map_err(|err| format!("failed hashing layer `{entry_path}`: {err}"))
+}
+
+struct HasherWriter<'a>(&'a mut StreamingArtifactHasher);
+
+impl io::Write for HasherWriter<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.update(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn drain_into_hasher<R: Read>(
+    reader: &mut R,
+    hasher: &mut StreamingArtifactHasher,
+) -> Result<(), String> {
+    io::copy(reader, &mut HasherWriter(hasher))
+        .map(|_| ())
+        .map_err(|err| format!("failed draining layer blob for hashing: {err}"))
+}
+
+struct OrderedLayerMeta {
+    index: usize,
+    path: String,
+    digests: Option<ArtifactDigests>,
+}
+
 struct ScannedArchiveCore {
     resolved: ResolvedManifest,
     os_distro: Option<String>,
     layers_scanned: usize,
-    final_manifests: Vec<(String, Vec<ParsedDependency>)>,
+    layer_meta: Vec<OrderedLayerMeta>,
+    final_manifests: Vec<(String, Option<ArtifactDigests>, Vec<ParsedDependency>)>,
     layer_secret_findings: Vec<Finding>,
 }
 
@@ -229,6 +311,7 @@ where
 
     let advisories = load_advisories(custom_advisory_db)?;
     let (sbom_report, sca_findings) = evaluate_image_packages(
+        &core.layer_meta,
         &core.final_manifests,
         core.os_distro.as_deref(),
         &purl_distro,
@@ -254,7 +337,7 @@ pub(crate) fn scan_oci_image_packages_for_sync(
     let packages = core
         .final_manifests
         .into_iter()
-        .flat_map(|(_, deps)| deps)
+        .flat_map(|(_, _, deps)| deps)
         .collect();
     Ok(ImageSyncInventory {
         os_distro: core.os_distro,
@@ -374,8 +457,14 @@ where
         }
 
         let entry_path = clean_path.clone();
+        let entry_size = entry.size;
         outer_tar.with_entry_reader(|payload| {
-            let mut decoded = open_decompressed_stream(payload)?;
+            let mut layer_hasher = StreamingArtifactHasher::new(entry_size);
+            let hashing_payload = HashingReader {
+                inner: &mut *payload,
+                hasher: &mut layer_hasher,
+            };
+            let mut decoded = open_decompressed_stream(hashing_payload)?;
             let mut first_block = [0u8; 512];
             let got = read_up_to(&mut decoded, &mut first_block)
                 .map_err(|err| format!("failed inspecting entry `{entry_path}`: {err}"))?;
@@ -384,34 +473,43 @@ where
             }
 
             if got == 512 && is_tar_header_block(&first_block) {
-                if !layers.contains_key(&entry_path) && layers.len() >= MAX_SCANNED_LAYERS {
-                    return Err(format!(
-                        "image archive exceeded maximum supported layer limit ({MAX_SCANNED_LAYERS})"
-                    ));
-                }
+                ensure_layer_capacity(&layers, &entry_path)?;
                 let prefixed = PrefixBlockReader {
                     block: first_block,
                     pos: 0,
                     inner: decoded,
                 };
-                let summary = scan_inner_layer_tar(
+                let mut summary = scan_inner_layer_tar(
                     &entry_path,
                     prefixed,
                     shared_budget.clone(),
                     &mut summary_budget,
                     &mut on_layer_text_file,
                 )?;
+                summary.layer_digests = Some(finish_layer_digest(
+                    &mut *payload,
+                    &mut layer_hasher,
+                    &entry_path,
+                )?);
                 layers.insert(entry_path, summary);
                 return Ok(());
             }
 
             if got == 512 && first_block.iter().all(|&b| b == 0) {
-                if !layers.contains_key(&entry_path) && layers.len() >= MAX_SCANNED_LAYERS {
-                    return Err(format!(
-                        "image archive exceeded maximum supported layer limit ({MAX_SCANNED_LAYERS})"
-                    ));
-                }
-                layers.insert(entry_path, LayerSummary::default());
+                ensure_layer_capacity(&layers, &entry_path)?;
+                drop(decoded);
+                let layer_digests = Some(finish_layer_digest(
+                    &mut *payload,
+                    &mut layer_hasher,
+                    &entry_path,
+                )?);
+                layers.insert(
+                    entry_path,
+                    LayerSummary {
+                        layer_digests,
+                        ..LayerSummary::default()
+                    },
+                );
                 return Ok(());
             }
 
@@ -460,6 +558,9 @@ fn handle_layer_whiteout(
             if let Some(prev) = summary.pkg_batches.remove(&key) {
                 summary_budget.refund_pkg_batch(&key, &prev);
             }
+            if summary.lockfile_digests.remove(&key).is_some() {
+                summary_budget.refund_lockfile_digest(&key);
+            }
         }
         return Ok(true);
     }
@@ -480,6 +581,9 @@ fn handle_layer_whiteout(
         if let Some(prev) = summary.pkg_batches.remove(&target_path) {
             summary_budget.refund_pkg_batch(&target_path, &prev);
         }
+        if summary.lockfile_digests.remove(&target_path).is_some() {
+            summary_budget.refund_lockfile_digest(&target_path);
+        }
         let dir_prefix = format!("{target_path}/");
         let sub_keys: Vec<String> = summary
             .pkg_batches
@@ -491,6 +595,9 @@ fn handle_layer_whiteout(
             if let Some(prev) = summary.pkg_batches.remove(&key) {
                 summary_budget.refund_pkg_batch(&key, &prev);
             }
+            if summary.lockfile_digests.remove(&key).is_some() {
+                summary_budget.refund_lockfile_digest(&key);
+            }
         }
         return Ok(true);
     }
@@ -500,6 +607,7 @@ fn handle_layer_whiteout(
 fn record_layer_packages(
     clean_rel: &str,
     rel_path: &Path,
+    raw_bytes: &[u8],
     text: &str,
     summary: &mut LayerSummary,
     summary_budget: &mut LayerMemoryBudget,
@@ -509,11 +617,12 @@ fn record_layer_packages(
     {
         summary.os_release_distro = Some(distro);
     }
+    let is_lock = is_lockfile_path(rel_path);
     let deps = if clean_rel == "lib/apk/db/installed" {
         parse_apk_installed(text)
     } else if is_dpkg_status_path(clean_rel) {
         parse_dpkg_status(text)
-    } else if is_lockfile_path(rel_path) {
+    } else if is_lock {
         let sf = ScannedFile {
             abs_path: rel_path.to_path_buf(),
             rel_path: rel_path.to_path_buf(),
@@ -531,6 +640,13 @@ fn record_layer_packages(
     if !deps.is_empty() {
         summary_budget.add_pkg_batch(clean_rel, &deps)?;
         summary.pkg_batches.insert(clean_rel.to_string(), deps);
+        if is_lock {
+            summary_budget.add_lockfile_digest(clean_rel)?;
+            summary.lockfile_digests.insert(
+                clean_rel.to_string(),
+                compute_artifact_digests_bytes(raw_bytes),
+            );
+        }
     }
     Ok(())
 }
@@ -564,6 +680,9 @@ where
         if let Some(prev) = summary.pkg_batches.remove(&clean_rel) {
             summary_budget.refund_pkg_batch(&clean_rel, &prev);
         }
+        if summary.lockfile_digests.remove(&clean_rel).is_some() {
+            summary_budget.refund_lockfile_digest(&clean_rel);
+        }
 
         if !matches!(entry.typeflag, b'0' | 0) || entry.size == 0 {
             continue;
@@ -594,7 +713,14 @@ where
             continue;
         };
 
-        record_layer_packages(&clean_rel, rel_path, &text, &mut summary, summary_budget)?;
+        record_layer_packages(
+            &clean_rel,
+            rel_path,
+            &raw_bytes,
+            &text,
+            &mut summary,
+            summary_budget,
+        )?;
 
         if scan_secrets {
             let mut found = on_layer_text_file(&short_id, rel_path, &text);
@@ -627,6 +753,7 @@ fn assemble_image_core(
     }
 
     let mut ordered_layers: Vec<&LayerSummary> = Vec::with_capacity(resolved.layer_paths.len());
+    let mut layer_meta: Vec<OrderedLayerMeta> = Vec::with_capacity(resolved.layer_paths.len());
     let mut seen_secret_layers: HashSet<String> = HashSet::new();
     let mut os_distro = None;
     let mut secret_findings = Vec::new();
@@ -635,7 +762,13 @@ fn assemble_image_core(
         if let Some(target_key) = resolve_alias_key(blob_aliases, layers, raw_layer_path)
             && let Some(layer) = layers.get(&target_key)
         {
+            let index = ordered_layers.len();
             ordered_layers.push(layer);
+            layer_meta.push(OrderedLayerMeta {
+                index,
+                path: target_key.clone(),
+                digests: layer.layer_digests.clone(),
+            });
             if let Some(d) = &layer.os_release_distro {
                 os_distro = Some(d.clone());
             }
@@ -657,6 +790,7 @@ fn assemble_image_core(
         resolved,
         os_distro,
         layers_scanned: ordered_layers.len(),
+        layer_meta,
         final_manifests,
         layer_secret_findings: secret_findings,
     })
@@ -840,18 +974,28 @@ fn resolve_json_blob<'a>(
     blobs.get(&resolved)
 }
 
-fn fold_layer_package_batches(layers: &[&LayerSummary]) -> Vec<(String, Vec<ParsedDependency>)> {
-    let mut active: Vec<(usize, String, Vec<ParsedDependency>)> = Vec::new();
+fn fold_layer_package_batches(
+    layers: &[&LayerSummary],
+) -> Vec<(String, Option<ArtifactDigests>, Vec<ParsedDependency>)> {
+    let mut active: Vec<(
+        usize,
+        String,
+        Option<ArtifactDigests>,
+        Vec<ParsedDependency>,
+    )> = Vec::new();
     for (idx, layer) in layers.iter().enumerate() {
         for (manifest_path, deps) in &layer.pkg_batches {
-            active.push((idx, manifest_path.clone(), deps.clone()));
+            let lock_digests = layer.lockfile_digests.get(manifest_path).cloned();
+            active.push((idx, manifest_path.clone(), lock_digests, deps.clone()));
         }
     }
 
     active
         .into_iter()
-        .filter(|(layer_idx, path_str, _)| !is_superseded_or_whiteout(*layer_idx, path_str, layers))
-        .map(|(_, path_str, deps)| (path_str, deps))
+        .filter(|(layer_idx, path_str, _, _)| {
+            !is_superseded_or_whiteout(*layer_idx, path_str, layers)
+        })
+        .map(|(_, path_str, lock_digests, deps)| (path_str, lock_digests, deps))
         .collect()
 }
 
@@ -898,19 +1042,87 @@ fn is_superseded_or_whiteout(layer_idx: usize, path_str: &str, layers: &[&LayerS
     false
 }
 
+fn record_oci_layer_components(
+    layer_meta: &[OrderedLayerMeta],
+    component_map: &mut BTreeMap<String, SbomComponent>,
+    root_ext_refs: &mut BTreeMap<(String, String), SbomExternalReference>,
+) {
+    for meta in layer_meta {
+        let Some(digests) = &meta.digests else {
+            continue;
+        };
+        let short_id = short_layer_id(&meta.path);
+        let short_sha = digests.sha256.get(..12).unwrap_or(&digests.sha256);
+        let name = format!("layer-{:02}-{short_id}", meta.index);
+        let purl = format!("pkg:oci/{name}@sha256%3A{}", digests.sha256);
+        let mut ext_ref =
+            SbomExternalReference::new("build-meta".to_string(), digests.omnibor_gitoid.clone());
+        ext_ref.comment = Some(format!("OCI layer {}: {}", meta.index, meta.path));
+        ext_ref
+            .hashes
+            .push(SbomHash::new("SHA-256".to_string(), digests.sha256.clone()));
+        crate::insert_root_ext_ref(root_ext_refs, ext_ref.clone());
+
+        let mut layer_comp = SbomComponent::new(
+            name,
+            format!("sha256:{short_sha}"),
+            "oci".to_string(),
+            purl.clone(),
+            vec![meta.path.clone()],
+        );
+        layer_comp.component_type = SbomComponentType::Container;
+        layer_comp
+            .hashes
+            .push(SbomHash::new("SHA-256".to_string(), digests.sha256.clone()));
+        layer_comp.omnibor_gitoid = Some(digests.omnibor_gitoid.clone());
+        layer_comp.external_references.push(ext_ref);
+        layer_comp.properties.push(SbomProperty::new(
+            "uirapia:oci_layer_index".to_string(),
+            meta.index.to_string(),
+        ));
+        layer_comp.properties.push(SbomProperty::new(
+            "uirapia:oci_layer_path".to_string(),
+            meta.path.clone(),
+        ));
+        component_map.insert(purl, layer_comp);
+    }
+}
+
+fn build_lockfile_ext_ref(
+    manifest_path: &str,
+    lock_digests: Option<&ArtifactDigests>,
+    root_ext_refs: &mut BTreeMap<(String, String), SbomExternalReference>,
+) -> Option<SbomExternalReference> {
+    let digests = lock_digests?;
+    let mut ext_ref =
+        SbomExternalReference::new("build-meta".to_string(), digests.omnibor_gitoid.clone());
+    ext_ref.comment = Some(format!("Source lockfile: {manifest_path}"));
+    ext_ref
+        .hashes
+        .push(SbomHash::new("SHA-256".to_string(), digests.sha256.clone()));
+    crate::insert_root_ext_ref(root_ext_refs, ext_ref.clone());
+    Some(ext_ref)
+}
+
 fn evaluate_image_packages(
-    manifests: &[(String, Vec<ParsedDependency>)],
+    layer_meta: &[OrderedLayerMeta],
+    manifests: &[(String, Option<ArtifactDigests>, Vec<ParsedDependency>)],
     os_distro: Option<&str>,
     purl_distro: &str,
     advisories: Vec<AdvisoryEntry>,
 ) -> (SbomReport, Vec<Finding>) {
     let advisory_index = AdvisoryIndex::from_advisories(advisories);
     let mut component_map: BTreeMap<String, SbomComponent> = BTreeMap::new();
+    let mut root_ext_refs: BTreeMap<(String, String), SbomExternalReference> = BTreeMap::new();
     let mut findings = Vec::new();
     let mut vulnerabilities = Vec::new();
     let mut seen_vulns = BTreeSet::new();
 
-    for (manifest_path, deps) in manifests {
+    record_oci_layer_components(layer_meta, &mut component_map, &mut root_ext_refs);
+
+    for (manifest_path, lock_digests, deps) in manifests {
+        let lock_ext_ref =
+            build_lockfile_ext_ref(manifest_path, lock_digests.as_ref(), &mut root_ext_refs);
         for dep in deps {
             let is_os_pkg = matches!(dep.ecosystem, "apk" | "deb");
             let purl_override = if is_os_pkg {
@@ -939,6 +1151,9 @@ fn evaluate_image_packages(
             });
             if !entry.manifest_paths.contains(manifest_path) {
                 entry.manifest_paths.push(manifest_path.clone());
+            }
+            if let Some(ext_ref) = &lock_ext_ref {
+                crate::push_unique_ext_ref(&mut entry.external_references, ext_ref);
             }
 
             let distro_hint = is_os_pkg.then_some(os_distro).flatten();
@@ -996,10 +1211,9 @@ fn evaluate_image_packages(
         }
     }
 
-    (
-        SbomReport::new(component_map.into_values().collect(), vulnerabilities),
-        findings,
-    )
+    let mut report = SbomReport::new(component_map.into_values().collect(), vulnerabilities);
+    report.root_external_references = root_ext_refs.into_values().collect();
+    (report, findings)
 }
 
 pub(crate) fn short_layer_id(raw: &str) -> String {
@@ -1618,7 +1832,7 @@ mod tests {
         }
 
         // 3. LayerMemoryBudget cap rejects excess & refunds on same-layer overwrite
-        let mut small_budget = LayerMemoryBudget::with_max_bytes(450);
+        let mut small_budget = LayerMemoryBudget::with_max_bytes(700);
         let lock = br#"{"packages":{"node_modules/lodash":{"version":"4.17.20"}}}"#;
         let overwrite_layer = build_tar_with_magic(
             &[
@@ -2245,5 +2459,114 @@ mod tests {
                 .is_ok()
         );
         assert!(pkg_cap.add_pkg_batch("p2", &[dep]).is_err());
+    }
+
+    #[test]
+    fn oci_layers_and_inner_lockfiles_emit_exact_sha256_and_omnibor_digests() {
+        let reqs_bytes = b"openai==1.55.0\n";
+        let raw_layer = build_tar_with_magic(
+            &[
+                (
+                    "etc/os-release",
+                    b'0',
+                    b"ID=alpine\nVERSION_ID=3.20.0\n",
+                    "",
+                ),
+                ("app/requirements.txt", b'0', reqs_bytes, ""),
+            ],
+            true,
+        );
+        let gz_layer = gzip_bytes(&raw_layer);
+        let zst_layer = ruzstd::encoding::compress_to_vec(
+            &build_tar_with_magic(&[("opt/extra.txt", b'0', b"ok", "")], true)[..],
+            ruzstd::encoding::CompressionLevel::Fastest,
+        );
+        let raw_d = compute_artifact_digests_bytes(&raw_layer);
+        let gz_d = compute_artifact_digests_bytes(&gz_layer);
+        let zst_d = compute_artifact_digests_bytes(&zst_layer);
+        let req_d = compute_artifact_digests_bytes(reqs_bytes);
+
+        let manifest = br#"[{"Config":"cfg.json","RepoTags":["omni:1.0"],"Layers":["raw.tar","gz.tar.gz","zst.tar.zst"]}]"#;
+        let outer = build_tar_with_magic(
+            &[
+                ("raw.tar", b'0', &raw_layer, ""),
+                ("gz.tar.gz", b'0', &gz_layer, ""),
+                ("zst.tar.zst", b'0', &zst_layer, ""),
+                ("cfg.json", b'0', br"{}", ""),
+                ("manifest.json", b'0', manifest, ""),
+            ],
+            true,
+        );
+        let Some(tmp) = write_temp_archive(&outer) else {
+            return;
+        };
+        let res = scan_oci_image_archive_with_visitor(tmp.path(), None, |_, _, _| Vec::new());
+        assert!(res.is_ok(), "oci hash scan failed: {res:?}");
+        let Ok(report) = res else {
+            return;
+        };
+        assert_eq!(report.layers_scanned, 3);
+        for (idx, expected) in [raw_d, gz_d, zst_d].into_iter().enumerate() {
+            assert!(
+                report.sbom_report.components.iter().any(|c| {
+                    c.component_type == SbomComponentType::Container
+                        && c.omnibor_gitoid.as_deref() == Some(expected.omnibor_gitoid.as_str())
+                        && c.hashes
+                            .iter()
+                            .any(|h| h.alg == "SHA-256" && h.content == expected.sha256)
+                        && c.properties.iter().any(|p| {
+                            p.name == "uirapia:oci_layer_index" && p.value == idx.to_string()
+                        })
+                }),
+                "missing layer {idx} digests"
+            );
+            assert!(
+                report
+                    .sbom_report
+                    .root_external_references
+                    .iter()
+                    .any(|r| r.url == expected.omnibor_gitoid)
+            );
+        }
+        assert!(report.sbom_report.components.iter().any(|c| {
+            c.name == "openai"
+                && c.external_references.iter().any(|r| {
+                    r.url == req_d.omnibor_gitoid
+                        && r.hashes
+                            .iter()
+                            .any(|h| h.alg == "SHA-256" && h.content == req_d.sha256)
+                })
+        }));
+    }
+
+    #[test]
+    fn empty_tar_layer_emits_layer_digests() {
+        let empty_layer = vec![0u8; 1024];
+        let expected = compute_artifact_digests_bytes(&empty_layer);
+        let manifest =
+            br#"[{"Config":"cfg.json","RepoTags":["empty:1.0"],"Layers":["empty.tar"]}]"#;
+        let outer = build_tar_with_magic(
+            &[
+                ("empty.tar", b'0', &empty_layer, ""),
+                ("cfg.json", b'0', br"{}", ""),
+                ("manifest.json", b'0', manifest, ""),
+            ],
+            true,
+        );
+        let Some(tmp) = write_temp_archive(&outer) else {
+            return;
+        };
+        let res = scan_oci_image_archive_with_visitor(tmp.path(), None, |_, _, _| Vec::new());
+        assert!(res.is_ok(), "empty layer scan failed: {res:?}");
+        let Ok(report) = res else {
+            return;
+        };
+        assert!(report.sbom_report.components.iter().any(|c| {
+            c.component_type == SbomComponentType::Container
+                && c.omnibor_gitoid.as_deref() == Some(expected.omnibor_gitoid.as_str())
+                && c.hashes
+                    .iter()
+                    .any(|h| h.alg == "SHA-256" && h.content == expected.sha256)
+        }));
     }
 }

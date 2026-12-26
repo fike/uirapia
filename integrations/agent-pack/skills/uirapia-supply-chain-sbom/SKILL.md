@@ -8,14 +8,17 @@ license: Apache-2.0
 
 Activate this skill when generating software inventories, auditing container image tarballs, preparing VEX compliance artifacts, or reviewing Kubernetes/Terraform supply-chain posture.
 
-## 1. Software Bill of Materials (`CycloneDX 1.6`) & `OpenVEX v0.2.0`
+## 1. Software & AI Bill of Materials (`CycloneDX 1.6` + `OmniBOR`) & `OpenVEX v0.2.0`
 
 - **MCP (`uirapia_sbom`):**
-  - Fast lockfile-only inventory: `{"path": ".", "format": "cyclonedx", "with_vex": false}`.
+  - Fast lockfile + AI manifest SBOM/AIBOM inventory (includes `SHA-256` and `gitoid:blob:sha256` hashes, `include_aibom: true` by default): `{"path": ".", "format": "cyclonedx", "with_vex": false}`.
+  - Pure software SBOM without AIBOM components, `MCP` services, or AI SDK tags: `{"path": ".", "format": "cyclonedx", "with_vex": false, "include_aibom": false}`.
   - Inventory + Workspace Import Reachability VEX: `{"path": ".", "format": "cyclonedx", "with_vex": true}`.
   - Standalone `OpenVEX v0.2.0` JSON-LD triage document: `{"path": ".", "format": "openvex"}`.
 - **CLI equivalents:**
-  - `uirapia sbom . --output bom.cdx.json` (fast lockfile-only path, exits `0`).
+  - `uirapia sbom . --output bom.cdx.json` (fast lockfile + redacted AIBOM path with `OmniBOR` hashes, exits `0`).
+  - `uirapia sbom . --no-aibom --output sbom-only.cdx.json` (omits AI models, `MCP` services, agent skills, and AI SDK tags).
+  - `uirapia sbom . --include-plugins --output bom-tools.cdx.json` (adds opt-in `SHA-256`-verified plugin digests under `metadata.tools.components[]`; pass `--plugin-dir <DIR>` to override).
   - `uirapia sbom . --with-vex --output bom-vex.cdx.json` (embeds reachable vs. unreachable VEX).
   - `uirapia sbom . --with-vex --baseline .uirapia-baseline.json --output bom-filtered.cdx.json` (applies baseline/OpenVEX filtering across both `--format openvex` and `--format cyclonedx --with-vex`).
   - `uirapia scan . --format openvex > triage.openvex.json` (or `uirapia sbom . --format openvex -o triage.openvex.json`), reusable directly in `uirapia scan . --baseline triage.openvex.json`.

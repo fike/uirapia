@@ -9,10 +9,10 @@ use std::time::Instant;
 
 use rayon::prelude::*;
 use uirapia_core::{
-    Baseline, DEFAULT_MAX_ADVISORY_AGE_HOURS, Finding, GitHistoryMode, RuleMetadata, SbomReport,
-    ScanAdvisoriesStatus, ScannedFile, Severity, UirapiaConfig, WalkConfig,
-    discover_workspace_candidates, first_line_exceeding_bytes, load_scanned_file,
-    sort_findings_deterministic,
+    Baseline, ContextSectionConfig, DEFAULT_MAX_ADVISORY_AGE_HOURS, Finding, GitHistoryMode,
+    RuleMetadata, SbomReport, ScanAdvisoriesStatus, ScannedFile, Severity, SsvcDecision,
+    UirapiaConfig, WalkConfig, apply_ssvc_assessments, discover_workspace_candidates,
+    first_line_exceeding_bytes, load_scanned_file, sort_findings_deterministic,
 };
 
 use crate::cli_args::{format_invalid_value, format_sync_hint_target};
@@ -26,6 +26,7 @@ use crate::workspace_ctx::{
 pub(crate) struct ScanInvocation {
     pub(crate) target: PathBuf,
     pub(crate) fail_on_override: Option<Severity>,
+    pub(crate) fail_on_ssvc: Option<SsvcDecision>,
     pub(crate) diff_ref: Option<String>,
     pub(crate) baseline_path: Option<PathBuf>,
     pub(crate) advisory_db_path: Option<PathBuf>,
@@ -62,6 +63,8 @@ pub(crate) struct ScanReport {
     pub(crate) history_commits_scanned: usize,
     pub(crate) suppressed_count: usize,
     pub(crate) effective_fail_on: Severity,
+    pub(crate) effective_fail_on_ssvc: Option<SsvcDecision>,
+    pub(crate) asset_context: ContextSectionConfig,
     pub(crate) workspace_name: String,
     pub(crate) sbom_report: SbomReport,
     pub(crate) loaded_baseline: Option<Baseline>,
@@ -560,7 +563,8 @@ pub(crate) fn execute_scan(inv: &ScanInvocation) -> Result<ScanReport, ScanError
         )?;
     all_findings.extend(history_findings);
 
-    let finalized = finalize_findings(all_findings, loaded_baseline.as_ref());
+    let mut finalized = finalize_findings(all_findings, loaded_baseline.as_ref());
+    apply_ssvc_assessments(&mut finalized.findings, prep.repo_cfg.context);
 
     Ok(ScanReport {
         findings: finalized.findings,
@@ -568,6 +572,8 @@ pub(crate) fn execute_scan(inv: &ScanInvocation) -> Result<ScanReport, ScanError
         history_commits_scanned,
         suppressed_count: finalized.suppressed_count,
         effective_fail_on,
+        effective_fail_on_ssvc: inv.fail_on_ssvc,
+        asset_context: prep.repo_cfg.context,
         workspace_name: workspace_display_name(&prep.ws_root, &prep.canonical_root),
         sbom_report: acc.sbom_report,
         loaded_baseline,

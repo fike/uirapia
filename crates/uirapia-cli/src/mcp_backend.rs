@@ -105,6 +105,7 @@ impl McpBackend for UirapiaMcpEngine {
         let inv = ScanInvocation {
             target: canonical,
             fail_on_override: None,
+            fail_on_ssvc: None,
             diff_ref: req.diff_ref.clone(),
             baseline_path: None,
             advisory_db_path: None,
@@ -122,6 +123,7 @@ impl McpBackend for UirapiaMcpEngine {
             .map(|report| {
                 let mut outcome = McpScanOutcome::new(report.findings);
                 outcome.advisories_status = report.advisories_status;
+                outcome.asset_context = Some(report.asset_context);
                 outcome.git_history_skipped = report.git_history_skipped_note.is_some();
                 outcome.git_history_note = report.git_history_skipped_note;
                 outcome

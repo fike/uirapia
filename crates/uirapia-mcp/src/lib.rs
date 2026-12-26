@@ -8,7 +8,9 @@ mod tools;
 use std::io::{self, BufRead, Read, Write};
 
 use serde_json::{Value, json};
-use uirapia_core::{Finding, GitHistoryMode, RuleMetadata, ScanAdvisoriesStatus};
+use uirapia_core::{
+    ContextSectionConfig, Finding, GitHistoryMode, RuleMetadata, ScanAdvisoriesStatus,
+};
 
 use schema::tools_manifest;
 use tools::dispatch_tool_call;
@@ -80,6 +82,7 @@ impl McpScanRequest {
 pub struct McpScanOutcome {
     pub findings: Vec<Finding>,
     pub advisories_status: Option<ScanAdvisoriesStatus>,
+    pub asset_context: Option<ContextSectionConfig>,
     pub git_history_skipped: bool,
     pub git_history_note: Option<String>,
 }
@@ -91,6 +94,7 @@ impl McpScanOutcome {
         Self {
             findings,
             advisories_status: None,
+            asset_context: None,
             git_history_skipped: false,
             git_history_note: None,
         }

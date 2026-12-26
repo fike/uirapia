@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use uirapia_core::{
-    Baseline, LineIndex, ScannedFile, Severity, UirapiaConfig, discover_workspace_root,
+    Baseline, LineIndex, ScannedFile, Severity, UirapiaConfig, apply_ssvc_assessments,
+    discover_workspace_root,
 };
 
 use crate::cli_args::{
@@ -138,7 +139,8 @@ pub(crate) fn execute_image_scan(inv: &ImageScanInvocation) -> Result<ImageCmdRe
         ));
     }
 
-    let finalized = finalize_findings(all_findings, loaded_baseline.as_ref());
+    let mut finalized = finalize_findings(all_findings, loaded_baseline.as_ref());
+    apply_ssvc_assessments(&mut finalized.findings, repo_cfg.context);
 
     let packages_inventoried = report.sbom_report.components.len();
     let effective_fail_on = inv
@@ -152,6 +154,8 @@ pub(crate) fn execute_image_scan(inv: &ImageScanInvocation) -> Result<ImageCmdRe
             history_commits_scanned: 0,
             suppressed_count: finalized.suppressed_count,
             effective_fail_on,
+            effective_fail_on_ssvc: None,
+            asset_context: repo_cfg.context,
             workspace_name: report.image_name,
             sbom_report: report.sbom_report,
             loaded_baseline,

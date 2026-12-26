@@ -8,10 +8,11 @@ use std::path::{Path, PathBuf};
 
 use libfuzzer_sys::fuzz_target;
 use uirapia_core::{
-    LineIndex, ScannedFile, apply_lsp_utf16_change, compute_secret_fingerprint_v2,
-    decode_text_bytes, discover_workspace_root, first_line_exceeding_bytes, is_probably_binary,
-    normalize_rel_path, parse_uirapia_config_toml, redact_secret, sanitize_snippet,
-    validate_finding_fingerprint, validate_git_ref, validate_plugin_name,
+    Bod2604Sla, LineIndex, MissionImpact, ScannedFile, SsvcDecision, apply_lsp_utf16_change,
+    compute_secret_fingerprint_v2, decode_text_bytes, discover_workspace_root,
+    first_line_exceeding_bytes, is_probably_binary, normalize_rel_path, parse_uirapia_config_toml,
+    redact_secret, sanitize_snippet, validate_finding_fingerprint, validate_git_ref,
+    validate_plugin_name,
 };
 use uirapia_secrets::{scan_file, scrub_secrets};
 
@@ -55,6 +56,10 @@ fuzz_target!(|data: &[u8]| {
         let _ = discover_workspace_root(probe_path);
         let _ = normalize_rel_path(Path::new("."), probe_path);
         let _ = parse_uirapia_config_toml(text);
+        let _ = SsvcDecision::parse(text);
+        let _ = SsvcDecision::parse_fail_on_threshold(text);
+        let _ = Bod2604Sla::parse(text);
+        let _ = MissionImpact::parse(text);
         let _ = first_line_exceeding_bytes(text, 64);
         let _ = compute_secret_fingerprint_v2("UIRAPIA-SEC-004", "fuzz.env", text);
         let file = ScannedFile {

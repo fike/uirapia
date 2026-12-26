@@ -27,6 +27,10 @@ max_file_bytes = 4194304
 
 # [rules]
 # dirs = [\"rules/custom\"]
+
+# [context]
+# internet_exposed = false
+# mission_impact = \"medium\"
 ";
 
 const EMBEDDED_SKILLS: &[(&str, &str)] = &[

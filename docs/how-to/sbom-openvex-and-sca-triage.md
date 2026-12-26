@@ -54,13 +54,25 @@ Run an offline JSON scan once `.uirapia-advisories.json` is present:
 uirapia scan . --format json
 ```
 
-Apply this deterministic AppSec triage ladder:
+Apply this deterministic **SSVC v2.1 & CISA BOD 26-04** triage ladder (configured via optional `[context]` in `uirapia.toml` — see [ADR 0015](../adr/0015-deterministic-ssvc-v2-1-and-cisa-bod-26-04-engine.md)):
 
-| Priority | Condition | Recommended Action |
-| :--- | :--- | :--- |
-| **P0 — Immediate** | `reachable: true` **AND** (`kev: true` **OR** `epss >= 0.10`) | Upgrade immediately to `fixed_version` and verify with `uirapia scan .`. |
-| **P1 — Scheduled Fix** | `reachable: true` (standard CVE, `kev: false`, `epss < 0.10`) | Schedule upgrade in the current sprint; inspect affected call sites. |
-| **P2 — Low Noise / VEX** | `reachable: false` (transitive dependency never imported in workspace) | Downgraded to `low` confidence; verify no dynamic/reflective load, then record an `OpenVEX` `not_affected` statement (`vulnerable_code_not_in_execute_path`) or upgrade opportunistically. |
+```toml
+[context]
+internet_exposed = true   # default: false
+mission_impact = "high"   # "low" | "medium" (default) | "high"
+```
+
+```bash
+# Gate CI directly on SSVC v2.1 urgency (act | attend | track-star)
+uirapia scan . --fail-on-ssvc act
+```
+
+| SSVC Decision | CISA BOD 26-04 SLA | Typical Trigger | Recommended Action |
+| :--- | :--- | :--- | :--- |
+| **`Act`** | `3 days & forensic triage` | `reachable: true` `CISA KEV` / `Active` exploitation with `Total` impact or `Automatable: yes` on medium/high mission assets | Patch/mitigate immediately, run forensic triage, and verify with `uirapia scan .`. Suppressing `Act` as `not_affected` via `uirapia_triage_vex` requires an explicit `vex_justification`. |
+| **`Attend`** | `14 days` | Lower-impact `Active`, `PoC`/high-`EPSS` with `Automatable: yes` on exposed/high-mission assets, or high-confidence `Secrets` on exposed assets | Accelerate remediation ahead of normal release cadence; inspect affected call sites. |
+| **`Track*`** | `60 days` | Unreachable (`reachable: false`) `CISA KEV` / `Active` CVEs (watch-list floor — never silently dropped to bare `Track`) or elevated `PoC` findings | Verify no dynamic/reflective load, track upstream fix, and document any audited `OpenVEX` assessment. |
+| **`Track`** | `fix on scheduled upgrade` | Unreachable non-KEV/non-active transitive dependencies or low-exposure findings | Remediate during routine upgrades or record an `OpenVEX` `not_affected` statement (`vulnerable_code_not_in_execute_path`). |
 
 ---
 

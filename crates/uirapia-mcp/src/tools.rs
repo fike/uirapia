@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 
 use serde_json::{Map, Value, json};
 use uirapia_core::{
-    EngineKind, Finding, GitHistoryMode, RuleMetadata, Severity, is_bidi_override,
+    EngineKind, Finding, GitHistoryMode, RuleMetadata, Severity, SsvcDecision, is_bidi_override,
     sanitize_metadata_field, sanitize_snippet, sort_findings_deterministic,
     validate_finding_fingerprint, validate_plugin_name,
 };
@@ -52,6 +52,7 @@ const ALLOWED_TRIAGE_VEX_KEYS: &[&str] = &[
     "purl",
     "format",
     "baseline_path",
+    "ssvc_decision",
 ];
 const ALLOWED_RUN_PLUGIN_KEYS: &[&str] = &["name", "args", "max_findings", "offset"];
 
@@ -90,6 +91,7 @@ pub struct TriageVexRequest {
     pub purl: Option<String>,
     pub format: Option<String>,
     pub baseline_path: Option<String>,
+    pub ssvc_decision: Option<String>,
 }
 
 impl TriageVexRequest {
@@ -111,6 +113,7 @@ impl TriageVexRequest {
             purl: None,
             format: None,
             baseline_path: None,
+            ssvc_decision: None,
         }
     }
 }
@@ -629,6 +632,12 @@ fn handle_scan<B: McpBackend>(
                 sanitize_json_value(&mut val);
                 extras.push(("advisories_status".to_string(), val));
             }
+            if let Some(ctx) = outcome.asset_context
+                && let Ok(mut val) = serde_json::to_value(ctx)
+            {
+                sanitize_json_value(&mut val);
+                extras.push(("asset_context".to_string(), val));
+            }
             if outcome.git_history_skipped {
                 extras.push(("git_history_skipped".to_string(), Value::Bool(true)));
                 if let Some(note) = outcome.git_history_note {
@@ -931,12 +940,27 @@ fn validate_triage_args(args: Option<&Map<String, Value>>) -> Result<TriageVexRe
         None => None,
     };
     let baseline_path = optional_string_arg(args, "baseline_path")?;
+    let ssvc_decision = match optional_string_arg(args, "ssvc_decision")? {
+        Some(raw) => Some(
+            SsvcDecision::parse(&raw)
+                .ok_or_else(|| {
+                    format!(
+                        "Invalid params: `ssvc_decision` must be `track` | `track*` | `track-star` | `attend` | `act` (got `{}`)",
+                        sanitize_mcp_field(&raw)
+                    )
+                })?
+                .as_str()
+                .to_string(),
+        ),
+        None => None,
+    };
 
     let mut req = TriageVexRequest::new(fingerprint, rule_id, raw_status, justification);
     req.vex_justification = vex_justification;
     req.purl = purl;
     req.format = format;
     req.baseline_path = baseline_path;
+    req.ssvc_decision = ssvc_decision;
     Ok(req)
 }
 

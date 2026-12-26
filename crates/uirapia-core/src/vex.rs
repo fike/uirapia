@@ -831,16 +831,22 @@ impl Baseline {
     }
 
     /// Parses either Uirapia's native `.uirapia-baseline.json` or a standard `OpenVEX` v0.2.0
-    /// document from JSON text.
-    pub fn from_json_str(raw: &str) -> Result<Self, CoreError> {
-        let root: Value = serde_json::from_str(raw)
-            .map_err(|err| CoreError::InvalidInput(format!("invalid baseline JSON: {err}")))?;
+    /// document from an already-parsed JSON [`Value`], avoiding double parsing on auto-detection.
+    pub fn from_json_value(root: Value) -> Result<Self, CoreError> {
         if let Some(statements) = root.get("statements").and_then(Value::as_array) {
             let (entries, vex_rules) = parse_openvex_statements(statements)?;
             return Ok(Self { entries, vex_rules });
         }
         serde_json::from_value(root)
             .map_err(|err| CoreError::InvalidInput(format!("invalid baseline JSON: {err}")))
+    }
+
+    /// Parses either Uirapia's native `.uirapia-baseline.json` or a standard `OpenVEX` v0.2.0
+    /// document from JSON text.
+    pub fn from_json_str(raw: &str) -> Result<Self, CoreError> {
+        let root: Value = serde_json::from_str(raw)
+            .map_err(|err| CoreError::InvalidInput(format!("invalid baseline JSON: {err}")))?;
+        Self::from_json_value(root)
     }
 
     /// Loads a bounded, non-symlinked baseline or `OpenVEX` document from `path`.
@@ -955,9 +961,13 @@ fn normalize_pkg_purl_candidate(raw: &str) -> Option<String> {
     }
 }
 
-fn push_unique_purl(purls: &mut Vec<String>, raw: &str) {
+fn push_unique_purl(
+    purls: &mut Vec<String>,
+    seen: &mut std::collections::HashSet<String>,
+    raw: &str,
+) {
     if let Some(purl) = normalize_pkg_purl_candidate(raw)
-        && !purls.contains(&purl)
+        && seen.insert(purl.clone())
     {
         purls.push(purl);
     }
@@ -965,23 +975,24 @@ fn push_unique_purl(purls: &mut Vec<String>, raw: &str) {
 
 fn collect_statement_purls(stmt: &Value) -> Vec<String> {
     let mut purls = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     let Some(products) = stmt.get("products").and_then(Value::as_array) else {
         return purls;
     };
     for prod in products {
         if let Some(id_str) = prod.get("@id").and_then(Value::as_str) {
-            push_unique_purl(&mut purls, id_str);
+            push_unique_purl(&mut purls, &mut seen, id_str);
         }
         if let Some(purl_str) = prod.pointer("/identifiers/purl").and_then(Value::as_str) {
-            push_unique_purl(&mut purls, purl_str);
+            push_unique_purl(&mut purls, &mut seen, purl_str);
         }
         if let Some(subcomps) = prod.get("subcomponents").and_then(Value::as_array) {
             for sub in subcomps {
                 if let Some(id_str) = sub.get("@id").and_then(Value::as_str) {
-                    push_unique_purl(&mut purls, id_str);
+                    push_unique_purl(&mut purls, &mut seen, id_str);
                 }
                 if let Some(purl_str) = sub.pointer("/identifiers/purl").and_then(Value::as_str) {
-                    push_unique_purl(&mut purls, purl_str);
+                    push_unique_purl(&mut purls, &mut seen, purl_str);
                 }
             }
         }
@@ -2338,5 +2349,33 @@ mod tests {
                 .map(|d| (d.status, d.authority)),
             Some((VexStatus::Affected, VexAuthority::Local))
         );
+    }
+
+    #[test]
+    fn baseline_from_json_value_and_push_unique_purl_dedup_in_order() {
+        let mut purls = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        push_unique_purl(&mut purls, &mut seen, "pkg:npm/a@1.0.0");
+        push_unique_purl(&mut purls, &mut seen, "pkg:npm/b@1.0.0");
+        push_unique_purl(&mut purls, &mut seen, "pkg:npm/a@1.0.0");
+        push_unique_purl(&mut purls, &mut seen, "https://example.test/not-a-purl");
+        assert_eq!(purls, vec!["pkg:npm/a@1.0.0", "pkg:npm/b@1.0.0"]);
+
+        let openvex_val = serde_json::json!({
+            "statements": [{
+                "vulnerability": { "name": "CVE-2025-9999" },
+                "products": [
+                    { "@id": "pkg:npm/a@1.0.0" },
+                    { "@id": "pkg:npm/b@1.0.0" },
+                    { "@id": "pkg:npm/a@1.0.0" }
+                ],
+                "status": "not_affected"
+            }]
+        });
+        let parsed = Baseline::from_json_value(openvex_val);
+        assert!(parsed.is_ok_and(|bl| bl.vex_rules.len() == 2));
+
+        let native_val = serde_json::json!({ "entries": [] });
+        assert!(Baseline::from_json_value(native_val).is_ok_and(|bl| bl.entries.is_empty()));
     }
 }

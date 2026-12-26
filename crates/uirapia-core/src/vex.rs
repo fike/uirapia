@@ -541,16 +541,15 @@ fn resolve_pair<'a>(
     }
 }
 
+/// Returns `true` when `candidate` from a strictly later policy layer should replace `current`.
+///
+/// Higher [`VexAuthority`] always wins; for equal authority, the later layer wins
+/// unconditionally because intra-layer `statement_ordinal` tie-breaking is already resolved
+/// inside [`resolve_pair`].
 fn prefer_candidate_decision(current: Option<&VexDecision>, candidate: &VexDecision) -> bool {
-    let Some(cur) = current else {
-        return true;
-    };
-    if candidate.authority != cur.authority {
-        return candidate.authority > cur.authority;
-    }
-    match (candidate.statement_ordinal, cur.statement_ordinal) {
-        (Some(c), Some(prev)) => c >= prev,
-        _ => true,
+    match current {
+        None => true,
+        Some(cur) => candidate.authority >= cur.authority,
     }
 }
 
@@ -2199,5 +2198,109 @@ mod tests {
         assert!(!sca_finding_matches_vex_rule(&no_purl_sca, &typed_only));
         assert!(!sca_finding_matches_vex_rule(&no_purl_sca, &ns_only));
         assert!(!sca_finding_matches_vex_rule(&no_purl_sca, &cpe_only));
+    }
+
+    #[test]
+    fn equal_authority_later_layer_overrides_higher_ordinal_in_earlier_layer() {
+        let fp = "a".repeat(64);
+        let purl = "pkg:deb/debian/openssl@3.0.13";
+        let finding = make_test_finding(
+            "UIRAPIA-SCA-001",
+            "Vulnerable dependency `openssl@3.0.13` (CVE-2025-1111: x)",
+            "image.tar",
+            fp.clone(),
+            Some(purl),
+        );
+        let vuln = SbomVulnerability::new(
+            "CVE-2025-1111".to_string(),
+            purl.to_string(),
+            "openssl".to_string(),
+            "3.0.13".to_string(),
+            "3.0.14".to_string(),
+            "deb".to_string(),
+            "var/lib/dpkg/status".to_string(),
+            Severity::High,
+            "summary".to_string(),
+            true,
+            0.2,
+            false,
+            fp,
+        );
+        let mk_layer = |status: &str, ordinal: usize| {
+            let mut rule = OpenVexRule::new(
+                "CVE-2025-1111".to_string(),
+                Some("deb".to_string()),
+                Some("debian".to_string()),
+                Some("openssl".to_string()),
+                Some("3.0.13".to_string()),
+                status.to_string(),
+                status.to_string(),
+            );
+            rule.statement_ordinal = Some(ordinal);
+            Baseline::new(Vec::new(), vec![rule])
+        };
+
+        // 1. VendorCsaf later layer (ordinal 0, affected) overrides earlier (ordinal 100, not_affected).
+        let mut csaf_policy = VexPolicy::empty();
+        csaf_policy.add_layer(VexAuthority::VendorCsaf, mk_layer("not_affected", 100));
+        csaf_policy.add_layer(VexAuthority::VendorCsaf, mk_layer("affected", 0));
+        let res = csaf_policy.resolver();
+        assert_eq!(
+            res.resolve_finding(&finding)
+                .map(|d| (d.status, d.authority)),
+            Some((VexStatus::Affected, VexAuthority::VendorCsaf))
+        );
+        assert_eq!(
+            res.resolve_sbom_vulnerability(&vuln)
+                .map(|d| (d.status, d.authority)),
+            Some((VexStatus::Affected, VexAuthority::VendorCsaf))
+        );
+        let (active, suppressed) = csaf_policy.filter_findings_detailed(vec![finding.clone()]);
+        assert_eq!((active.len(), suppressed.len()), (1, 0));
+
+        // 2. ExternalOpenVex later layer (ordinal 0, under_investigation) overrides earlier (ordinal 50, not_affected).
+        let mut ext_policy = VexPolicy::empty();
+        ext_policy.add_layer(VexAuthority::ExternalOpenVex, mk_layer("not_affected", 50));
+        ext_policy.add_layer(
+            VexAuthority::ExternalOpenVex,
+            mk_layer("under_investigation", 0),
+        );
+        let ext_res = ext_policy.resolver();
+        assert_eq!(
+            ext_res
+                .resolve_finding(&finding)
+                .map(|d| (d.status, d.authority)),
+            Some((VexStatus::UnderInvestigation, VexAuthority::ExternalOpenVex))
+        );
+        assert_eq!(
+            ext_res
+                .resolve_sbom_vulnerability(&vuln)
+                .map(|d| (d.status, d.authority)),
+            Some((VexStatus::UnderInvestigation, VexAuthority::ExternalOpenVex))
+        );
+
+        // 3. Lower-authority later layer cannot override higher-authority earlier Local layer.
+        let mut local_first = VexPolicy::empty();
+        local_first.add_layer(VexAuthority::Local, mk_layer("affected", 0));
+        local_first.add_layer(VexAuthority::VendorCsaf, mk_layer("not_affected", 100));
+        assert_eq!(
+            local_first
+                .resolver()
+                .resolve_finding(&finding)
+                .map(|d| (d.status, d.authority)),
+            Some((VexStatus::Affected, VexAuthority::Local))
+        );
+
+        // 4. Higher-authority later Local layer (ordinal 0) overrides earlier VendorCsaf (ordinal 100).
+        let mut local_second = VexPolicy::empty();
+        local_second.add_layer(VexAuthority::VendorCsaf, mk_layer("not_affected", 100));
+        local_second.add_layer(VexAuthority::Local, mk_layer("affected", 0));
+        assert_eq!(
+            local_second
+                .resolver()
+                .resolve_finding(&finding)
+                .map(|d| (d.status, d.authority)),
+            Some((VexStatus::Affected, VexAuthority::Local))
+        );
     }
 }

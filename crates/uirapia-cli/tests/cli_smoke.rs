@@ -3886,3 +3886,250 @@ fn cli_image_dpkg_source_split_pkg_and_layer_overwrites_work() {
         assert!(String::from_utf8_lossy(&out.stderr).contains("layer limit"));
     }
 }
+
+fn spawn_vulnrichment_smoke_server(listener: std::net::TcpListener) -> std::thread::JoinHandle<()> {
+    use std::io::{Read, Write};
+    std::thread::spawn(move || {
+        for _ in 0..7 {
+            let Ok((mut stream, _)) = listener.accept() else {
+                break;
+            };
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            let req = String::from_utf8_lossy(buf.get(..n).unwrap_or(&[]));
+            let first_line = req.lines().next().unwrap_or("");
+            let (status, body) = if first_line.starts_with("POST /v1/querybatch") {
+                (
+                    "200 OK",
+                    r#"{"results":[{"vulns":[{"id":"GHSA-lod1"}]},{"vulns":[{"id":"PYSEC-2023-pil"}]}]}"#,
+                )
+            } else if first_line.contains("/v1/vulns/GHSA-lod1") {
+                (
+                    "200 OK",
+                    r#"{"id":"GHSA-lod1","aliases":["CVE-2021-23337"],"summary":"lodash template","database_specific":{"severity":"HIGH"},"affected":[{"ranges":[{"events":[{"fixed":"4.17.21"}]}]}]}"#,
+                )
+            } else if first_line.contains("/v1/vulns/PYSEC-2023-pil") {
+                (
+                    "200 OK",
+                    r#"{"id":"PYSEC-2023-pil","aliases":["CVE-2023-4863"],"summary":"libwebp heap overflow","database_specific":{"severity":"CRITICAL"},"affected":[{"ranges":[{"events":[{"fixed":"10.0.1"}]}]}]}"#,
+                )
+            } else if first_line.contains("GET /epss") {
+                (
+                    "200 OK",
+                    r#"{"status":"OK","data":[{"cve":"CVE-2023-4863","epss":"0.9412","percentile":"0.9998"}]}"#,
+                )
+            } else if first_line.contains("GET /kev.json") {
+                (
+                    "200 OK",
+                    r#"{"vulnerabilities":[{"cveID":"CVE-2023-4863","dateAdded":"2023-09-14","dueDate":"2023-10-05","knownRansomwareCampaignUse":"Known"}]}"#,
+                )
+            } else if first_line.contains("/vuln/2023/4xxx/CVE-2023-4863.json") {
+                (
+                    "200 OK",
+                    r#"{"dataType":"CVE_RECORD","cveMetadata":{"cveId":"CVE-2023-4863"},"containers":{"adp":[{"providerMetadata":{"shortName":"CISA-ADP"},"metrics":[{"other":{"type":"ssvc","content":{"id":"CVE-2023-4863","options":[{"Exploitation":"active"},{"Automatable":"yes"},{"Technical Impact":"total"}]}}}]}]}}"#,
+                )
+            } else if first_line.contains("/vuln/2021/23xxx/CVE-2021-23337.json") {
+                (
+                    "200 OK",
+                    r#"{"dataType":"CVE_RECORD","cveMetadata":{"cveId":"CVE-2021-23337"},"containers":{"adp":[{"providerMetadata":{"shortName":"CISA-ADP"},"metrics":[{"other":{"type":"ssvc","content":{"id":"CVE-2021-23337","options":[{"Exploitation":"poc"}]}}}]}]}}"#,
+                )
+            } else {
+                ("404 Not Found", "")
+            };
+            let resp = format!(
+                "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        }
+    })
+}
+
+fn assert_offline_ssvc_status_and_mcp(root: &std::path::Path) {
+    use std::io::Write;
+
+    let status_json = Command::new(uirapia_bin())
+        .args(["advisories", "status", "--format", "json"])
+        .arg(root)
+        .output();
+    assert!(status_json.is_ok());
+    if let Ok(out) = status_json {
+        assert_eq!(out.status.code(), Some(0));
+        let parsed: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
+        assert_eq!(
+            parsed
+                .get("ssvc_advisories_count")
+                .and_then(serde_json::Value::as_u64),
+            Some(2)
+        );
+        assert_eq!(
+            parsed
+                .get("ssvc_complete_count")
+                .and_then(serde_json::Value::as_u64),
+            Some(1)
+        );
+        assert_eq!(
+            parsed
+                .get("ssvc_active_exploitation_count")
+                .and_then(serde_json::Value::as_u64),
+            Some(1)
+        );
+        assert_eq!(
+            parsed
+                .get("ssvc_automatable_count")
+                .and_then(serde_json::Value::as_u64),
+            Some(1)
+        );
+        assert_eq!(
+            parsed
+                .get("vulnrichment_status")
+                .and_then(serde_json::Value::as_str),
+            Some("fresh")
+        );
+    }
+
+    let status_text = Command::new(uirapia_bin())
+        .args(["advisories", "status"])
+        .arg(root)
+        .output();
+    assert!(status_text.is_ok());
+    if let Ok(out) = status_text {
+        assert_eq!(out.status.code(), Some(0));
+        let txt = String::from_utf8_lossy(&out.stdout);
+        assert!(txt.contains("Vulnrichment SSVC: 2 (1 complete, 1 active exploitation, 1 automatable; status: fresh)"), "got: {txt}");
+    }
+
+    let Ok(mut mcp_child) = Command::new(uirapia_bin())
+        .arg("mcp")
+        .current_dir(root)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+    else {
+        return;
+    };
+    let reqs = concat!(
+        r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#,
+        "\n",
+        r#"{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"uirapia_advisories_status","arguments":{}}}"#,
+        "\n"
+    );
+    if let Some(mut stdin) = mcp_child.stdin.take() {
+        let _ = stdin.write_all(reqs.as_bytes());
+    }
+    let mcp_out = mcp_child.wait_with_output();
+    assert!(mcp_out.is_ok());
+    if let Ok(out) = mcp_out {
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            stdout.contains("ssvc_advisories_count")
+                && stdout.contains("vulnrichment_status")
+                && stdout.contains("fresh"),
+            "unexpected MCP output: {stdout}"
+        );
+    }
+}
+
+#[test]
+fn cli_vulnrichment_sync_persists_ssvc_and_surfaces_status_offline_in_cli_and_mcp() {
+    let Ok(listener) = std::net::TcpListener::bind("127.0.0.1:0") else {
+        return;
+    };
+    let Ok(addr) = listener.local_addr() else {
+        return;
+    };
+    let handle = spawn_vulnrichment_smoke_server(listener);
+
+    let Ok(dir) = TempDir::new() else {
+        let _ = handle.join();
+        return;
+    };
+    let root = dir.path();
+    assert!(
+        fs::write(
+            root.join("package-lock.json"),
+            r#"{"packages":{"node_modules/lodash":{"version":"4.17.20"}}}"#
+        )
+        .is_ok()
+    );
+    assert!(fs::write(root.join("requirements.txt"), "pillow==10.0.0\n").is_ok());
+
+    let osv_url = format!("http://{addr}/v1");
+    let epss_url = format!("http://{addr}/epss");
+    let kev_url = format!("http://{addr}/kev.json");
+    let vuln_url = format!("http://{addr}/vuln");
+    let cache_path = root.join(".uirapia-advisories.json");
+
+    let sync_out = Command::new(uirapia_bin())
+        .args([
+            "advisories",
+            "sync",
+            "--api-url",
+            &osv_url,
+            "--epss-url",
+            &epss_url,
+            "--kev-url",
+            &kev_url,
+            "--vulnrichment-url",
+            &vuln_url,
+            "--output",
+        ])
+        .arg(&cache_path)
+        .arg(root)
+        .output();
+    let _ = handle.join();
+    assert!(sync_out.is_ok());
+    if let Ok(out) = sync_out {
+        assert_eq!(out.status.code(), Some(0));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("2 SSVC"), "unexpected stderr: {stderr}");
+    }
+
+    let cached_json = fs::read_to_string(&cache_path).unwrap_or_default();
+    assert!(cached_json.contains(r#""exploitation": "active""#));
+    assert!(cached_json.contains(r#""automatable": "yes""#));
+    assert!(cached_json.contains(r#""technical_impact": "total""#));
+    assert!(cached_json.contains(r#""exploitation": "poc""#));
+
+    assert_offline_ssvc_status_and_mcp(root);
+
+    let scan_out = Command::new(uirapia_bin())
+        .args(["scan", "--format", "json"])
+        .arg(root)
+        .output();
+    assert!(scan_out.is_ok());
+    if let Ok(out) = scan_out {
+        assert_eq!(out.status.code(), Some(1));
+        let txt = String::from_utf8_lossy(&out.stdout);
+        assert!(txt.contains("CVE-2023-4863"));
+    }
+
+    assert!(
+        fs::write(
+            &cache_path,
+            r#"[{"package":"lodash","ecosystem":"npm","fixed_version":"4.17.21","cve":"CVE-2021-23337","severity":"high","epss":0.01,"kev":false,"summary":"legacy"}]"#
+        )
+        .is_ok()
+    );
+    let legacy_status = Command::new(uirapia_bin())
+        .args(["advisories", "status", "--format", "json"])
+        .arg(root)
+        .output();
+    assert!(legacy_status.is_ok());
+    if let Ok(out) = legacy_status {
+        assert_eq!(out.status.code(), Some(0));
+        let parsed: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap_or_default();
+        assert_eq!(
+            parsed
+                .get("vulnrichment_status")
+                .and_then(serde_json::Value::as_str),
+            Some("unenriched")
+        );
+    }
+    let legacy_scan = Command::new(uirapia_bin())
+        .args(["scan", "--format", "json"])
+        .arg(root)
+        .output();
+    assert!(legacy_scan.is_ok_and(|o| o.status.code() == Some(1)));
+}

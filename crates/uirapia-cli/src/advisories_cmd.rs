@@ -35,6 +35,7 @@ const ADVISORIES_SYNC_VALUE_FLAGS: &[&str] = &[
     "--api-url",
     "--epss-url",
     "--kev-url",
+    "--vulnrichment-url",
 ];
 
 const ADVISORIES_SYNC_KNOWN_FLAGS: &[&str] = &[
@@ -44,6 +45,7 @@ const ADVISORIES_SYNC_KNOWN_FLAGS: &[&str] = &[
     "--api-url",
     "--epss-url",
     "--kev-url",
+    "--vulnrichment-url",
     "--no-enrich",
     "--help",
     "-h",
@@ -54,13 +56,13 @@ const ADVISORIES_STATUS_VALUE_FLAGS: &[&str] = &["--advisory-db", "--format", "-
 const ADVISORIES_STATUS_KNOWN_FLAGS: &[&str] = &["--advisory-db", "--format", "-f", "--help", "-h"];
 
 const ADVISORIES_USAGE: &str = "\
-Sync OSV.dev + EPSS/KEV advisories or inspect offline cache freshness.
+Sync OSV.dev + EPSS/KEV/Vulnrichment SSVC advisories or inspect offline cache freshness.
 
 USAGE:
     uirapia advisories <SUBCOMMAND> [OPTIONS]
 
 SUBCOMMANDS:
-    sync                       Query OSV.dev, EPSS, and CISA KEV and save .uirapia-advisories.json
+    sync                       Query OSV.dev, EPSS, CISA KEV, and Vulnrichment SSVC into .uirapia-advisories.json
     status                     Inspect offline built-in + cached advisory catalog telemetry
 
 OPTIONS:
@@ -68,7 +70,7 @@ OPTIONS:
 ";
 
 const ADVISORIES_SYNC_USAGE: &str = "\
-Query OSV.dev, FIRST.org EPSS, and CISA KEV advisories for lockfiles or OCI archives.
+Query OSV.dev, FIRST.org EPSS, CISA KEV, and CISA Vulnrichment SSVC for lockfiles or OCI archives.
 
 USAGE:
     uirapia advisories sync [PATH] [OPTIONS]
@@ -79,7 +81,8 @@ OPTIONS:
     --api-url <URL>            Override OSV.dev batch query endpoint
     --epss-url <URL>           Override FIRST.org EPSS endpoint
     --kev-url <URL>            Override CISA KEV JSON catalog endpoint
-    --no-enrich                Skip FIRST.org EPSS and CISA KEV enrichment
+    --vulnrichment-url <URL>   Override CISA Vulnrichment base URL (CVE 5.1) or compact .json/.json.gz index
+    --no-enrich                Skip EPSS, CISA KEV, and CISA Vulnrichment SSVC enrichment
     -h, --help                 Print this help message
 ";
 
@@ -103,6 +106,7 @@ struct SyncArgs {
     api_url: Option<String>,
     epss_url: Option<String>,
     kev_url: Option<String>,
+    vulnrichment_url: Option<String>,
     no_enrich: bool,
 }
 
@@ -114,6 +118,7 @@ fn parse_sync_args(args: &[String]) -> Result<SyncArgs, CliError> {
     let mut api_url = None;
     let mut epss_url = None;
     let mut kev_url = None;
+    let mut vulnrichment_url = None;
     let mut no_enrich = false;
 
     let mut after_double_dash = false;
@@ -160,6 +165,10 @@ fn parse_sync_args(args: &[String]) -> Result<SyncArgs, CliError> {
                 let val = take_value(args, &mut idx, inline, "--kev-url", "a URL")?;
                 kev_url = Some(val.to_string());
             }
+            "--vulnrichment-url" => {
+                let val = take_value(args, &mut idx, inline, "--vulnrichment-url", "a URL")?;
+                vulnrichment_url = Some(val.to_string());
+            }
             "--no-enrich" => {
                 reject_inline_value(flag, inline)?;
                 no_enrich = true;
@@ -195,6 +204,7 @@ fn parse_sync_args(args: &[String]) -> Result<SyncArgs, CliError> {
         api_url,
         epss_url,
         kev_url,
+        vulnrichment_url,
         no_enrich,
     })
 }
@@ -379,13 +389,19 @@ fn cmd_advisories_status(args: &[String]) -> Result<ExitCode, CliError> {
             "missing (offline built-in catalog only)".to_string()
         };
         let clean_path = uirapia_core::sanitize_terminal_text(&status.cache_path);
+        let clean_vuln_status = uirapia_core::sanitize_terminal_text(&status.vulnrichment_status);
         writeln!(
             stdout,
-            "Built-in advisories: {}\nCache file ({clean_path}): {cache_state}\nEffective total: {} ({} KEV, {} high-EPSS >= 0.10)\nWorkspace lockfiles: {}\nSync recommended: {}",
+            "Built-in advisories: {}\nCache file ({clean_path}): {cache_state}\nEffective total: {} ({} KEV, {} high-EPSS >= 0.10, {} SSVC Vulnrichment)\nVulnrichment SSVC: {} ({} complete, {} active exploitation, {} automatable; status: {clean_vuln_status})\nWorkspace lockfiles: {}\nSync recommended: {}",
             status.builtin_advisories_count,
             status.effective_advisories_count,
             status.kev_advisories_count,
             status.high_epss_advisories_count,
+            status.ssvc_advisories_count,
+            status.ssvc_advisories_count,
+            status.ssvc_complete_count,
+            status.ssvc_active_exploitation_count,
+            status.ssvc_automatable_count,
             status.workspace_lockfiles_count,
             status.sync_recommended
         )
@@ -454,12 +470,13 @@ fn write_sync_output(
         writeln!(stdout, "{json}").map_err(|e| CliError::Engine(format!("stdout error: {e}")))?;
         let _ = writeln!(
             io::stderr(),
-            "uirapia advisories sync: {} {source_label}, {} package(s) -> {} advisory record(s) ({} EPSS, {} KEV) written to stdout",
+            "uirapia advisories sync: {} {source_label}, {} package(s) -> {} advisory record(s) ({} EPSS, {} KEV, {} SSVC) written to stdout",
             report.lockfiles_scanned,
             report.unique_packages_queried,
             report.advisories.len(),
             report.epss_enriched_count,
-            report.kev_enriched_count
+            report.kev_enriched_count,
+            report.ssvc_enriched_count
         );
     } else {
         let is_default_dest = output.is_none();
@@ -483,12 +500,13 @@ fn write_sync_output(
             .map_err(|e| CliError::Engine(format!("failed writing `{}`: {e}", dest.display())))?;
         let _ = writeln!(
             io::stderr(),
-            "uirapia advisories sync: {} {source_label}, {} package(s) -> {} advisory record(s) ({} EPSS, {} KEV) saved to {}",
+            "uirapia advisories sync: {} {source_label}, {} package(s) -> {} advisory record(s) ({} EPSS, {} KEV, {} SSVC) saved to {}",
             report.lockfiles_scanned,
             report.unique_packages_queried,
             report.advisories.len(),
             report.epss_enriched_count,
             report.kev_enriched_count,
+            report.ssvc_enriched_count,
             dest.display()
         );
     }
@@ -505,6 +523,7 @@ fn cmd_advisories_sync(args: &[String]) -> Result<ExitCode, CliError> {
         osv_api_url: parsed.api_url.as_deref(),
         epss_api_url: parsed.epss_url.as_deref(),
         kev_feed_url: parsed.kev_url.as_deref(),
+        vulnrichment_url: parsed.vulnrichment_url.as_deref(),
         skip_enrichment: parsed.no_enrich,
     };
 
@@ -590,6 +609,7 @@ mod tests {
             "--api-url=https://api.osv.dev/v1",
             "--epss-url=https://api.first.org/data/v1/epss",
             "--kev-url=https://www.cisa.gov/kev.json",
+            "--vulnrichment-url=https://raw.githubusercontent.com/cisagov/vulnrichment/develop",
             "--no-enrich",
         ]
         .into_iter()
@@ -600,6 +620,10 @@ mod tests {
         if let Ok(ok) = parsed {
             assert_eq!(ok.image, Some(PathBuf::from("app.tar.zst")));
             assert_eq!(ok.output.as_deref(), Some("-"));
+            assert_eq!(
+                ok.vulnrichment_url.as_deref(),
+                Some("https://raw.githubusercontent.com/cisagov/vulnrichment/develop")
+            );
             assert!(ok.no_enrich);
             assert_eq!(ok.target, PathBuf::from("."));
         }
@@ -612,6 +636,7 @@ mod tests {
             vec!["--api-url"],
             vec!["--epss-url"],
             vec!["--kev-url"],
+            vec!["--vulnrichment-url"],
             vec!["--no-enrich=true"],
             vec!["--bogus"],
             vec!["a", "b"],

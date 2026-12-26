@@ -128,7 +128,7 @@ fn supply_chain_and_plugin_tools() -> Vec<Value> {
         ),
         tool_def(
             "uirapia_advisories_status",
-            "Inspect offline SCA advisory database coverage, CISA KEV/EPSS counts, and `.uirapia-advisories.json` freshness for workspace lockfiles without making network calls.",
+            "Inspect offline SCA advisory database coverage, CISA KEV/EPSS/Vulnrichment SSVC counts, and `.uirapia-advisories.json` freshness for workspace lockfiles without making network calls.",
             &json!({
                 "path": { "type": "string", "minLength": 1, "description": "Workspace-confined target directory or file (defaults to `.`)." },
                 "advisory_db": { "type": "string", "minLength": 1, "description": "Optional workspace-confined path to a custom advisory JSON file." }

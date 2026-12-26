@@ -1,0 +1,1 @@
+{"schema_version":1,"source":"cisagov/vulnrichment","ssvc":{"CVE-2023-4863":{"exploitation":"active","automatable":"yes","technical_impact":"total"},"CVE-2021-23337":{"exploitation":"poc"}}}

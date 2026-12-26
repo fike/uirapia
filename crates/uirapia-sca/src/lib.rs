@@ -13,15 +13,18 @@ mod oci_image;
 mod osv_sync;
 mod reachability;
 mod tar_stream;
+mod vulnrichment_sync;
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-pub use uirapia_core::ReachabilityProvenance;
 use uirapia_core::{
     Confidence, CweId, EngineKind, Finding, RuleMetadata, SbomComponent, SbomReport,
     SbomVulnerability, ScannedFile, Severity, build_purl, compute_fingerprint,
+};
+pub use uirapia_core::{
+    ReachabilityProvenance, SsvcAutomatable, SsvcExploitation, SsvcSignals, SsvcTechnicalImpact,
 };
 
 #[doc(hidden)]
@@ -48,6 +51,9 @@ pub use reachability::fuzz_js_ts_imports;
 pub use reachability::record_file_imports;
 #[doc(hidden)]
 pub use tar_stream::fuzz_tar_stream_bytes;
+pub use vulnrichment_sync::DEFAULT_VULNRICHMENT_URL;
+#[doc(hidden)]
+pub use vulnrichment_sync::fuzz_vulnrichment_payload;
 
 use advisories::{AdvisoryIndex, load_advisories};
 use lockfiles::{ParsedDependency, is_lockfile, parse_lockfile};

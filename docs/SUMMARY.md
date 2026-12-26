@@ -45,3 +45,4 @@
 - [ADR 0011: Declarative YAML Custom SAST Rule Packs](adr/0011-declarative-yaml-custom-sast-rules.md)
 - [ADR 0012: Live EPSS/KEV Sync & pnpm/Yarn Lockfiles](adr/0012-live-epss-kev-sync-and-pnpm-yarn-lockfiles.md)
 - [ADR 0013: Sumex osxcross macOS Release Cross-Builds](adr/0013-sumex-osxcross-macos-release-builds.md)
+- [ADR 0014: Compact CISA Vulnrichment SSVC Signal Sync](adr/0014-compact-cisa-vulnrichment-ssvc-index.md)

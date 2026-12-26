@@ -41,6 +41,7 @@ fn build_multi_branch_entry(i1: u64, d1: u64, i2: u64, d2: u64) -> AdvisoryEntry
         kev_date_added: None,
         kev_due_date: None,
         kev_ransomware_use: None,
+        ssvc: None,
         summary: "Multi-branch property model".to_string(),
     }
 }

@@ -13,7 +13,7 @@ readme = "README.md"
 keywords.workspace = true
 categories = ["command-line-utilities", "development-tools", "security"]
 publish.workspace = true
-exclude = ["tests/cli_smoke.rs", "tests/sumex_rules_e2e.rs"]
+exclude = ["tests/cli_smoke.rs", "tests/fuzz_corpus_replay.rs", "tests/sumex_rules_e2e.rs"]
 description = "Single-binary CLI entry point for Uirapia (scan, image, sbom, advisories, plugin, rules, merge, mcp, lsp, init)."
 
 [[bin]]

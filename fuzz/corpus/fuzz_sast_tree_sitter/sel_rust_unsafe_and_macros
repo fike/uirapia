@@ -1,0 +1,1 @@
+fn run(s: &str) { std::process::Command::new("sh").arg("-c").arg(s); // sink }

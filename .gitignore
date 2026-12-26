@@ -4,7 +4,6 @@
 
 # Fuzzing & Profiling artifacts
 /fuzz/target/
-/fuzz/corpus/
 /fuzz/artifacts/
 dhat-heap.json
 flamegraph.svg

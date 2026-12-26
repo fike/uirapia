@@ -1,0 +1,2 @@
+export const C = ({h}: any) => <div dangerouslySetInnerHTML={{__html: h}} />;
+// sink

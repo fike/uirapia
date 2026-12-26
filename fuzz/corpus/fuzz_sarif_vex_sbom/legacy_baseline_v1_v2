@@ -1,0 +1,1 @@
+{"suppressions":[{"rule_id":"UIRAPIA-SCA-001","fingerprint":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","reason":"v2 test"},{"rule_id":"UIRAPIA-PY-001","fingerprint":"deadbeef","reason":"v1 legacy"}]}

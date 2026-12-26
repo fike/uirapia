@@ -1,0 +1,6 @@
+commit abcdef1234567890abcdef1234567890abcdef12
+diff --git a/.env b/../../evil.env
++++ b/../../evil.env
+@@ -0,0 +1,2 @@
++APP_KEY=placeholder_non_secret_seed_123
++# truncated

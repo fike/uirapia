@@ -1,0 +1,1 @@
+{"@context":"https://openvex.dev/ns/v0.2.0","statements":[{"status":"under_investigation","products":[{"@id":"pkg:npm/%40scope/pkg@1.0.0"}]},{"status":"not_affected","justification":"vulnerable_code_not_present","products":[{"@id":"pkg:golang/org-a/auth@v1.0.0"}]}]}

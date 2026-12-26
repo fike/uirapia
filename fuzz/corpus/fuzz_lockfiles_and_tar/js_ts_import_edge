@@ -1,0 +1,4 @@
+// import fake from 'nope'
+const a = require("lodash");
+const b = import(`@scope/${x}`);
+import { y } from 'express';

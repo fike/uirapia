@@ -1,0 +1,86 @@
+# SPDX-License-Identifier: Apache-2.0
+name: Scheduled Smoke Fuzzing
+
+on:
+  schedule:
+    - cron: '30 3 * * 1'
+  workflow_dispatch:
+    inputs:
+      seconds_per_target:
+        description: "libFuzzer max_total_time per target (seconds)"
+        required: true
+        type: choice
+        default: "30"
+        options:
+          - "30"
+          - "45"
+          - "60"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  smoke-fuzz:
+    name: Smoke Fuzz (${{ matrix.target }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        target:
+          - fuzz_core_text_and_paths
+          - fuzz_sarif_vex_sbom
+          - fuzz_lockfiles_and_tar
+          - fuzz_iac_and_oci
+          - fuzz_lsp_and_mcp
+          - fuzz_sast_tree_sitter
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # nightly
+        with:
+          toolchain: nightly
+
+      - name: Install cargo-fuzz
+        run: cargo install --locked cargo-fuzz --version 0.13.2
+
+      - name: Run bounded libFuzzer smoke campaign
+        env:
+          FUZZ_TARGET: ${{ matrix.target }}
+          MAX_TIME: ${{ inputs.seconds_per_target || '30' }}
+        run: |
+          set -euo pipefail
+          case "$FUZZ_TARGET" in
+            fuzz_core_text_and_paths|fuzz_sarif_vex_sbom|fuzz_lockfiles_and_tar|fuzz_iac_and_oci|fuzz_lsp_and_mcp|fuzz_sast_tree_sitter)
+              ;;
+            *)
+              echo "::error::Unsupported fuzz target: ${FUZZ_TARGET}"
+              exit 2
+              ;;
+          esac
+          case "$MAX_TIME" in
+            30|45|60)
+              ;;
+            *)
+              echo "::error::Unsupported max_total_time: ${MAX_TIME}"
+              exit 2
+              ;;
+          esac
+          cargo +nightly fuzz run "$FUZZ_TARGET" -- -max_total_time="$MAX_TIME" -rss_limit_mb=2048
+
+      - name: Upload crash artifacts on failure
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fuzz-artifact-${{ matrix.target }}
+          path: fuzz/artifacts/${{ matrix.target }}
+          if-no-files-found: ignore
+          retention-days: 7

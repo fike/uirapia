@@ -1151,11 +1151,13 @@ fn check_semver_compatibility(
 #[cfg(test)]
 mod tests {
     use super::{
-        check_built_docs_html_parity, check_single_built_doc_html, check_site_html_hygiene,
-        check_site_source_html_hygiene, extract_fuzz_bin_targets, extract_json_string_fields,
-        extract_markdown_targets, extract_released_versions, extract_rules_md_table_ids,
-        extract_section_value, extract_workspace_internal_versions, parse_release_tag_arg,
-        parse_semver, resolve_cargo_target_dir, resolve_docs_relative_target, validate_semver_tag,
+        check_built_docs_html_parity, check_cargo_and_version_parity, check_defensive_js,
+        check_docs_navigation, check_fuzz_manifest_parity, check_single_built_doc_html,
+        check_site_html_hygiene, check_site_source_html_hygiene, check_site_source_hygiene,
+        extract_fuzz_bin_targets, extract_json_string_fields, extract_markdown_targets,
+        extract_released_versions, extract_rules_md_table_ids, extract_section_value,
+        extract_workspace_internal_versions, parse_release_tag_arg, parse_semver,
+        resolve_cargo_target_dir, resolve_docs_relative_target, validate_semver_tag,
     };
     use std::ffi::OsStr;
     use std::path::{Path, PathBuf};
@@ -1462,5 +1464,217 @@ path = "fuzz_targets/fuzz_iac_and_oci.rs"
             Ok(BinarySizeVerdict::Warn)
         );
         assert!(check_release_binary_budget(bin, MAX_RELEASE_BINARY_BYTES).is_err());
+    }
+
+    struct TempCleanup(PathBuf);
+    impl Drop for TempCleanup {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn mk_tmp(prefix: &str) -> Result<PathBuf, String> {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!("{prefix}-{}-{nanos}", std::process::id()));
+        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+        Ok(dir)
+    }
+
+    fn write_rel(root: &Path, rel: &str, body: &str) -> Result<(), String> {
+        let full = root.join(rel);
+        if let Some(parent) = full.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        std::fs::write(&full, body).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn check_cargo_and_version_parity_covers_untagged_tagged_and_failures() -> Result<(), String> {
+        let root = mk_tmp("uirapia-rc-cargo")?;
+        let _cleanup = TempCleanup(root.clone());
+        let cargo_ok = "[workspace.package]\nversion = \"0.4.0\"\nrust-version = \"1.90\"\n\n[workspace.dependencies]\nuirapia-core = { path = \"crates/uirapia-core\", version = \"0.4.0\" }\n";
+        write_rel(&root, "Cargo.toml", cargo_ok)?;
+        write_rel(&root, "README.md", "Requires Rust `1.90+`\n")?;
+        write_rel(
+            &root,
+            "CHANGELOG.md",
+            "## [Unreleased]\n\n## [0.4.0] - 2026-12-26\n",
+        )?;
+        write_rel(
+            &root,
+            "changelog.d/README.md",
+            "<!-- SPDX-License-Identifier: Apache-2.0 -->\n# fragments\n",
+        )?;
+        write_rel(&root, "docs/reference/releases.md", "Release `v0.4.0`\n")?;
+        write_rel(
+            &root,
+            "site/index.html",
+            "<span class=\"logo-version\">v0.4.0</span>",
+        )?;
+        write_rel(
+            &root,
+            "site/404.html",
+            "<span class=\"logo-version\">v0.4.0</span>",
+        )?;
+
+        assert_eq!(
+            check_cargo_and_version_parity(&root, None)?,
+            ("0.4.0".to_string(), "1.90".to_string())
+        );
+        assert_eq!(
+            check_cargo_and_version_parity(&root, Some("v0.4.0"))?,
+            ("0.4.0".to_string(), "1.90".to_string())
+        );
+
+        write_rel(
+            &root,
+            "changelog.d/1.added.md",
+            "<!-- SPDX-License-Identifier: Apache-2.0 -->\n- Added thing (`#1`).\n",
+        )?;
+        assert!(check_cargo_and_version_parity(&root, Some("v0.4.0")).is_err());
+        let _ = std::fs::remove_file(root.join("changelog.d/1.added.md"));
+
+        write_rel(&root, "README.md", "Rust `1.88+`\n")?;
+        assert!(check_cargo_and_version_parity(&root, None).is_err());
+        write_rel(&root, "README.md", "Requires Rust `1.90+`\n")?;
+
+        write_rel(
+            &root,
+            "Cargo.toml",
+            "[workspace.package]\nversion = \"0.4.0\"\nrust-version = \"1.90\"\n\n[workspace.dependencies]\nuirapia-core = { path = \"crates/uirapia-core\", version = \"0.3.0\" }\n",
+        )?;
+        assert!(check_cargo_and_version_parity(&root, None).is_err());
+        write_rel(&root, "Cargo.toml", cargo_ok)?;
+
+        write_rel(&root, "CHANGELOG.md", "## [0.4.0]\n")?;
+        assert!(check_cargo_and_version_parity(&root, None).is_err());
+        write_rel(&root, "CHANGELOG.md", "## [Unreleased]\n\n## [0.4.0]\n")?;
+
+        write_rel(&root, "docs/reference/releases.md", "none\n")?;
+        assert!(check_cargo_and_version_parity(&root, Some("v0.4.0")).is_err());
+        write_rel(&root, "docs/reference/releases.md", "Release `v0.4.0`\n")?;
+
+        write_rel(
+            &root,
+            "site/404.html",
+            "<span class=\"logo-version\">v0.3.0</span>",
+        )?;
+        assert!(check_cargo_and_version_parity(&root, Some("v0.4.0")).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn check_docs_navigation_covers_valid_missing_links_and_readme_guard() -> Result<(), String> {
+        let root = mk_tmp("uirapia-rc-nav")?;
+        let _cleanup = TempCleanup(root.clone());
+        write_rel(&root, "docs/README.md", "- [CLI](reference/cli.md)\n")?;
+        write_rel(
+            &root,
+            "docs/SUMMARY.md",
+            "- [Hub](README.md)\n- [CLI](reference/cli.md)\n",
+        )?;
+        write_rel(&root, "docs/reference/cli.md", "# CLI\n")?;
+        check_docs_navigation(&root)?;
+
+        write_rel(&root, "docs/reference/extra.md", "# Extra\n")?;
+        assert!(check_docs_navigation(&root).is_err());
+        let _ = std::fs::remove_file(root.join("docs/reference/extra.md"));
+
+        write_rel(&root, "docs/reference/cli.md", "[Back](../README.md)\n")?;
+        assert!(
+            check_docs_navigation(&root)
+                .err()
+                .is_some_and(|e| e.contains("renders README.md as index.html"))
+        );
+
+        write_rel(&root, "docs/reference/cli.md", "[Gone](missing.md)\n")?;
+        assert!(
+            check_docs_navigation(&root)
+                .err()
+                .is_some_and(|e| e.contains("missing documentation file"))
+        );
+
+        write_rel(&root, "docs/reference/cli.md", "[Abs](/etc/passwd)\n")?;
+        assert!(
+            check_docs_navigation(&root)
+                .err()
+                .is_some_and(|e| e.contains("absolute path"))
+        );
+
+        write_rel(&root, "docs/reference/cli.md", "[Out](../../outside.md)\n")?;
+        assert!(
+            check_docs_navigation(&root)
+                .err()
+                .is_some_and(|e| e.contains("outside `docs/`"))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn check_defensive_js_site_source_hygiene_and_fuzz_manifest_parity() -> Result<(), String> {
+        let root = mk_tmp("uirapia-rc-hygiene")?;
+        let _cleanup = TempCleanup(root.clone());
+        write_rel(&root, "site/scripts/main.js", "console.log('ok');\n")?;
+        check_defensive_js(&root)?;
+
+        for bad_js in [
+            "el.innerHTML = x;",
+            "eval('1');",
+            "const u = 'https://cdn.example';",
+            "const p = 'pkg@latest';",
+        ] {
+            write_rel(&root, "site/scripts/main.js", bad_js)?;
+            assert!(
+                check_defensive_js(&root).is_err(),
+                "expected ban for {bad_js}"
+            );
+        }
+
+        write_rel(
+            &root,
+            "site/index.html",
+            r#"<meta property="og:url" content="https://x/"><table class="data-table"><caption id="c">C</caption></table><dialog><h2>T</h2></dialog><code id="code-1">uirapia scan .</code>"#,
+        )?;
+        write_rel(
+            &root,
+            "site/404.html",
+            r##"<meta name="robots" content="noindex"><a class="skip-link" href="#main-content">Skip</a><main id="main-content"></main>"##,
+        )?;
+        write_rel(
+            &root,
+            "site/mdbook/theme/uirapia-book.css",
+            ":root { --mono-font: monospace; }\n",
+        )?;
+        write_rel(
+            &root,
+            "site/mdbook/book.toml",
+            "description = \"Docs\"\nsite-url = \"/uirapia/docs/\"\nedit-url-template = \"https://github.com/fike/uirapia/edit/main/site/mdbook/{path}\"\n",
+        )?;
+        check_site_source_hygiene(&root)?;
+
+        write_rel(
+            &root,
+            "site/index.html",
+            r#"<meta property="og:url" content="https://x/"><table class="data-table"></table><dialog><h1>Bad</h1></dialog>"#,
+        )?;
+        assert!(check_site_source_hygiene(&root).is_err());
+
+        let mut fuzz_toml = String::from("[package]\nrust-version = \"1.90\"\n");
+        for i in 0..6 {
+            use std::fmt::Write as _;
+            let _ = write!(fuzz_toml, "[[bin]]\nname = \"f{i}\"\n");
+        }
+        write_rel(&root, "fuzz/Cargo.toml", &fuzz_toml)?;
+        assert_eq!(check_fuzz_manifest_parity(&root, "1.90")?.len(), 6);
+        assert!(check_fuzz_manifest_parity(&root, "1.89").is_err());
+        write_rel(
+            &root,
+            "fuzz/Cargo.toml",
+            "[package]\nrust-version = \"1.90\"\n[[bin]]\nname = \"only_one\"\n",
+        )?;
+        assert!(check_fuzz_manifest_parity(&root, "1.90").is_err());
+        Ok(())
     }
 }

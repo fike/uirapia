@@ -1307,4 +1307,184 @@ references:
         assert!(ok, "unexpected lockfile case tree output");
         Ok(())
     }
+
+    #[test]
+    fn parse_json_covers_all_types_escapes_and_error_cases() -> Result<(), String> {
+        let parsed = parse_json(
+            r#"{"s":"a\"b\\c\/d\b\f\n\r\t\u0041🦀","arr":[1,2.5,-3,true,false,null],"obj":{"k":42}}"#,
+        )?;
+        assert_eq!(
+            parsed.get("s").and_then(JsonVal::as_str),
+            Some("a\"b\\c/d\u{0008}\u{000C}\n\r\tA🦀")
+        );
+        let arr = parsed
+            .get("arr")
+            .and_then(JsonVal::as_arr)
+            .ok_or_else(|| "missing arr".to_string())?;
+        assert_eq!(arr.len(), 6);
+        assert_eq!(arr.first().and_then(JsonVal::as_u64), Some(1));
+        assert_eq!(arr.get(1).and_then(JsonVal::as_u64), None);
+        assert_eq!(arr.get(2).and_then(JsonVal::as_u64), None);
+        assert_eq!(
+            parsed
+                .get("obj")
+                .and_then(|o| o.get("k"))
+                .and_then(JsonVal::as_u64),
+            Some(42)
+        );
+        assert_eq!(parse_json("[]")?.as_arr(), Some(&[][..]));
+        assert_eq!(parse_json("{}")?.as_obj().map(BTreeMap::len), Some(0));
+
+        let deep = format!("{}{}", "[".repeat(66), "]".repeat(66));
+        for bad in [
+            "",
+            "123 trailing",
+            "\"unterminated",
+            "\"\\x\"",
+            "tru",
+            "{\"a\" 1}",
+            "[1 2]",
+            "{\"a\":1,}",
+            &deep,
+        ] {
+            assert!(parse_json(bad).is_err(), "expected JSON error for `{bad}`");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn parse_builtin_rule_yaml_and_loader_cover_escapes_blocks_and_duplicates() -> Result<(), String>
+    {
+        let valid_full = "\
+# SPDX-License-Identifier: Apache-2.0
+# header comment
+id: UIRAPIA-TEST-001
+license: Apache-2.0
+engine: sast
+languages:
+  - 'it''s'
+severity: high
+confidence: high
+cwe: CWE-79
+owasp: \"A03:2021\" # trailing comment
+message: \"Unicode \\u0041\\n\\r\\t\\\\\"
+remediation: 'Fix it' # trailing comment
+ast_matcher:
+  kind: call_expression
+prefilters:
+  - eval
+references:
+  - \"https://example.com\"
+";
+        let desc = parse_builtin_rule_yaml(valid_full, Path::new("valid.yaml"))?;
+        assert_eq!(desc.id, "UIRAPIA-TEST-001");
+        assert_eq!(desc.languages, vec!["it's"]);
+        assert_eq!(desc.message, "Unicode A\n\r\t\\");
+        assert_eq!(desc.owasp.as_deref(), Some("A03:2021"));
+
+        for bad in [
+            "id: X\n",
+            "# SPDX-License-Identifier: Apache-2.0\nid: X\nlicense: MIT\nlanguages:\n  - rs\n",
+            "# SPDX-License-Identifier: Apache-2.0\nid: X\nlicense: Apache-2.0\n",
+            "# SPDX-License-Identifier: Apache-2.0\nlicense: Apache-2.0\nengine: sast\nlanguages:\n  - rs\nseverity: high\nconfidence: high\ncwe: CWE-1\nmessage: m\nremediation: r\n",
+            "# SPDX-License-Identifier: Apache-2.0\n  orphan: 1\n",
+            "# SPDX-License-Identifier: Apache-2.0\nnot_a_mapping\n",
+            "# SPDX-License-Identifier: Apache-2.0\nlanguages: [rs]\n",
+            "# SPDX-License-Identifier: Apache-2.0\nmessage: \"unterminated\n",
+            "# SPDX-License-Identifier: Apache-2.0\nmessage: 'bad' trailing\n",
+        ] {
+            assert!(
+                parse_builtin_rule_yaml(bad, Path::new("bad.yaml")).is_err(),
+                "expected YAML error for:\n{bad}"
+            );
+        }
+
+        let base =
+            std::env::temp_dir().join(format!("uirapia-xtask-yaml-loader-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(base.join("rules")).map_err(|e| e.to_string())?;
+        assert!(load_builtin_yaml_descriptors(&base).is_err());
+
+        fs::write(base.join("rules/a.yaml"), valid_full).map_err(|e| e.to_string())?;
+        check_builtin_yaml_files_fast(&base)?;
+        fs::write(base.join("rules/b.yaml"), valid_full).map_err(|e| e.to_string())?;
+        let dup_res = load_builtin_yaml_descriptors(&base);
+        let _ = fs::remove_dir_all(&base);
+        assert!(dup_res.err().is_some_and(|e| e.contains("duplicate")));
+        Ok(())
+    }
+
+    #[test]
+    fn tar_header_finding_tuple_and_single_manifest_verification() -> Result<(), String> {
+        let mut tar_buf = Vec::new();
+        assert!(write_tar_header(&mut tar_buf, &"a".repeat(101), 0).is_err());
+        write_tar_header(&mut tar_buf, "manifest.json", 2)?;
+        assert_eq!(tar_buf.len(), 512);
+
+        let oci_tar = write_temp_oci_tar("cfg.json", b"{}")?;
+        let tar_len = fs::metadata(&oci_tar).map_err(|e| e.to_string())?.len();
+        let _ = fs::remove_file(&oci_tar);
+        assert_eq!(tar_len % 512, 0);
+
+        let f_json = parse_json(
+            r#"{"path":"dir\\sub\\a.py","rule_id":"R-1","start":{"line":4,"column":2},"cwe":"CWE-78","severity":"HIGH"}"#,
+        )?;
+        let tup = finding_tuple(&f_json, Some("dir/"));
+        assert_eq!(
+            tup,
+            (
+                "sub/a.py".to_string(),
+                "R-1".to_string(),
+                4,
+                2,
+                "CWE-78".to_string(),
+                "high".to_string()
+            )
+        );
+
+        let bad_manifest = parse_json(r#"{"expected_findings":[{"file":"a.py"}]}"#)?;
+        assert!(manifest_expected_tuples(&bad_manifest).is_err());
+
+        let base =
+            std::env::temp_dir().join(format!("uirapia-xtask-manifest-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let case_dir = base.join("python/case");
+        fs::create_dir_all(&case_dir).map_err(|e| e.to_string())?;
+        let m_path = case_dir.join("expected.findings.json");
+        fs::write(&m_path, r#"{"scan_mode":"bogus","expected_findings":[]}"#)
+            .map_err(|e| e.to_string())?;
+        let mut covered = BTreeSet::new();
+        assert!(
+            verify_single_manifest(&PathBuf::from("uirapia"), &base, &m_path, &[], &mut covered)
+                .is_err()
+        );
+
+        fs::write(
+            &m_path,
+            r#"{"must_be_clean_files":["safe.py"],"expected_findings":[{"file":"unsafe.py","rule_id":"R-1","line":4,"column":2,"cwe":"CWE-78","severity":"high"}]}"#,
+        )
+        .map_err(|e| e.to_string())?;
+        assert!(
+            verify_single_manifest(&PathBuf::from("uirapia"), &base, &m_path, &[], &mut covered)
+                .is_err()
+        );
+
+        fs::write(case_dir.join("safe.py"), "ok\n").map_err(|e| e.to_string())?;
+        let fs_item = parse_json(
+            r#"{"path":"python/case/unsafe.py","rule_id":"R-1","start":{"line":4,"column":2},"cwe":"CWE-78","severity":"HIGH"}"#,
+        )?;
+        let ok_res = verify_single_manifest(
+            &PathBuf::from("uirapia"),
+            &base,
+            &m_path,
+            std::slice::from_ref(&fs_item),
+            &mut covered,
+        );
+        let mismatch_res =
+            verify_single_manifest(&PathBuf::from("uirapia"), &base, &m_path, &[], &mut covered);
+        let _ = fs::remove_dir_all(&base);
+        assert_eq!(ok_res?, 1);
+        assert!(mismatch_res.is_err());
+        Ok(())
+    }
 }

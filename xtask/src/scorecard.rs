@@ -494,6 +494,8 @@ fn evaluate_required_checks(checks: &[ScorecardCheck]) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(unix)]
+    use super::make_world_readable;
     use super::{
         ScorecardCheck, TempDirGuard, check_docker_output, create_private_temp_dir,
         evaluate_required_checks, parse_scorecard_checks, stage_clean_snapshot,
@@ -602,6 +604,102 @@ mod tests {
             assert!(snap.join(".github/workflows/new.yml").is_file());
             assert!(snap.join(".sumex/pipeline.ts").is_file());
             assert!(!snap.join("untracked.tmp").exists());
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn scorecard_non_git_staging_world_readable_and_error_paths() -> Result<(), String> {
+        let tmp = create_private_temp_dir(&std::env::temp_dir())?;
+        let _guard = TempDirGuard(tmp.clone());
+        let src = tmp.join("non-git");
+        let snap = tmp.join("snap");
+        fs::create_dir_all(src.join("sub")).map_err(|e| e.to_string())?;
+        fs::create_dir_all(&snap).map_err(|e| e.to_string())?;
+        fs::write(src.join("sub/ok.txt"), "ok").map_err(|e| e.to_string())?;
+        for ignored in [
+            "target/a",
+            ".site-dist/b",
+            "node_modules/c",
+            ".sumex-data-1/d",
+            "mutants.out/e",
+        ] {
+            let p = src.join(ignored);
+            if let Some(parent) = p.parent() {
+                fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+            }
+            fs::write(&p, "skip").map_err(|e| e.to_string())?;
+        }
+        #[cfg(unix)]
+        std::os::unix::fs::symlink("sub/ok.txt", src.join("link.txt"))
+            .map_err(|e| e.to_string())?;
+
+        stage_clean_snapshot(&src, &snap)?;
+        assert!(snap.join("sub/ok.txt").is_file());
+        assert!(!snap.join("target/a").exists());
+        assert!(!snap.join(".site-dist/b").exists());
+        assert!(!snap.join("node_modules/c").exists());
+        assert!(!snap.join(".sumex-data-1/d").exists());
+        assert!(!snap.join("mutants.out/e").exists());
+        #[cfg(unix)]
+        {
+            assert!(
+                fs::symlink_metadata(snap.join("link.txt"))
+                    .map_err(|e| e.to_string())?
+                    .file_type()
+                    .is_symlink()
+            );
+            make_world_readable(&snap)?;
+            let mode = fs::metadata(snap.join("sub/ok.txt"))
+                .map_err(|e| e.to_string())?
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o444, 0o444);
+        }
+
+        let ok_status = Command::new("true").status().map_err(|e| e.to_string())?;
+        assert_eq!(
+            check_docker_output(&Output {
+                status: ok_status,
+                stdout: b"{\"checks\":[]}".to_vec(),
+                stderr: Vec::new(),
+            })?,
+            "{\"checks\":[]}"
+        );
+        assert!(
+            check_docker_output(&Output {
+                status: ok_status,
+                stdout: Vec::new(),
+                stderr: b"empty".to_vec(),
+            })
+            .is_err()
+        );
+        assert!(
+            check_docker_output(&Output {
+                status: ok_status,
+                stdout: vec![0xff],
+                stderr: Vec::new(),
+            })
+            .is_err()
+        );
+
+        let escaped = parse_scorecard_checks(
+            r#"{"checks":[{"name":"License","score":10,"reason":"a\nb\rc\t\"ok\""}]}"#,
+        )?;
+        assert_eq!(
+            escaped.first().map(|c| c.reason.as_str()),
+            Some("a\nb\rc\t\"ok\"")
+        );
+        for bad in [
+            r#"{"other":[]}"#,
+            r#"{"checks":[}]}"#,
+            r#"{"checks":[{"score":10}]}"#,
+            r#"{"checks":[{"name":"X"}]}"#,
+        ] {
+            assert!(
+                parse_scorecard_checks(bad).is_err(),
+                "expected scorecard parse error for `{bad}`"
+            );
         }
         Ok(())
     }

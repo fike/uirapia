@@ -1100,8 +1100,9 @@ mod tests {
     use super::{
         MacosTarget, ReleaseAction, build_prefixed_path, compute_sha256_hex,
         coordinate_release_upload, format_sha256sums_manifest, parse_args, parse_sha256_line,
-        resolve_confined_out_dir, resolve_osxcross_toolchain, resolve_sdk_root,
-        validate_macho_release_binary, verify_upload_only_artifacts,
+        parse_sha256sums_manifest, resolve_confined_out_dir, resolve_osxcross_root,
+        resolve_osxcross_toolchain, resolve_release_tag, resolve_sdk_root, run,
+        validate_macho_release_binary, verify_upload_only_artifacts, write_sha256_manifest,
     };
     use std::cell::Cell;
     use std::collections::BTreeMap;
@@ -1389,5 +1390,101 @@ mod tests {
             Some("a".repeat(64).as_str())
         );
         assert!(parse_sha256_line("not-a-sha  file.tar.gz").is_none());
+    }
+
+    #[test]
+    fn dry_run_build_and_upload_only_and_tag_resolution_work() -> Result<(), String> {
+        let (root, _cleanup) = temp_dir_case("dry-run")?;
+        fs::write(
+            root.join("Cargo.toml"),
+            "[workspace.package]\nversion = \"0.4.0\"\n",
+        )
+        .map_err(|e| e.to_string())?;
+        assert_eq!(resolve_release_tag(&root, Some("v0.5.0"))?, "v0.5.0");
+
+        let osxcross = root.join("osxcross");
+        let bin_dir = osxcross.join("target/bin");
+        let sdk_dir = osxcross.join("target/SDK/MacOSX15.2.sdk");
+        fs::create_dir_all(&bin_dir).map_err(|e| e.to_string())?;
+        fs::create_dir_all(&sdk_dir).map_err(|e| e.to_string())?;
+        assert_eq!(resolve_osxcross_root(Some(&osxcross)), osxcross);
+        assert!(resolve_sdk_root(Some(&root.join("no-sdk")), &osxcross).is_err());
+
+        for tool in [
+            "aarch64-apple-darwin24-clang",
+            "aarch64-apple-darwin24-clang++",
+            "x86_64-apple-darwin24-clang",
+            "x86_64-apple-darwin24-clang++",
+            "llvm-ar",
+        ] {
+            fs::write(bin_dir.join(tool), "#!/bin/sh\n").map_err(|e| e.to_string())?;
+        }
+        run(
+            &root,
+            &[
+                "release-macos".to_string(),
+                "--osxcross-root".to_string(),
+                osxcross.to_string_lossy().into_owned(),
+                "--dry-run".to_string(),
+            ],
+        )?;
+        run(
+            &root,
+            &[
+                "release-macos".to_string(),
+                "--tag".to_string(),
+                "v0.4.0".to_string(),
+                "--upload-only".to_string(),
+                "--sign".to_string(),
+                "--dry-run".to_string(),
+            ],
+        )?;
+
+        let _ = fs::remove_file(bin_dir.join("aarch64-apple-darwin24-clang++"));
+        assert!(
+            resolve_osxcross_toolchain(MacosTarget::Aarch64, &osxcross, &sdk_dir, "11.0").is_err()
+        );
+        let empty = root.join("empty-osx");
+        fs::create_dir_all(&empty).map_err(|e| e.to_string())?;
+        assert!(resolve_sdk_root(None, &empty).is_err());
+        assert!(
+            resolve_osxcross_toolchain(MacosTarget::Aarch64, &empty, &sdk_dir, "11.0").is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn write_and_parse_sha256_manifest_cover_valid_and_malformed_lines() -> Result<(), String> {
+        let (root, _cleanup) = temp_dir_case("sha-manifest")?;
+        let out_dir = root.join("dist/macos");
+        fs::create_dir_all(&out_dir).map_err(|e| e.to_string())?;
+        let archive = out_dir.join("uirapia-v0.4.0-aarch64-apple-darwin.tar.gz");
+        fs::write(&archive, b"archive-bytes").map_err(|e| e.to_string())?;
+
+        let manifest_path = write_sha256_manifest(&root, &out_dir, std::slice::from_ref(&archive))?;
+        let body = fs::read_to_string(&manifest_path).map_err(|e| e.to_string())?;
+        let parsed = parse_sha256sums_manifest(&body)?;
+        assert_eq!(parsed.len(), 1);
+        assert!(parsed.contains_key("uirapia-v0.4.0-aarch64-apple-darwin.tar.gz"));
+
+        let bin_mode = format!("{}  *sample.tar.gz\n\n", "A".repeat(64));
+        assert_eq!(
+            parse_sha256sums_manifest(&bin_mode)?
+                .get("sample.tar.gz")
+                .map(String::as_str),
+            Some("a".repeat(64).as_str())
+        );
+        for bad in [
+            format!("{}\n", "a".repeat(64)),
+            "short  sample.tar.gz\n".to_string(),
+            format!("{}  sample.tar.gz\n", "z".repeat(64)),
+            format!("{}  sample.tar.gz extra\n", "a".repeat(64)),
+        ] {
+            assert!(
+                parse_sha256sums_manifest(&bad).is_err(),
+                "expected error for `{bad}`"
+            );
+        }
+        Ok(())
     }
 }

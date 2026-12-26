@@ -12,8 +12,9 @@
 //!   and workspace dep versions, `changelog.d/`, `docs/` navigation and relative link parity,
 //!   `site/` source HTML/CSS & defensive JS hygiene, and `fuzz/Cargo.toml` MSRV/target parity).
 //! - `cargo xtask verify`: Runs `sync-agents --check`, SPDX Apache-2.0 header checks,
-//!   `check-docs`, `cargo fmt`, `cargo clippy --workspace -- -D warnings`, `fuzz/` Clippy
-//!   `-D warnings`, `cargo test --workspace`, and `cargo deny` (when installed).
+//!   `.sumex/pipeline.ts` CAS `inputs` validation, `check-docs`, `cargo fmt`,
+//!   `cargo clippy --workspace -- -D warnings`, `fuzz/` Clippy `-D warnings`,
+//!   `cargo test --workspace`, and `cargo deny` (when installed).
 //! - `cargo xtask release-check [--tag vX.Y.Z]`: Enforces full pre-release doc, rule, MSRV,
 //!   binary size (`< 20 MiB`), corpus (`0` FP), `mdBook`/site, and `verify` readiness.
 //! - `cargo xtask release-macos [OPTIONS]`: Cross-compiles, verifies (64-bit Mach-O & `< 20 MiB`),
@@ -29,6 +30,7 @@ mod release_check;
 mod release_macos;
 mod rules_parity;
 mod scorecard;
+mod sumex_inputs;
 
 use std::collections::BTreeSet;
 use std::env;
@@ -929,6 +931,7 @@ fn run_cmd(root: &Path, program: &str, args: &[&str]) -> Result<(), String> {
 fn verify(root: &Path) -> Result<(), String> {
     sync_agents(root, true)?;
     check_spdx_headers(root)?;
+    sumex_inputs::check_sumex_pipeline_inputs(root)?;
     release_check::check_fast_repo_parity(root)?;
     run_cmd(root, "cargo", &["fmt", "--all", "--", "--check"])?;
     run_cmd(
@@ -1434,9 +1437,12 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::{
-        check_spdx_headers, ensure_no_extra_args, load_subagents_from, parse_out_dir,
-        parse_sync_agents_args, postprocess_mdbook_html, prune_orphaned_entries,
-        validate_init_cmd_parity, validate_pack_subagents, validate_skills_dir,
+        MAX_AGENTS_MD_BYTES, check_spdx_headers, copy_dir_recursive, ensure_no_extra_args,
+        hash_asset_file, load_subagents_from, parse_frontmatter, parse_out_dir,
+        parse_sync_agents_args, parse_tools_list, postprocess_mdbook_dir, postprocess_mdbook_html,
+        prune_orphaned_entries, stamp_html_asset_hashes, stamp_html_file, sync_agents,
+        validate_agents_md_budgets, validate_init_cmd_parity, validate_pack_subagents,
+        validate_skills_dir,
     };
     use std::collections::BTreeSet;
     use std::fs;
@@ -1819,5 +1825,145 @@ mod tests {
             true,
         );
         assert!(!toc_out.contains("fonts/fonts.css"));
+    }
+
+    fn write_test_file(root: &std::path::Path, rel: &str, body: &str) -> Result<(), String> {
+        let full = root.join(rel);
+        if let Some(parent) = full.parent() {
+            fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+        }
+        fs::write(&full, body).map_err(|e| e.to_string())
+    }
+
+    #[test]
+    fn sync_agents_generates_verifies_detects_drift_and_repairs_orphans() -> Result<(), String> {
+        let root = temp_dir("uirapia-xtask-sync-agents")?;
+        let _cleanup = Cleanup(root.clone());
+        write_test_file(&root, "AGENTS.md", "# Root\n")?;
+        write_test_file(&root, "crates/AGENTS.md", "# Crates\n")?;
+        write_test_file(&root, "rules/AGENTS.md", "# Rules\n")?;
+        write_test_file(
+            &root,
+            ".agents/skills/demo/SKILL.md",
+            "---\nname: demo\ndescription: \"Demo\"\nlicense: Apache-2.0\n---\n\nBody\n",
+        )?;
+        write_test_file(
+            &root,
+            ".agents/subagents/dev.md",
+            "---\nname: dev\ndescription: \"Dev\"\nlicense: Apache-2.0\nclaude_tools: \"[Read, Edit]\"\ncopilot_tools: '[\"read\", \"edit\"]'\n---\n\nBody\n",
+        )?;
+        write_test_file(
+            &root,
+            "integrations/agent-pack/skills/pack-a/SKILL.md",
+            "---\nname: pack-a\ndescription: \"Pack\"\nlicense: Apache-2.0\n---\n\nBody\n",
+        )?;
+        write_test_file(
+            &root,
+            "integrations/agent-pack/subagents/rev.md",
+            "---\nname: rev\ndescription: \"Rev\"\nlicense: Apache-2.0\ntools: [Read, Grep]\n---\n\nBody\n",
+        )?;
+        write_test_file(
+            &root,
+            "crates/uirapia-cli/src/init_cmd.rs",
+            "const A: &str = include_str!(\"../assets/agent-pack/pack-a/SKILL.md\");\nconst B: &str = include_str!(\"../assets/agent-pack/subagents/rev.md\");\n",
+        )?;
+
+        sync_agents(&root, false)?;
+        sync_agents(&root, true)?;
+        assert!(root.join("CLAUDE.md").is_file());
+        assert!(root.join(".github/agents/dev.agent.md").is_file());
+        assert!(
+            root.join("crates/uirapia-cli/assets/agent-pack/pack-a/SKILL.md")
+                .is_file()
+        );
+
+        write_test_file(&root, "CLAUDE.md", "drifted\n")?;
+        write_test_file(&root, ".claude/agents/orphan.md", "stale\n")?;
+        #[cfg(unix)]
+        {
+            let _ = fs::remove_file(root.join(".claude/skills"));
+            std::os::unix::fs::symlink("../wrong", root.join(".claude/skills"))
+                .map_err(|e| e.to_string())?;
+        }
+        let drift_err = sync_agents(&root, true)
+            .err()
+            .ok_or_else(|| "expected drift error".to_string())?;
+        assert!(drift_err.contains("out-of-sync file"));
+        assert!(drift_err.contains("orphaned generated entry"));
+
+        sync_agents(&root, false)?;
+        sync_agents(&root, true)?;
+        assert!(!root.join(".claude/agents/orphan.md").exists());
+
+        write_test_file(&root, "AGENTS.md", &"a".repeat(MAX_AGENTS_MD_BYTES + 1))?;
+        assert!(validate_agents_md_budgets(&root).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn site_copy_hash_stamp_and_postprocess_mdbook_dir_work() -> Result<(), String> {
+        let root = temp_dir("uirapia-xtask-site-ops")?;
+        let _cleanup = Cleanup(root.clone());
+        let src = root.join("src");
+        let dst = root.join("dst");
+        write_test_file(&src, "styles/main.css", "body{color:red;}\n")?;
+        write_test_file(
+            &src,
+            "docs/index.html",
+            "<body><div class=\"right-buttons\"></div><main><h1>Top</h1></main><link href=\"theme/uirapia-book.css\"></body>\n",
+        )?;
+        write_test_file(
+            &src,
+            "docs/nested/page.html",
+            "<body><div class=\"right-buttons\"></div><main><h1>Nested</h1></main><link href=\"theme/uirapia-book.css\"></body>\n",
+        )?;
+        write_test_file(
+            &src,
+            "docs/toc.html",
+            "<link rel=\"stylesheet\" href=\"fonts/fonts.css\"><body></body>\n",
+        )?;
+        write_test_file(&src, "docs/fonts/default.woff2", "font")?;
+        write_test_file(&src, "docs/favicon.png", "png")?;
+
+        copy_dir_recursive(&src, &dst)?;
+        let css_hash = hash_asset_file(&dst.join("styles/main.css"))?;
+        assert_eq!(css_hash.len(), 12);
+
+        let docs_dst = dst.join("docs");
+        postprocess_mdbook_dir(&docs_dst, &docs_dst)?;
+        assert!(!docs_dst.join("fonts").exists());
+        assert!(!docs_dst.join("favicon.png").exists());
+
+        let stamped_css = format!("theme/uirapia-book.css?v={css_hash}\"");
+        stamp_html_asset_hashes(&docs_dst, &[("theme/uirapia-book.css\"", &stamped_css)])?;
+        let top_html =
+            fs::read_to_string(docs_dst.join("index.html")).map_err(|e| e.to_string())?;
+        assert!(top_html.contains("class=\"uirapia-home-link\" href=\"../\""));
+        assert!(top_html.contains(&stamped_css));
+        let nested_html =
+            fs::read_to_string(docs_dst.join("nested/page.html")).map_err(|e| e.to_string())?;
+        assert!(nested_html.contains("class=\"uirapia-home-link\" href=\"../../\""));
+        stamp_html_file(&docs_dst.join("toc.html"), &[("fonts.css", "x.css")])?;
+        Ok(())
+    }
+
+    #[test]
+    fn parse_frontmatter_and_tools_list_reject_malformed_inputs() -> Result<(), String> {
+        let origin = PathBuf::from("test.md");
+        assert!(parse_frontmatter("no frontmatter", &origin).is_err());
+        assert!(parse_frontmatter("---\nname: a\nno closing", &origin).is_err());
+        let (pairs, body) = parse_frontmatter(
+            "---\r\n# comment\r\n\r\nname: 'demo'\r\nlicense: \"Apache-2.0\"\r\n---\r\n\r\nHello\r\n",
+            &origin,
+        )?;
+        assert_eq!(pairs.len(), 2);
+        assert_eq!(body, "Hello\n");
+        assert_eq!(
+            parse_tools_list("[Read, \"Grep\"]", "tools", &origin)?,
+            vec!["Read".to_string(), "Grep".to_string()]
+        );
+        assert!(parse_tools_list("Read, Grep", "tools", &origin).is_err());
+        assert!(parse_tools_list("[  ]", "tools", &origin).is_err());
+        Ok(())
     }
 }

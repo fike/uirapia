@@ -2243,10 +2243,38 @@ fn verify_oci_manifest_via_cli(
     covered: &mut std::collections::BTreeSet<String>,
 ) {
     let Ok(td) = tempfile::tempdir() else { return };
-    for cfg in ["safe_config.json", "unsafe_config.json"] {
-        let bytes = fs::read(parent.join(cfg)).unwrap_or_default();
+    if let Some(clean_arr) = manifest
+        .get("must_be_clean_files")
+        .and_then(serde_json::Value::as_array)
+    {
+        for cfg in clean_arr.iter().filter_map(serde_json::Value::as_str) {
+            let bytes = fs::read(parent.join(cfg)).unwrap_or_default();
+            assert!(!bytes.is_empty(), "missing safe OCI config `{cfg}`");
+            let tar_path = td.path().join(format!("{cfg}.tar"));
+            write_synthetic_oci_tar(&tar_path, cfg, &bytes);
+            let img_out = Command::new(uirapia_bin())
+                .args(["image", &tar_path.to_string_lossy(), "--format", "json"])
+                .output();
+            assert!(img_out.is_ok());
+            let Ok(i_res) = img_out else { return };
+            let got_vals: Vec<serde_json::Value> =
+                serde_json::from_slice(&i_res.stdout).unwrap_or_default();
+            assert!(
+                got_vals.is_empty(),
+                "FP on safe OCI config `{cfg}`: {got_vals:?}"
+            );
+        }
+    }
+
+    let want = manifest_tuples(manifest);
+    let unique_files: std::collections::BTreeSet<String> =
+        want.iter().map(|t| t.0.clone()).collect();
+    let mut got = Vec::new();
+    for cfg in unique_files {
+        let bytes = fs::read(parent.join(&cfg)).unwrap_or_default();
+        assert!(!bytes.is_empty(), "missing unsafe OCI config `{cfg}`");
         let tar_path = td.path().join(format!("{cfg}.tar"));
-        write_synthetic_oci_tar(&tar_path, cfg, &bytes);
+        write_synthetic_oci_tar(&tar_path, &cfg, &bytes);
         let img_out = Command::new(uirapia_bin())
             .args(["image", &tar_path.to_string_lossy(), "--format", "json"])
             .output();
@@ -2254,43 +2282,77 @@ fn verify_oci_manifest_via_cli(
         let Ok(i_res) = img_out else { return };
         let got_vals: Vec<serde_json::Value> =
             serde_json::from_slice(&i_res.stdout).unwrap_or_default();
-        if cfg.starts_with("safe") {
-            assert!(got_vals.is_empty(), "FP on safe OCI config: {got_vals:?}");
+        for f in &got_vals {
+            let rid = f
+                .get("rule_id")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("")
+                .to_string();
+            covered.insert(rid.clone());
+            got.push((
+                f.get("path")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                rid,
+                f.pointer("/start/line")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0),
+                f.pointer("/start/column")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(0),
+                f.get("cwe")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("")
+                    .to_string(),
+                f.get("severity")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("")
+                    .to_ascii_lowercase(),
+            ));
+        }
+    }
+    got.sort();
+    assert_eq!(got, want, "OCI manifest mismatch");
+}
+
+#[test]
+fn cli_image_img_001_explicit_root_without_cmd_vs_data_only_and_nonroot() {
+    let Ok(dir) = tempfile::tempdir() else {
+        return;
+    };
+    let cases = [
+        ("root_no_cmd", r#"{"config":{"User":"root"}}"#, true),
+        ("uid0_no_cmd", r#"{"config":{"User":"0:0"}}"#, true),
+        (
+            "data_only",
+            r#"{"config":{"Env":["RUST_LOG=info"]}}"#,
+            false,
+        ),
+        ("nonroot", r#"{"config":{"User":"65532:65532"}}"#, false),
+    ];
+    for (name, cfg_json, expect_img_001) in cases {
+        let tar_path = dir.path().join(format!("{name}.tar"));
+        write_synthetic_oci_tar(&tar_path, "cfg.json", cfg_json.as_bytes());
+        let out = Command::new(uirapia_bin())
+            .args(["image", "--format", "json"])
+            .arg(&tar_path)
+            .output();
+        assert!(out.is_ok(), "failed running uirapia image for {name}");
+        let Ok(res) = out else { return };
+        let parsed: Vec<serde_json::Value> =
+            serde_json::from_slice(&res.stdout).unwrap_or_default();
+        if expect_img_001 {
+            assert!(
+                parsed
+                    .iter()
+                    .any(|f| f.get("rule_id").and_then(serde_json::Value::as_str)
+                        == Some("UIRAPIA-IMG-001")),
+                "expected UIRAPIA-IMG-001 for {name}: {parsed:?}"
+            );
         } else {
-            let mut got: Vec<_> = got_vals
-                .iter()
-                .map(|f| {
-                    let rid = f
-                        .get("rule_id")
-                        .and_then(serde_json::Value::as_str)
-                        .unwrap_or("")
-                        .to_string();
-                    covered.insert(rid.clone());
-                    (
-                        f.get("path")
-                            .and_then(serde_json::Value::as_str)
-                            .unwrap_or("")
-                            .to_string(),
-                        rid,
-                        f.pointer("/start/line")
-                            .and_then(serde_json::Value::as_u64)
-                            .unwrap_or(0),
-                        f.pointer("/start/column")
-                            .and_then(serde_json::Value::as_u64)
-                            .unwrap_or(0),
-                        f.get("cwe")
-                            .and_then(serde_json::Value::as_str)
-                            .unwrap_or("")
-                            .to_string(),
-                        f.get("severity")
-                            .and_then(serde_json::Value::as_str)
-                            .unwrap_or("")
-                            .to_ascii_lowercase(),
-                    )
-                })
-                .collect();
-            got.sort();
-            assert_eq!(got, manifest_tuples(manifest), "OCI manifest mismatch");
+            assert_eq!(res.status.code(), Some(0), "expected exit 0 for {name}");
+            assert!(parsed.is_empty(), "expected [] for {name}: {parsed:?}");
         }
     }
 }

@@ -50,9 +50,18 @@
       "column": 4,
       "cwe": "CWE-829",
       "severity": "high"
+    },
+    {
+      "file": "unsafe_explicit_root_no_cmd.json",
+      "rule_id": "UIRAPIA-IMG-001",
+      "line": 3,
+      "column": 14,
+      "cwe": "CWE-250",
+      "severity": "medium"
     }
   ],
   "must_be_clean_files": [
-    "safe_config.json"
+    "safe_config.json",
+    "safe_data_only_config.json"
   ]
 }

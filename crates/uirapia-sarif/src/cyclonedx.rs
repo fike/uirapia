@@ -5,7 +5,7 @@
 use serde::{Deserialize, Serialize};
 use uirapia_core::{
     Baseline, CweId, ReachabilityProvenance, SbomComponent, SbomReport, SbomVulnerability,
-    compute_fingerprint, current_utc_rfc3339, sanitize_snippet,
+    VexAuthority, VexPolicy, compute_fingerprint, current_utc_rfc3339, sanitize_snippet,
 };
 
 pub const CYCLONEDX_SCHEMA_URL: &str = "http://cyclonedx.org/schema/bom-1.6.schema.json";
@@ -204,8 +204,8 @@ fn map_cdx_component(comp: &SbomComponent) -> CdxComponent {
     }
 }
 
-fn build_cdx_analysis(vuln: &SbomVulnerability, baseline: Option<&Baseline>) -> CdxAnalysis {
-    if let Some(decision) = baseline.and_then(|bl| bl.resolve_sbom_vulnerability(vuln)) {
+fn build_cdx_analysis(vuln: &SbomVulnerability, policy: Option<&VexPolicy>) -> CdxAnalysis {
+    if let Some(decision) = policy.and_then(|p| p.resolver().resolve_sbom_vulnerability(vuln)) {
         let state = decision.status.as_cyclonedx_state();
         let justification = (state == "not_affected")
             .then_some(decision.justification)
@@ -253,11 +253,8 @@ fn build_cdx_analysis(vuln: &SbomVulnerability, baseline: Option<&Baseline>) -> 
     }
 }
 
-fn map_cdx_vulnerability(
-    vuln: &SbomVulnerability,
-    baseline: Option<&Baseline>,
-) -> CdxVulnerability {
-    let analysis = build_cdx_analysis(vuln, baseline);
+fn map_cdx_vulnerability(vuln: &SbomVulnerability, policy: Option<&VexPolicy>) -> CdxVulnerability {
+    let analysis = build_cdx_analysis(vuln, policy);
     let cwes = vuln.cwe.map(CweId::number).into_iter().collect();
     let reachable_str = match vuln.effective_reachability() {
         ReachabilityProvenance::DirectImport => "true",
@@ -325,14 +322,14 @@ fn map_cdx_vulnerability(
     }
 }
 
-/// Builds a `CycloneDX` 1.6 `JSON` document from a workspace [`SbomReport`], applying optional
-/// [`Baseline`] / `OpenVEX` triage overrides to embedded `VEX` analysis entries when
-/// `include_vulns == true`.
-pub fn build_cyclonedx_bom_with_baseline(
+/// Builds a `CycloneDX` 1.6 `JSON` document from a workspace [`SbomReport`], applying an optional
+/// multi-source [`VexPolicy`] to embedded `VEX` analysis entries when `include_vulns == true`.
+#[must_use]
+pub fn build_cyclonedx_bom_with_policy(
     workspace_name: &str,
     report: &SbomReport,
     include_vulns: bool,
-    baseline: Option<&Baseline>,
+    policy: Option<&VexPolicy>,
     tool_version: &str,
     timestamp_override: Option<&str>,
 ) -> CycloneDxBom {
@@ -359,7 +356,7 @@ pub fn build_cyclonedx_bom_with_baseline(
         report
             .vulnerabilities
             .iter()
-            .map(|vuln| map_cdx_vulnerability(vuln, baseline))
+            .map(|vuln| map_cdx_vulnerability(vuln, policy))
             .collect()
     });
 
@@ -388,6 +385,31 @@ pub fn build_cyclonedx_bom_with_baseline(
         dependencies,
         vulnerabilities,
     }
+}
+
+/// Builds a `CycloneDX` 1.6 `JSON` document from a workspace [`SbomReport`], applying optional
+/// [`Baseline`] / `OpenVEX` triage overrides to embedded `VEX` analysis entries when
+/// `include_vulns == true`.
+#[must_use]
+pub fn build_cyclonedx_bom_with_baseline(
+    workspace_name: &str,
+    report: &SbomReport,
+    include_vulns: bool,
+    baseline: Option<&Baseline>,
+    tool_version: &str,
+    timestamp_override: Option<&str>,
+) -> CycloneDxBom {
+    let policy = baseline
+        .cloned()
+        .map(|bl| VexPolicy::from_baseline(bl, VexAuthority::Local));
+    build_cyclonedx_bom_with_policy(
+        workspace_name,
+        report,
+        include_vulns,
+        policy.as_ref(),
+        tool_version,
+        timestamp_override,
+    )
 }
 
 /// Builds a `CycloneDX` 1.6 `JSON` document from a workspace [`SbomReport`] without baseline

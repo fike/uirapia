@@ -998,8 +998,10 @@ dependencies = [
 name = "uirapia-sarif"
 version = "0.3.0"
 dependencies = [
+ "proptest",
  "serde",
  "serde_json",
+ "tempfile",
  "uirapia-core",
 ]
 

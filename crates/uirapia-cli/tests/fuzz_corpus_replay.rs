@@ -21,7 +21,7 @@ use uirapia_core::{
     apply_lsp_utf16_change, compute_fingerprint, compute_fingerprint_v2,
     compute_secret_fingerprint_v2, decode_text_bytes, discover_workspace_root,
     first_line_exceeding_bytes, is_probably_binary, normalize_rel_path, normalize_structural_token,
-    parse_purl, parse_uirapia_config_toml, redact_secret, sanitize_metadata_field,
+    parse_cpe23, parse_purl, parse_uirapia_config_toml, redact_secret, sanitize_metadata_field,
     sanitize_snippet, validate_finding_fingerprint, validate_git_ref, validate_plugin_name,
 };
 use uirapia_iac::{
@@ -34,8 +34,8 @@ use uirapia_mcp::{
 };
 use uirapia_sarif::{
     build_cyclonedx_bom_with_baseline, build_openvex_document, merge_sarif_logs,
-    parse_cyclonedx_json, parse_openvex_json, parse_sarif_json, sarif_to_findings,
-    to_cyclonedx_json_pretty,
+    parse_csaf_vex_json, parse_cyclonedx_json, parse_cyclonedx_vex_json_scoped, parse_openvex_json,
+    parse_sarif_json, parse_vex_document_auto, sarif_to_findings, to_cyclonedx_json_pretty,
 };
 use uirapia_sast::{CustomRuleSet, scan_file as scan_sast_file, scan_file_with_custom};
 use uirapia_sca::{
@@ -250,8 +250,12 @@ fn replay_sarif_vex_sbom(data: &[u8]) {
         let _ = merge_sarif_logs(&[log.clone(), log], "0.3.0");
     }
     let _ = parse_cyclonedx_json(raw);
+    let _ = parse_cyclonedx_vex_json_scoped(raw, None);
+    let _ = parse_csaf_vex_json(raw);
+    let _ = parse_vex_document_auto(raw, None);
     let _ = parse_openvex_json(raw);
     let _ = parse_purl(raw);
+    let _ = parse_cpe23(raw);
     let _ = normalize_structural_token(raw);
     let _ = compute_fingerprint_v2("UIRAPIA-PY-001", "app.py", raw, raw, 0);
 

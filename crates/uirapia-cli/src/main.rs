@@ -40,8 +40,9 @@ use uirapia_core::{
     sanitize_terminal_text,
 };
 use uirapia_sarif::{
-    build_cyclonedx_bom_with_baseline, build_openvex_document, findings_to_sarif, merge_sarif_logs,
-    parse_sarif_json, to_cyclonedx_json_pretty, to_openvex_json_pretty, to_sarif_json_pretty,
+    build_cyclonedx_bom_with_policy, build_openvex_document_with_policy,
+    findings_to_sarif_with_suppressions, merge_sarif_logs, parse_sarif_json,
+    to_cyclonedx_json_pretty, to_openvex_json_pretty, to_sarif_json_pretty,
 };
 use workspace_ctx::{ScanError, resolve_custom_rules};
 
@@ -72,6 +73,7 @@ const SCAN_VALUE_FLAGS: &[&str] = &[
     "--max-line-bytes",
     "--slow-files-ms",
     "--baseline",
+    "--vex",
     "--advisory-db",
     "--max-advisory-age-hours",
     "--rules",
@@ -91,6 +93,8 @@ const SCAN_KNOWN_FLAGS: &[&str] = &[
     "--max-line-bytes",
     "--slow-files-ms",
     "--baseline",
+    "--vex",
+    "--ignore-vendor-vex",
     "--advisory-db",
     "--require-fresh-advisories",
     "--max-advisory-age-hours",
@@ -154,6 +158,8 @@ SCAN OPTIONS:
     --max-line-bytes <BYTES>                      Skip files with any line exceeding <BYTES> (opt-in, stderr warning)
     --slow-files-ms <MS>                          Report files taking >= <MS> ms to stderr only
     --baseline <FILE>                             Suppress findings via .uirapia-baseline.json or OpenVEX JSON
+    --vex <FILE_OR_DIR>                           Load OASIS CSAF 2.0, OpenVEX v0.2.0, or CycloneDX VEX (repeatable)
+    --ignore-vendor-vex                           Validate --vex fail-closed while ignoring vendor/external VEX suppressions
     --advisory-db <FILE>                          Load additional SCA advisories from JSON <FILE>
     --require-fresh-advisories                    Fail closed (exit 2) if lockfiles lack a fresh advisory cache
     --max-advisory-age-hours <HOURS>              Maximum age in hours before advisory cache is stale (default: 168)
@@ -178,6 +184,8 @@ OPTIONS:
     --max-line-bytes <BYTES>   Skip files with any line exceeding <BYTES> (opt-in, stderr warning)
     --slow-files-ms <MS>       Report files taking >= <MS> ms to stderr only
     --baseline <FILE>          Suppress findings via .uirapia-baseline.json or OpenVEX JSON
+    --vex <FILE_OR_DIR>        Load OASIS CSAF 2.0, OpenVEX v0.2.0, or CycloneDX VEX (repeatable)
+    --ignore-vendor-vex        Validate --vex fail-closed while ignoring vendor/external VEX suppressions
     --advisory-db <FILE>       Load additional SCA advisories from JSON <FILE>
     --require-fresh-advisories Fail closed (exit 2) when lockfiles lack a fresh advisory cache
     --max-advisory-age-hours <N> Max age in hours for fresh advisory cache check (default: 168)
@@ -442,6 +450,16 @@ fn apply_scan_threshold_flag(
             inv.fail_on_ssvc = Some(decision);
             Ok(true)
         }
+        "--vex" => {
+            let val = take_value(args, idx, inline, "--vex", "a file or directory path")?;
+            inv.vex_paths.push(PathBuf::from(val));
+            Ok(true)
+        }
+        "--ignore-vendor-vex" => {
+            reject_inline_value(flag, inline)?;
+            inv.vendor_vex_mode = scan_engine::VendorVexMode::Ignore;
+            Ok(true)
+        }
         _ => Ok(false),
     }
 }
@@ -605,7 +623,12 @@ pub(crate) fn render_scan_report(
         OutputFormat::Json => serde_json::to_string_pretty(&report.findings)
             .map_err(|e| CliError::Engine(format!("JSON error: {e}"))),
         OutputFormat::Sarif => {
-            let sarif = findings_to_sarif(&report.findings, &report.active_rules, VERSION);
+            let sarif = findings_to_sarif_with_suppressions(
+                &report.findings,
+                &report.suppressed_findings,
+                &report.active_rules,
+                VERSION,
+            );
             to_sarif_json_pretty(&sarif).map_err(CliError::Engine)
         }
         OutputFormat::CycloneDx => {
@@ -627,21 +650,21 @@ pub(crate) fn render_scan_report(
             filtered_report
                 .dependencies
                 .clone_from(&report.sbom_report.dependencies);
-            let bom = build_cyclonedx_bom_with_baseline(
+            let bom = build_cyclonedx_bom_with_policy(
                 &report.workspace_name,
                 &filtered_report,
                 true,
-                report.loaded_baseline.as_ref(),
+                report.vex_policy.as_ref(),
                 VERSION,
                 None,
             );
             to_cyclonedx_json_pretty(&bom).map_err(CliError::Engine)
         }
         OutputFormat::OpenVex => {
-            let doc = build_openvex_document(
+            let doc = build_openvex_document_with_policy(
                 &report.workspace_name,
                 &report.sbom_report,
-                report.loaded_baseline.as_ref(),
+                report.vex_policy.as_ref(),
                 VERSION,
                 None,
             );
@@ -1703,6 +1726,8 @@ mod tests {
     fn stderr_formatters_truncate_and_sanitize_long_line_and_slow_file_paths() {
         let mut report = ScanReport {
             findings: Vec::new(),
+            suppressed_findings: Vec::new(),
+            vex_policy: None,
             files_scanned: 0,
             history_commits_scanned: 0,
             suppressed_count: 0,
@@ -1711,7 +1736,6 @@ mod tests {
             asset_context: uirapia_core::ContextSectionConfig::default(),
             workspace_name: "ws".to_string(),
             sbom_report: SbomReport::default(),
-            loaded_baseline: None,
             active_rules: Vec::new(),
             advisories_status: None,
             git_history_ran: false,

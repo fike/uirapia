@@ -4293,3 +4293,320 @@ fn cli_ssvc_context_fail_on_ssvc_sarif_and_mcp_end_to_end() {
 
     assert_mcp_ssvc_scan_and_triage_vex(root);
 }
+
+fn write_tar_member(out: &mut Vec<u8>, name: &str, data: &[u8]) {
+    let mut hdr = [0u8; 512];
+    let name_bytes = name.as_bytes();
+    let copy_len = name_bytes.len().min(100);
+    if let (Some(dst), Some(src)) = (hdr.get_mut(..copy_len), name_bytes.get(..copy_len)) {
+        dst.copy_from_slice(src);
+    }
+    if let Some(slot) = hdr.get_mut(100..108) {
+        slot.copy_from_slice(b"0000644\0");
+    }
+    let size_str = format!("{:011o}\0", data.len());
+    if let Some(slot) = hdr.get_mut(124..136) {
+        slot.copy_from_slice(size_str.as_bytes());
+    }
+    if let Some(slot) = hdr.get_mut(148..156) {
+        slot.copy_from_slice(b"        ");
+    }
+    if let Some(slot) = hdr.get_mut(156) {
+        *slot = b'0';
+    }
+    if let Some(slot) = hdr.get_mut(257..263) {
+        slot.copy_from_slice(b"ustar\0");
+    }
+    if let Some(slot) = hdr.get_mut(263..265) {
+        slot.copy_from_slice(b"00");
+    }
+    let sum: u32 = hdr.iter().map(|&b| u32::from(b)).sum();
+    let sum_str = format!("{sum:06o}\0 ");
+    if let Some(slot) = hdr.get_mut(148..156) {
+        slot.copy_from_slice(sum_str.as_bytes());
+    }
+    out.extend_from_slice(&hdr);
+    out.extend_from_slice(data);
+    let rem = data.len() % 512;
+    if rem != 0 {
+        out.resize(out.len() + (512 - rem), 0);
+    }
+}
+
+fn write_csaf_alpine_image(path: &std::path::Path) {
+    let mut layer = Vec::new();
+    write_tar_member(
+        &mut layer,
+        "etc/os-release",
+        b"ID=alpine\nVERSION_ID=3.18.0\n",
+    );
+    write_tar_member(
+        &mut layer,
+        "lib/apk/db/installed",
+        b"P:openssl\nV:3.0.10-r0\n\n",
+    );
+    layer.resize(layer.len() + 1024, 0);
+    let cfg = br#"{"config":{"User":"65532","Cmd":["/app"]}}"#;
+    let manifest = br#"[{"Config":"cfg.json","RepoTags":["alpine-csaf:1.0"],"Layers":["l1.tar"]}]"#;
+    let mut archive = Vec::new();
+    write_tar_member(&mut archive, "l1.tar", &layer);
+    write_tar_member(&mut archive, "cfg.json", cfg);
+    write_tar_member(&mut archive, "manifest.json", manifest);
+    archive.resize(archive.len() + 1024, 0);
+    assert!(fs::write(path, archive).is_ok());
+}
+
+fn assert_mcp_csaf_vex_flows(root: &std::path::Path) {
+    let Ok(outside) = TempDir::new() else {
+        return;
+    };
+    let escaped_file = outside.path().join("escape.json");
+    assert!(fs::write(&escaped_file, "{}").is_ok());
+    let reqs = [
+        serde_json::json!({"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}),
+        serde_json::json!({"jsonrpc":"2.0","id":2,"method":"tools/call","params":{
+            "name":"uirapia_scan",
+            "arguments":{"path":".","vex_paths":["vex"],"ignore_vendor_vex":false}
+        }}),
+        serde_json::json!({"jsonrpc":"2.0","id":3,"method":"tools/call","params":{
+            "name":"uirapia_scan",
+            "arguments":{"path":".","vex_paths":[escaped_file.to_string_lossy()]}
+        }}),
+        serde_json::json!({"jsonrpc":"2.0","id":4,"method":"tools/call","params":{
+            "name":"uirapia_triage_vex",
+            "arguments":{
+                "fingerprint":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "rule_id":"CVE-2023-2650",
+                "status":"not_affected",
+                "vex_justification":"vulnerable_code_not_in_execute_path",
+                "justification":"Verified isolated fixture in smoke test",
+                "baseline_path":"triage-out.json"
+            }
+        }}),
+    ]
+    .iter()
+    .map(std::string::ToString::to_string)
+    .collect::<Vec<_>>()
+    .join("\n")
+        + "\n";
+    let mut cmd = Command::new(uirapia_bin());
+    let Ok(mut child) = cmd
+        .arg("mcp")
+        .current_dir(root)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+    else {
+        return;
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        assert!(stdin.write_all(reqs.as_bytes()).is_ok());
+    }
+    let Ok(out) = child.wait_with_output() else {
+        return;
+    };
+    assert!(out.status.success());
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert_eq!(lines.len(), 4, "got MCP output: {stdout}");
+    assert!(
+        lines
+            .get(1)
+            .and_then(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .and_then(|v| v
+                .pointer("/result/content/0/text")
+                .and_then(serde_json::Value::as_str)
+                .and_then(|s| serde_json::from_str::<serde_json::Value>(s).ok()))
+            .and_then(|p| p
+                .pointer("/vex_suppressions/vendor_csaf")
+                .and_then(serde_json::Value::as_u64))
+            == Some(1),
+        "expected vex_suppressions.vendor_csaf == 1: {:?}",
+        lines.get(1)
+    );
+    assert!(
+        lines
+            .get(2)
+            .is_some_and(|l| l.contains("isError") && l.contains("escapes")),
+        "expected escape error: {:?}",
+        lines.get(2)
+    );
+    assert!(
+        lines
+            .get(3)
+            .is_some_and(|l| l.contains("vex_provenance") && l.contains("local_openvex")),
+        "missing vex_provenance in triage: {:?}",
+        lines.get(3)
+    );
+}
+
+fn seed_csaf_vex_fixtures(root: &std::path::Path) -> std::path::PathBuf {
+    assert!(
+        fs::write(
+            root.join("Cargo.lock"),
+            "[[package]]\nname = \"openssl\"\nversion = \"0.10.50\"\n"
+        )
+        .is_ok()
+    );
+    assert!(fs::create_dir_all(root.join("src")).is_ok());
+    assert!(fs::write(root.join("src/lib.rs"), "use openssl::ssl::Ssl;\n").is_ok());
+    assert!(
+        fs::write(
+            root.join("package-lock.json"),
+            r#"{"packages":{"node_modules/lodash":{"version":"4.17.20"},"node_modules/axios":{"version":"1.6.0"}}}"#
+        )
+        .is_ok()
+    );
+    assert!(
+        fs::write(
+            root.join(".uirapia-advisories.json"),
+            r#"[
+  {"package":"openssl","ecosystem":"cargo","fixed_version":"0.10.55","cve":"CVE-2023-2650","severity":"high","epss":0.2,"kev":false,"summary":"OpenSSL DoS"},
+  {"package":"lodash","ecosystem":"npm","fixed_version":"4.17.21","cve":"CVE-2021-23337","severity":"high","epss":0.2,"kev":false,"summary":"Lodash pollution"},
+  {"package":"axios","ecosystem":"npm","fixed_version":"1.7.0","cve":"CVE-2025-4444","severity":"high","epss":0.2,"kev":false,"summary":"Axios unreachable"},
+  {"package":"openssl","ecosystem":"apk","fixed_version":"3.0.12-r0","cve":"CVE-2025-8888","severity":"high","epss":0.3,"kev":false,"summary":"Alpine OpenSSL"}
+]"#
+        )
+        .is_ok()
+    );
+    let vex_dir = root.join("vex");
+    assert!(fs::create_dir_all(&vex_dir).is_ok());
+    let csaf = serde_json::json!({
+        "document": {"csaf_version": "2.0", "category": "csaf_vex", "title": "Vendor Feed"},
+        "product_tree": {"full_product_names": [
+            {"product_id": "p-cargo", "name": "openssl", "product_identification_helper": {"purl": "pkg:cargo/openssl@0.10.50"}},
+            {"product_id": "p-apk", "name": "openssl", "product_identification_helper": {"cpe": "cpe:2.3:a:alpine:openssl:3.0.10-r0:*:*:*:*:*:*:*"}}
+        ]},
+        "vulnerabilities": [
+            {"cve": "CVE-2023-2650", "flags": [{"label": "vulnerable_code_not_in_execute_path", "product_ids": ["p-cargo"]}], "product_status": {"known_not_affected": ["p-cargo"]}},
+            {"cve": "CVE-2025-8888", "product_status": {"known_not_affected": ["p-apk"]}}
+        ]
+    });
+    assert!(fs::write(vex_dir.join("01-csaf.json"), csaf.to_string()).is_ok());
+    let cdx_vex = serde_json::json!({
+        "bomFormat": "CycloneDX",
+        "specVersion": "1.6",
+        "components": [{"type": "library", "bom-ref": "l1", "name": "lodash", "version": "4.17.20", "purl": "pkg:npm/lodash@4.17.20"}],
+        "vulnerabilities": [{"id": "CVE-2021-23337", "analysis": {"state": "not_affected", "justification": "code_not_reachable"}, "affects": [{"ref": "l1"}]}]
+    });
+    assert!(fs::write(vex_dir.join("02-cdx.json"), cdx_vex.to_string()).is_ok());
+    let ext_ov = serde_json::json!({
+        "@context": "https://openvex.dev/ns/v0.2.0",
+        "statements": [{"vulnerability": {"name": "CVE-2023-2650"}, "products": [{"@id": "pkg:cargo/openssl@0.10.50"}], "status": "affected", "action_statement": "External OpenVEX"}]
+    });
+    assert!(fs::write(vex_dir.join("03-openvex.json"), ext_ov.to_string()).is_ok());
+    vex_dir
+}
+
+#[test]
+fn cli_vex_csaf_mixed_dir_precedence_sarif_image_and_mcp_end_to_end() {
+    let Ok(dir) = TempDir::new() else {
+        return;
+    };
+    let root = dir.path();
+    let vex_dir = seed_csaf_vex_fixtures(root);
+
+    // 1. Mixed --vex dir: VendorCsaf beats ExternalOpenVEX; CycloneDX suppresses lodash; axios keeps ast_unreachable.
+    let sarif_out = Command::new(uirapia_bin())
+        .args(["scan", "--vex"])
+        .arg(&vex_dir)
+        .args(["--format", "sarif"])
+        .arg(root)
+        .output();
+    assert!(sarif_out.is_ok());
+    if let Ok(out) = sarif_out {
+        assert_eq!(out.status.code(), Some(1));
+        let txt = String::from_utf8_lossy(&out.stdout);
+        assert!(txt.contains(r#""kind": "external""#));
+        assert!(txt.contains(r#""vex_provenance": "vendor_csaf""#));
+        assert!(txt.contains(r#""vex_provenance": "external_openvex""#));
+        assert!(txt.contains(r#""vex_provenance": "ast_unreachable""#));
+    }
+
+    // 2. Local --baseline overrides VendorCsaf `not_affected` with `affected`.
+    let local_bl = root.join("local.openvex.json");
+    let local_ov = serde_json::json!({
+        "@context": "https://openvex.dev/ns/v0.2.0",
+        "statements": [{"vulnerability": {"name": "CVE-2023-2650"}, "products": [{"@id": "pkg:cargo/openssl@0.10.50"}], "status": "affected", "action_statement": "Local override"}]
+    });
+    assert!(fs::write(&local_bl, local_ov.to_string()).is_ok());
+    let local_out = Command::new(uirapia_bin())
+        .args(["scan", "--vex"])
+        .arg(&vex_dir)
+        .args(["--baseline"])
+        .arg(&local_bl)
+        .args(["--format", "json"])
+        .arg(root)
+        .output();
+    assert!(local_out.is_ok());
+    if let Ok(out) = local_out {
+        assert_eq!(out.status.code(), Some(1));
+        let txt = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            txt.contains(r#""vex_provenance": "local_openvex""#),
+            "got: {txt}"
+        );
+    }
+
+    // 2b. --ignore-vendor-vex on `uirapia scan` suppresses nothing from vendor/external VEX.
+    let scan_ign = Command::new(uirapia_bin())
+        .args(["scan", "--vex"])
+        .arg(&vex_dir)
+        .args(["--ignore-vendor-vex", "--format", "json"])
+        .arg(root)
+        .output();
+    assert!(scan_ign.is_ok_and(|o| {
+        o.status.code() == Some(1)
+            && String::from_utf8_lossy(&o.stdout).contains("CVE-2021-23337")
+            && !String::from_utf8_lossy(&o.stdout).contains(r#""vex_provenance": "vendor_csaf""#)
+    }));
+
+    // 3. --ignore-vendor-vex ignores VendorCsaf/ExternalOpenVEX on image scan (exit 1 vs exit 0).
+    let img = root.join("alpine.tar");
+    write_csaf_alpine_image(&img);
+    let img_supp = Command::new(uirapia_bin())
+        .args(["image"])
+        .arg(&img)
+        .args(["--vex"])
+        .arg(vex_dir.join("01-csaf.json"))
+        .args(["--format", "sarif"])
+        .output();
+    assert!(img_supp.is_ok_and(|o| {
+        o.status.code() == Some(0)
+            && String::from_utf8_lossy(&o.stdout).contains(r#""vex_provenance": "vendor_csaf""#)
+    }));
+    let img_ign = Command::new(uirapia_bin())
+        .args(["image"])
+        .arg(&img)
+        .args(["--vex"])
+        .arg(vex_dir.join("01-csaf.json"))
+        .arg("--ignore-vendor-vex")
+        .output();
+    assert!(img_ign.is_ok_and(|o| o.status.code() == Some(1)));
+
+    // 4. Hostile CSAF (>32 nested branches) fails closed with exit 2.
+    let mut node = serde_json::json!({"category": "product_version", "name": "leaf"});
+    for _ in 0..=32 {
+        node = serde_json::json!({"category": "vendor", "name": "lvl", "branches": [node]});
+    }
+    let deep_file = root.join("deep-csaf.json");
+    assert!(
+        fs::write(
+            &deep_file,
+            serde_json::json!({"document": {"csaf_version": "2.0", "category": "csaf_vex"}, "product_tree": {"branches": [node]}}).to_string()
+        )
+        .is_ok()
+    );
+    assert!(
+        Command::new(uirapia_bin())
+            .args(["scan", "--vex"])
+            .arg(&deep_file)
+            .arg(root)
+            .output()
+            .is_ok_and(|o| o.status.code() == Some(2))
+    );
+
+    // 5. MCP end-to-end checks.
+    assert_mcp_csaf_vex_flows(root);
+}

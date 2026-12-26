@@ -58,7 +58,7 @@ fn scan_and_rule_tools() -> Vec<Value> {
     vec![
         tool_def(
             "uirapia_scan",
-            "Scan a file or workspace directory with Uirapia (SAST, Secrets, Reachable SCA, IaC/MCP) and evaluate CISA SSVC v2.1 + BOD 26-04 decisions using `[context]` in `uirapia.toml`.",
+            "Scan a file or workspace directory with Uirapia (SAST, Secrets, Reachable SCA, IaC/MCP), apply optional multi-source VEX overlays (OASIS CSAF 2.0, OpenVEX v0.2.0, CycloneDX 1.6 VEX), and evaluate CISA SSVC v2.1 + BOD 26-04 decisions using `[context]` in `uirapia.toml`.",
             &json!({
                 "path": { "type": "string", "minLength": 1, "description": "Workspace-confined target path to scan (defaults to `.`)." },
                 "diff": { "type": "string", "minLength": 1, "description": "Optional Git revision for `--diff` incremental scanning." },
@@ -71,6 +71,16 @@ fn scan_and_rule_tools() -> Vec<Value> {
                 },
                 "max_commits": { "type": "integer", "minimum": 0, "description": "Maximum commits to inspect when `git_history` is enabled (default 500; 0 scans full history)." },
                 "rules_dir": { "type": "string", "minLength": 1, "description": "Optional workspace-confined directory or file containing declarative YAML SAST rules." },
+                "vex_paths": {
+                    "type": "array",
+                    "maxItems": 32,
+                    "items": { "type": "string", "minLength": 1, "maxLength": 1024 },
+                    "description": "Optional workspace-confined VEX JSON file(s) or directory(ies) (OASIS CSAF 2.0 `csaf_vex`, OpenVEX v0.2.0, or CycloneDX 1.6 VEX)."
+                },
+                "ignore_vendor_vex": {
+                    "type": "boolean",
+                    "description": "Validate `vex_paths` fail-closed while ignoring upstream vendor/external VEX suppressions (local `.uirapia-baseline.json` still applies)."
+                },
                 "max_findings": { "type": "integer", "minimum": 0, "maximum": MAX_FINDINGS_PAGE_LIMIT, "description": "Maximum severity-sorted findings to return (default 200, max 1000; 0 returns summary metadata only)." },
                 "offset": { "type": "integer", "minimum": 0, "description": "0-based offset into severity-sorted findings for pagination (defaults to 0)." }
             }),
@@ -101,9 +111,19 @@ fn scan_and_rule_tools() -> Vec<Value> {
         ),
         tool_def(
             "uirapia_image_scan",
-            "Scan a local OCI or Docker container image archive (.tar, .tar.gz, .tar.zst) in streaming mode without Docker.",
+            "Scan a local OCI or Docker container image archive (.tar, .tar.gz, .tar.zst) in streaming mode without Docker, optionally applying multi-source VEX overlays.",
             &json!({
                 "path": { "type": "string", "minLength": 1, "description": "Workspace-confined path to the container archive tarball." },
+                "vex_paths": {
+                    "type": "array",
+                    "maxItems": 32,
+                    "items": { "type": "string", "minLength": 1, "maxLength": 1024 },
+                    "description": "Optional workspace-confined VEX JSON file(s) or directory(ies) (OASIS CSAF 2.0 `csaf_vex`, OpenVEX v0.2.0, or CycloneDX 1.6 VEX)."
+                },
+                "ignore_vendor_vex": {
+                    "type": "boolean",
+                    "description": "Validate `vex_paths` fail-closed while ignoring upstream vendor/external VEX suppressions."
+                },
                 "max_findings": { "type": "integer", "minimum": 0, "maximum": MAX_FINDINGS_PAGE_LIMIT, "description": "Maximum severity-sorted findings to return (default 200, max 1000; 0 returns summary metadata only)." },
                 "offset": { "type": "integer", "minimum": 0, "description": "0-based offset into severity-sorted findings for pagination (defaults to 0)." }
             }),

@@ -252,6 +252,31 @@ impl VexAuthority {
             Self::Local => "local",
         }
     }
+
+    /// Returns the audit provenance label emitted in findings, `SARIF`, and `MCP` payloads.
+    #[must_use]
+    pub const fn provenance_label(self) -> &'static str {
+        match self {
+            Self::AstUnreachable => "ast_unreachable",
+            Self::ExternalOpenVex => "external_openvex",
+            Self::VendorCsaf => "vendor_csaf",
+            Self::Local => "local_openvex",
+        }
+    }
+
+    /// Returns `true` for upstream vendor or external `VEX` layers skipped by `--ignore-vendor-vex`.
+    #[must_use]
+    pub const fn is_external_vendor(self) -> bool {
+        matches!(self, Self::VendorCsaf | Self::ExternalOpenVex)
+    }
+}
+
+/// Finding suppressed by a [`VexPolicy`] together with the winning [`VexDecision`].
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub struct SuppressedFinding {
+    pub finding: Finding,
+    pub decision: VexDecision,
 }
 
 /// Resolved `VEX` decision combining normalized status, justification, note, authority, and order.
@@ -283,14 +308,28 @@ pub struct OpenVexRule {
     pub pkg_namespace: Option<String>,
     pub pkg_name: Option<String>,
     pub pkg_version: Option<String>,
+    pub cpe_vendor: Option<String>,
     pub qualifiers: Vec<(String, String)>,
     pub status: String,
     pub justification: String,
     pub statement_ordinal: Option<usize>,
 }
 
+fn cpe_vendor_matches_purl(vendor: &str, cand: &ParsedPurl) -> bool {
+    let v = vendor.trim().to_ascii_lowercase();
+    let ns = cand.namespace.as_deref().unwrap_or("");
+    match v.as_str() {
+        "debian" => cand.purl_type == "deb" || ns.eq_ignore_ascii_case("debian"),
+        "ubuntu" | "canonical" => ns.eq_ignore_ascii_case("ubuntu"),
+        "alpine" => cand.purl_type == "apk" || ns.eq_ignore_ascii_case("alpine"),
+        "redhat" | "red_hat" => cand.purl_type == "rpm" || ns.eq_ignore_ascii_case("redhat"),
+        "suse" | "opensuse" => cand.purl_type == "rpm" || ns.to_ascii_lowercase().contains("suse"),
+        _ => false,
+    }
+}
+
 impl OpenVexRule {
-    /// Constructs an [`OpenVexRule`] with empty qualifiers and no statement ordinal.
+    /// Constructs an [`OpenVexRule`] with empty qualifiers, no CPE vendor, and no statement ordinal.
     #[must_use]
     pub const fn new(
         vuln_id: String,
@@ -307,6 +346,31 @@ impl OpenVexRule {
             pkg_namespace,
             pkg_name,
             pkg_version,
+            cpe_vendor: None,
+            qualifiers: Vec::new(),
+            status,
+            justification,
+            statement_ordinal: None,
+        }
+    }
+
+    /// Constructs a distro-scoped `CPE 2.3` rule extracted from an upstream `CSAF 2.0` feed.
+    #[must_use]
+    pub const fn from_cpe(
+        vuln_id: String,
+        cpe_vendor: String,
+        pkg_name: String,
+        pkg_version: String,
+        status: String,
+        justification: String,
+    ) -> Self {
+        Self {
+            vuln_id,
+            purl_type: None,
+            pkg_namespace: None,
+            pkg_name: Some(pkg_name),
+            pkg_version: Some(pkg_version),
+            cpe_vendor: Some(cpe_vendor),
             qualifiers: Vec::new(),
             status,
             justification,
@@ -317,12 +381,35 @@ impl OpenVexRule {
     /// Returns `true` when this rule applies to a pre-parsed `PURL` candidate.
     #[must_use]
     pub fn matches_parsed_purl(&self, candidate: Option<&ParsedPurl>) -> bool {
-        if self.purl_type.is_none() && self.pkg_namespace.is_none() && self.pkg_name.is_none() {
+        if self.purl_type.is_none()
+            && self.pkg_namespace.is_none()
+            && self.pkg_name.is_none()
+            && self.cpe_vendor.is_none()
+        {
             return true;
         }
-        let (Some(purl_type), Some(name), Some(cand)) =
-            (&self.purl_type, &self.pkg_name, candidate)
-        else {
+        let Some(cand) = candidate else {
+            return false;
+        };
+        if self.purl_type.is_none()
+            && let Some(vendor) = &self.cpe_vendor
+        {
+            let (Some(exp_name), Some(exp_ver)) = (&self.pkg_name, &self.pkg_version) else {
+                return false;
+            };
+            if !cpe_vendor_matches_purl(vendor, cand)
+                || normalize_cmp_pkg(&cand.name) != normalize_cmp_pkg(exp_name)
+            {
+                return false;
+            }
+            let Some(actual_ver) = &cand.version else {
+                return false;
+            };
+            let clean_actual = actual_ver.trim_start_matches(['v', 'V']);
+            let clean_exp = exp_ver.trim_start_matches(['v', 'V']);
+            return actual_ver == exp_ver || clean_actual == clean_exp;
+        }
+        let (Some(purl_type), Some(name)) = (&self.purl_type, &self.pkg_name) else {
             return false;
         };
         let mut rule_purl = ParsedPurl::new(
@@ -338,7 +425,11 @@ impl OpenVexRule {
     /// Returns `true` when this rule applies to `target_purl` (matching `(type, namespace, name, version, qualifiers)`).
     #[must_use]
     pub fn matches_purl(&self, target_purl: &str) -> bool {
-        if self.purl_type.is_none() && self.pkg_namespace.is_none() && self.pkg_name.is_none() {
+        if self.purl_type.is_none()
+            && self.pkg_namespace.is_none()
+            && self.pkg_name.is_none()
+            && self.cpe_vendor.is_none()
+        {
             return true;
         }
         self.matches_parsed_purl(parse_purl(target_purl).as_ref())
@@ -534,6 +625,91 @@ impl VexPolicy {
         self.layers.push((authority, baseline));
     }
 
+    /// Returns `true` when no `VEX` layers have been loaded.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.layers.is_empty()
+    }
+
+    /// Returns the number of authority layers stored in this policy.
+    #[must_use]
+    pub const fn layer_count(&self) -> usize {
+        self.layers.len()
+    }
+
+    /// Returns a derived [`VexPolicy`] excluding upstream vendor and external `VEX` layers.
+    #[must_use]
+    pub fn without_vendor_vex(&self) -> Self {
+        let layers = self
+            .layers
+            .iter()
+            .filter(|(auth, _)| !auth.is_external_vendor())
+            .cloned()
+            .collect();
+        Self { layers }
+    }
+
+    /// Returns all entries contributed by [`VexAuthority::Local`] layers in insertion order.
+    #[must_use]
+    pub fn local_entries(&self) -> Vec<&BaselineEntry> {
+        let mut out = Vec::new();
+        for (auth, bl) in &self.layers {
+            if *auth == VexAuthority::Local {
+                out.extend(bl.entries.iter());
+            }
+        }
+        out
+    }
+
+    /// Evaluates every finding against this policy, returning `(active, suppressed_with_decisions)`.
+    ///
+    /// Active findings with `reachable == Some(false)` and no winning `VEX` decision are annotated
+    /// with `vex_provenance = Some("ast_unreachable")` without being suppressed.
+    #[must_use]
+    pub fn filter_findings_detailed(
+        &self,
+        findings: Vec<Finding>,
+    ) -> (Vec<Finding>, Vec<SuppressedFinding>) {
+        let resolver = self.resolver();
+        let mut active = Vec::with_capacity(findings.len());
+        let mut suppressed = Vec::new();
+        for mut f in findings {
+            if let Some(decision) = resolver.resolve_finding(&f)
+                && let Some(parsed) = decision.parsed_status()
+            {
+                let prov = decision.authority.provenance_label().to_string();
+                if parsed.is_suppressing() {
+                    f.vex_status = Some(parsed.as_openvex_str().to_string());
+                    f.vex_provenance = Some(prov);
+                    suppressed.push(SuppressedFinding {
+                        finding: f,
+                        decision,
+                    });
+                    continue;
+                }
+                if let Some(status) = parsed.as_active_finding_status() {
+                    f.vex_status = Some(status.to_string());
+                }
+                f.vex_provenance = Some(prov);
+                active.push(f);
+                continue;
+            }
+            if f.reachable == Some(false) && f.vex_provenance.is_none() {
+                f.vex_provenance =
+                    Some(VexAuthority::AstUnreachable.provenance_label().to_string());
+            }
+            active.push(f);
+        }
+        (active, suppressed)
+    }
+
+    /// Filters findings using this policy, returning `(active_findings, suppressed_count)`.
+    #[must_use]
+    pub fn filter_findings(&self, findings: Vec<Finding>) -> (Vec<Finding>, usize) {
+        let (active, suppressed) = self.filter_findings_detailed(findings);
+        (active, suppressed.len())
+    }
+
     /// Builds a read-only [`VexResolver`] with pre-indexed fingerprint tables for fast resolution.
     #[must_use]
     pub fn resolver(&self) -> VexResolver<'_> {
@@ -713,27 +889,7 @@ impl Baseline {
     /// findings and the suppressed count.
     #[must_use]
     pub fn filter_findings(&self, findings: Vec<Finding>) -> (Vec<Finding>, usize) {
-        let policy = VexPolicy::from_baseline(self.clone(), VexAuthority::Local);
-        let resolver = policy.resolver();
-        let before = findings.len();
-        let active: Vec<Finding> = findings
-            .into_iter()
-            .filter_map(|mut f| {
-                if let Some(decision) = resolver.resolve_finding(&f)
-                    && let Some(parsed) = decision.parsed_status()
-                {
-                    if parsed.is_suppressing() {
-                        return None;
-                    }
-                    if let Some(status) = parsed.as_active_finding_status() {
-                        f.vex_status = Some(status.to_string());
-                    }
-                }
-                Some(f)
-            })
-            .collect();
-        let suppressed_count = before.saturating_sub(active.len());
-        (active, suppressed_count)
+        VexPolicy::from_baseline(self.clone(), VexAuthority::Local).filter_findings(findings)
     }
 
     /// Inserts or updates a [`BaselineEntry`] matched by `fingerprint`, returning `"inserted"` or
@@ -889,6 +1045,7 @@ pub(crate) fn parse_openvex_statements(
                         pkg_namespace: None,
                         pkg_name: None,
                         pkg_version: None,
+                        cpe_vendor: None,
                         qualifiers: Vec::new(),
                         status,
                         justification,
@@ -906,6 +1063,7 @@ pub(crate) fn parse_openvex_statements(
                         pkg_namespace: parsed.namespace,
                         pkg_name: Some(parsed.name),
                         pkg_version: parsed.version,
+                        cpe_vendor: None,
                         qualifiers: parsed.qualifiers,
                         status: status.clone(),
                         justification: justification.clone(),
@@ -967,14 +1125,18 @@ pub(crate) fn sca_finding_matches_vex_rule(finding: &Finding, rule: &OpenVexRule
     {
         return false;
     }
-    if rule.purl_type.is_none() && rule.pkg_namespace.is_none() && rule.pkg_name.is_none() {
+    if rule.purl_type.is_none()
+        && rule.pkg_namespace.is_none()
+        && rule.pkg_name.is_none()
+        && rule.cpe_vendor.is_none()
+    {
         return true;
     }
     if let Some(finding_purl) = finding.purl.as_deref() {
         return rule.matches_purl(finding_purl);
     }
-    // Fail closed for untyped/namespaced rules when a legacy external finding has no `purl`.
-    if rule.purl_type.is_some() || rule.pkg_namespace.is_some() {
+    // Fail closed for typed, namespaced, or CPE-scoped rules when an external finding lacks `purl`.
+    if rule.purl_type.is_some() || rule.pkg_namespace.is_some() || rule.cpe_vendor.is_some() {
         return false;
     }
     let Some(expected_pkg) = &rule.pkg_name else {
@@ -1797,5 +1959,245 @@ mod tests {
             extract_uirapia_fingerprint(&format!("(notuirapia fingerprint: {lower_fp})")),
             None
         );
+    }
+
+    #[test]
+    fn vex_authority_labels_and_external_vendor_predicates_match_adr_0016() {
+        assert_eq!(VexAuthority::Local.provenance_label(), "local_openvex");
+        assert_eq!(VexAuthority::VendorCsaf.provenance_label(), "vendor_csaf");
+        assert_eq!(
+            VexAuthority::ExternalOpenVex.provenance_label(),
+            "external_openvex"
+        );
+        assert_eq!(
+            VexAuthority::AstUnreachable.provenance_label(),
+            "ast_unreachable"
+        );
+        assert!(!VexAuthority::Local.is_external_vendor());
+        assert!(!VexAuthority::AstUnreachable.is_external_vendor());
+        assert!(VexAuthority::VendorCsaf.is_external_vendor());
+        assert!(VexAuthority::ExternalOpenVex.is_external_vendor());
+    }
+
+    #[test]
+    fn vex_policy_provenance_without_vendor_vex_and_cpe_distro_isolation() {
+        let mut vendor_bl = Baseline::default();
+        for (cve, vendor) in [("CVE-2025-3333", "debian"), ("CVE-2025-4444", "other")] {
+            vendor_bl.vex_rules.push(OpenVexRule::from_cpe(
+                cve.to_string(),
+                vendor.to_string(),
+                "openssl".to_string(),
+                "3.0.13-1".to_string(),
+                "not_affected".to_string(),
+                "vulnerable_code_not_present".to_string(),
+            ));
+        }
+        let mut local_bl = Baseline::default();
+        local_bl.upsert_entry(BaselineEntry::new(
+            "b".repeat(64),
+            "CVE-2025-5555".to_string(),
+            "fixed".to_string(),
+            "patched locally".to_string(),
+        ));
+
+        let mut policy = VexPolicy::empty();
+        assert!(policy.is_empty());
+        policy.add_layer(VexAuthority::VendorCsaf, vendor_bl);
+        policy.add_layer(VexAuthority::ExternalOpenVex, Baseline::default());
+        policy.add_layer(VexAuthority::Local, local_bl);
+        assert!(!policy.is_empty());
+        assert_eq!(policy.layer_count(), 3);
+        assert_eq!(policy.local_entries().len(), 1);
+
+        let mk = |cve: &str, path: &str, fp: &str, purl: Option<&str>| {
+            make_test_finding(
+                "UIRAPIA-SCA-001",
+                &format!("Vulnerable dependency `openssl@3.0.13-1` ({cve}: test)"),
+                path,
+                fp.repeat(64),
+                purl,
+            )
+        };
+        let deb_hit = mk(
+            "CVE-2025-3333",
+            "var/lib/dpkg/status",
+            "a",
+            Some("pkg:deb/debian/openssl@3.0.13-1"),
+        );
+        let cargo_miss = mk(
+            "CVE-2025-3333",
+            "Cargo.lock",
+            "c",
+            Some("pkg:cargo/openssl@3.0.13-1"),
+        );
+        let unknown_vendor_miss = mk(
+            "CVE-2025-4444",
+            "var/lib/dpkg/status",
+            "d",
+            Some("pkg:deb/debian/openssl@3.0.13-1"),
+        );
+        let no_purl_miss = mk("CVE-2025-3333", "var/lib/dpkg/status", "e", None);
+        let mut unreach = mk(
+            "CVE-2021-23337",
+            "package-lock.json",
+            "f",
+            Some("pkg:npm/lodash@4.17.20"),
+        );
+        unreach.reachable = Some(false);
+        let local_hit = mk(
+            "CVE-2025-5555",
+            "Cargo.lock",
+            "b",
+            Some("pkg:cargo/serde@1.0.0"),
+        );
+
+        let (active, suppressed) = policy.filter_findings_detailed(vec![
+            deb_hit.clone(),
+            cargo_miss,
+            unknown_vendor_miss,
+            no_purl_miss,
+            unreach,
+            local_hit.clone(),
+        ]);
+        assert_eq!(suppressed.len(), 2);
+        assert_eq!(active.len(), 4);
+        assert_eq!(
+            suppressed
+                .first()
+                .and_then(|s| s.finding.vex_provenance.as_deref()),
+            Some("vendor_csaf")
+        );
+        assert_eq!(
+            suppressed
+                .get(1)
+                .and_then(|s| s.finding.vex_provenance.as_deref()),
+            Some("local_openvex")
+        );
+        assert!(active.iter().any(|f| {
+            f.fingerprint == "f".repeat(64)
+                && f.vex_provenance.as_deref() == Some("ast_unreachable")
+        }));
+
+        let strict = policy.without_vendor_vex();
+        assert_eq!(strict.layer_count(), 1);
+        let (strict_active, strict_suppressed) =
+            strict.filter_findings_detailed(vec![deb_hit, local_hit]);
+        assert_eq!(strict_active.len(), 1);
+        assert_eq!(strict_suppressed.len(), 1);
+    }
+
+    #[test]
+    fn cpe_vendor_matches_all_supported_distros_and_unreach_preset_and_untyped_rule() {
+        let cases = [
+            ("debian", "pkg:deb/other/openssl@1.0.0", true),
+            ("debian", "pkg:generic/debian/openssl@1.0.0", true),
+            ("debian", "pkg:apk/alpine/openssl@1.0.0", false),
+            ("ubuntu", "pkg:deb/ubuntu/openssl@1.0.0", true),
+            ("canonical", "pkg:deb/ubuntu/openssl@1.0.0", true),
+            ("ubuntu", "pkg:deb/debian/openssl@1.0.0", false),
+            ("alpine", "pkg:apk/other/openssl@1.0.0", true),
+            ("alpine", "pkg:generic/alpine/openssl@1.0.0", true),
+            ("alpine", "pkg:deb/debian/openssl@1.0.0", false),
+            ("redhat", "pkg:rpm/other/openssl@1.0.0", true),
+            ("red_hat", "pkg:generic/redhat/openssl@1.0.0", true),
+            ("redhat", "pkg:deb/debian/openssl@1.0.0", false),
+            ("suse", "pkg:rpm/other/openssl@1.0.0", true),
+            ("opensuse", "pkg:generic/opensuse-leap/openssl@1.0.0", true),
+            ("suse", "pkg:deb/debian/openssl@1.0.0", false),
+        ];
+        for (vendor, purl, expected) in cases {
+            let rule = OpenVexRule::from_cpe(
+                "CVE-2025-1".to_string(),
+                vendor.to_string(),
+                "openssl".to_string(),
+                "1.0.0".to_string(),
+                "not_affected".to_string(),
+                String::new(),
+            );
+            assert_eq!(rule.matches_purl(purl), expected, "{vendor} vs {purl}");
+        }
+        // Version exact match vs v-prefix stripped match vs mismatch.
+        let v_rule = OpenVexRule::from_cpe(
+            "CVE-2025-1".to_string(),
+            "debian".to_string(),
+            "openssl".to_string(),
+            "v1.0.0".to_string(),
+            "not_affected".to_string(),
+            String::new(),
+        );
+        assert!(v_rule.matches_purl("pkg:deb/debian/openssl@1.0.0"));
+        assert!(v_rule.matches_purl("pkg:deb/debian/openssl@v1.0.0"));
+        assert!(!v_rule.matches_purl("pkg:deb/debian/openssl@2.0.0"));
+
+        // Preset provenance on unreachable finding is preserved (kills `&& -> ||`).
+        let mut preset = make_test_finding(
+            "UIRAPIA-SCA-001",
+            "Vulnerable dependency `openssl@1.0.0` (CVE-2025-2: x)",
+            "Cargo.lock",
+            "9".repeat(64),
+            Some("pkg:cargo/openssl@1.0.0"),
+        );
+        preset.reachable = Some(false);
+        preset.vex_provenance = Some("preset".to_string());
+        let (active, suppressed) = VexPolicy::empty().filter_findings_detailed(vec![preset]);
+        assert_eq!(suppressed.len(), 0);
+        assert_eq!(
+            active.first().and_then(|f| f.vex_provenance.as_deref()),
+            Some("preset")
+        );
+    }
+
+    #[test]
+    fn sca_finding_matches_vex_rule_fails_closed_for_typed_ns_or_cpe_without_purl() {
+        let untyped = OpenVexRule::new(
+            "CVE-2025-3".to_string(),
+            None,
+            None,
+            Some("openssl".to_string()),
+            Some("1.0.0".to_string()),
+            "not_affected".to_string(),
+            String::new(),
+        );
+        let no_purl = make_test_finding(
+            "UIRAPIA-SCA-001",
+            "Vulnerable dependency `openssl@1.0.0` (CVE-2025-3: x)",
+            "Cargo.lock",
+            "8".repeat(64),
+            None,
+        );
+        let mut no_purl_sca = no_purl;
+        no_purl_sca.engine = EngineKind::Sca;
+        assert!(sca_finding_matches_vex_rule(&no_purl_sca, &untyped));
+
+        // Typed, namespaced, and CPE-scoped rules must each fail closed when `finding.purl` is None.
+        let typed_only = OpenVexRule::new(
+            "CVE-2025-3".to_string(),
+            Some("cargo".to_string()),
+            None,
+            Some("openssl".to_string()),
+            Some("1.0.0".to_string()),
+            "not_affected".to_string(),
+            String::new(),
+        );
+        let ns_only = OpenVexRule::new(
+            "CVE-2025-3".to_string(),
+            None,
+            Some("debian".to_string()),
+            Some("openssl".to_string()),
+            Some("1.0.0".to_string()),
+            "not_affected".to_string(),
+            String::new(),
+        );
+        let cpe_only = OpenVexRule::from_cpe(
+            "CVE-2025-3".to_string(),
+            "debian".to_string(),
+            "openssl".to_string(),
+            "1.0.0".to_string(),
+            "not_affected".to_string(),
+            String::new(),
+        );
+        assert!(!sca_finding_matches_vex_rule(&no_purl_sca, &typed_only));
+        assert!(!sca_finding_matches_vex_rule(&no_purl_sca, &ns_only));
+        assert!(!sca_finding_matches_vex_rule(&no_purl_sca, &cpe_only));
     }
 }

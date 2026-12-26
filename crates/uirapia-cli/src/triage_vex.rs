@@ -398,6 +398,7 @@ pub(crate) fn record_confined_triage(
         "total_entries": total_entries,
         "ssvc_decision": ssvc_decision.as_str(),
         "bod_26_04_sla": bod_26_04_sla.as_str(),
+        "vex_provenance": uirapia_core::VexAuthority::Local.provenance_label(),
         "asset_context": asset_context,
         "entry": {
             "fingerprint": fingerprint,

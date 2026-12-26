@@ -3,8 +3,10 @@
 //! OASIS SARIF 2.1.0, `CycloneDX` 1.6 `SBOM`, and `OpenVEX` v0.2.0 serialization, parsing,
 //! and cross-tool deduplication (`uirapia merge`).
 
+mod csaf;
 mod cyclonedx;
 mod openvex;
+mod vex_loader;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fmt::Write as _;
@@ -14,20 +16,30 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use uirapia_core::{
     Confidence, CweId, EngineKind, Finding, RuleMetadata, Severity, SourcePosition,
-    compute_fingerprint, sanitize_snippet, sanitize_text_with_limit,
+    SuppressedFinding, compute_fingerprint, sanitize_snippet, sanitize_text_with_limit,
 };
 
+pub use csaf::{
+    CsafVexDocument, MAX_CSAF_BRANCH_DEPTH, MAX_CSAF_PRODUCT_NODES, MAX_CSAF_RELATIONSHIP_HOPS,
+    MAX_CSAF_RELATIONSHIPS, MAX_CSAF_RULES, MAX_VEX_JSON_DEPTH, VexTargetScope,
+    check_json_nesting_depth, parse_csaf_vex_json, parse_csaf_vex_json_scoped,
+};
 pub use cyclonedx::{
     CYCLONEDX_SCHEMA_URL, CYCLONEDX_SPEC_VERSION, CdxAffect, CdxAnalysis, CdxComponent,
     CdxDependency, CdxMetadata, CdxProperty, CdxRating, CdxRootComponent, CdxToolComponent,
     CdxTools, CdxVulnSource, CdxVulnerability, CycloneDxBom, build_cyclonedx_bom,
-    build_cyclonedx_bom_with_baseline, parse_cyclonedx_json, to_cyclonedx_json_pretty,
+    build_cyclonedx_bom_with_baseline, build_cyclonedx_bom_with_policy, parse_cyclonedx_json,
+    to_cyclonedx_json_pretty,
 };
 pub use openvex::{
     OPENVEX_CONTEXT_URL, OpenVexDocument, OpenVexIdentifiers, OpenVexProduct, OpenVexStatement,
-    OpenVexVulnerability, VexTriageInput, build_openvex_document, parse_openvex_json,
-    to_openvex_json_pretty, upsert_openvex_triage, validate_openvex_justification,
-    validate_openvex_status,
+    OpenVexVulnerability, VexTriageInput, build_openvex_document,
+    build_openvex_document_with_policy, parse_openvex_json, to_openvex_json_pretty,
+    upsert_openvex_triage, validate_openvex_justification, validate_openvex_status,
+};
+pub use vex_loader::{
+    DetectedVexFormat, MAX_VEX_DIR_DEPTH, MAX_VEX_DIR_ENTRIES, MAX_VEX_FILES, discover_vex_files,
+    load_vex_files_into_policy, parse_cyclonedx_vex_json_scoped, parse_vex_document_auto,
 };
 
 pub const SARIF_SCHEMA_URL: &str =
@@ -380,6 +392,12 @@ fn finding_to_sarif_result(f: &Finding) -> SarifResult {
     if let Some(vex_status) = &f.vex_status {
         props.insert("vex_status".to_string(), serde_json::json!(vex_status));
     }
+    if let Some(vex_provenance) = &f.vex_provenance {
+        props.insert(
+            "vex_provenance".to_string(),
+            serde_json::json!(vex_provenance),
+        );
+    }
     if let Some(ssvc) = f.ssvc {
         props.insert("ssvc".to_string(), serde_json::json!(ssvc));
     }
@@ -423,6 +441,96 @@ fn finding_to_sarif_result(f: &Finding) -> SarifResult {
     }
 }
 
+fn suppressed_to_sarif_result(item: &SuppressedFinding) -> SarifResult {
+    let mut res = finding_to_sarif_result(&item.finding);
+    let vex_status = item
+        .finding
+        .vex_status
+        .as_deref()
+        .unwrap_or(item.decision.status.as_openvex_str());
+    let vex_provenance = item.decision.authority.provenance_label();
+    let mut supp_props = serde_json::Map::new();
+    supp_props.insert("vex_status".to_string(), serde_json::json!(vex_status));
+    supp_props.insert(
+        "vex_provenance".to_string(),
+        serde_json::json!(vex_provenance),
+    );
+    if let Some(vj) = item
+        .decision
+        .justification
+        .and_then(uirapia_core::VexJustification::as_openvex_str)
+    {
+        supp_props.insert("vex_justification".to_string(), serde_json::json!(vj));
+    }
+    let clean_just = sanitize_text_with_limit(&item.decision.note, SARIF_NOTE_MAX_CHARS);
+    res.suppressions.push(serde_json::json!({
+        "kind": "external",
+        "status": "accepted",
+        "justification": clean_just,
+        "properties": supp_props
+    }));
+    res
+}
+
+/// Converts active [`Finding`]s, `VEX`-suppressed [`SuppressedFinding`]s (as OASIS SARIF 2.1.0
+/// `suppressions[]`), and active [`RuleMetadata`] into a SARIF 2.1.0 document.
+#[must_use]
+pub fn findings_to_sarif_with_suppressions(
+    findings: &[Finding],
+    suppressed: &[SuppressedFinding],
+    rules: &[RuleMetadata],
+    tool_version: &str,
+) -> SarifLog {
+    let descriptors: Vec<SarifReportingDescriptor> = rules
+        .iter()
+        .map(|r| {
+            let mut props = BTreeMap::new();
+            if let Some(cwe) = r.cwe {
+                props.insert(
+                    "tags".to_string(),
+                    serde_json::json!(["security", cwe.to_string()]),
+                );
+            }
+            props.insert(
+                "precision".to_string(),
+                serde_json::json!(format!("{:?}", r.confidence).to_ascii_lowercase()),
+            );
+            SarifReportingDescriptor {
+                id: r.id.clone(),
+                short_description: Some(SarifMessage::from_text(r.message.clone())),
+                help: Some(SarifMessage::from_text(r.remediation.clone())),
+                properties: props,
+                ..SarifReportingDescriptor::default()
+            }
+        })
+        .collect();
+
+    let mut results: Vec<SarifResult> = Vec::with_capacity(findings.len() + suppressed.len());
+    results.extend(findings.iter().map(finding_to_sarif_result));
+    results.extend(suppressed.iter().map(suppressed_to_sarif_result));
+
+    SarifLog {
+        schema: SARIF_SCHEMA_URL.to_string(),
+        version: SARIF_VERSION.to_string(),
+        runs: vec![SarifRun {
+            tool: SarifTool {
+                driver: SarifDriver {
+                    name: "Uirapia".to_string(),
+                    version: Some(tool_version.to_string()),
+                    information_uri: Some("https://github.com/fike/uirapia".to_string()),
+                    rules: descriptors,
+                    extra: BTreeMap::new(),
+                },
+                extra: BTreeMap::new(),
+            },
+            results,
+            invocations: Vec::new(),
+            extra: BTreeMap::new(),
+        }],
+        extra: BTreeMap::new(),
+    }
+}
+
 /// Converts Uirapia [`Finding`]s and active [`RuleMetadata`] into a valid SARIF 2.1.0 document.
 ///
 /// # Examples
@@ -459,57 +567,13 @@ fn finding_to_sarif_result(f: &Finding) -> SarifResult {
 /// assert!(json.contains("\"version\": \"2.1.0\""));
 /// assert!(json.contains("UIRAPIA-PY-001"));
 /// ```
+#[must_use]
 pub fn findings_to_sarif(
     findings: &[Finding],
     rules: &[RuleMetadata],
     tool_version: &str,
 ) -> SarifLog {
-    let descriptors: Vec<SarifReportingDescriptor> = rules
-        .iter()
-        .map(|r| {
-            let mut props = BTreeMap::new();
-            if let Some(cwe) = r.cwe {
-                props.insert(
-                    "tags".to_string(),
-                    serde_json::json!(["security", cwe.to_string()]),
-                );
-            }
-            props.insert(
-                "precision".to_string(),
-                serde_json::json!(format!("{:?}", r.confidence).to_ascii_lowercase()),
-            );
-            SarifReportingDescriptor {
-                id: r.id.clone(),
-                short_description: Some(SarifMessage::from_text(r.message.clone())),
-                help: Some(SarifMessage::from_text(r.remediation.clone())),
-                properties: props,
-                ..SarifReportingDescriptor::default()
-            }
-        })
-        .collect();
-
-    let results: Vec<SarifResult> = findings.iter().map(finding_to_sarif_result).collect();
-
-    SarifLog {
-        schema: SARIF_SCHEMA_URL.to_string(),
-        version: SARIF_VERSION.to_string(),
-        runs: vec![SarifRun {
-            tool: SarifTool {
-                driver: SarifDriver {
-                    name: "Uirapia".to_string(),
-                    version: Some(tool_version.to_string()),
-                    information_uri: Some("https://github.com/fike/uirapia".to_string()),
-                    rules: descriptors,
-                    extra: BTreeMap::new(),
-                },
-                extra: BTreeMap::new(),
-            },
-            results,
-            invocations: Vec::new(),
-            extra: BTreeMap::new(),
-        }],
-        extra: BTreeMap::new(),
-    }
+    findings_to_sarif_with_suppressions(findings, &[], rules, tool_version)
 }
 
 pub fn to_sarif_json_pretty(log: &SarifLog) -> Result<String, String> {
@@ -787,6 +851,7 @@ fn sarif_result_to_finding(res: &SarifResult, ctx: &RunRuleContext<'_>) -> Findi
         .and_then(serde_json::Value::as_bool);
     finding.purl = sarif_prop_str(res, "purl");
     finding.vex_status = sarif_prop_str(res, "vex_status");
+    finding.vex_provenance = sarif_prop_str(res, "vex_provenance");
     finding.ssvc = res
         .properties
         .get("ssvc")
@@ -1124,6 +1189,7 @@ mod tests {
         finding.kev = Some(false);
         finding.purl = Some("pkg:cargo/openssl@0.10.50".to_string());
         finding.vex_status = Some("under_investigation".to_string());
+        finding.vex_provenance = Some("vendor_csaf".to_string());
         let log = findings_to_sarif(std::slice::from_ref(&finding), &[], "0.3.0");
         let rt = sarif_to_findings(&log);
         assert_eq!(rt.len(), 1);
@@ -1134,6 +1200,49 @@ mod tests {
         assert_eq!(
             rt.first().and_then(|f| f.vex_status.as_deref()),
             Some("under_investigation")
+        );
+        assert_eq!(
+            rt.first().and_then(|f| f.vex_provenance.as_deref()),
+            Some("vendor_csaf")
+        );
+
+        let mut bl = uirapia_core::Baseline::default();
+        bl.upsert_entry(uirapia_core::BaselineEntry::new(
+            finding.fingerprint.clone(),
+            "CVE-2023-2650".to_string(),
+            "not_affected".to_string(),
+            "vulnerable_code_not_in_execute_path | vendor verified".to_string(),
+        ));
+        let mut policy = uirapia_core::VexPolicy::empty();
+        policy.add_layer(uirapia_core::VexAuthority::VendorCsaf, bl);
+        let (active, suppressed) = policy.filter_findings_detailed(vec![finding]);
+        assert_eq!(active, [] as [uirapia_core::Finding; 0]);
+        assert_eq!(suppressed.len(), 1);
+        let supp_log = findings_to_sarif_with_suppressions(&active, &suppressed, &[], "0.3.0");
+        let json_val = serde_json::to_value(&supp_log).unwrap_or(serde_json::Value::Null);
+        assert_eq!(
+            json_val
+                .pointer("/runs/0/results/0/suppressions/0/kind")
+                .and_then(serde_json::Value::as_str),
+            Some("external")
+        );
+        assert_eq!(
+            json_val
+                .pointer("/runs/0/results/0/suppressions/0/status")
+                .and_then(serde_json::Value::as_str),
+            Some("accepted")
+        );
+        assert_eq!(
+            json_val
+                .pointer("/runs/0/results/0/suppressions/0/properties/vex_provenance")
+                .and_then(serde_json::Value::as_str),
+            Some("vendor_csaf")
+        );
+        assert_eq!(
+            json_val
+                .pointer("/runs/0/results/0/suppressions/0/properties/vex_justification")
+                .and_then(serde_json::Value::as_str),
+            Some("vulnerable_code_not_in_execute_path")
         );
     }
 

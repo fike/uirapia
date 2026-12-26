@@ -47,3 +47,4 @@
 - [ADR 0013: Sumex osxcross macOS Release Cross-Builds](adr/0013-sumex-osxcross-macos-release-builds.md)
 - [ADR 0014: Compact CISA Vulnrichment SSVC Signal Sync](adr/0014-compact-cisa-vulnrichment-ssvc-index.md)
 - [ADR 0015: Deterministic SSVC v2.1 & CISA BOD 26-04 Engine](adr/0015-deterministic-ssvc-v2-1-and-cisa-bod-26-04-engine.md)
+- [ADR 0016: Multi-Source OASIS CSAF 2.0 (`csaf_vex`) & VEX Precedence](adr/0016-multi-source-oasis-csaf-2-0-vex-ingestion-and-precedence.md)

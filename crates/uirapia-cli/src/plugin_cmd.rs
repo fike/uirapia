@@ -500,6 +500,7 @@ fn scrub_plugin_finding(mut f: Finding) -> Finding {
     f.legacy_fingerprint = scrub_optional_field(f.legacy_fingerprint.take());
     f.purl = scrub_optional_field(f.purl.take());
     f.vex_status = scrub_optional_field(f.vex_status.take());
+    f.vex_provenance = scrub_optional_field(f.vex_provenance.take());
     f.scope = scrub_optional_field(f.scope.take());
     f.vuln_id = scrub_optional_field(f.vuln_id.take());
     f.aliases = f
@@ -1544,8 +1545,13 @@ fn cmd_plugin_run(args: &[String]) -> Result<ExitCode, CliError> {
 
     let finalized = finalize_findings(raw_findings, loaded_baseline.as_ref());
 
+    let vex_policy = loaded_baseline
+        .clone()
+        .map(|bl| uirapia_core::VexPolicy::from_baseline(bl, uirapia_core::VexAuthority::Local));
     let report = ScanReport {
         findings: finalized.findings,
+        suppressed_findings: finalized.suppressed_findings,
+        vex_policy,
         files_scanned: 1,
         history_commits_scanned: 0,
         suppressed_count: finalized.suppressed_count,
@@ -1554,7 +1560,6 @@ fn cmd_plugin_run(args: &[String]) -> Result<ExitCode, CliError> {
         asset_context: uirapia_core::ContextSectionConfig::default(),
         workspace_name: parsed.name.clone(),
         sbom_report: SbomReport::default(),
-        loaded_baseline,
         active_rules: all_builtin_rules(),
         advisories_status: None,
         git_history_ran: false,

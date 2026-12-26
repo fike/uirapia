@@ -125,6 +125,30 @@ When loading either `.uirapia-baseline.json` or an `OpenVEX v0.2.0` document via
 - Every entry binds to the finding's canonical **64-character `SHA-256` hex `fingerprint`**. For `SAST`, `Secrets`, and `IaC`, Uirapia emits line-shift-resilient **`uirapia/v2`** fingerprints (`partialFingerprints["uirapia/v2"]`) with automatic **`uirapia/v1`** fallback so existing `v0.2.x` `.uirapia-baseline.json` and `OpenVEX` files continue matching cleanly (see [Structural Fingerprints (`uirapia/v2`)](../explanation/appsec-concepts-and-glossary.md#24-structural-fingerprints-uirapiav2--why-baselines-survive-line-edits)). OpenVEX note serialization strips prior `(uirapia fingerprint: ...)` markers before sanitizing/capping prose (`1024` chars) and appends the canonical lowercase marker once, matching label/hex case-insensitively and scanning right-to-left so long multi-cycle roundtrips never corrupt suppression.
 - For SCA findings, `OpenVEX` product rules inspect both `products[]` and `subcomponents[].identifiers.purl`, enforce full `(type, namespace, name, version, qualifiers)` `purl` coordinates with PEP 503 consecutive `[-_.]+` normalization for PyPI, reject malformed empty-`@` versions (including in `uirapia_triage_vex`), and apply deterministic last-wins precedence across statements.
 
+### Multi-Source `OASIS CSAF 2.0` (`csaf_vex`) & Precedence (`--vex`)
+
+Uirapia accepts repeatable `--vex <FILE_OR_DIR>` inputs on both `uirapia scan` and `uirapia image`, auto-detecting `OASIS CSAF 2.0` (`csaf_vex`), `OpenVEX v0.2.0`, and `CycloneDX 1.6 VEX` documents ([ADR 0016](../adr/0016-multi-source-oasis-csaf-2-0-vex-ingestion-and-precedence.md)):
+
+```bash
+# Combine a mixed vendor VEX directory with local analyst triage and emit SARIF suppressions[]
+uirapia scan . --vex vendor-vex/ --baseline .uirapia-baseline.json --format sarif -o scan.sarif
+
+# Apply upstream Alpine/Debian/Red Hat CSAF 2.0 advisories to an OCI archive
+uirapia image app.tar.zst --vex distro-csaf.json --format sarif -o image.sarif
+
+# Strict mode: validate --vex files fail-closed while ignoring vendor/external suppressions
+uirapia scan . --vex vendor-vex/ --ignore-vendor-vex --baseline .uirapia-baseline.json
+```
+
+| Precedence (Highest → Lowest) | Provenance Label | Source | Behavior |
+| :--- | :--- | :--- | :--- |
+| `1` | `local_openvex` | Local `.uirapia-baseline.json` / `--baseline` (`uirapia_triage_vex`) | Overrides all upstream vendor and external claims. |
+| `2` | `vendor_csaf` | `OASIS CSAF 2.0` (`document.category == "csaf_vex"`) | Resolves `purl` and distro-scoped concrete `cpe` 2.3; intra-document conflicts fail safe (`known_affected` / `under_investigation` beat `fixed` / `known_not_affected`). Skipped when `--ignore-vendor-vex` is passed. |
+| `3` | `external_openvex` | External `OpenVEX v0.2.0` / `CycloneDX 1.6 VEX` via `--vex` | Scoped by `PURL` / `bom-ref` / `uirapia:fingerprint`. Skipped when `--ignore-vendor-vex` is passed. |
+| `4` | `ast_unreachable` | Uirapia **Workspace Import Reachability** (`reachable: false`) | Annotates active findings with provenance only; never auto-suppresses without an explicit VEX statement. |
+
+Suppressed findings appear in `SARIF 2.1.0` `suppressions[]` (`kind: "external"`, `status: "accepted"`) with `properties.vex_status`, `properties.vex_provenance`, and optional `properties.vex_justification`.
+
 ### MCP Triage Safety Guardrails (`uirapia_triage_vex`)
 
 When AI agents persist triage decisions via `uirapia_triage_vex`, Uirapia enforces fail-closed write confinement:

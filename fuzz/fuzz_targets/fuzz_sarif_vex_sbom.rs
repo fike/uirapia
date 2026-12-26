@@ -9,12 +9,12 @@ use libfuzzer_sys::fuzz_target;
 use uirapia_core::{
     Baseline, Confidence, CweId, EngineKind, Finding, SbomComponent, SbomReport, SbomVulnerability,
     Severity, SourcePosition, compute_fingerprint, compute_fingerprint_v2,
-    normalize_structural_token, parse_purl,
+    normalize_structural_token, parse_cpe23, parse_purl,
 };
 use uirapia_sarif::{
     build_cyclonedx_bom_with_baseline, build_openvex_document, merge_sarif_logs,
-    parse_cyclonedx_json, parse_openvex_json, parse_sarif_json, sarif_to_findings,
-    to_cyclonedx_json_pretty,
+    parse_csaf_vex_json, parse_cyclonedx_json, parse_cyclonedx_vex_json_scoped, parse_openvex_json,
+    parse_sarif_json, parse_vex_document_auto, sarif_to_findings, to_cyclonedx_json_pretty,
 };
 
 fuzz_target!(|data: &[u8]| {
@@ -30,8 +30,12 @@ fuzz_target!(|data: &[u8]| {
         let _ = merge_sarif_logs(&[log.clone(), log], "0.3.0");
     }
     let _ = parse_cyclonedx_json(raw);
+    let _ = parse_cyclonedx_vex_json_scoped(raw, None);
+    let _ = parse_csaf_vex_json(raw);
+    let _ = parse_vex_document_auto(raw, None);
     let _ = parse_openvex_json(raw);
     let _ = parse_purl(raw);
+    let _ = parse_cpe23(raw);
     let _ = normalize_structural_token(raw);
     let _ = compute_fingerprint_v2("UIRAPIA-PY-001", "app.py", raw, raw, 0);
 

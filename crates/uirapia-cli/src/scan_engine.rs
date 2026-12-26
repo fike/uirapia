@@ -11,15 +11,35 @@ use rayon::prelude::*;
 use uirapia_core::{
     Baseline, ContextSectionConfig, DEFAULT_MAX_ADVISORY_AGE_HOURS, Finding, GitHistoryMode,
     RuleMetadata, SbomReport, ScanAdvisoriesStatus, ScannedFile, Severity, SsvcDecision,
-    UirapiaConfig, WalkConfig, apply_ssvc_assessments, discover_workspace_candidates,
-    first_line_exceeding_bytes, load_scanned_file, sort_findings_deterministic,
+    SuppressedFinding, UirapiaConfig, VexAuthority, VexPolicy, WalkConfig, apply_ssvc_assessment,
+    apply_ssvc_assessments, discover_workspace_candidates, first_line_exceeding_bytes,
+    load_scanned_file, sort_findings_deterministic,
 };
+use uirapia_sarif::{VexTargetScope, discover_vex_files, load_vex_files_into_policy};
 
 use crate::cli_args::{format_invalid_value, format_sync_hint_target};
 use crate::workspace_ctx::{
     DEFAULT_ADVISORY_CACHE_FILENAME, PreparedTarget, ScanError, prepare_target,
     rebase_exclude_prefixes, resolve_custom_rules, workspace_display_name,
 };
+
+/// Whether upstream vendor and external `VEX` layers (`VendorCsaf`, `ExternalOpenVex`) are applied.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum VendorVexMode {
+    #[default]
+    Apply,
+    Ignore,
+}
+
+impl VendorVexMode {
+    pub(crate) const fn from_ignore_flag(ignore: bool) -> Self {
+        if ignore { Self::Ignore } else { Self::Apply }
+    }
+
+    pub(crate) const fn is_ignored(self) -> bool {
+        matches!(self, Self::Ignore)
+    }
+}
 
 /// Options controlling a full workspace or single-file scan.
 #[derive(Debug, Clone, Default)]
@@ -29,6 +49,8 @@ pub(crate) struct ScanInvocation {
     pub(crate) fail_on_ssvc: Option<SsvcDecision>,
     pub(crate) diff_ref: Option<String>,
     pub(crate) baseline_path: Option<PathBuf>,
+    pub(crate) vex_paths: Vec<PathBuf>,
+    pub(crate) vendor_vex_mode: VendorVexMode,
     pub(crate) advisory_db_path: Option<PathBuf>,
     pub(crate) collect_sbom: bool,
     pub(crate) git_history: bool,
@@ -59,6 +81,8 @@ pub(crate) struct SlowFileTiming {
 #[derive(Debug)]
 pub(crate) struct ScanReport {
     pub(crate) findings: Vec<Finding>,
+    pub(crate) suppressed_findings: Vec<SuppressedFinding>,
+    pub(crate) vex_policy: Option<VexPolicy>,
     pub(crate) files_scanned: usize,
     pub(crate) history_commits_scanned: usize,
     pub(crate) suppressed_count: usize,
@@ -67,7 +91,6 @@ pub(crate) struct ScanReport {
     pub(crate) asset_context: ContextSectionConfig,
     pub(crate) workspace_name: String,
     pub(crate) sbom_report: SbomReport,
-    pub(crate) loaded_baseline: Option<Baseline>,
     pub(crate) active_rules: Vec<RuleMetadata>,
     pub(crate) advisories_status: Option<ScanAdvisoriesStatus>,
     pub(crate) git_history_ran: bool,
@@ -107,29 +130,45 @@ impl SbomFormat {
     }
 }
 
-/// Result produced by [`finalize_findings`].
+/// Result produced by [`finalize_findings`] and [`finalize_findings_with_policy`].
 #[derive(Debug)]
 pub(crate) struct FinalizedFindings {
     pub(crate) findings: Vec<Finding>,
+    pub(crate) suppressed_findings: Vec<SuppressedFinding>,
     pub(crate) suppressed_count: usize,
+}
+
+/// Scrubs cross-engine secrets, deduplicates by canonical fingerprint, sorts deterministically,
+/// and applies a multi-source [`VexPolicy`] (annotating `ast_unreachable` even when no policy
+/// layers are active).
+pub(crate) fn finalize_findings_with_policy(
+    mut findings: Vec<Finding>,
+    policy: Option<&VexPolicy>,
+) -> FinalizedFindings {
+    scrub_cross_engine_snippets(&mut findings);
+    let sorted = dedup_and_sort(findings);
+    let (findings, suppressed_findings) = match policy {
+        Some(pol) => pol.filter_findings_detailed(sorted),
+        None => VexPolicy::empty().filter_findings_detailed(sorted),
+    };
+    let suppressed_count = suppressed_findings.len();
+    FinalizedFindings {
+        findings,
+        suppressed_findings,
+        suppressed_count,
+    }
 }
 
 /// Scrubs cross-engine secrets, deduplicates by canonical fingerprint, sorts deterministically,
 /// and applies optional baseline / `OpenVEX` suppression and status enrichment in one shared stage.
 pub(crate) fn finalize_findings(
-    mut findings: Vec<Finding>,
+    findings: Vec<Finding>,
     baseline: Option<&Baseline>,
 ) -> FinalizedFindings {
-    scrub_cross_engine_snippets(&mut findings);
-    let sorted = dedup_and_sort(findings);
-    let (findings, suppressed_count) = match baseline {
-        Some(bl) => bl.filter_findings(sorted),
-        None => (sorted, 0),
-    };
-    FinalizedFindings {
-        findings,
-        suppressed_count,
-    }
+    let policy = baseline
+        .cloned()
+        .map(|bl| VexPolicy::from_baseline(bl, VexAuthority::Local));
+    finalize_findings_with_policy(findings, policy.as_ref())
 }
 
 pub(crate) fn scrub_cross_engine_snippets(findings: &mut [Finding]) {
@@ -494,6 +533,38 @@ fn run_git_history_step(
     }
 }
 
+/// Builds a multi-source [`VexPolicy`], runs [`finalize_findings_with_policy`], and applies
+/// deterministic `SSVC v2.1` assessments to both active and suppressed findings.
+pub(crate) fn finalize_with_vex_and_ssvc(
+    all_findings: Vec<Finding>,
+    sbom_report: &SbomReport,
+    loaded_baseline: Option<&Baseline>,
+    vex_files: &[PathBuf],
+    vendor_vex_mode: VendorVexMode,
+    context: ContextSectionConfig,
+) -> Result<(FinalizedFindings, Option<VexPolicy>), ScanError> {
+    let mut vex_policy = VexPolicy::empty();
+    if let Some(bl) = loaded_baseline {
+        vex_policy.add_layer(VexAuthority::Local, bl.clone());
+    }
+    if !vex_files.is_empty() {
+        let scope = VexTargetScope::from_findings_and_sbom(&all_findings, sbom_report);
+        load_vex_files_into_policy(
+            vex_files,
+            Some(&scope),
+            vendor_vex_mode.is_ignored(),
+            &mut vex_policy,
+        )
+        .map_err(ScanError::ConfigOrInput)?;
+    }
+    let mut finalized = finalize_findings_with_policy(all_findings, Some(&vex_policy));
+    apply_ssvc_assessments(&mut finalized.findings, context);
+    for item in &mut finalized.suppressed_findings {
+        let _ = apply_ssvc_assessment(&mut item.finding, context);
+    }
+    Ok((finalized, (!vex_policy.is_empty()).then_some(vex_policy)))
+}
+
 /// Executes a single-pass parallel scan across SAST, Secrets, Reachable SCA, and `IaC`/`MCP`.
 pub(crate) fn execute_scan(inv: &ScanInvocation) -> Result<ScanReport, ScanError> {
     let prep = prepare_target(
@@ -519,6 +590,7 @@ pub(crate) fn execute_scan(inv: &ScanInvocation) -> Result<ScanReport, ScanError
     } else {
         None
     };
+    let vex_files = discover_vex_files(&inv.vex_paths).map_err(ScanError::ConfigOrInput)?;
     let (custom_rules, active_rules) = resolve_custom_rules(
         Some(&prep.ws_root),
         Some(&prep.repo_cfg),
@@ -563,11 +635,19 @@ pub(crate) fn execute_scan(inv: &ScanInvocation) -> Result<ScanReport, ScanError
         )?;
     all_findings.extend(history_findings);
 
-    let mut finalized = finalize_findings(all_findings, loaded_baseline.as_ref());
-    apply_ssvc_assessments(&mut finalized.findings, prep.repo_cfg.context);
+    let (finalized, vex_policy) = finalize_with_vex_and_ssvc(
+        all_findings,
+        &acc.sbom_report,
+        loaded_baseline.as_ref(),
+        &vex_files,
+        inv.vendor_vex_mode,
+        prep.repo_cfg.context,
+    )?;
 
     Ok(ScanReport {
         findings: finalized.findings,
+        suppressed_findings: finalized.suppressed_findings,
+        vex_policy,
         files_scanned,
         history_commits_scanned,
         suppressed_count: finalized.suppressed_count,
@@ -576,7 +656,6 @@ pub(crate) fn execute_scan(inv: &ScanInvocation) -> Result<ScanReport, ScanError
         asset_context: prep.repo_cfg.context,
         workspace_name: workspace_display_name(&prep.ws_root, &prep.canonical_root),
         sbom_report: acc.sbom_report,
-        loaded_baseline,
         active_rules,
         advisories_status: Some(advisories_status),
         git_history_ran,

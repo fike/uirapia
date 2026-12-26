@@ -45,6 +45,7 @@ impl LargeAstLimiter {
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
         }
         *guard += 1;
+        drop(guard);
         LargeAstPermit { limiter: self }
     }
 }
@@ -61,6 +62,7 @@ impl Drop for LargeAstPermit<'_> {
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
         *guard = guard.saturating_sub(1);
+        drop(guard);
         self.limiter.available.notify_one();
     }
 }
@@ -360,4 +362,55 @@ pub(crate) fn contains_kind(node: Node<'_>, target_kind: &str, depth: usize) -> 
         }
     }
     false
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    use super::{LargeAstLimiter, MAX_CONCURRENT_LARGE_ASTS};
+
+    #[test]
+    fn large_ast_limiter_bounds_concurrency_and_wakes_waiters_cleanly() {
+        let limiter = LargeAstLimiter::new();
+        {
+            let _permit = limiter.acquire();
+            let current = *limiter
+                .in_flight
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            assert_eq!(current, 1);
+        }
+        let after_single = *limiter
+            .in_flight
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert_eq!(after_single, 0);
+
+        let workers = MAX_CONCURRENT_LARGE_ASTS * 2;
+        let active = AtomicUsize::new(0);
+        let peak = AtomicUsize::new(0);
+        let completed = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..workers {
+                scope.spawn(|| {
+                    let permit = limiter.acquire();
+                    let now_active = active.fetch_add(1, Ordering::SeqCst) + 1;
+                    peak.fetch_max(now_active, Ordering::SeqCst);
+                    std::thread::yield_now();
+                    active.fetch_sub(1, Ordering::SeqCst);
+                    drop(permit);
+                    completed.fetch_add(1, Ordering::SeqCst);
+                });
+            }
+        });
+
+        let final_in_flight = *limiter
+            .in_flight
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        assert_eq!(completed.load(Ordering::SeqCst), workers);
+        assert!(peak.load(Ordering::SeqCst) <= MAX_CONCURRENT_LARGE_ASTS);
+        assert_eq!(final_in_flight, 0);
+    }
 }

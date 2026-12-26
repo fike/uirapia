@@ -620,4 +620,91 @@ mod tests {
         over_paths.push(extra);
         assert!(discover_vex_files(&over_paths).is_err());
     }
+
+    #[test]
+    fn multi_file_csaf_later_file_ordinal_zero_overrides_earlier_high_ordinal() {
+        let Ok(tmp) = TempDir::new() else {
+            return;
+        };
+        let stale = tmp.path().join("01-stale.csaf.json");
+        let corrective = tmp.path().join("02-corrective.csaf.json");
+        let stale_json = r#"{
+            "document": { "csaf_version": "2.0", "category": "csaf_vex", "title": "Stale" },
+            "product_tree": {
+                "full_product_names": [{
+                    "product_id": "p1",
+                    "name": "openssl",
+                    "product_identification_helper": { "purl": "pkg:deb/debian/openssl@3.0.13" }
+                }]
+            },
+            "vulnerabilities": [
+                { "cve": "CVE-2025-0001", "product_status": { "known_not_affected": ["p1"] } },
+                { "cve": "CVE-2025-0002", "product_status": { "known_not_affected": ["p1"] } },
+                { "cve": "CVE-2025-0003", "product_status": { "known_not_affected": ["p1"] } },
+                { "cve": "CVE-2025-1111", "product_status": { "known_not_affected": ["p1"] } }
+            ]
+        }"#;
+        let corrective_json = r#"{
+            "document": { "csaf_version": "2.0", "category": "csaf_vex", "title": "Corrective" },
+            "product_tree": {
+                "full_product_names": [{
+                    "product_id": "p1",
+                    "name": "openssl",
+                    "product_identification_helper": { "purl": "pkg:deb/debian/openssl@3.0.13" }
+                }]
+            },
+            "vulnerabilities": [{
+                "cve": "CVE-2025-1111",
+                "product_status": { "known_affected": ["p1"] }
+            }]
+        }"#;
+        assert!(fs::write(&stale, stale_json).is_ok());
+        assert!(fs::write(&corrective, corrective_json).is_ok());
+
+        let mut policy = VexPolicy::empty();
+        assert!(load_vex_files_into_policy(&[stale, corrective], None, false, &mut policy).is_ok());
+
+        let fp = "b".repeat(64);
+        let purl = "pkg:deb/debian/openssl@3.0.13";
+        let mut finding = uirapia_core::Finding::new(
+            "UIRAPIA-SCA-001".to_string(),
+            uirapia_core::EngineKind::Sca,
+            uirapia_core::Severity::High,
+            uirapia_core::Confidence::High,
+            "Vulnerable dependency `openssl@3.0.13` (CVE-2025-1111: x)".to_string(),
+            PathBuf::from("image.tar"),
+            uirapia_core::SourcePosition::one(),
+            fp.clone(),
+        );
+        finding.purl = Some(purl.to_string());
+        finding.vuln_id = Some("CVE-2025-1111".to_string());
+        let vuln = uirapia_core::SbomVulnerability::new(
+            "CVE-2025-1111".to_string(),
+            purl.to_string(),
+            "openssl".to_string(),
+            "3.0.13".to_string(),
+            "3.0.14".to_string(),
+            "deb".to_string(),
+            "var/lib/dpkg/status".to_string(),
+            uirapia_core::Severity::High,
+            "summary".to_string(),
+            true,
+            0.2,
+            false,
+            fp,
+        );
+        let resolver = policy.resolver();
+        assert_eq!(
+            resolver
+                .resolve_finding(&finding)
+                .map(|d| (d.status, d.authority)),
+            Some((uirapia_core::VexStatus::Affected, VexAuthority::VendorCsaf))
+        );
+        assert_eq!(
+            resolver
+                .resolve_sbom_vulnerability(&vuln)
+                .map(|d| (d.status, d.authority)),
+            Some((uirapia_core::VexStatus::Affected, VexAuthority::VendorCsaf))
+        );
+    }
 }

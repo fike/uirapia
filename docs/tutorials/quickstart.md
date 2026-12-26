@@ -38,6 +38,7 @@ uirapia init
 [scan]
 fail_on = "high"
 max_file_bytes = 4194304
+# max_line_bytes = 65536
 # git_history = "auto"
 
 # [advisories]

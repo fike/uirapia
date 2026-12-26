@@ -55,7 +55,10 @@ pub use sbom::{
     ReachabilityProvenance, SbomComponent, SbomComponentType, SbomDependencyEdge, SbomHash,
     SbomReport, SbomVulnerability, current_utc_rfc3339, format_unix_utc_rfc3339,
 };
-pub use text::{LineIndex, apply_lsp_utf16_change, decode_text_bytes, is_probably_binary};
+pub use text::{
+    LineIndex, apply_lsp_utf16_change, decode_text_bytes, first_line_exceeding_bytes,
+    is_probably_binary,
+};
 pub use vex::{
     Baseline, BaselineEntry, OpenVexRule, VexAuthority, VexDecision, VexJustification, VexPolicy,
     VexResolver, VexStatus, extract_uirapia_fingerprint,

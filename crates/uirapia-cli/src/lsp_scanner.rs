@@ -11,7 +11,8 @@ use std::time::SystemTime;
 
 use uirapia_core::{
     Baseline, DEFAULT_MAX_FILE_BYTES, LineIndex, MAX_BASELINE_BYTES, RuleMetadata, ScannedFile,
-    UirapiaConfig, normalize_rel_path, read_bounded_regular_file,
+    UirapiaConfig, first_line_exceeding_bytes, normalize_rel_path, read_bounded_regular_file,
+    sanitize_terminal_text,
 };
 #[cfg(test)]
 use uirapia_core::{Finding, discover_workspace_root};
@@ -489,6 +490,19 @@ impl LspDocumentScanner {
             .unwrap_or(DEFAULT_MAX_FILE_BYTES);
         if (text.len() as u64) > max_file_bytes {
             return LspScanOutput::with_warnings(Vec::new(), warnings);
+        }
+        if let Some(max_line_bytes) = snapshot
+            .config
+            .as_ref()
+            .and_then(|cfg| cfg.scan.max_line_bytes)
+            && let Some(line_bytes) = first_line_exceeding_bytes(text, max_line_bytes)
+        {
+            let mut lsp_warnings = warnings;
+            let clean_path = sanitize_terminal_text(&rel_path.to_string_lossy().replace('\\', "/"));
+            lsp_warnings.push(format!(
+                "uirapia lsp: skipped `{clean_path}` (line length {line_bytes} bytes exceeds [scan].max_line_bytes = {max_line_bytes})"
+            ));
+            return LspScanOutput::with_warnings(Vec::new(), lsp_warnings);
         }
         if snapshot
             .config
@@ -995,6 +1009,37 @@ query: |
                 .warnings
                 .iter()
                 .any(|w| w.contains("custom rules"))
+        );
+    }
+
+    #[test]
+    fn lsp_scanner_skips_long_line_files_with_explicit_warning() {
+        let Ok(dir) = TempDir::new() else {
+            return;
+        };
+        let root = dir.path();
+        assert!(fs::write(root.join("uirapia.toml"), "[scan]\nmax_line_bytes = 64\n").is_ok());
+        let minified = root.join("bundle.min.js");
+        let normal = root.join("app.py");
+        let long_js = format!("const pad = \"{}\"; eval(x);", "a".repeat(80));
+        assert!(fs::write(&minified, &long_js).is_ok());
+        assert!(fs::write(&normal, "eval(x)\n").is_ok());
+
+        let scanner = LspDocumentScanner::new();
+        let skipped = scanner.scan_document_in_root(root, &minified, &long_js);
+        assert_eq!(skipped.findings, [] as [uirapia_core::Finding; 0]);
+        assert!(skipped.warnings.iter().any(|w| {
+            w.contains("uirapia lsp: skipped `bundle.min.js`")
+                && w.contains("[scan].max_line_bytes = 64")
+        }));
+
+        let active = scanner.scan_document_in_root(root, &normal, "eval(x)\n");
+        assert_eq!(active.warnings, [] as [String; 0]);
+        assert!(
+            active
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "UIRAPIA-PY-003")
         );
     }
 }

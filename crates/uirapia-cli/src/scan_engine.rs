@@ -5,12 +5,14 @@
 
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 use rayon::prelude::*;
 use uirapia_core::{
     Baseline, DEFAULT_MAX_ADVISORY_AGE_HOURS, Finding, GitHistoryMode, RuleMetadata, SbomReport,
     ScanAdvisoriesStatus, ScannedFile, Severity, UirapiaConfig, WalkConfig,
-    discover_workspace_candidates, load_scanned_file, sort_findings_deterministic,
+    discover_workspace_candidates, first_line_exceeding_bytes, load_scanned_file,
+    sort_findings_deterministic,
 };
 
 use crate::cli_args::{format_invalid_value, format_sync_hint_target};
@@ -34,6 +36,22 @@ pub(crate) struct ScanInvocation {
     pub(crate) custom_rule_paths: Vec<PathBuf>,
     pub(crate) require_fresh_advisories: bool,
     pub(crate) max_advisory_age_hours: Option<u64>,
+    pub(crate) max_line_bytes_override: Option<u64>,
+    pub(crate) slow_files_ms: Option<u64>,
+}
+
+/// Relative path and offending line byte length for a file skipped by `max_line_bytes`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SkippedLongLineFile {
+    pub(crate) rel_path: PathBuf,
+    pub(crate) line_bytes: usize,
+}
+
+/// Per-file scan duration meeting or exceeding `--slow-files-ms`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SlowFileTiming {
+    pub(crate) rel_path: PathBuf,
+    pub(crate) elapsed_ms: u64,
 }
 
 /// Summary returned by [`execute_scan`].
@@ -51,6 +69,9 @@ pub(crate) struct ScanReport {
     pub(crate) advisories_status: Option<ScanAdvisoriesStatus>,
     pub(crate) git_history_ran: bool,
     pub(crate) git_history_skipped_note: Option<String>,
+    pub(crate) effective_max_line_bytes: Option<u64>,
+    pub(crate) skipped_long_line_files: Vec<SkippedLongLineFile>,
+    pub(crate) slow_files: Vec<SlowFileTiming>,
 }
 
 /// Output returned by [`generate_workspace_sbom`].
@@ -132,12 +153,16 @@ struct StreamAcc {
     files_scanned: usize,
     findings: Vec<Finding>,
     sbom_report: SbomReport,
+    skipped_long_line_files: Vec<SkippedLongLineFile>,
+    slow_files: Vec<SlowFileTiming>,
 }
 
 struct StreamScanParams<'a> {
     canonical_root: &'a Path,
     candidate_paths: Vec<(PathBuf, PathBuf)>,
     max_file_bytes: u64,
+    max_line_bytes: Option<u64>,
+    slow_files_ms: Option<u64>,
     advisory_db_path: Option<&'a Path>,
     preloaded_advisories: Option<Vec<uirapia_sca::AdvisoryEntry>>,
     collect_sbom: bool,
@@ -156,10 +181,65 @@ fn scan_non_sca_engines(
     local
 }
 
+fn record_slow_file(
+    started: Option<Instant>,
+    threshold_ms: Option<u64>,
+    rel_path: &Path,
+    out: &mut Vec<SlowFileTiming>,
+) {
+    if let (Some(start), Some(threshold)) = (started, threshold_ms) {
+        let elapsed_ms = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+        if elapsed_ms >= threshold {
+            out.push(SlowFileTiming {
+                rel_path: rel_path.to_path_buf(),
+                elapsed_ms,
+            });
+        }
+    }
+}
+
+fn scan_candidate_into(
+    params: &StreamScanParams<'_>,
+    abs_path: &Path,
+    rel_path: PathBuf,
+    acc: &mut StreamAcc,
+    on_file: impl FnOnce(&ScannedFile),
+) {
+    let started = params.slow_files_ms.map(|_| Instant::now());
+    let Some(file) = load_scanned_file(
+        params.canonical_root,
+        abs_path,
+        rel_path,
+        params.max_file_bytes,
+    ) else {
+        return;
+    };
+    if let Some(limit) = params.max_line_bytes
+        && let Some(line_bytes) = first_line_exceeding_bytes(&file.content, limit)
+    {
+        acc.skipped_long_line_files.push(SkippedLongLineFile {
+            rel_path: file.rel_path,
+            line_bytes,
+        });
+        return;
+    }
+    acc.files_scanned += 1;
+    acc.findings
+        .extend(scan_non_sca_engines(&file, params.custom_rules));
+    on_file(&file);
+    record_slow_file(
+        started,
+        params.slow_files_ms,
+        &file.rel_path,
+        &mut acc.slow_files,
+    );
+}
+
 fn observe_untouched_workspace_imports(
     canonical_root: &Path,
     reach_cfg: &WalkConfig,
     max_file_bytes: u64,
+    max_line_bytes: Option<u64>,
     seen_source_rels: &HashSet<PathBuf>,
     sca_plan: &uirapia_sca::ScaWatchPlan,
 ) -> Result<(), ScanError> {
@@ -181,16 +261,21 @@ fn observe_untouched_workspace_imports(
             if let Some(file) =
                 load_scanned_file(canonical_root, &abs_path, rel_path, max_file_bytes)
             {
+                if max_line_bytes
+                    .is_some_and(|limit| first_line_exceeding_bytes(&file.content, limit).is_some())
+                {
+                    return;
+                }
                 sca_plan.observe_source_file(&file);
             }
         });
     Ok(())
 }
 
-fn stream_scan_candidates(params: StreamScanParams<'_>) -> Result<StreamAcc, ScanError> {
+fn stream_scan_candidates(params: &StreamScanParams<'_>) -> Result<StreamAcc, ScanError> {
     let mut lockfile_paths = Vec::new();
     let mut source_paths = Vec::with_capacity(params.candidate_paths.len());
-    for pair in params.candidate_paths {
+    for pair in params.candidate_paths.iter().cloned() {
         if uirapia_sca::is_lockfile_path(&pair.1) {
             lockfile_paths.push(pair);
         } else {
@@ -206,7 +291,7 @@ fn stream_scan_candidates(params: StreamScanParams<'_>) -> Result<StreamAcc, Sca
             HashSet::new()
         };
 
-    let mut sca_builder = if let Some(extra) = params.preloaded_advisories {
+    let mut sca_builder = if let Some(extra) = params.preloaded_advisories.clone() {
         uirapia_sca::ScaWatchBuilder::from_extra_advisories(extra, params.collect_sbom)
     } else {
         uirapia_sca::ScaWatchBuilder::new_with_inventory(
@@ -217,43 +302,26 @@ fn stream_scan_candidates(params: StreamScanParams<'_>) -> Result<StreamAcc, Sca
     };
     let mut lockfile_acc = StreamAcc::default();
     for (abs_path, rel_path) in lockfile_paths {
-        let Some(file) = load_scanned_file(
-            params.canonical_root,
-            &abs_path,
-            rel_path,
-            params.max_file_bytes,
-        ) else {
-            continue;
-        };
-        lockfile_acc.files_scanned += 1;
-        lockfile_acc
-            .findings
-            .extend(scan_non_sca_engines(&file, params.custom_rules));
-        sca_builder.ingest_lockfile(&file);
+        scan_candidate_into(params, &abs_path, rel_path, &mut lockfile_acc, |file| {
+            sca_builder.ingest_lockfile(file);
+        });
     }
 
     let sca_plan = sca_builder.build();
     let mut acc = source_paths
         .into_par_iter()
         .fold(StreamAcc::default, |mut worker, (abs_path, rel_path)| {
-            let Some(file) = load_scanned_file(
-                params.canonical_root,
-                &abs_path,
-                rel_path,
-                params.max_file_bytes,
-            ) else {
-                return worker;
-            };
-            worker.files_scanned += 1;
-            worker
-                .findings
-                .extend(scan_non_sca_engines(&file, params.custom_rules));
-            sca_plan.observe_source_file(&file);
+            scan_candidate_into(params, &abs_path, rel_path, &mut worker, |file| {
+                sca_plan.observe_source_file(file);
+            });
             worker
         })
         .reduce(StreamAcc::default, |mut left, mut right| {
             left.files_scanned += right.files_scanned;
             left.findings.append(&mut right.findings);
+            left.skipped_long_line_files
+                .append(&mut right.skipped_long_line_files);
+            left.slow_files.append(&mut right.slow_files);
             left
         });
 
@@ -264,6 +332,7 @@ fn stream_scan_candidates(params: StreamScanParams<'_>) -> Result<StreamAcc, Sca
             params.canonical_root,
             reach_cfg,
             params.max_file_bytes,
+            params.max_line_bytes,
             &seen_source_rels,
             &sca_plan,
         )?;
@@ -271,6 +340,16 @@ fn stream_scan_candidates(params: StreamScanParams<'_>) -> Result<StreamAcc, Sca
 
     acc.files_scanned += lockfile_acc.files_scanned;
     acc.findings.append(&mut lockfile_acc.findings);
+    acc.skipped_long_line_files
+        .append(&mut lockfile_acc.skipped_long_line_files);
+    acc.slow_files.append(&mut lockfile_acc.slow_files);
+    acc.skipped_long_line_files
+        .sort_by(|a, b| a.rel_path.cmp(&b.rel_path));
+    acc.slow_files.sort_by(|a, b| {
+        b.elapsed_ms
+            .cmp(&a.elapsed_ms)
+            .then_with(|| a.rel_path.cmp(&b.rel_path))
+    });
     let (sca_findings, sbom_report) = sca_plan.finish_with_sbom();
     acc.findings.extend(sca_findings);
     acc.sbom_report = sbom_report;
@@ -420,6 +499,14 @@ pub(crate) fn execute_scan(inv: &ScanInvocation) -> Result<ScanReport, ScanError
         inv.advisory_db_path.as_deref(),
         inv.baseline_path.as_deref(),
     )?;
+    let effective_max_line_bytes = inv
+        .max_line_bytes_override
+        .or(prep.repo_cfg.scan.max_line_bytes);
+    if effective_max_line_bytes == Some(0) {
+        return Err(ScanError::ConfigOrInput(
+            "invalid `max_line_bytes`: must be greater than 0".to_string(),
+        ));
+    }
     let effective_fail_on = inv
         .fail_on_override
         .or(prep.repo_cfg.scan.fail_on)
@@ -447,10 +534,12 @@ pub(crate) fn execute_scan(inv: &ScanInvocation) -> Result<ScanReport, ScanError
         cfg
     });
 
-    let acc = stream_scan_candidates(StreamScanParams {
+    let acc = stream_scan_candidates(&StreamScanParams {
         canonical_root: &prep.canonical_root,
         candidate_paths: prep.candidate_paths,
         max_file_bytes: prep.max_file_bytes,
+        max_line_bytes: effective_max_line_bytes,
+        slow_files_ms: inv.slow_files_ms,
         advisory_db_path: prep.resolved_advisory_db.as_deref(),
         preloaded_advisories,
         collect_sbom: inv.collect_sbom,
@@ -458,6 +547,8 @@ pub(crate) fn execute_scan(inv: &ScanInvocation) -> Result<ScanReport, ScanError
         diff_reachability_cfg: diff_reach_cfg.as_ref(),
     })?;
     let files_scanned = acc.files_scanned;
+    let skipped_long_line_files = acc.skipped_long_line_files;
+    let slow_files = acc.slow_files;
     let mut all_findings = acc.findings;
     let (history_commits_scanned, history_findings, git_history_ran, git_history_skipped_note) =
         run_git_history_step(
@@ -484,6 +575,9 @@ pub(crate) fn execute_scan(inv: &ScanInvocation) -> Result<ScanReport, ScanError
         advisories_status: Some(advisories_status),
         git_history_ran,
         git_history_skipped_note,
+        effective_max_line_bytes,
+        skipped_long_line_files,
+        slow_files,
     })
 }
 

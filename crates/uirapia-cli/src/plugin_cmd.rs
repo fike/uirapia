@@ -1557,6 +1557,9 @@ fn cmd_plugin_run(args: &[String]) -> Result<ExitCode, CliError> {
         advisories_status: None,
         git_history_ran: false,
         git_history_skipped_note: None,
+        effective_max_line_bytes: None,
+        skipped_long_line_files: Vec::new(),
+        slow_files: Vec::new(),
     };
 
     let color = parsed.color.should_color(parsed.output.is_stdout());

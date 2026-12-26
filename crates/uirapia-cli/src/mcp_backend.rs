@@ -115,6 +115,8 @@ impl McpBackend for UirapiaMcpEngine {
             custom_rule_paths,
             require_fresh_advisories: false,
             max_advisory_age_hours: None,
+            max_line_bytes_override: None,
+            slow_files_ms: None,
         };
         execute_scan(&inv)
             .map(|report| {

@@ -802,17 +802,23 @@ fn required_inputs_for_step(step: &SumexStep, inv: &WorkspaceInventory) -> BTree
             push_workspace_compile_inputs(inv, req);
             if step.name == "mutation-core" {
                 push_if_present(inv, req, "uirapia.toml");
+                push_if_present(inv, req, ".cargo/mutants.toml");
             }
         }
         "deny" => {
             push_workspace_compile_inputs(inv, req);
             push_if_present(inv, req, "deny.toml");
         }
-        "mutation-engines" => {
+        "mutation-engines" | "mutation-sast" => {
             push_workspace_compile_inputs(inv, req);
             push_if_present(inv, req, "uirapia.toml");
+            push_if_present(inv, req, ".cargo/mutants.toml");
             push_first_matching(inv, req, "rules/");
             push_first_matching(inv, req, "testdata/corpus/");
+        }
+        "mutation-protocols-cli" => {
+            push_integration_inputs(inv, req);
+            push_if_present(inv, req, ".cargo/mutants.toml");
         }
         "fuzz-clippy" => {
             push_fuzz_inputs(inv, req);
@@ -927,6 +933,79 @@ fn validate_step_rules(
     }
 }
 
+fn extract_package_name(cargo_toml: &str) -> Option<String> {
+    let mut in_package = false;
+    for raw_line in cargo_toml.lines() {
+        let line = raw_line.trim();
+        if line.starts_with('[') {
+            in_package = line == "[package]";
+            continue;
+        }
+        if !in_package || line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        if let Some((lhs, rhs)) = line.split_once('=')
+            && lhs.trim() == "name"
+        {
+            let name = rhs.trim().trim_matches('"').trim_matches('\'');
+            if !name.is_empty() {
+                return Some(name.to_string());
+            }
+        }
+    }
+    None
+}
+
+fn extract_command_packages(command: &[String]) -> BTreeSet<String> {
+    let mut pkgs = BTreeSet::new();
+    let mut idx = 0usize;
+    while let Some(arg) = command.get(idx) {
+        if arg == "-p" || arg == "--package" {
+            if let Some(val) = command.get(idx + 1) {
+                pkgs.insert(val.clone());
+                idx += 2;
+                continue;
+            }
+        } else if let Some(val) = arg.strip_prefix("--package=") {
+            pkgs.insert(val.to_string());
+        }
+        idx += 1;
+    }
+    pkgs
+}
+
+fn validate_mutation_crate_coverage(
+    root: &Path,
+    steps: &[SumexStep],
+    inv: &WorkspaceInventory,
+    errors: &mut Vec<String>,
+) {
+    let mutation_steps: Vec<&SumexStep> = steps
+        .iter()
+        .filter(|s| s.stage.as_deref() == Some("scheduled") && s.name.starts_with("mutation-"))
+        .collect();
+    if mutation_steps.is_empty() {
+        return;
+    }
+    let mut covered = BTreeSet::new();
+    for step in mutation_steps {
+        covered.extend(extract_command_packages(&step.command));
+    }
+    for krate_dir in &inv.crates {
+        let cargo_path = root.join(krate_dir).join("Cargo.toml");
+        let Ok(toml_src) = fs::read_to_string(&cargo_path) else {
+            continue;
+        };
+        if let Some(pkg_name) = extract_package_name(&toml_src)
+            && !covered.contains(&pkg_name)
+        {
+            errors.push(format!(
+                "scheduled `mutation-*` steps omit workspace crate `{pkg_name}` ({krate_dir})"
+            ));
+        }
+    }
+}
+
 fn validate_sumex_pipeline(root: &Path, pipeline_src: &str) -> Result<usize, String> {
     let steps = parse_sumex_pipeline_steps(pipeline_src)?;
     let inv = build_workspace_inventory(root)?;
@@ -938,6 +1017,7 @@ fn validate_sumex_pipeline(root: &Path, pipeline_src: &str) -> Result<usize, Str
     for step in &steps {
         validate_step_rules(step, &inv, &declared_outputs, &mut errors);
     }
+    validate_mutation_crate_coverage(root, &steps, &inv, &mut errors);
     if !errors.is_empty() {
         return Err(format!(
             ".sumex/pipeline.ts CAS input validation failed ({} issue(s)):\n  - {}",
@@ -998,6 +1078,11 @@ mod tests {
         )?;
         write_file(root, "Cargo.lock", "")?;
         write_file(root, ".cargo/config.toml", "[alias]\nxtask = \"run\"\n")?;
+        write_file(
+            root,
+            ".cargo/mutants.toml",
+            "exclude_globs = [\"xtask/**\"]\n",
+        )?;
         write_file(root, "xtask/Cargo.toml", "[package]\nname = \"xtask\"\n")?;
         write_file(root, "xtask/src/main.rs", "fn main() {}\n")?;
         write_file(
@@ -1294,12 +1379,27 @@ step("coverage-xtask", { command: ["cargo", "llvm-cov", "-p", "xtask"], inputs: 
 step("verify-site", { command: ["cargo", "xtask", "build-site"], inputs: ["Cargo.toml", "Cargo.lock", ".cargo/config.toml", "xtask/Cargo.toml", "xtask/**/*.rs", "site/**/*", "docs/**/*"] });
 step("sast-uirapia", { command: ["cargo", "run", "--release", "-p", "uirapia", "--", "scan", "."], inputs: ["Cargo.toml", "Cargo.lock", ".cargo/config.toml", "uirapia.toml", "deny.toml", ".gitattributes", "LICENSE", "NOTICE", "README.md", "CHANGELOG.md", "GOVERNANCE.md", "CONTRIBUTING.md", "SECURITY.md", "CODE_OF_CONDUCT.md", "PRODUCT.md", "ROADMAP.md", "DESIGN.md", "install.sh", "changelog.d/**/*", "crates/**/Cargo.toml", "crates/**/*.rs", "crates/**/*.md", "crates/**/assets/**/*", "xtask/Cargo.toml", "xtask/**/*.rs", "fuzz/Cargo.toml", "fuzz/Cargo.lock", "fuzz/fuzz_targets/**/*.rs", "docs/**/*", "site/**/*", "rules/**/*", "integrations/**/*", "AGENTS.md", "crates/AGENTS.md", "rules/AGENTS.md", "CLAUDE.md", ".mcp.json", ".agents/**/*", ".cursor/**/*", ".vscode/**/*", ".github/**/*", ".sumex/**/*"] });
 step("release-check", { stage: "release", command: ["cargo", "xtask", "release-check"], inputs: ["Cargo.toml", "Cargo.lock", ".cargo/config.toml", "uirapia.toml", "deny.toml", ".gitattributes", "LICENSE", "NOTICE", "README.md", "CHANGELOG.md", "GOVERNANCE.md", "CONTRIBUTING.md", "SECURITY.md", "CODE_OF_CONDUCT.md", "PRODUCT.md", "ROADMAP.md", "DESIGN.md", "install.sh", "changelog.d/**/*", "crates/**/Cargo.toml", "crates/**/*.rs", "crates/**/*.md", "crates/**/assets/**/*", "xtask/Cargo.toml", "xtask/**/*.rs", "fuzz/Cargo.toml", "fuzz/Cargo.lock", "fuzz/fuzz_targets/**/*.rs", "docs/**/*", "site/**/*", "rules/**/*", "testdata/**/*", "integrations/**/*", "AGENTS.md", "crates/AGENTS.md", "rules/AGENTS.md", "CLAUDE.md", ".mcp.json", ".agents/**/*", ".cursor/**/*", ".vscode/**/*", ".github/**/*", ".sumex/**/*"] });
-step("mutation-core", { stage: "scheduled", command: ["cargo", "mutants", "-p", "demo"], inputs: ["Cargo.toml", "Cargo.lock", "uirapia.toml", "crates/**/Cargo.toml", "crates/**/*.rs", "crates/**/*.md", "crates/**/assets/**/*", "xtask/Cargo.toml", "xtask/**/*.rs"] });
-step("mutation-engines", { stage: "scheduled", command: ["cargo", "mutants", "-p", "demo"], inputs: ["Cargo.toml", "Cargo.lock", "uirapia.toml", "crates/**/Cargo.toml", "crates/**/*.rs", "crates/**/*.md", "crates/**/assets/**/*", "xtask/Cargo.toml", "xtask/**/*.rs", "rules/**/*", "testdata/**/*"] });
+step("mutation-core", { stage: "scheduled", command: ["cargo", "mutants", "-p", "demo"], inputs: ["Cargo.toml", "Cargo.lock", ".cargo/mutants.toml", "uirapia.toml", "crates/**/Cargo.toml", "crates/**/*.rs", "crates/**/*.md", "crates/**/assets/**/*", "xtask/Cargo.toml", "xtask/**/*.rs"] });
+step("mutation-engines", { stage: "scheduled", command: ["cargo", "mutants", "-p", "demo"], inputs: ["Cargo.toml", "Cargo.lock", ".cargo/mutants.toml", "uirapia.toml", "crates/**/Cargo.toml", "crates/**/*.rs", "crates/**/*.md", "crates/**/assets/**/*", "xtask/Cargo.toml", "xtask/**/*.rs", "rules/**/*", "testdata/**/*"] });
+step("mutation-sast", { stage: "scheduled", command: ["cargo", "mutants", "-p", "demo"], inputs: ["Cargo.toml", "Cargo.lock", ".cargo/mutants.toml", "uirapia.toml", "crates/**/Cargo.toml", "crates/**/*.rs", "crates/**/*.md", "crates/**/assets/**/*", "xtask/Cargo.toml", "xtask/**/*.rs", "rules/**/*", "testdata/**/*"] });
+step("mutation-protocols-cli", { stage: "scheduled", command: ["cargo", "mutants", "-p", "demo"], inputs: ["Cargo.toml", "Cargo.lock", ".cargo/mutants.toml", "uirapia.toml", ".github/workflows/ci.yml", "AGENTS.md", ".sumex/pipeline.ts", "crates/**/Cargo.toml", "crates/**/*.rs", "crates/**/*.md", "crates/**/tests/**/*.rs", "crates/**/assets/**/*", "xtask/Cargo.toml", "xtask/**/*.rs", "rules/**/*", "testdata/**/*", ".agents/skills/author-ast-rule/assets/rule.schema.json", "docs/tutorials/quickstart.md", "docs/reference/rules.md", "site/index.html", "install.sh"] });
 step("ossf-scorecard", { stage: "scheduled", command: ["cargo", "xtask", "scorecard-local"], inputs: ["Cargo.toml", "Cargo.lock", ".cargo/config.toml", "uirapia.toml", "deny.toml", ".gitattributes", "LICENSE", "NOTICE", "README.md", "CHANGELOG.md", "GOVERNANCE.md", "CONTRIBUTING.md", "SECURITY.md", "CODE_OF_CONDUCT.md", "PRODUCT.md", "ROADMAP.md", "DESIGN.md", "install.sh", "changelog.d/**/*", "crates/**/Cargo.toml", "crates/**/*.rs", "crates/**/*.md", "crates/**/assets/**/*", "xtask/Cargo.toml", "xtask/**/*.rs", "fuzz/Cargo.toml", "fuzz/Cargo.lock", "fuzz/fuzz_targets/**/*.rs", "docs/**/*", "site/**/*", "rules/**/*", "testdata/**/*", "integrations/**/*", ".github/**/*", ".sumex/**/*"] });
 "#;
         write_file(&root, ".sumex/pipeline.ts", pipeline)?;
         check_sumex_pipeline_inputs(&root)?;
+
+        let missing_mutant_crate = r#"
+step("mutation-core", {
+  stage: "scheduled",
+  command: ["cargo", "mutants", "--package=other"],
+  inputs: ["Cargo.toml", "Cargo.lock", ".cargo/mutants.toml", "uirapia.toml", "crates/**/Cargo.toml", "crates/**/*.rs", "crates/**/*.md", "crates/**/assets/**/*", "xtask/Cargo.toml", "xtask/**/*.rs"],
+});
+"#;
+        assert!(
+            validate_sumex_pipeline(&root, missing_mutant_crate)
+                .err()
+                .is_some_and(|e| e.contains("omit workspace crate `demo`"))
+        );
 
         let root_target_leak = r#"
 step("check", {

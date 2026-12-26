@@ -1,0 +1,12 @@
+# SPDX-License-Identifier: Apache-2.0
+# Shared configuration for `cargo mutants` (PR `--in-diff` and scheduled Sumex waves).
+
+exclude_globs = [
+  "xtask/**",
+  "fuzz/**",
+  "crates/*/tests/**",
+  "crates/*/benches/**",
+]
+cap_lints = true
+minimum_test_timeout = 20.0
+timeout_multiplier = 3.0

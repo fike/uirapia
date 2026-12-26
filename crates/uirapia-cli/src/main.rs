@@ -650,6 +650,15 @@ pub(crate) fn render_scan_report(
             filtered_report
                 .dependencies
                 .clone_from(&report.sbom_report.dependencies);
+            filtered_report
+                .services
+                .clone_from(&report.sbom_report.services);
+            filtered_report
+                .root_external_references
+                .clone_from(&report.sbom_report.root_external_references);
+            filtered_report
+                .tool_components
+                .clone_from(&report.sbom_report.tool_components);
             let bom = build_cyclonedx_bom_with_policy(
                 &report.workspace_name,
                 &filtered_report,

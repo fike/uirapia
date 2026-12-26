@@ -125,16 +125,18 @@ pub struct McpSbomRequest {
     pub path: String,
     pub format: String,
     pub with_vex: bool,
+    pub include_aibom: bool,
 }
 
 impl McpSbomRequest {
-    /// Constructs an [`McpSbomRequest`] for `path` in `format`.
+    /// Constructs an [`McpSbomRequest`] for `path` in `format` with `AIBOM` enabled by default.
     #[must_use]
     pub const fn new(path: String, format: String, with_vex: bool) -> Self {
         Self {
             path,
             format,
             with_vex,
+            include_aibom: true,
         }
     }
 }

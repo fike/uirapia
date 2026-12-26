@@ -1,0 +1,77 @@
+{
+  "$schema": "http://cyclonedx.org/schema/bom-1.6.schema.json",
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.6",
+  "serialNumber": "urn:uuid:01020304-0506-4708-890a-0b0c0d0e0f10",
+  "version": 1,
+  "metadata": {
+    "timestamp": "2026-12-26T00:00:00Z",
+    "tools": {
+      "components": [
+        {
+          "type": "application",
+          "name": "uirapia",
+          "version": "0.3.0"
+        }
+      ]
+    },
+    "component": {
+      "type": "application",
+      "bom-ref": "pkg:generic/demo-ai",
+      "name": "demo-ai",
+      "externalReferences": [
+        {
+          "type": "build-meta",
+          "url": "gitoid:blob:sha256:473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813",
+          "comment": "Source lockfile: Cargo.lock",
+          "hashes": [
+            {
+              "alg": "SHA-256",
+              "content": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+            }
+          ]
+        }
+      ]
+    }
+  },
+  "components": [
+    {
+      "type": "machine-learning-model",
+      "bom-ref": "pkg:generic/huggingface/demo-llm@sha256%3A0123456789ab",
+      "group": "huggingface",
+      "name": "demo-llm",
+      "version": "sha256:0123456789ab",
+      "purl": "pkg:generic/huggingface/demo-llm@sha256%3A0123456789ab",
+      "omniborId": [
+        "gitoid:blob:sha256:473a0f4c3be8a93681a267e3b1e9a7dcda1185436fe141f7749120a303721813"
+      ],
+      "modelCard": {
+        "modelParameters": {
+          "task": "text-generation",
+          "architectureFamily": "llama",
+          "modelArchitecture": "LlamaForCausalLM"
+        }
+      }
+    }
+  ],
+  "services": [
+    {
+      "bom-ref": "urn:uirapia:mcp-service:mcp:demo:01020304",
+      "group": "mcp",
+      "name": "demo",
+      "endpoints": [
+        "https://example.org/mcp"
+      ],
+      "authenticated": true
+    }
+  ],
+  "dependencies": [
+    {
+      "ref": "pkg:generic/demo-ai",
+      "dependsOn": [
+        "pkg:generic/huggingface/demo-llm@sha256%3A0123456789ab",
+        "urn:uirapia:mcp-service:mcp:demo:01020304"
+      ]
+    }
+  ]
+}

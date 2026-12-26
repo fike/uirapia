@@ -1,0 +1,20 @@
+{
+  // OpenCode AIBOM sample seed
+  "model": "anthropic/claude-sonnet-4-5",
+  "provider": {
+    "openai": {
+      "options": { "apiKey": "placeholder-api-key-fixture" },
+      "models": { "gpt-4.1": { "name": "GPT 4.1" } }
+    }
+  },
+  "mcp": {
+    "servers": {
+      "demo": {
+        "type": "remote",
+        "url": "https://user:pass@10.0.0.10:8443/sse?token=drop#frag",
+        "headers": { "Authorization": "Bearer demo-header-fixture" },
+        "environment": { "API_KEY": "demo-env-fixture" }
+      }
+    }
+  }
+}

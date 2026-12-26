@@ -3,6 +3,7 @@
 //! Infrastructure-as-Code (`Kubernetes`, `Helm`, `Terraform`, `Dockerfile`, `GitHub` Actions)
 //! and AI Agent/`MCP` configuration security auditor.
 
+mod aibom;
 mod cicd_docker;
 mod k8s_helm;
 mod mcp_audit;
@@ -11,6 +12,12 @@ mod sumex;
 mod terraform;
 
 use uirapia_core::{Confidence, CweId, EngineKind, Finding, RuleMetadata, ScannedFile, Severity};
+
+pub use aibom::{
+    AibomExtraction, MAX_AIBOM_ENTRIES_PER_FILE, MAX_AIBOM_JSON_DEPTH, extract_aibom_from_file,
+    extract_aibom_from_weight_file, is_aibom_manifest_path, is_binary_model_weight_path,
+    sanitize_aibom_endpoint_url,
+};
 
 pub use cicd_docker::{
     RULE_DOCKER_ROOT_USER, RULE_DOCKER_TLS_BYPASS, RULE_GHA_SCRIPT_INJECTION,

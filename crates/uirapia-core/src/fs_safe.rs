@@ -14,6 +14,7 @@ use sha2::{Digest, Sha256};
 
 use crate::error::CoreError;
 use crate::fingerprint::sha256_to_hex;
+use crate::omnibor::{ArtifactDigests, StreamingArtifactHasher};
 
 #[cfg(unix)]
 const fn unix_o_nonblock_flag() -> i32 {
@@ -466,7 +467,7 @@ pub fn sha256_file_hex(path: &Path) -> Result<String, CoreError> {
         }
     })?;
     let mut hasher = Sha256::new();
-    let mut buf = [0u8; 16 * 1024];
+    let mut buf = [0u8; 16_384];
     loop {
         let n = file
             .read(&mut buf)
@@ -479,6 +480,63 @@ pub fn sha256_file_hex(path: &Path) -> Result<String, CoreError> {
         }
     }
     Ok(sha256_to_hex(hasher.finalize()))
+}
+
+/// Streams `path` in `16 KiB` chunks into both raw `SHA-256` and `OmniBOR` `gitoid:blob:sha256`
+/// hashers after verifying it is a regular file (and non-symlinked with `O_NOFOLLOW` +
+/// `O_NONBLOCK` + `(dev, ino)` verification on Unix when `reject_symlink` is `true`).
+///
+/// Fails closed with [`CoreError::PathPolicy`] if the file exceeds `max_bytes` or changes length
+/// while being read.
+///
+/// # Examples
+///
+/// ```
+/// let dir = tempfile::tempdir().unwrap();
+/// let path = dir.path().join("artifact.bin");
+/// std::fs::write(&path, b"hello").unwrap();
+///
+/// let digests = uirapia_core::compute_file_artifact_digests(&path, Some(16), true).unwrap();
+/// assert_eq!(digests, uirapia_core::compute_artifact_digests_bytes(b"hello"));
+/// ```
+pub fn compute_file_artifact_digests(
+    path: &Path,
+    max_bytes: Option<u64>,
+    reject_symlink: bool,
+) -> Result<ArtifactDigests, CoreError> {
+    let (file, fd_meta) = open_regular_file_checked(path, max_bytes, reject_symlink)?;
+    let expected_len = fd_meta.len();
+    let mut hasher = StreamingArtifactHasher::new(expected_len);
+    let mut reader: Box<dyn Read> = match max_bytes {
+        Some(limit) => Box::new(file.take(limit.saturating_add(1))),
+        None => Box::new(file),
+    };
+    let mut buf = [0u8; 16_384];
+    loop {
+        let n = reader
+            .read(&mut buf)
+            .map_err(|err| CoreError::Io(format!("failed reading `{}`: {err}", path.display())))?;
+        if n == 0 {
+            break;
+        }
+        if let Some(chunk) = buf.get(..n) {
+            hasher.update(chunk);
+        }
+        if let Some(limit) = max_bytes
+            && hasher.bytes_hashed() > limit
+        {
+            return Err(CoreError::PathPolicy(format!(
+                "file `{}` exceeds {limit} byte limit",
+                path.display()
+            )));
+        }
+    }
+    hasher.finish().map_err(|err| {
+        CoreError::PathPolicy(format!(
+            "refusing concurrently modified `{}`: {err}",
+            path.display()
+        ))
+    })
 }
 
 fn resolve_confined_rel(root: &Path, target: &Path) -> Option<(PathBuf, PathBuf)> {
@@ -1047,5 +1105,42 @@ mod tests {
                 .is_err_and(|err| err.to_string().contains("failed inspecting target")),
             "unexpected non-dir-parent result: {non_dir_parent_err:?}"
         );
+    }
+
+    #[test]
+    fn compute_file_artifact_digests_enforces_exact_bounds_and_rejects_symlinks() {
+        let Ok(tmp) = tempfile::tempdir() else {
+            return;
+        };
+        let path = tmp.path().join("model.bin");
+        let payload = b"tiny-weights";
+        assert!(fs::write(&path, payload).is_ok());
+
+        let exact = compute_file_artifact_digests(&path, Some(payload.len() as u64), true);
+        assert_eq!(
+            exact.ok(),
+            Some(crate::compute_artifact_digests_bytes(payload))
+        );
+
+        let unlimited = compute_file_artifact_digests(&path, None, true);
+        assert_eq!(
+            unlimited.ok(),
+            Some(crate::compute_artifact_digests_bytes(payload))
+        );
+
+        let too_small =
+            compute_file_artifact_digests(&path, Some((payload.len() - 1) as u64), true);
+        assert!(matches!(too_small, Err(CoreError::PathPolicy(_))));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let link = tmp.path().join("model-link.bin");
+            assert!(symlink(&path, &link).is_ok());
+            assert!(matches!(
+                compute_file_artifact_digests(&link, Some(64), true),
+                Err(CoreError::SymlinkRejected(_))
+            ));
+        }
     }
 }

@@ -3,17 +3,22 @@
 //! Single-pass multi-engine scan execution, `SBOM` / `VEX` generation, and the unified
 //! [`finalize_findings`] post-collection stage shared across `scan`, `image`, `plugin`, and `lsp`.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use rayon::prelude::*;
 use uirapia_core::{
     Baseline, ContextSectionConfig, DEFAULT_MAX_ADVISORY_AGE_HOURS, Finding, GitHistoryMode,
-    RuleMetadata, SbomReport, ScanAdvisoriesStatus, ScannedFile, Severity, SsvcDecision,
-    SuppressedFinding, UirapiaConfig, VexAuthority, VexPolicy, WalkConfig, apply_ssvc_assessment,
-    apply_ssvc_assessments, discover_workspace_candidates, first_line_exceeding_bytes,
-    load_scanned_file, sort_findings_deterministic,
+    RuleMetadata, SbomComponent, SbomExternalReference, SbomReport, SbomService,
+    ScanAdvisoriesStatus, ScannedFile, Severity, SsvcDecision, SuppressedFinding, UirapiaConfig,
+    VexAuthority, VexPolicy, WalkConfig, apply_ssvc_assessment, apply_ssvc_assessments,
+    discover_workspace_candidates, first_line_exceeding_bytes, load_scanned_file,
+    sort_findings_deterministic,
+};
+use uirapia_iac::{
+    AibomExtraction, extract_aibom_from_file, extract_aibom_from_weight_file,
+    is_aibom_manifest_path, is_binary_model_weight_path,
 };
 use uirapia_sarif::{VexTargetScope, discover_vex_files, load_vex_files_into_policy};
 
@@ -22,6 +27,28 @@ use crate::workspace_ctx::{
     DEFAULT_ADVISORY_CACHE_FILENAME, PreparedTarget, ScanError, prepare_target,
     rebase_exclude_prefixes, resolve_custom_rules, workspace_display_name,
 };
+
+/// Whether `AIBOM` components, `MCP` services, and AI/ML SDK tags are included in `SBOM` output.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum AibomMode {
+    #[default]
+    Include,
+    Exclude,
+}
+
+impl AibomMode {
+    pub(crate) const fn from_include_flag(include: bool) -> Self {
+        if include {
+            Self::Include
+        } else {
+            Self::Exclude
+        }
+    }
+
+    pub(crate) const fn is_included(self) -> bool {
+        matches!(self, Self::Include)
+    }
+}
 
 /// Whether upstream vendor and external `VEX` layers (`VendorCsaf`, `ExternalOpenVex`) are applied.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -190,11 +217,145 @@ pub(crate) fn dedup_and_sort(findings: Vec<Finding>) -> Vec<Finding> {
     unique
 }
 
+fn merge_component_entry(target: &mut SbomComponent, incoming: SbomComponent) {
+    for manifest in incoming.manifest_paths {
+        if !target.manifest_paths.contains(&manifest) {
+            target.manifest_paths.push(manifest);
+        }
+    }
+    for hash in incoming.hashes {
+        if !target.hashes.contains(&hash) {
+            target.hashes.push(hash);
+        }
+    }
+    if target.omnibor_gitoid.is_none() {
+        target.omnibor_gitoid = incoming.omnibor_gitoid;
+    }
+    for ext_ref in incoming.external_references {
+        if !target.external_references.iter().any(|existing| {
+            existing.kind == ext_ref.kind
+                && existing.url == ext_ref.url
+                && existing.comment == ext_ref.comment
+        }) {
+            target.external_references.push(ext_ref);
+        }
+    }
+    for prop in incoming.properties {
+        if !target.properties.contains(&prop) {
+            target.properties.push(prop);
+        }
+    }
+    if target.model_card.is_none() {
+        target.model_card = incoming.model_card;
+    }
+}
+
+fn merge_aibom_into_report(
+    report: &mut SbomReport,
+    extractions: Vec<AibomExtraction>,
+    weight_components: Vec<SbomComponent>,
+    aibom_mode: AibomMode,
+) {
+    if !aibom_mode.is_included() {
+        return;
+    }
+    let mut comp_map: BTreeMap<String, SbomComponent> = BTreeMap::new();
+    for comp in report.components.drain(..) {
+        comp_map
+            .entry(comp.purl.clone())
+            .and_modify(|existing| merge_component_entry(existing, comp.clone()))
+            .or_insert(comp);
+    }
+    let mut svc_map: BTreeMap<String, SbomService> = BTreeMap::new();
+    for svc in report.services.drain(..) {
+        svc_map.entry(svc.bom_ref.clone()).or_insert(svc);
+    }
+    let mut root_refs: BTreeMap<(String, String), SbomExternalReference> = BTreeMap::new();
+    for ext in report.root_external_references.drain(..) {
+        let key = (ext.url.clone(), ext.comment.clone().unwrap_or_default());
+        root_refs.entry(key).or_insert(ext);
+    }
+
+    for ext in extractions {
+        for comp in ext.components {
+            comp_map
+                .entry(comp.purl.clone())
+                .and_modify(|existing| merge_component_entry(existing, comp.clone()))
+                .or_insert(comp);
+        }
+        for svc in ext.services {
+            svc_map.entry(svc.bom_ref.clone()).or_insert(svc);
+        }
+        for r in ext.root_external_references {
+            let key = (r.url.clone(), r.comment.clone().unwrap_or_default());
+            root_refs.entry(key).or_insert(r);
+        }
+    }
+    for comp in weight_components {
+        comp_map
+            .entry(comp.purl.clone())
+            .and_modify(|existing| merge_component_entry(existing, comp.clone()))
+            .or_insert(comp);
+    }
+
+    let mut merged_components: Vec<SbomComponent> = comp_map.into_values().collect();
+    uirapia_sca::annotate_ai_ml_sdk_components(&mut merged_components);
+    report.components = merged_components;
+    report.services = svc_map.into_values().collect();
+    report.root_external_references = root_refs.into_values().collect();
+}
+
+pub(crate) fn scrub_sbom_report(report: &mut SbomReport) {
+    let scrub_opt = |opt: &mut Option<String>| {
+        if let Some(val) = opt.take() {
+            *opt = Some(uirapia_secrets::scrub_secrets(&val));
+        }
+    };
+    let scrub_refs = |refs: &mut Vec<SbomExternalReference>| {
+        for r in refs {
+            if !uirapia_core::is_valid_omnibor_gitoid(&r.url) {
+                r.url = uirapia_secrets::scrub_secrets(&r.url);
+            }
+            scrub_opt(&mut r.comment);
+        }
+    };
+    let scrub_props = |props: &mut Vec<uirapia_core::SbomProperty>| {
+        for p in props {
+            p.name = uirapia_secrets::scrub_secrets(&p.name);
+            p.value = uirapia_secrets::scrub_secrets(&p.value);
+        }
+    };
+    for comp in &mut report.components {
+        comp.name = uirapia_secrets::scrub_secrets(&comp.name);
+        scrub_opt(&mut comp.group);
+        scrub_props(&mut comp.properties);
+        scrub_refs(&mut comp.external_references);
+    }
+    for svc in &mut report.services {
+        svc.name = uirapia_secrets::scrub_secrets(&svc.name);
+        scrub_opt(&mut svc.group);
+        scrub_opt(&mut svc.description);
+        for ep in &mut svc.endpoints {
+            *ep = uirapia_secrets::scrub_secrets(ep);
+        }
+        scrub_props(&mut svc.properties);
+        scrub_refs(&mut svc.external_references);
+    }
+    scrub_refs(&mut report.root_external_references);
+    for tool in &mut report.tool_components {
+        tool.name = uirapia_secrets::scrub_secrets(&tool.name);
+        scrub_opt(&mut tool.description);
+        scrub_props(&mut tool.properties);
+        scrub_refs(&mut tool.external_references);
+    }
+}
+
 #[derive(Default)]
 struct StreamAcc {
     files_scanned: usize,
     findings: Vec<Finding>,
     sbom_report: SbomReport,
+    aibom_extractions: Vec<AibomExtraction>,
     skipped_long_line_files: Vec<SkippedLongLineFile>,
     slow_files: Vec<SlowFileTiming>,
 }
@@ -268,6 +429,9 @@ fn scan_candidate_into(
     acc.files_scanned += 1;
     acc.findings
         .extend(scan_non_sca_engines(&file, params.custom_rules));
+    if params.collect_sbom {
+        acc.aibom_extractions.push(extract_aibom_from_file(&file));
+    }
     on_file(&file);
     record_slow_file(
         started,
@@ -314,6 +478,155 @@ fn observe_untouched_workspace_imports(
     Ok(())
 }
 
+fn collect_weight_components(
+    canonical_root: &Path,
+    weight_paths: Vec<(PathBuf, PathBuf)>,
+    max_file_bytes: u64,
+) -> Vec<SbomComponent> {
+    weight_paths
+        .into_par_iter()
+        .filter_map(|(abs_path, rel_path)| {
+            extract_aibom_from_weight_file(canonical_root, &abs_path, &rel_path, max_file_bytes)
+        })
+        .collect()
+}
+
+fn finalize_sbom_aibom(
+    sbom_report: &mut SbomReport,
+    extractions: Vec<AibomExtraction>,
+    weight_components: Vec<SbomComponent>,
+    aibom_mode: AibomMode,
+) {
+    merge_aibom_into_report(sbom_report, extractions, weight_components, aibom_mode);
+    scrub_sbom_report(sbom_report);
+}
+
+struct FastSbomInputs<'a> {
+    canonical_root: &'a Path,
+    max_file_bytes: u64,
+    workspace_name: String,
+    loaded_baseline: Option<Baseline>,
+    lockfile_paths: Vec<(PathBuf, PathBuf)>,
+    aibom_paths: Vec<(PathBuf, PathBuf)>,
+    weight_components: Vec<SbomComponent>,
+    aibom_mode: AibomMode,
+}
+
+fn generate_fast_workspace_sbom(inputs: FastSbomInputs<'_>) -> SbomOutput {
+    let mut lockfiles = Vec::with_capacity(inputs.lockfile_paths.len());
+    for (abs_path, rel_path) in inputs.lockfile_paths {
+        if let Some(f) = load_scanned_file(
+            inputs.canonical_root,
+            &abs_path,
+            rel_path,
+            inputs.max_file_bytes,
+        ) {
+            lockfiles.push(f);
+        }
+    }
+    let mut aibom_extractions = Vec::new();
+    let mut aibom_count = 0usize;
+    for (abs_path, rel_path) in inputs.aibom_paths {
+        if let Some(f) = load_scanned_file(
+            inputs.canonical_root,
+            &abs_path,
+            rel_path,
+            inputs.max_file_bytes,
+        ) {
+            aibom_count += 1;
+            aibom_extractions.push(extract_aibom_from_file(&f));
+        }
+    }
+    let files_scanned = lockfiles.len() + aibom_count + inputs.weight_components.len();
+    let mut report = uirapia_sca::collect_lockfile_sbom_report(&lockfiles);
+    finalize_sbom_aibom(
+        &mut report,
+        aibom_extractions,
+        inputs.weight_components,
+        inputs.aibom_mode,
+    );
+    SbomOutput {
+        workspace_name: inputs.workspace_name,
+        report,
+        loaded_baseline: inputs.loaded_baseline,
+        files_scanned,
+    }
+}
+
+struct VexSbomInputs<'a> {
+    canonical_root: &'a Path,
+    max_file_bytes: u64,
+    resolved_advisory_db: Option<&'a Path>,
+    workspace_name: String,
+    loaded_baseline: Option<Baseline>,
+    lockfile_paths: Vec<(PathBuf, PathBuf)>,
+    source_paths: Vec<(PathBuf, PathBuf)>,
+    weight_components: Vec<SbomComponent>,
+    aibom_mode: AibomMode,
+}
+
+fn generate_vex_workspace_sbom(inputs: VexSbomInputs<'_>) -> Result<SbomOutput, ScanError> {
+    let include_aibom = inputs.aibom_mode.is_included();
+    let mut builder =
+        uirapia_sca::ScaWatchBuilder::new_with_inventory(inputs.resolved_advisory_db, true)
+            .map_err(ScanError::ConfigOrInput)?;
+    let mut files_scanned = 0usize;
+    for (abs_path, rel_path) in inputs.lockfile_paths {
+        if let Some(f) = load_scanned_file(
+            inputs.canonical_root,
+            &abs_path,
+            rel_path,
+            inputs.max_file_bytes,
+        ) {
+            files_scanned += 1;
+            builder.ingest_lockfile(&f);
+        }
+    }
+    let plan = builder.build();
+    let (src_count, aibom_extractions) = inputs
+        .source_paths
+        .into_par_iter()
+        .fold(
+            || (0usize, Vec::new()),
+            |(mut count, mut exts), (abs_path, rel_path)| {
+                if let Some(f) = load_scanned_file(
+                    inputs.canonical_root,
+                    &abs_path,
+                    rel_path,
+                    inputs.max_file_bytes,
+                ) {
+                    count += 1;
+                    if include_aibom {
+                        exts.push(extract_aibom_from_file(&f));
+                    }
+                    plan.observe_source_file(&f);
+                }
+                (count, exts)
+            },
+        )
+        .reduce(
+            || (0usize, Vec::new()),
+            |(lc, mut le), (rc, mut re)| {
+                le.append(&mut re);
+                (lc + rc, le)
+            },
+        );
+    files_scanned += src_count + inputs.weight_components.len();
+    let (_findings, mut report) = plan.finish_with_sbom();
+    finalize_sbom_aibom(
+        &mut report,
+        aibom_extractions,
+        inputs.weight_components,
+        inputs.aibom_mode,
+    );
+    Ok(SbomOutput {
+        workspace_name: inputs.workspace_name,
+        report,
+        loaded_baseline: inputs.loaded_baseline,
+        files_scanned,
+    })
+}
+
 fn stream_scan_candidates(params: &StreamScanParams<'_>) -> Result<StreamAcc, ScanError> {
     let mut lockfile_paths = Vec::new();
     let mut source_paths = Vec::with_capacity(params.candidate_paths.len());
@@ -324,6 +637,15 @@ fn stream_scan_candidates(params: &StreamScanParams<'_>) -> Result<StreamAcc, Sc
             source_paths.push(pair);
         }
     }
+    let weight_paths = if params.collect_sbom {
+        source_paths
+            .iter()
+            .filter(|(_, rel)| is_binary_model_weight_path(rel))
+            .cloned()
+            .collect()
+    } else {
+        Vec::new()
+    };
     lockfile_paths.sort_by(|a, b| a.1.cmp(&b.1));
     let has_changed_lockfiles = !lockfile_paths.is_empty();
     let seen_source_rels: HashSet<PathBuf> =
@@ -361,6 +683,7 @@ fn stream_scan_candidates(params: &StreamScanParams<'_>) -> Result<StreamAcc, Sc
         .reduce(StreamAcc::default, |mut left, mut right| {
             left.files_scanned += right.files_scanned;
             left.findings.append(&mut right.findings);
+            left.aibom_extractions.append(&mut right.aibom_extractions);
             left.skipped_long_line_files
                 .append(&mut right.skipped_long_line_files);
             left.slow_files.append(&mut right.slow_files);
@@ -382,6 +705,8 @@ fn stream_scan_candidates(params: &StreamScanParams<'_>) -> Result<StreamAcc, Sc
 
     acc.files_scanned += lockfile_acc.files_scanned;
     acc.findings.append(&mut lockfile_acc.findings);
+    acc.aibom_extractions
+        .append(&mut lockfile_acc.aibom_extractions);
     acc.skipped_long_line_files
         .append(&mut lockfile_acc.skipped_long_line_files);
     acc.slow_files.append(&mut lockfile_acc.slow_files);
@@ -392,7 +717,18 @@ fn stream_scan_candidates(params: &StreamScanParams<'_>) -> Result<StreamAcc, Sc
             .cmp(&a.elapsed_ms)
             .then_with(|| a.rel_path.cmp(&b.rel_path))
     });
-    let (sca_findings, sbom_report) = sca_plan.finish_with_sbom();
+    let (sca_findings, mut sbom_report) = sca_plan.finish_with_sbom();
+    if params.collect_sbom {
+        let weight_components =
+            collect_weight_components(params.canonical_root, weight_paths, params.max_file_bytes);
+        finalize_sbom_aibom(
+            &mut sbom_report,
+            acc.aibom_extractions,
+            weight_components,
+            AibomMode::Include,
+        );
+        acc.aibom_extractions = Vec::new();
+    }
     acc.findings.extend(sca_findings);
     acc.sbom_report = sbom_report;
     Ok(acc)
@@ -666,11 +1002,12 @@ pub(crate) fn execute_scan(inv: &ScanInvocation) -> Result<ScanReport, ScanError
     })
 }
 
-/// Generates an `SBOM` / `VEX` inventory for `target`: `O(L)` lockfile-only fast path when
+/// Generates an `SBOM` / `AIBOM` / `VEX` inventory for `target`: `O(L + A)` fast path when
 /// `with_vex == false`, or lockfiles + parallel import reachability when `with_vex == true`.
 pub(crate) fn generate_workspace_sbom(
     target: &Path,
     with_vex: bool,
+    aibom_mode: AibomMode,
     advisory_db_path: Option<&Path>,
     baseline_path: Option<&Path>,
 ) -> Result<SbomOutput, ScanError> {
@@ -682,80 +1019,61 @@ pub(crate) fn generate_workspace_sbom(
         None
     };
 
+    let include_aibom = aibom_mode.is_included();
     let mut lockfile_paths = Vec::new();
+    let mut aibom_paths = Vec::new();
+    let mut weight_paths = Vec::new();
     let mut source_paths = Vec::new();
     for pair in prep.candidate_paths {
         if uirapia_sca::is_lockfile_path(&pair.1) {
             lockfile_paths.push(pair);
-        } else if with_vex {
-            source_paths.push(pair);
+        } else {
+            if include_aibom {
+                if is_aibom_manifest_path(&pair.1) {
+                    aibom_paths.push(pair.clone());
+                }
+                if is_binary_model_weight_path(&pair.1) {
+                    weight_paths.push(pair.clone());
+                }
+            }
+            if with_vex {
+                source_paths.push(pair);
+            }
         }
     }
     lockfile_paths.sort_by(|a, b| a.1.cmp(&b.1));
+    aibom_paths.sort_by(|a, b| a.1.cmp(&b.1));
+    weight_paths.sort_by(|a, b| a.1.cmp(&b.1));
+
+    let weight_components = if include_aibom {
+        collect_weight_components(&prep.canonical_root, weight_paths, prep.max_file_bytes)
+    } else {
+        Vec::new()
+    };
 
     if !with_vex {
-        let mut lockfiles = Vec::with_capacity(lockfile_paths.len());
-        for (abs_path, rel_path) in lockfile_paths {
-            if let Some(f) = load_scanned_file(
-                &prep.canonical_root,
-                &abs_path,
-                rel_path,
-                prep.max_file_bytes,
-            ) {
-                lockfiles.push(f);
-            }
-        }
-        let files_scanned = lockfiles.len();
-        let components = uirapia_sca::collect_lockfile_components(&lockfiles);
-        return Ok(SbomOutput {
+        return Ok(generate_fast_workspace_sbom(FastSbomInputs {
+            canonical_root: &prep.canonical_root,
+            max_file_bytes: prep.max_file_bytes,
             workspace_name,
-            report: SbomReport::new(components, Vec::new()),
             loaded_baseline,
-            files_scanned,
-        });
+            lockfile_paths,
+            aibom_paths,
+            weight_components,
+            aibom_mode,
+        }));
     }
 
-    let mut builder = uirapia_sca::ScaWatchBuilder::new_with_inventory(
-        prep.resolved_advisory_db.as_deref(),
-        true,
-    )
-    .map_err(ScanError::ConfigOrInput)?;
-    let mut files_scanned = 0usize;
-    for (abs_path, rel_path) in lockfile_paths {
-        if let Some(f) = load_scanned_file(
-            &prep.canonical_root,
-            &abs_path,
-            rel_path,
-            prep.max_file_bytes,
-        ) {
-            files_scanned += 1;
-            builder.ingest_lockfile(&f);
-        }
-    }
-    let plan = builder.build();
-    let src_count: usize = source_paths
-        .into_par_iter()
-        .map(|(abs_path, rel_path)| {
-            if let Some(f) = load_scanned_file(
-                &prep.canonical_root,
-                &abs_path,
-                rel_path,
-                prep.max_file_bytes,
-            ) {
-                plan.observe_source_file(&f);
-                1usize
-            } else {
-                0usize
-            }
-        })
-        .sum();
-    files_scanned += src_count;
-    let (_findings, report) = plan.finish_with_sbom();
-    Ok(SbomOutput {
+    generate_vex_workspace_sbom(VexSbomInputs {
+        canonical_root: &prep.canonical_root,
+        max_file_bytes: prep.max_file_bytes,
+        resolved_advisory_db: prep.resolved_advisory_db.as_deref(),
         workspace_name,
-        report,
         loaded_baseline,
-        files_scanned,
+        lockfile_paths,
+        source_paths,
+        weight_components,
+        aibom_mode,
     })
 }
 
@@ -855,6 +1173,179 @@ mod tests {
             assert!(!second.message.contains(tok));
             assert!(!second.snippet.as_deref().unwrap_or("").contains(tok));
             assert_eq!(second.vex_status.as_deref(), Some("under_investigation"));
+        }
+    }
+
+    #[test]
+    fn merge_component_entry_deduplicates_and_merges_distinct_metadata() {
+        let mut target = SbomComponent::new(
+            "demo".to_string(),
+            "1.0.0".to_string(),
+            "cargo".to_string(),
+            "pkg:cargo/demo@1.0.0".to_string(),
+            vec!["a.lock".to_string()],
+        );
+        let h1 = uirapia_core::SbomHash::new("SHA-256".to_string(), "1".repeat(64));
+        let h2 = uirapia_core::SbomHash::new("SHA-256".to_string(), "2".repeat(64));
+        target.hashes.push(h1.clone());
+        let mut er1 = SbomExternalReference::new("build-meta".to_string(), "u1".to_string());
+        er1.comment = Some("c1".to_string());
+        target.external_references.push(er1.clone());
+        let p1 = uirapia_core::SbomProperty::new("k1".to_string(), "v1".to_string());
+        let p2 = uirapia_core::SbomProperty::new("k2".to_string(), "v2".to_string());
+        target.properties.push(p1.clone());
+
+        let mut incoming = target.clone();
+        incoming.manifest_paths.push("b.lock".to_string());
+        incoming.hashes.push(h2.clone());
+        incoming.omnibor_gitoid = Some(format!("gitoid:blob:sha256:{}", "a".repeat(64)));
+        let mut er_kind = er1.clone();
+        er_kind.kind = "evidence".to_string();
+        let mut er_url = er1.clone();
+        er_url.url = "u2".to_string();
+        let mut er_comment = er1.clone();
+        er_comment.comment = Some("c2".to_string());
+        incoming
+            .external_references
+            .extend([er_kind.clone(), er_url.clone(), er_comment.clone()]);
+        incoming.properties.push(p2.clone());
+        let mut card = uirapia_core::SbomModelCard::default();
+        card.architecture_family = Some("llama".to_string());
+        incoming.model_card = Some(card);
+
+        merge_component_entry(&mut target, incoming);
+        assert_eq!(target.manifest_paths, vec!["a.lock", "b.lock"]);
+        assert_eq!(target.hashes, vec![h1, h2]);
+        assert!(target.omnibor_gitoid.is_some());
+        assert_eq!(
+            target.external_references,
+            vec![er1, er_kind, er_url, er_comment]
+        );
+        assert_eq!(target.properties, vec![p1, p2]);
+        assert!(target.model_card.is_some());
+
+        let saved_gitoid = target.omnibor_gitoid.clone();
+        let saved_card = target.model_card.clone();
+        let mut overwrite = SbomComponent::new(
+            "demo".to_string(),
+            "1.0.0".to_string(),
+            "cargo".to_string(),
+            "pkg:cargo/demo@1.0.0".to_string(),
+            Vec::new(),
+        );
+        overwrite.omnibor_gitoid = Some(format!("gitoid:blob:sha256:{}", "b".repeat(64)));
+        let mut card2 = uirapia_core::SbomModelCard::default();
+        card2.architecture_family = Some("qwen".to_string());
+        overwrite.model_card = Some(card2);
+        merge_component_entry(&mut target, overwrite);
+        assert_eq!(target.omnibor_gitoid, saved_gitoid);
+        assert_eq!(target.model_card, saved_card);
+    }
+
+    #[test]
+    fn scrub_sbom_report_redacts_secrets_and_preserves_omnibor_gitoids() {
+        let tok = concat!("ghp_", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8");
+        let valid_gitoid = format!("gitoid:blob:sha256:{}", "f".repeat(64));
+        let mut report = SbomReport::default();
+        let mut comp = SbomComponent::new(
+            format!("pkg-{tok}"),
+            "1.0.0".to_string(),
+            "cargo".to_string(),
+            "pkg:cargo/demo@1.0.0".to_string(),
+            Vec::new(),
+        );
+        comp.external_references.push(SbomExternalReference::new(
+            "build-meta".to_string(),
+            valid_gitoid.clone(),
+        ));
+        comp.external_references.push(SbomExternalReference::new(
+            "vcs".to_string(),
+            format!("https://example.org/{tok}"),
+        ));
+        report.components.push(comp);
+        let mut svc = SbomService::new("urn:svc:1".to_string(), "srv".to_string());
+        svc.endpoints.push(format!("https://example.org/{tok}"));
+        report.services.push(svc);
+        let mut tool = uirapia_core::SbomToolComponent::new("tool".to_string());
+        tool.description = Some(format!("uses {tok}"));
+        report.tool_components.push(tool);
+
+        scrub_sbom_report(&mut report);
+        let serialized = format!("{report:?}");
+        assert!(!serialized.contains(tok));
+        assert!(
+            report
+                .components
+                .first()
+                .is_some_and(|c| c.external_references.iter().any(|r| r.url == valid_gitoid))
+        );
+    }
+
+    #[test]
+    fn generate_workspace_sbom_tracks_exact_files_scanned_for_fast_and_vex() {
+        let Ok(tmp) = tempfile::TempDir::new() else {
+            return;
+        };
+        let root = tmp.path();
+        assert!(std::fs::create_dir_all(root.join("a")).is_ok());
+        assert!(std::fs::create_dir_all(root.join("b")).is_ok());
+        assert!(std::fs::create_dir_all(root.join("src")).is_ok());
+        let lock = "version = 3\n\n[[package]]\nname = \"demo\"\nversion = \"1.0.0\"\n";
+        assert!(std::fs::write(root.join("a/Cargo.lock"), lock).is_ok());
+        assert!(std::fs::write(root.join("b/Cargo.lock"), lock).is_ok());
+        assert!(
+            std::fs::write(
+                root.join(".mcp.json"),
+                r#"{"mcpServers":{"srv":{"command":"npx","args":["pkg@1.0.0"]}}}"#,
+            )
+            .is_ok()
+        );
+        assert!(std::fs::write(root.join("Modelfile"), "FROM llama3.2:latest\n").is_ok());
+        assert!(std::fs::write(root.join("AGENTS.md"), "# Agents\n").is_ok());
+        assert!(std::fs::write(root.join("m1.onnx"), vec![0xffu8; 8]).is_ok());
+        assert!(std::fs::write(root.join("m2.gguf"), vec![0xfeu8; 8]).is_ok());
+        assert!(std::fs::write(root.join("m3.safetensors"), vec![0xfdu8; 8]).is_ok());
+        assert!(std::fs::write(root.join("src/lib.rs"), "pub fn ok() {}\n").is_ok());
+        assert!(std::fs::write(root.join("src/extra.rs"), "pub fn extra() {}\n").is_ok());
+
+        let fast_inc = generate_workspace_sbom(root, false, AibomMode::Include, None, None);
+        assert!(fast_inc.is_ok(), "fast inc failed: {fast_inc:?}");
+        if let Ok(out) = fast_inc {
+            assert_eq!(out.files_scanned, 8);
+            assert_ne!(out.report.services.len(), 0);
+        }
+
+        let fast_exc = generate_workspace_sbom(root, false, AibomMode::Exclude, None, None);
+        assert!(fast_exc.is_ok(), "fast exc failed: {fast_exc:?}");
+        if let Ok(out) = fast_exc {
+            assert_eq!(out.files_scanned, 2);
+            assert_eq!(out.report.services.len(), 0);
+            assert!(
+                !out.report
+                    .components
+                    .iter()
+                    .any(|c| c.ecosystem == "onnx" || c.ecosystem == "gguf")
+            );
+        }
+
+        let vex_inc = generate_workspace_sbom(root, true, AibomMode::Include, None, None);
+        assert!(vex_inc.is_ok(), "vex inc failed: {vex_inc:?}");
+        if let Ok(out) = vex_inc {
+            assert_eq!(out.files_scanned, 10);
+            assert_ne!(out.report.services.len(), 0);
+        }
+
+        let vex_exc = generate_workspace_sbom(root, true, AibomMode::Exclude, None, None);
+        assert!(vex_exc.is_ok(), "vex exc failed: {vex_exc:?}");
+        if let Ok(out) = vex_exc {
+            assert_eq!(out.files_scanned, 7);
+            assert_eq!(out.report.services.len(), 0);
+            assert!(
+                !out.report
+                    .components
+                    .iter()
+                    .any(|c| c.ecosystem == "onnx" || c.ecosystem == "gguf")
+            );
         }
     }
 }

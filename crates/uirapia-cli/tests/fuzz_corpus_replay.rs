@@ -16,16 +16,19 @@ use std::sync::LazyLock;
 use serde_json::{Value, json};
 use uirapia_core::{
     Baseline, Bod2604Sla, Confidence, CweId, EngineKind, Finding, GitHistoryMode, LineIndex,
-    MissionImpact, RuleMetadata, SbomComponent, SbomReport, SbomVulnerability,
+    MissionImpact, RuleMetadata, SbomComponent, SbomComponentType, SbomExternalReference, SbomHash,
+    SbomModelCard, SbomProperty, SbomReport, SbomService, SbomToolComponent, SbomVulnerability,
     ScanAdvisoriesStatus, ScannedFile, Severity, SourcePosition, SsvcDecision,
-    apply_lsp_utf16_change, compute_fingerprint, compute_fingerprint_v2,
-    compute_secret_fingerprint_v2, decode_text_bytes, discover_workspace_root,
-    first_line_exceeding_bytes, is_probably_binary, normalize_rel_path, normalize_structural_token,
-    parse_cpe23, parse_purl, parse_uirapia_config_toml, redact_secret, sanitize_metadata_field,
+    apply_lsp_utf16_change, compute_artifact_digests_bytes, compute_fingerprint,
+    compute_fingerprint_v2, compute_secret_fingerprint_v2, decode_text_bytes,
+    discover_workspace_root, first_line_exceeding_bytes, is_probably_binary,
+    is_valid_omnibor_gitoid, normalize_rel_path, normalize_structural_token, parse_cpe23,
+    parse_purl, parse_uirapia_config_toml, redact_secret, sanitize_metadata_field,
     sanitize_snippet, validate_finding_fingerprint, validate_git_ref, validate_plugin_name,
 };
 use uirapia_iac::{
-    scan_file as scan_iac_file, scan_oci_image_config, strip_jsonc_preserving_lines,
+    extract_aibom_from_file, sanitize_aibom_endpoint_url, scan_file as scan_iac_file,
+    scan_oci_image_config, strip_jsonc_preserving_lines,
 };
 use uirapia_lsp::{LspScanOutput, file_uri_to_path, run_lsp_loop, run_lsp_loop_with_context};
 use uirapia_mcp::{
@@ -256,15 +259,18 @@ fn replay_sarif_vex_sbom(data: &[u8]) {
     let _ = parse_openvex_json(raw);
     let _ = parse_purl(raw);
     let _ = parse_cpe23(raw);
+    let digests = compute_artifact_digests_bytes(data);
+    let _ = is_valid_omnibor_gitoid(&digests.omnibor_gitoid);
+    let _ = is_valid_omnibor_gitoid(raw);
     let _ = normalize_structural_token(raw);
     let _ = compute_fingerprint_v2("UIRAPIA-PY-001", "app.py", raw, raw, 0);
 
     if let Ok(baseline) = Baseline::from_json_str(raw) {
-        replay_baseline_sbom_matrix(&baseline);
+        replay_baseline_sbom_matrix(&baseline, data);
     }
 }
 
-fn replay_baseline_sbom_matrix(baseline: &Baseline) {
+fn replay_baseline_sbom_matrix(baseline: &Baseline, data: &[u8]) {
     for rule in &baseline.vex_rules {
         for probe in [
             "pkg:cargo/openssl@0.10.50",
@@ -321,7 +327,8 @@ fn replay_baseline_sbom_matrix(baseline: &Baseline) {
     );
     vuln_openssl.cwe = CweId::new(1395);
     vuln_openssl.epss_percentile = Some(0.8);
-    let report = SbomReport::new(
+    let digests = compute_artifact_digests_bytes(data);
+    let mut report = SbomReport::new(
         vec![
             SbomComponent::new(
                 "openssl".to_string(),
@@ -334,6 +341,7 @@ fn replay_baseline_sbom_matrix(baseline: &Baseline) {
         ],
         vec![vuln_openssl],
     );
+    attach_fuzz_aibom_metadata(&mut report, &digests);
     let bom = build_cyclonedx_bom_with_baseline(
         "fuzz",
         &report,
@@ -350,6 +358,45 @@ fn replay_baseline_sbom_matrix(baseline: &Baseline) {
         "0.3.0",
         Some("2026-12-14T00:00:00Z"),
     );
+}
+
+fn attach_fuzz_aibom_metadata(report: &mut SbomReport, digests: &uirapia_core::ArtifactDigests) {
+    let mut model = SbomComponent::new(
+        "demo-model".to_string(),
+        "sha256:000000000000".to_string(),
+        "huggingface".to_string(),
+        "pkg:generic/huggingface/demo-model".to_string(),
+        vec!["models/config.json".to_string()],
+    );
+    model.component_type = SbomComponentType::MachineLearningModel;
+    model
+        .hashes
+        .push(SbomHash::new("SHA-256".to_string(), digests.sha256.clone()));
+    model.omnibor_gitoid = Some(digests.omnibor_gitoid.clone());
+    let mut card = SbomModelCard::default();
+    card.architecture_family = Some("llama".to_string());
+    model.model_card = Some(card);
+    model.properties.push(SbomProperty::new(
+        "uirapia:aibom_kind".to_string(),
+        "model-config".to_string(),
+    ));
+    let mut ext_ref =
+        SbomExternalReference::new("build-meta".to_string(), digests.omnibor_gitoid.clone());
+    ext_ref
+        .hashes
+        .push(SbomHash::new("SHA-256".to_string(), digests.sha256.clone()));
+    model.external_references.push(ext_ref.clone());
+    report.components.push(model);
+    let mut svc = SbomService::new(
+        "urn:uirapia:mcp-service:mcp:demo:01020304".to_string(),
+        "demo".to_string(),
+    );
+    svc.external_references.push(ext_ref.clone());
+    report.services.push(svc);
+    report.root_external_references.push(ext_ref);
+    let mut tool = SbomToolComponent::new("demo-plugin".to_string());
+    tool.omnibor_gitoid = Some(digests.omnibor_gitoid.clone());
+    report.tool_components.push(tool);
 }
 
 fn replay_lockfiles_and_tar(data: &[u8]) {
@@ -416,6 +463,7 @@ fn replay_iac_and_oci(data: &[u8]) {
     };
     let _ = scan_oci_image_config(Path::new("config.json"), content);
     let _ = strip_jsonc_preserving_lines(content);
+    let _ = sanitize_aibom_endpoint_url(content);
     let _ = CustomRuleSet::from_yaml_str(content, Path::new("fuzz.yaml"));
     for rel in [
         "deployment.yaml",
@@ -437,9 +485,13 @@ fn replay_iac_and_oci(data: &[u8]) {
         ".cursorrules",
         ".cursor/rules/agent.mdc",
         ".github/copilot-instructions.md",
+        "Modelfile",
+        "models/demo/config.json",
         ".sumex/pipeline.ts",
     ] {
-        let _ = scan_iac_file(&mem_file(rel, content.to_string()));
+        let file = mem_file(rel, content.to_string());
+        let _ = scan_iac_file(&file);
+        let _ = extract_aibom_from_file(&file);
     }
 }
 

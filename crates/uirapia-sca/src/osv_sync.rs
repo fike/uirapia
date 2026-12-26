@@ -1592,9 +1592,11 @@ mod tests {
 
         let url = format!("http://{addr}/v1");
         let sync_res = sync_image_osv_advisories(archive_tmp.path(), Some(&url));
-        let _ = handle.join();
         assert!(sync_res.is_ok(), "image osv sync failed: {sync_res:?}");
         let Ok(sync_report) = sync_res else { return };
+        assert!(sync_report.unique_packages_queried > 0);
+        assert_ne!(sync_report.advisories.len(), 0);
+        let _ = handle.join();
         assert_eq!(sync_report.lockfiles_scanned, 1);
         assert_eq!(sync_report.unique_packages_queried, 1);
         assert_eq!(sync_report.advisories.len(), 1);
@@ -2747,12 +2749,14 @@ mod tests {
 
             let url = format!("http://{addr}/v1");
             let sync_res = sync_image_osv_advisories(archive_tmp.path(), Some(&url));
-            let _ = handle.join();
             assert!(
                 sync_res.is_ok(),
                 "image osv sync failed for {distro_id}: {sync_res:?}"
             );
             let Ok(sync_report) = sync_res else { return };
+            assert!(sync_report.unique_packages_queried > 0);
+            assert_ne!(sync_report.advisories.len(), 0);
+            let _ = handle.join();
             assert_eq!(sync_report.unique_packages_queried, 1);
             assert_eq!(sync_report.advisories.len(), 1);
             assert_eq!(
@@ -2897,9 +2901,11 @@ mod tests {
         assert!(std::fs::write(archive_tmp.path(), outer).is_ok());
         let url = format!("http://{addr}/v1");
         let sync_res = sync_image_osv_advisories(archive_tmp.path(), Some(&url));
-        let _ = handle.join();
         assert!(sync_res.is_ok(), "sync failed: {sync_res:?}");
         let Ok(report) = sync_res else { return };
+        assert!(report.unique_packages_queried > 0);
+        assert_ne!(report.advisories.len(), 0);
+        let _ = handle.join();
         let grpc = report
             .advisories
             .iter()

@@ -26,10 +26,11 @@ pub use csaf::{
 };
 pub use cyclonedx::{
     CYCLONEDX_SCHEMA_URL, CYCLONEDX_SPEC_VERSION, CdxAffect, CdxAnalysis, CdxComponent,
-    CdxDependency, CdxMetadata, CdxProperty, CdxRating, CdxRootComponent, CdxToolComponent,
-    CdxTools, CdxVulnSource, CdxVulnerability, CycloneDxBom, build_cyclonedx_bom,
-    build_cyclonedx_bom_with_baseline, build_cyclonedx_bom_with_policy, parse_cyclonedx_json,
-    to_cyclonedx_json_pretty,
+    CdxDependency, CdxExternalReference, CdxHash, CdxMetadata, CdxModelApproach, CdxModelCard,
+    CdxModelDataset, CdxModelIoFormat, CdxModelParameters, CdxProperty, CdxRating,
+    CdxRootComponent, CdxService, CdxToolComponent, CdxTools, CdxVulnSource, CdxVulnerability,
+    CycloneDxBom, build_cyclonedx_bom, build_cyclonedx_bom_with_baseline,
+    build_cyclonedx_bom_with_policy, parse_cyclonedx_json, to_cyclonedx_json_pretty,
 };
 pub use openvex::{
     OPENVEX_CONTEXT_URL, OpenVexDocument, OpenVexIdentifiers, OpenVexProduct, OpenVexStatement,

@@ -1,0 +1,7 @@
+{
+  "model_type": "llama",
+  "architectures": ["LlamaForCausalLM"],
+  "transformers_version": "4.46.0",
+  "vocab_size": 128256,
+  "hidden_size": 4096
+}

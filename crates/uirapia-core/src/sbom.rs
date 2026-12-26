@@ -17,6 +17,7 @@ pub enum SbomComponentType {
     Library,
     Application,
     Framework,
+    File,
     MachineLearningModel,
     Data,
     OperatingSystem,
@@ -31,10 +32,161 @@ impl SbomComponentType {
             Self::Library => "library",
             Self::Application => "application",
             Self::Framework => "framework",
+            Self::File => "file",
             Self::MachineLearningModel => "machine-learning-model",
             Self::Data => "data",
             Self::OperatingSystem => "operating-system",
             Self::Container => "container",
+        }
+    }
+}
+
+/// Name/value metadata property attached to an `SBOM` component, service, or tool entry.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SbomProperty {
+    pub name: String,
+    pub value: String,
+}
+
+impl SbomProperty {
+    /// Constructs a name/value [`SbomProperty`].
+    #[must_use]
+    pub const fn new(name: String, value: String) -> Self {
+        Self { name, value }
+    }
+}
+
+/// External reference (such as a `build-meta` or `evidence` `OmniBOR` `gitoid:blob:sha256` link).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SbomExternalReference {
+    pub kind: String,
+    pub url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comment: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hashes: Vec<SbomHash>,
+}
+
+impl SbomExternalReference {
+    /// Constructs an [`SbomExternalReference`] with optional comment and hashes left empty.
+    #[must_use]
+    pub const fn new(kind: String, url: String) -> Self {
+        Self {
+            kind,
+            url,
+            comment: None,
+            hashes: Vec::new(),
+        }
+    }
+}
+
+/// Structured `CycloneDX` 1.6 `modelCard.modelParameters` metadata for AI/ML model components.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SbomModelCard {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub architecture_family: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_architecture: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub learning_type: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tasks: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub inputs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub outputs: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub datasets: Vec<String>,
+}
+
+impl SbomModelCard {
+    /// Returns `true` when no model-card attributes are populated.
+    #[must_use]
+    pub const fn is_empty(&self) -> bool {
+        self.architecture_family.is_none()
+            && self.model_architecture.is_none()
+            && self.learning_type.is_none()
+            && self.tasks.is_empty()
+            && self.inputs.is_empty()
+            && self.outputs.is_empty()
+            && self.datasets.is_empty()
+    }
+}
+
+/// Service entry (such as an `MCP` server) represented in `CycloneDX` 1.6 `services[]`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SbomService {
+    pub bom_ref: String,
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub endpoints: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub authenticated: Option<bool>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub external_references: Vec<SbomExternalReference>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub properties: Vec<SbomProperty>,
+}
+
+impl SbomService {
+    /// Constructs an [`SbomService`] with optional metadata left empty.
+    #[must_use]
+    pub const fn new(bom_ref: String, name: String) -> Self {
+        Self {
+            bom_ref,
+            name,
+            group: None,
+            version: None,
+            description: None,
+            endpoints: Vec::new(),
+            authenticated: None,
+            external_references: Vec::new(),
+            properties: Vec::new(),
+        }
+    }
+}
+
+/// Verified external scanner/plugin binary emitted in `CycloneDX` 1.6 `metadata.tools.components[]`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct SbomToolComponent {
+    pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub version: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub hashes: Vec<SbomHash>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub omnibor_gitoid: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub external_references: Vec<SbomExternalReference>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub properties: Vec<SbomProperty>,
+}
+
+impl SbomToolComponent {
+    /// Constructs an [`SbomToolComponent`] with optional digests and metadata left empty.
+    #[must_use]
+    pub const fn new(name: String) -> Self {
+        Self {
+            name,
+            version: None,
+            description: None,
+            hashes: Vec::new(),
+            omnibor_gitoid: None,
+            external_references: Vec::new(),
+            properties: Vec::new(),
         }
     }
 }
@@ -90,6 +242,12 @@ pub struct SbomComponent {
     pub hashes: Vec<SbomHash>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub omnibor_gitoid: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub properties: Vec<SbomProperty>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub external_references: Vec<SbomExternalReference>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub model_card: Option<SbomModelCard>,
 }
 
 impl SbomComponent {
@@ -112,6 +270,9 @@ impl SbomComponent {
             component_type: SbomComponentType::Library,
             hashes: Vec::new(),
             omnibor_gitoid: None,
+            properties: Vec::new(),
+            external_references: Vec::new(),
+            model_card: None,
         }
     }
 }
@@ -208,7 +369,7 @@ impl SbomVulnerability {
     }
 }
 
-/// Combined workspace software inventory, dependency edges, and vulnerability triage snapshot.
+/// Combined workspace software inventory, AI services, dependency edges, and vulnerability snapshot.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct SbomReport {
@@ -216,10 +377,16 @@ pub struct SbomReport {
     pub vulnerabilities: Vec<SbomVulnerability>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub dependencies: Vec<SbomDependencyEdge>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub services: Vec<SbomService>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub root_external_references: Vec<SbomExternalReference>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tool_components: Vec<SbomToolComponent>,
 }
 
 impl SbomReport {
-    /// Constructs an [`SbomReport`] from components and vulnerabilities with empty dependency edges.
+    /// Constructs an [`SbomReport`] from components and vulnerabilities with optional metadata empty.
     #[must_use]
     pub const fn new(
         components: Vec<SbomComponent>,
@@ -229,6 +396,9 @@ impl SbomReport {
             components,
             vulnerabilities,
             dependencies: Vec::new(),
+            services: Vec::new(),
+            root_external_references: Vec::new(),
+            tool_components: Vec::new(),
         }
     }
 }
@@ -312,7 +482,39 @@ mod tests {
                 comp.hashes
                     .push(SbomHash::new("SHA-256".to_string(), "a".repeat(64)));
                 comp.omnibor_gitoid = Some(format!("gitoid:blob:sha256:{}", "b".repeat(64)));
+                comp.properties.push(SbomProperty::new(
+                    "uirapia:ai_category".to_string(),
+                    "llm-sdk".to_string(),
+                ));
+                let mut ext_ref = SbomExternalReference::new(
+                    "build-meta".to_string(),
+                    format!("gitoid:blob:sha256:{}", "b".repeat(64)),
+                );
+                ext_ref.comment = Some("Source lockfile: Cargo.lock".to_string());
+                ext_ref
+                    .hashes
+                    .push(SbomHash::new("SHA-256".to_string(), "a".repeat(64)));
+                comp.external_references.push(ext_ref.clone());
+                let mut card = SbomModelCard::default();
+                assert!(card.is_empty());
+                card.architecture_family = Some("llama".to_string());
+                card.model_architecture = Some("LlamaForCausalLM".to_string());
+                card.tasks.push("text-generation".to_string());
+                assert!(!card.is_empty());
+                comp.model_card = Some(card);
+                report.root_external_references.push(ext_ref);
             }
+            let mut svc = SbomService::new(
+                "urn:uirapia:mcp-service:mcp:demo:01020304".to_string(),
+                "demo".to_string(),
+            );
+            svc.endpoints.push("https://example.org/mcp".to_string());
+            svc.authenticated = Some(true);
+            report.services.push(svc);
+            let mut tool = SbomToolComponent::new("aws-cspm".to_string());
+            tool.omnibor_gitoid = Some(format!("gitoid:blob:sha256:{}", "c".repeat(64)));
+            report.tool_components.push(tool);
+            assert_eq!(SbomComponentType::File.as_cdx_str(), "file");
             report.dependencies.push(SbomDependencyEdge::new(
                 "pkg:generic/app".to_string(),
                 vec!["pkg:cargo/serde@1.0.210".to_string()],
@@ -324,5 +526,44 @@ mod tests {
                 assert_eq!(decoded.ok(), Some(report));
             }
         }
+    }
+
+    #[test]
+    fn model_card_is_empty_checks_every_field() {
+        assert!(SbomModelCard::default().is_empty());
+
+        let c1 = SbomModelCard {
+            architecture_family: Some("llama".to_string()),
+            ..Default::default()
+        };
+        assert!(!c1.is_empty());
+
+        let c2 = SbomModelCard {
+            model_architecture: Some("LlamaForCausalLM".to_string()),
+            ..Default::default()
+        };
+        assert!(!c2.is_empty());
+
+        let c3 = SbomModelCard {
+            learning_type: Some("supervised".to_string()),
+            ..Default::default()
+        };
+        assert!(!c3.is_empty());
+
+        let mut c4 = SbomModelCard::default();
+        c4.tasks.push("text-generation".to_string());
+        assert!(!c4.is_empty());
+
+        let mut c5 = SbomModelCard::default();
+        c5.inputs.push("text".to_string());
+        assert!(!c5.is_empty());
+
+        let mut c6 = SbomModelCard::default();
+        c6.outputs.push("text".to_string());
+        assert!(!c6.is_empty());
+
+        let mut c7 = SbomModelCard::default();
+        c7.datasets.push("corpus-a".to_string());
+        assert!(!c7.is_empty());
     }
 }

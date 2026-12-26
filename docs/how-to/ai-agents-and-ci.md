@@ -225,7 +225,7 @@ Deleting `.github/workflows/*.yml` outright would break OpenSSF Scorecard (`v5.7
 | **`Packaging`** | Drops `10/10 -> 0/-1` (collector reads workflow YAML) | **`10/10`** preserved via SHA-pinned [`publish-crates.yml`](https://github.com/fike/uirapia/blob/main/.github/workflows/publish-crates.yml) |
 | **`SAST`** | Drops `7-10/10 -> 0/10` without recognized check runs | **`10/10`** preserved via [`codeql.yml`](https://github.com/fike/uirapia/blob/main/.github/workflows/codeql.yml) + Uirapia SARIF upload |
 | **`Signed-Releases`** | `8/10` with attached `.sigstore.json` (no GitHub SLSA L3 OIDC) | **`10/10`** preserved via [`release.yml`](https://github.com/fike/uirapia/blob/main/.github/workflows/release.yml) (`actions/attest-build-provenance` + Cosign OIDC / Rekor v2) |
-| **`ossf/scorecard-action`** | Refuses `publish_results: true` off GitHub-hosted runners | Preserved via scheduled [`scorecard.yml`](https://github.com/fike/uirapia/blob/main/.github/workflows/scorecard.yml) (plus local `cargo xtask scorecard-local`) |
+| **`ossf/scorecard-action`** | Refuses `publish_results: true` off GitHub-hosted runners | Preserved via scheduled [`scorecard.yml`](https://github.com/fike/uirapia/blob/main/.github/workflows/scorecard.yml) (queues `main` pushes instead of cancelling them; plus local `cargo xtask scorecard-local`) |
 | **`Token-Permissions` / `Dangerous-Workflow` / `Pinned-Dependencies`** | Workflow checks turn `N/A` (`-1`), shrinking denominator | **`10/10`** preserved on all remaining SHA-pinned workflows (including [`docs.yml`](https://github.com/fike/uirapia/blob/main/.github/workflows/docs.yml)) |
 
 ### 5.2. Pipeline DAG Stages (`.sumex/pipeline.ts`)

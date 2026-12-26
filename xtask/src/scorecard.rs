@@ -46,6 +46,57 @@ impl Drop for TempDirGuard {
     }
 }
 
+fn validate_scorecard_workflow_concurrency(yaml: &str) -> Result<(), String> {
+    let mut in_concurrency = false;
+    let mut found_cancel = false;
+    for raw_line in yaml.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let indent = raw_line.len().saturating_sub(raw_line.trim_start().len());
+        if indent == 0 {
+            in_concurrency = trimmed == "concurrency:" || trimmed.starts_with("concurrency:");
+            continue;
+        }
+        if !in_concurrency {
+            continue;
+        }
+        if let Some(rest) = trimmed.strip_prefix("cancel-in-progress:") {
+            let value = rest.trim();
+            found_cancel = true;
+            if value.eq_ignore_ascii_case("true") {
+                return Err(
+                    ".github/workflows/scorecard.yml must not unconditionally set `cancel-in-progress: true` (cancels pushes on `main`)"
+                        .to_string(),
+                );
+            }
+            let safe = value.eq_ignore_ascii_case("false")
+                || value.contains("refs/heads/main")
+                || value.contains("github.event_name == 'pull_request'");
+            if !safe {
+                return Err(format!(
+                    ".github/workflows/scorecard.yml `cancel-in-progress: {value}` must protect `refs/heads/main` from cancellation"
+                ));
+            }
+        }
+    }
+    if !found_cancel {
+        return Err(
+            ".github/workflows/scorecard.yml missing `concurrency.cancel-in-progress` guardrail protecting `refs/heads/main`"
+                .to_string(),
+        );
+    }
+    Ok(())
+}
+
+pub(crate) fn check_scorecard_workflow_concurrency(root: &Path) -> Result<(), String> {
+    let path = root.join(".github/workflows/scorecard.yml");
+    let yaml = fs::read_to_string(&path)
+        .map_err(|err| format!("failed reading {}: {err}", path.display()))?;
+    validate_scorecard_workflow_concurrency(&yaml)
+}
+
 pub(crate) fn run(root: &Path) -> Result<(), String> {
     if !Command::new("docker")
         .arg("--version")
@@ -701,6 +752,36 @@ mod tests {
                 "expected scorecard parse error for `{bad}`"
             );
         }
+        Ok(())
+    }
+
+    #[test]
+    fn validate_scorecard_workflow_concurrency_guards_main_pushes() -> Result<(), String> {
+        use super::validate_scorecard_workflow_concurrency;
+
+        let main_safe = "name: Scorecard\nconcurrency:\n  group: x\n  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}\npermissions: {}\n";
+        validate_scorecard_workflow_concurrency(main_safe)?;
+
+        let always_queue =
+            "name: Scorecard\nconcurrency:\n  group: x\n  cancel-in-progress: false\n";
+        validate_scorecard_workflow_concurrency(always_queue)?;
+
+        let pr_only = "name: Scorecard\nconcurrency:\n  group: x\n  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n";
+        validate_scorecard_workflow_concurrency(pr_only)?;
+
+        assert!(
+            validate_scorecard_workflow_concurrency(
+                "name: Scorecard\nconcurrency:\n  group: x\n  cancel-in-progress: true\n"
+            )
+            .is_err()
+        );
+        assert!(
+            validate_scorecard_workflow_concurrency(
+                "name: Scorecard\nconcurrency:\n  group: x\n  cancel-in-progress: ${{ github.actor != 'bot' }}\n"
+            )
+            .is_err()
+        );
+        assert!(validate_scorecard_workflow_concurrency("name: Scorecard\non: push\n").is_err());
         Ok(())
     }
 }

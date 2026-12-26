@@ -48,6 +48,7 @@ pub(crate) fn check_fast_repo_parity(root: &Path) -> Result<(), String> {
     check_defensive_js(root)?;
     check_site_source_hygiene(root)?;
     crate::rules_parity::check_builtin_yaml_files_fast(root)?;
+    crate::scorecard::check_scorecard_workflow_concurrency(root)?;
     let _ = check_fuzz_manifest_parity(root, &rust_version)?;
     let _ = writeln!(
         io::stdout(),

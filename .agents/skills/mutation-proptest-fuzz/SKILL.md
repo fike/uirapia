@@ -40,8 +40,12 @@ license: Apache-2.0
 1. Identify pure/critical functions in target crates (binary classification, UTF-8/UTF-16 line-column mapping, AST fingerprinting, reachability, SARIF deduplication).
 2. Write property tests covering edge cases that broke legacy scanners:
    - `0..=3` byte buffers, missing trailing `\n`, multi-byte UTF-8 runes, UTF-16 LE/BE BOMs, NUL bytes, and symlink cycles.
-3. Run standard workspace tests:
-   `cargo test --workspace`
+3. Run standard workspace tests (includes deterministic stable-Rust replay of curated `fuzz/corpus/<target>/` seeds; scheduled nightly smoke-fuzzing runs in `.github/workflows/fuzz.yml`):
+   ```bash
+   cargo test --workspace
+   # Or run only the fuzz corpus replay suite:
+   cargo test -p uirapia --test fuzz_corpus_replay
+   ```
 4. When `cargo-mutants` is installed, run targeted mutation analysis on changed files (shared settings live in `.cargo/mutants.toml`, excluding `xtask/**`, `fuzz/**`, `tests/**`, and `benches/**`):
    ```bash
    git diff origin/main...HEAD -- crates/ > /tmp/pr.diff

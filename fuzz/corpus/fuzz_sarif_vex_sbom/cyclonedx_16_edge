@@ -1,0 +1,1 @@
+{"bomFormat":"CycloneDX","specVersion":"1.6","components":[{"name":"openssl","version":"0.10.50","purl":"pkg:cargo/openssl@0.10.50"}],"vulnerabilities":[{"id":"CVE-2023-2650","affects":[{"ref":"pkg:bad//::"}]}]}

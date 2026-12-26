@@ -1,0 +1,5 @@
+﻿{
+  // comment
+  "lockfileVersion": 1,
+  "packages": { "@scope/pkg": ["@scope/pkg@1.0.0", "", {}, "sha512-x",], },
+  /* unterminated?

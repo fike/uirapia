@@ -765,6 +765,7 @@ fn push_integration_inputs(inv: &WorkspaceInventory, req: &mut BTreeSet<String>)
     }
     push_first_matching(inv, req, "rules/");
     push_first_matching(inv, req, "testdata/corpus/");
+    push_first_matching(inv, req, "fuzz/corpus/");
     for rel in &inv.files {
         if rel.starts_with("crates/") && rel.contains("/tests/") && is_rust_source(rel) {
             req.insert(rel.clone());
@@ -867,12 +868,14 @@ fn required_inputs_for_step(step: &SumexStep, inv: &WorkspaceInventory) -> BTree
             push_policy_root_inputs(inv, req);
             push_agent_inputs(inv, req);
             push_first_matching(inv, req, "testdata/corpus/");
+            push_first_matching(inv, req, "fuzz/corpus/");
         }
         "ossf-scorecard" => {
             push_workspace_compile_inputs(inv, req);
             push_fuzz_inputs(inv, req);
             push_policy_root_inputs(inv, req);
             push_first_matching(inv, req, "testdata/corpus/");
+            push_first_matching(inv, req, "fuzz/corpus/");
         }
         "cross-build-macos" => {
             push_workspace_compile_inputs(inv, req);
@@ -1105,6 +1108,7 @@ mod tests {
         )?;
         write_file(root, "fuzz/Cargo.lock", "")?;
         write_file(root, "fuzz/fuzz_targets/t.rs", "fn main() {}\n")?;
+        write_file(root, "fuzz/corpus/fuzz_core_text_and_paths/seed", "s")?;
         write_file(root, ".sumex/pipeline.ts", "")?;
         write_file(root, "uirapia.toml", "")?;
         write_file(root, ".github/workflows/ci.yml", "")?;
@@ -1249,7 +1253,7 @@ step("publish-macos-release", {
 });
 step("test-integration", {
   command: ["cargo", "test", "--workspace", "--tests"],
-  inputs: ["Cargo.toml", "Cargo.lock", "uirapia.toml", ".github/workflows/ci.yml", "AGENTS.md", ".sumex/pipeline.ts", "rules/**/*", "testdata/**/*", "crates/**/Cargo.toml", "crates/**/*.rs", "crates/**/*.md", "crates/**/assets/**/*", "crates/**/tests/**/*.rs", "xtask/Cargo.toml", "xtask/**/*.rs"],
+  inputs: ["Cargo.toml", "Cargo.lock", "uirapia.toml", ".github/workflows/ci.yml", "AGENTS.md", ".sumex/pipeline.ts", "rules/**/*", "testdata/**/*", "fuzz/corpus/**/*", "crates/**/Cargo.toml", "crates/**/*.rs", "crates/**/*.md", "crates/**/assets/**/*", "crates/**/tests/**/*.rs", "xtask/Cargo.toml", "xtask/**/*.rs"],
 });
 "#;
         assert_eq!(validate_sumex_pipeline(&root, clean)?, 5);
@@ -1374,16 +1378,16 @@ step("docs-parity", { command: ["cargo", "xtask", "check-docs"], inputs: ["Cargo
 step("fmt", { command: ["cargo", "fmt", "--all", "--", "--check"], inputs: ["Cargo.toml", "Cargo.lock", "crates/**/Cargo.toml", "crates/**/*.rs", "xtask/Cargo.toml", "xtask/**/*.rs", "fuzz/Cargo.toml", "fuzz/fuzz_targets/**/*.rs"] });
 step("deny", { command: ["cargo", "deny", "check"], inputs: ["Cargo.toml", "Cargo.lock", "deny.toml", "crates/**/Cargo.toml", "crates/**/*.rs", "crates/**/*.md", "crates/**/assets/**/*", "xtask/Cargo.toml", "xtask/**/*.rs"] });
 step("test-unit", { command: ["cargo", "test", "--workspace", "--lib"], inputs: ["Cargo.toml", "Cargo.lock", "uirapia.toml", ".github/workflows/ci.yml", "AGENTS.md", "crates/**/Cargo.toml", "crates/**/*.rs", "crates/**/*.md", "crates/**/assets/**/*", "xtask/Cargo.toml", "xtask/**/*.rs", "rules/**/*", "testdata/**/*"] });
-step("coverage", { command: ["cargo", "llvm-cov", "--workspace"], inputs: ["Cargo.toml", "Cargo.lock", "uirapia.toml", ".github/workflows/ci.yml", "AGENTS.md", ".sumex/pipeline.ts", "crates/**/Cargo.toml", "crates/**/*.rs", "crates/**/*.md", "crates/**/tests/**/*.rs", "crates/**/assets/**/*", "xtask/Cargo.toml", "xtask/**/*.rs", "rules/**/*", "testdata/**/*", ".agents/skills/author-ast-rule/assets/rule.schema.json", "docs/tutorials/quickstart.md", "docs/reference/rules.md", "site/index.html", "install.sh"] });
+step("coverage", { command: ["cargo", "llvm-cov", "--workspace"], inputs: ["Cargo.toml", "Cargo.lock", "uirapia.toml", ".github/workflows/ci.yml", "AGENTS.md", ".sumex/pipeline.ts", "crates/**/Cargo.toml", "crates/**/*.rs", "crates/**/*.md", "crates/**/tests/**/*.rs", "crates/**/assets/**/*", "xtask/Cargo.toml", "xtask/**/*.rs", "rules/**/*", "testdata/**/*", "fuzz/corpus/**/*", ".agents/skills/author-ast-rule/assets/rule.schema.json", "docs/tutorials/quickstart.md", "docs/reference/rules.md", "site/index.html", "install.sh"] });
 step("coverage-xtask", { command: ["cargo", "llvm-cov", "-p", "xtask"], inputs: ["Cargo.toml", "Cargo.lock", ".cargo/config.toml", "xtask/Cargo.toml", "xtask/**/*.rs"] });
 step("verify-site", { command: ["cargo", "xtask", "build-site"], inputs: ["Cargo.toml", "Cargo.lock", ".cargo/config.toml", "xtask/Cargo.toml", "xtask/**/*.rs", "site/**/*", "docs/**/*"] });
 step("sast-uirapia", { command: ["cargo", "run", "--release", "-p", "uirapia", "--", "scan", "."], inputs: ["Cargo.toml", "Cargo.lock", ".cargo/config.toml", "uirapia.toml", "deny.toml", ".gitattributes", "LICENSE", "NOTICE", "README.md", "CHANGELOG.md", "GOVERNANCE.md", "CONTRIBUTING.md", "SECURITY.md", "CODE_OF_CONDUCT.md", "PRODUCT.md", "ROADMAP.md", "DESIGN.md", "install.sh", "changelog.d/**/*", "crates/**/Cargo.toml", "crates/**/*.rs", "crates/**/*.md", "crates/**/assets/**/*", "xtask/Cargo.toml", "xtask/**/*.rs", "fuzz/Cargo.toml", "fuzz/Cargo.lock", "fuzz/fuzz_targets/**/*.rs", "docs/**/*", "site/**/*", "rules/**/*", "integrations/**/*", "AGENTS.md", "crates/AGENTS.md", "rules/AGENTS.md", "CLAUDE.md", ".mcp.json", ".agents/**/*", ".cursor/**/*", ".vscode/**/*", ".github/**/*", ".sumex/**/*"] });
-step("release-check", { stage: "release", command: ["cargo", "xtask", "release-check"], inputs: ["Cargo.toml", "Cargo.lock", ".cargo/config.toml", "uirapia.toml", "deny.toml", ".gitattributes", "LICENSE", "NOTICE", "README.md", "CHANGELOG.md", "GOVERNANCE.md", "CONTRIBUTING.md", "SECURITY.md", "CODE_OF_CONDUCT.md", "PRODUCT.md", "ROADMAP.md", "DESIGN.md", "install.sh", "changelog.d/**/*", "crates/**/Cargo.toml", "crates/**/*.rs", "crates/**/*.md", "crates/**/assets/**/*", "xtask/Cargo.toml", "xtask/**/*.rs", "fuzz/Cargo.toml", "fuzz/Cargo.lock", "fuzz/fuzz_targets/**/*.rs", "docs/**/*", "site/**/*", "rules/**/*", "testdata/**/*", "integrations/**/*", "AGENTS.md", "crates/AGENTS.md", "rules/AGENTS.md", "CLAUDE.md", ".mcp.json", ".agents/**/*", ".cursor/**/*", ".vscode/**/*", ".github/**/*", ".sumex/**/*"] });
+step("release-check", { stage: "release", command: ["cargo", "xtask", "release-check"], inputs: ["Cargo.toml", "Cargo.lock", ".cargo/config.toml", "uirapia.toml", "deny.toml", ".gitattributes", "LICENSE", "NOTICE", "README.md", "CHANGELOG.md", "GOVERNANCE.md", "CONTRIBUTING.md", "SECURITY.md", "CODE_OF_CONDUCT.md", "PRODUCT.md", "ROADMAP.md", "DESIGN.md", "install.sh", "changelog.d/**/*", "crates/**/Cargo.toml", "crates/**/*.rs", "crates/**/*.md", "crates/**/assets/**/*", "xtask/Cargo.toml", "xtask/**/*.rs", "fuzz/Cargo.toml", "fuzz/Cargo.lock", "fuzz/fuzz_targets/**/*.rs", "docs/**/*", "site/**/*", "rules/**/*", "testdata/**/*", "fuzz/corpus/**/*", "integrations/**/*", "AGENTS.md", "crates/AGENTS.md", "rules/AGENTS.md", "CLAUDE.md", ".mcp.json", ".agents/**/*", ".cursor/**/*", ".vscode/**/*", ".github/**/*", ".sumex/**/*"] });
 step("mutation-core", { stage: "scheduled", command: ["cargo", "mutants", "-p", "demo"], inputs: ["Cargo.toml", "Cargo.lock", ".cargo/mutants.toml", "uirapia.toml", "crates/**/Cargo.toml", "crates/**/*.rs", "crates/**/*.md", "crates/**/assets/**/*", "xtask/Cargo.toml", "xtask/**/*.rs"] });
 step("mutation-engines", { stage: "scheduled", command: ["cargo", "mutants", "-p", "demo"], inputs: ["Cargo.toml", "Cargo.lock", ".cargo/mutants.toml", "uirapia.toml", "crates/**/Cargo.toml", "crates/**/*.rs", "crates/**/*.md", "crates/**/assets/**/*", "xtask/Cargo.toml", "xtask/**/*.rs", "rules/**/*", "testdata/**/*"] });
 step("mutation-sast", { stage: "scheduled", command: ["cargo", "mutants", "-p", "demo"], inputs: ["Cargo.toml", "Cargo.lock", ".cargo/mutants.toml", "uirapia.toml", "crates/**/Cargo.toml", "crates/**/*.rs", "crates/**/*.md", "crates/**/assets/**/*", "xtask/Cargo.toml", "xtask/**/*.rs", "rules/**/*", "testdata/**/*"] });
-step("mutation-protocols-cli", { stage: "scheduled", command: ["cargo", "mutants", "-p", "demo"], inputs: ["Cargo.toml", "Cargo.lock", ".cargo/mutants.toml", "uirapia.toml", ".github/workflows/ci.yml", "AGENTS.md", ".sumex/pipeline.ts", "crates/**/Cargo.toml", "crates/**/*.rs", "crates/**/*.md", "crates/**/tests/**/*.rs", "crates/**/assets/**/*", "xtask/Cargo.toml", "xtask/**/*.rs", "rules/**/*", "testdata/**/*", ".agents/skills/author-ast-rule/assets/rule.schema.json", "docs/tutorials/quickstart.md", "docs/reference/rules.md", "site/index.html", "install.sh"] });
-step("ossf-scorecard", { stage: "scheduled", command: ["cargo", "xtask", "scorecard-local"], inputs: ["Cargo.toml", "Cargo.lock", ".cargo/config.toml", "uirapia.toml", "deny.toml", ".gitattributes", "LICENSE", "NOTICE", "README.md", "CHANGELOG.md", "GOVERNANCE.md", "CONTRIBUTING.md", "SECURITY.md", "CODE_OF_CONDUCT.md", "PRODUCT.md", "ROADMAP.md", "DESIGN.md", "install.sh", "changelog.d/**/*", "crates/**/Cargo.toml", "crates/**/*.rs", "crates/**/*.md", "crates/**/assets/**/*", "xtask/Cargo.toml", "xtask/**/*.rs", "fuzz/Cargo.toml", "fuzz/Cargo.lock", "fuzz/fuzz_targets/**/*.rs", "docs/**/*", "site/**/*", "rules/**/*", "testdata/**/*", "integrations/**/*", ".github/**/*", ".sumex/**/*"] });
+step("mutation-protocols-cli", { stage: "scheduled", command: ["cargo", "mutants", "-p", "demo"], inputs: ["Cargo.toml", "Cargo.lock", ".cargo/mutants.toml", "uirapia.toml", ".github/workflows/ci.yml", "AGENTS.md", ".sumex/pipeline.ts", "crates/**/Cargo.toml", "crates/**/*.rs", "crates/**/*.md", "crates/**/tests/**/*.rs", "crates/**/assets/**/*", "xtask/Cargo.toml", "xtask/**/*.rs", "rules/**/*", "testdata/**/*", "fuzz/corpus/**/*", ".agents/skills/author-ast-rule/assets/rule.schema.json", "docs/tutorials/quickstart.md", "docs/reference/rules.md", "site/index.html", "install.sh"] });
+step("ossf-scorecard", { stage: "scheduled", command: ["cargo", "xtask", "scorecard-local"], inputs: ["Cargo.toml", "Cargo.lock", ".cargo/config.toml", "uirapia.toml", "deny.toml", ".gitattributes", "LICENSE", "NOTICE", "README.md", "CHANGELOG.md", "GOVERNANCE.md", "CONTRIBUTING.md", "SECURITY.md", "CODE_OF_CONDUCT.md", "PRODUCT.md", "ROADMAP.md", "DESIGN.md", "install.sh", "changelog.d/**/*", "crates/**/Cargo.toml", "crates/**/*.rs", "crates/**/*.md", "crates/**/assets/**/*", "xtask/Cargo.toml", "xtask/**/*.rs", "fuzz/Cargo.toml", "fuzz/Cargo.lock", "fuzz/fuzz_targets/**/*.rs", "docs/**/*", "site/**/*", "rules/**/*", "testdata/**/*", "fuzz/corpus/**/*", "integrations/**/*", ".github/**/*", ".sumex/**/*"] });
 "#;
         write_file(&root, ".sumex/pipeline.ts", pipeline)?;
         check_sumex_pipeline_inputs(&root)?;

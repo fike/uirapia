@@ -1,0 +1,6 @@
+[scan]
+max_line_bytes = 0
+git_history = "bogus"
+--upload-pack=sh
+../../../escape
+[broken

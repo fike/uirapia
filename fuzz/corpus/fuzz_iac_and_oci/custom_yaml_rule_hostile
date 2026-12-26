@@ -1,0 +1,10 @@
+id: BAD-1
+license: Apache-2.0
+engine: sast
+languages: [python]
+severity: high
+query: |
+  (broken_node @x
+---
+id: BAD-2
+query: "not-valid"

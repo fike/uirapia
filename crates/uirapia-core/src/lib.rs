@@ -4,6 +4,7 @@
 //! configuration loader, bounded no-symlink filesystem helpers, secret redaction, snippet
 //! sanitization, extensible `SBOM`/`PURL` types, and unified `VEX` policy resolution.
 
+mod chains;
 mod config;
 mod error;
 mod fingerprint;
@@ -30,9 +31,15 @@ pub const MAX_SARIF_INPUT_BYTES: u64 = 64 * 1024 * 1024;
 /// Default maximum age in hours before `.uirapia-advisories.json` is considered stale (`7 days`).
 pub const DEFAULT_MAX_ADVISORY_AGE_HOURS: u64 = 168;
 
+pub use chains::{
+    AttackChain, AttackChainRole, AttackChainStep, ChainCorrelationConfig, ChainScopeMode,
+    DEFAULT_MAX_ATTACK_CHAINS, FindingChainSummary, MAX_ATTACK_CHAINS_CAP, MAX_BUCKETS,
+    MAX_CHAIN_STEPS, MAX_CORRELATION_INPUT_FINDINGS, MAX_RELATED_LOCATIONS_PER_RESULT,
+    correlate_attack_chains, derive_workload_scope,
+};
 pub use config::{
-    AdvisoriesSectionConfig, ContextSectionConfig, GitHistoryMode, MissionImpact,
-    RulesSectionConfig, ScanSectionConfig, UirapiaConfig, parse_uirapia_config_toml,
+    AdvisoriesSectionConfig, ChainsSectionConfig, ContextSectionConfig, GitHistoryMode,
+    MissionImpact, RulesSectionConfig, ScanSectionConfig, UirapiaConfig, parse_uirapia_config_toml,
 };
 pub use error::CoreError;
 pub use fingerprint::{

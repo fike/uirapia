@@ -92,6 +92,32 @@ pub struct UirapiaConfig {
     pub advisories: AdvisoriesSectionConfig,
     #[serde(default)]
     pub context: ContextSectionConfig,
+    #[serde(default)]
+    pub chains: ChainsSectionConfig,
+}
+
+const fn default_chains_enabled() -> bool {
+    true
+}
+
+/// Deterministic multi-domain attack-chain correlation settings (`[chains]` section in
+/// `uirapia.toml`, `ADR 0018`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ChainsSectionConfig {
+    #[serde(default = "default_chains_enabled")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub max_chains: Option<usize>,
+}
+
+impl Default for ChainsSectionConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            max_chains: None,
+        }
+    }
 }
 
 /// Organizational mission & well-being impact tier used by the `SSVC v2.1` decision table.
@@ -197,6 +223,14 @@ impl UirapiaConfig {
             return Err(CoreError::InvalidInput(
                 "invalid `scan.max_line_bytes`: must be greater than 0".to_string(),
             ));
+        }
+        if let Some(max_chains) = self.chains.max_chains
+            && (max_chains == 0 || max_chains > crate::chains::MAX_ATTACK_CHAINS_CAP)
+        {
+            return Err(CoreError::InvalidInput(format!(
+                "invalid `chains.max_chains`: must be between 1 and {} (got {max_chains})",
+                crate::chains::MAX_ATTACK_CHAINS_CAP
+            )));
         }
         Ok(())
     }
@@ -403,6 +437,50 @@ max_age_hours = 24
         ] {
             assert!(
                 parse_uirapia_config_toml(bad).is_err(),
+                "expected rejection for:\n{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn chains_section_parses_defaults_and_validates_bounds() {
+        let omitted = parse_uirapia_config_toml("[scan]\nfail_on = \"high\"\n");
+        assert!(omitted.is_ok());
+        if let Ok(cfg) = omitted {
+            assert!(cfg.chains.enabled);
+            assert_eq!(cfg.chains.max_chains, None);
+        }
+
+        let explicit = parse_uirapia_config_toml("[chains]\nenabled = false\nmax_chains = 12\n");
+        assert!(explicit.is_ok());
+        if let Ok(cfg) = explicit {
+            assert!(!cfg.chains.enabled);
+            assert_eq!(cfg.chains.max_chains, Some(12));
+        }
+
+        let at_cap = parse_uirapia_config_toml(&format!(
+            "[chains]\nmax_chains = {}\n",
+            crate::chains::MAX_ATTACK_CHAINS_CAP
+        ));
+        assert!(at_cap.is_ok());
+        if let Ok(cfg) = at_cap {
+            assert!(cfg.chains.enabled);
+            assert_eq!(
+                cfg.chains.max_chains,
+                Some(crate::chains::MAX_ATTACK_CHAINS_CAP)
+            );
+        }
+
+        for bad in [
+            "[chains]\nmax_chains = 0\n".to_string(),
+            format!(
+                "[chains]\nmax_chains = {}\n",
+                crate::chains::MAX_ATTACK_CHAINS_CAP + 1
+            ),
+            "[chains]\nunknown = true\n".to_string(),
+        ] {
+            assert!(
+                parse_uirapia_config_toml(&bad).is_err(),
                 "expected rejection for:\n{bad}"
             );
         }

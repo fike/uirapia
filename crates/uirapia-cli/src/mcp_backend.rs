@@ -123,6 +123,7 @@ impl McpBackend for UirapiaMcpEngine {
             vendor_vex_mode: crate::scan_engine::VendorVexMode::from_ignore_flag(
                 req.ignore_vendor_vex,
             ),
+            chains_mode: crate::scan_engine::ChainsMode::from_include_flag(req.include_chains),
             require_fresh_advisories: false,
             max_advisory_age_hours: None,
             max_line_bytes_override: None,
@@ -131,6 +132,7 @@ impl McpBackend for UirapiaMcpEngine {
         execute_scan(&inv)
             .map(|report| {
                 let mut outcome = McpScanOutcome::new(report.findings);
+                outcome.attack_chains = report.attack_chains;
                 outcome.advisories_status = report.advisories_status;
                 outcome.asset_context = Some(report.asset_context);
                 for supp in &report.suppressed_findings {

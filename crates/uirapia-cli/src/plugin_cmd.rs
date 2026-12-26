@@ -1611,6 +1611,7 @@ fn cmd_plugin_run(args: &[String]) -> Result<ExitCode, CliError> {
         .map(|bl| uirapia_core::VexPolicy::from_baseline(bl, uirapia_core::VexAuthority::Local));
     let report = ScanReport {
         findings: finalized.findings,
+        attack_chains: Vec::new(),
         suppressed_findings: finalized.suppressed_findings,
         vex_policy,
         files_scanned: 1,

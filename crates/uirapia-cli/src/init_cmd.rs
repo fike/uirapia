@@ -31,6 +31,10 @@ max_file_bytes = 4194304
 # [context]
 # internet_exposed = false
 # mission_impact = \"medium\"
+
+# [chains]
+# enabled = true
+# max_chains = 64
 ";
 
 const EMBEDDED_SKILLS: &[(&str, &str)] = &[

@@ -9,12 +9,13 @@ use std::time::Instant;
 
 use rayon::prelude::*;
 use uirapia_core::{
-    Baseline, ContextSectionConfig, DEFAULT_MAX_ADVISORY_AGE_HOURS, Finding, GitHistoryMode,
+    AttackChain, Baseline, ChainCorrelationConfig, ChainScopeMode, ContextSectionConfig,
+    DEFAULT_MAX_ADVISORY_AGE_HOURS, DEFAULT_MAX_ATTACK_CHAINS, Finding, GitHistoryMode,
     RuleMetadata, SbomComponent, SbomExternalReference, SbomReport, SbomService,
     ScanAdvisoriesStatus, ScannedFile, Severity, SsvcDecision, SuppressedFinding, UirapiaConfig,
     VexAuthority, VexPolicy, WalkConfig, apply_ssvc_assessment, apply_ssvc_assessments,
-    discover_workspace_candidates, first_line_exceeding_bytes, load_scanned_file,
-    sort_findings_deterministic,
+    correlate_attack_chains, discover_workspace_candidates, first_line_exceeding_bytes,
+    load_scanned_file, sort_findings_deterministic,
 };
 use uirapia_iac::{
     AibomExtraction, extract_aibom_from_file, extract_aibom_from_weight_file,
@@ -50,6 +51,24 @@ impl AibomMode {
     }
 }
 
+/// Whether deterministic multi-domain attack-chain correlation runs post-VEX.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum ChainsMode {
+    #[default]
+    Auto,
+    Disable,
+}
+
+impl ChainsMode {
+    pub(crate) const fn from_include_flag(include: bool) -> Self {
+        if include { Self::Auto } else { Self::Disable }
+    }
+
+    pub(crate) const fn is_enabled(self) -> bool {
+        matches!(self, Self::Auto)
+    }
+}
+
 /// Whether upstream vendor and external `VEX` layers (`VendorCsaf`, `ExternalOpenVex`) are applied.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum VendorVexMode {
@@ -78,6 +97,7 @@ pub(crate) struct ScanInvocation {
     pub(crate) baseline_path: Option<PathBuf>,
     pub(crate) vex_paths: Vec<PathBuf>,
     pub(crate) vendor_vex_mode: VendorVexMode,
+    pub(crate) chains_mode: ChainsMode,
     pub(crate) advisory_db_path: Option<PathBuf>,
     pub(crate) collect_sbom: bool,
     pub(crate) git_history: bool,
@@ -108,6 +128,7 @@ pub(crate) struct SlowFileTiming {
 #[derive(Debug)]
 pub(crate) struct ScanReport {
     pub(crate) findings: Vec<Finding>,
+    pub(crate) attack_chains: Vec<AttackChain>,
     pub(crate) suppressed_findings: Vec<SuppressedFinding>,
     pub(crate) vex_policy: Option<VexPolicy>,
     pub(crate) files_scanned: usize,
@@ -901,6 +922,23 @@ pub(crate) fn finalize_with_vex_and_ssvc(
     Ok((finalized, (!vex_policy.is_empty()).then_some(vex_policy)))
 }
 
+fn correlate_scan_chains(
+    findings: &mut [Finding],
+    chains_mode: ChainsMode,
+    repo_cfg: &UirapiaConfig,
+) -> Vec<AttackChain> {
+    let enabled = chains_mode.is_enabled() && repo_cfg.chains.enabled;
+    let max_chains = repo_cfg
+        .chains
+        .max_chains
+        .unwrap_or(DEFAULT_MAX_ATTACK_CHAINS);
+    correlate_attack_chains(
+        findings,
+        ChainCorrelationConfig::new(enabled, max_chains, repo_cfg.context.internet_exposed)
+            .with_scope_mode(ChainScopeMode::WorkspaceBuckets),
+    )
+}
+
 /// Executes a single-pass parallel scan across SAST, Secrets, Reachable SCA, and `IaC`/`MCP`.
 pub(crate) fn execute_scan(inv: &ScanInvocation) -> Result<ScanReport, ScanError> {
     let prep = prepare_target(
@@ -971,7 +1009,7 @@ pub(crate) fn execute_scan(inv: &ScanInvocation) -> Result<ScanReport, ScanError
         )?;
     all_findings.extend(history_findings);
 
-    let (finalized, vex_policy) = finalize_with_vex_and_ssvc(
+    let (mut finalized, vex_policy) = finalize_with_vex_and_ssvc(
         all_findings,
         &acc.sbom_report,
         loaded_baseline.as_ref(),
@@ -979,9 +1017,12 @@ pub(crate) fn execute_scan(inv: &ScanInvocation) -> Result<ScanReport, ScanError
         inv.vendor_vex_mode,
         prep.repo_cfg.context,
     )?;
+    let attack_chains =
+        correlate_scan_chains(&mut finalized.findings, inv.chains_mode, &prep.repo_cfg);
 
     Ok(ScanReport {
         findings: finalized.findings,
+        attack_chains,
         suppressed_findings: finalized.suppressed_findings,
         vex_policy,
         files_scanned,

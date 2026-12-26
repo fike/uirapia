@@ -41,8 +41,8 @@ use uirapia_core::{
 };
 use uirapia_sarif::{
     build_cyclonedx_bom_with_policy, build_openvex_document_with_policy,
-    findings_to_sarif_with_suppressions, merge_sarif_logs, parse_sarif_json,
-    to_cyclonedx_json_pretty, to_openvex_json_pretty, to_sarif_json_pretty,
+    findings_to_sarif_with_chains, merge_sarif_logs, parse_sarif_json, to_cyclonedx_json_pretty,
+    to_openvex_json_pretty, to_sarif_json_pretty,
 };
 use workspace_ctx::{ScanError, resolve_custom_rules};
 
@@ -95,6 +95,7 @@ const SCAN_KNOWN_FLAGS: &[&str] = &[
     "--baseline",
     "--vex",
     "--ignore-vendor-vex",
+    "--no-chains",
     "--advisory-db",
     "--require-fresh-advisories",
     "--max-advisory-age-hours",
@@ -160,6 +161,7 @@ SCAN OPTIONS:
     --baseline <FILE>                             Suppress findings via .uirapia-baseline.json or OpenVEX JSON
     --vex <FILE_OR_DIR>                           Load OASIS CSAF 2.0, OpenVEX v0.2.0, or CycloneDX VEX (repeatable)
     --ignore-vendor-vex                           Validate --vex fail-closed while ignoring vendor/external VEX suppressions
+    --no-chains                                   Disable deterministic multi-domain attack-chain correlation
     --advisory-db <FILE>                          Load additional SCA advisories from JSON <FILE>
     --require-fresh-advisories                    Fail closed (exit 2) if lockfiles lack a fresh advisory cache
     --max-advisory-age-hours <HOURS>              Maximum age in hours before advisory cache is stale (default: 168)
@@ -186,6 +188,7 @@ OPTIONS:
     --baseline <FILE>          Suppress findings via .uirapia-baseline.json or OpenVEX JSON
     --vex <FILE_OR_DIR>        Load OASIS CSAF 2.0, OpenVEX v0.2.0, or CycloneDX VEX (repeatable)
     --ignore-vendor-vex        Validate --vex fail-closed while ignoring vendor/external VEX suppressions
+    --no-chains                Disable deterministic multi-domain attack-chain correlation
     --advisory-db <FILE>       Load additional SCA advisories from JSON <FILE>
     --require-fresh-advisories Fail closed (exit 2) when lockfiles lack a fresh advisory cache
     --max-advisory-age-hours <N> Max age in hours for fresh advisory cache check (default: 168)
@@ -327,7 +330,12 @@ fn format_severity_badge(sev: Severity, color: bool) -> String {
     format!("{ansi}[{label}]\x1b[0m")
 }
 
-fn write_text_report(findings: &[Finding], out: &mut dyn Write, color: bool) -> io::Result<()> {
+fn write_text_report_with_chains(
+    findings: &[Finding],
+    attack_chains: &[uirapia_core::AttackChain],
+    out: &mut dyn Write,
+    color: bool,
+) -> io::Result<()> {
     for f in findings {
         let badge = format_severity_badge(f.severity, color);
         let rule_id = sanitize_terminal_text(&f.rule_id);
@@ -338,17 +346,52 @@ fn write_text_report(findings: &[Finding], out: &mut dyn Write, color: bool) -> 
         let ssvc_str = f
             .ssvc_decision
             .map_or_else(String::new, |d| format!(" [ssvc: {}]", d.as_cli_label()));
+        let chain_str = f.attack_chains.first().map_or_else(String::new, |c| {
+            format!(
+                " [chain: {} -> {}]",
+                sanitize_terminal_text(&c.pattern_id),
+                c.effective_priority
+            )
+        });
         let path = sanitize_terminal_text(&f.path.to_string_lossy());
         let message = sanitize_terminal_text(&f.message);
         writeln!(
             out,
-            "{badge} {rule_id}{cwe_str}{vex_str}{ssvc_str} {path}:{}:{} — {message}",
+            "{badge} {rule_id}{cwe_str}{vex_str}{ssvc_str}{chain_str} {path}:{}:{} — {message}",
             f.start.line, f.start.column
         )?;
         if let Some(snippet) = &f.snippet {
             let clean_snip = sanitize_terminal_text(snippet);
             if !clean_snip.is_empty() {
                 writeln!(out, "    | {clean_snip}")?;
+            }
+        }
+    }
+    if !attack_chains.is_empty() {
+        writeln!(out)?;
+        writeln!(out, "Attack Chains Detected ({}):", attack_chains.len())?;
+        for chain in attack_chains {
+            let badge = format_severity_badge(chain.effective_priority, color);
+            let id = sanitize_terminal_text(&chain.attack_chain_id);
+            let title = sanitize_terminal_text(&chain.title);
+            let scope = sanitize_terminal_text(&chain.scope);
+            writeln!(
+                out,
+                "  {badge} {id} [scope: {scope}] [ssvc-hint: {}] — {title}",
+                chain.ssvc_boost_hint.as_cli_label()
+            )?;
+            for step in &chain.steps {
+                let rule_id = sanitize_terminal_text(&step.rule_id);
+                let path = sanitize_terminal_text(&step.path.to_string_lossy());
+                writeln!(
+                    out,
+                    "    {}. [{}] {rule_id} ({}) {path}:{}:{}",
+                    step.step_index,
+                    step.role.as_str(),
+                    step.severity,
+                    step.start.line,
+                    step.start.column
+                )?;
             }
         }
     }
@@ -458,6 +501,11 @@ fn apply_scan_threshold_flag(
         "--ignore-vendor-vex" => {
             reject_inline_value(flag, inline)?;
             inv.vendor_vex_mode = scan_engine::VendorVexMode::Ignore;
+            Ok(true)
+        }
+        "--no-chains" => {
+            reject_inline_value(flag, inline)?;
+            inv.chains_mode = scan_engine::ChainsMode::Disable;
             Ok(true)
         }
         _ => Ok(false),
@@ -616,16 +664,17 @@ pub(crate) fn render_scan_report(
     match fmt {
         OutputFormat::Text => {
             let mut buf = Vec::new();
-            write_text_report(&report.findings, &mut buf, color)
+            write_text_report_with_chains(&report.findings, &report.attack_chains, &mut buf, color)
                 .map_err(|e| CliError::Engine(format!("format error: {e}")))?;
             Ok(String::from_utf8_lossy(&buf).into_owned())
         }
         OutputFormat::Json => serde_json::to_string_pretty(&report.findings)
             .map_err(|e| CliError::Engine(format!("JSON error: {e}"))),
         OutputFormat::Sarif => {
-            let sarif = findings_to_sarif_with_suppressions(
+            let sarif = findings_to_sarif_with_chains(
                 &report.findings,
                 &report.suppressed_findings,
+                &report.attack_chains,
                 &report.active_rules,
                 VERSION,
             );
@@ -844,6 +893,11 @@ fn cmd_scan(args: &[String]) -> Result<ExitCode, CliError> {
             report.skipped_long_line_files.len()
         )
     };
+    let chain_suffix = if report.attack_chains.is_empty() {
+        String::new()
+    } else {
+        format!(", {} attack chain(s)", report.attack_chains.len())
+    };
     let (blocking, gate_label) = count_blocking_findings(
         &report.findings,
         report.effective_fail_on,
@@ -856,7 +910,7 @@ fn cmd_scan(args: &[String]) -> Result<ExitCode, CliError> {
     {
         let _ = writeln!(
             io::stderr(),
-            "uirapia: scanned {} file(s) and {} commit(s) -> {} finding(s) ({blocking} >= {gate_label}, {} suppressed{skipped_suffix})",
+            "uirapia: scanned {} file(s) and {} commit(s) -> {} finding(s) ({blocking} >= {gate_label}, {} suppressed{skipped_suffix}{chain_suffix})",
             report.files_scanned,
             report.history_commits_scanned,
             report.findings.len(),
@@ -865,7 +919,7 @@ fn cmd_scan(args: &[String]) -> Result<ExitCode, CliError> {
     } else {
         let _ = writeln!(
             io::stderr(),
-            "uirapia: scanned {} file(s) -> {} finding(s) ({blocking} >= {gate_label}, {} suppressed{skipped_suffix})",
+            "uirapia: scanned {} file(s) -> {} finding(s) ({blocking} >= {gate_label}, {} suppressed{skipped_suffix}{chain_suffix})",
             report.files_scanned,
             report.findings.len(),
             report.suppressed_count
@@ -1588,7 +1642,7 @@ mod tests {
         sample.vex_status = Some("under_\x1b[31minvestigation\x1b[0m".to_string());
         sample.snippet = Some("os.system(cmd)\x1b[31m".to_string());
         let mut buf = Vec::new();
-        assert!(write_text_report(&[sample], &mut buf, false).is_ok());
+        assert!(write_text_report_with_chains(&[sample], &[], &mut buf, false).is_ok());
         let txt = String::from_utf8_lossy(&buf);
         assert!(txt.contains(
             "[HIGH] UIRAPIA-TEST-001 (CWE-78) [vex: under_investigation] src/app.py:12:4"
@@ -1619,6 +1673,11 @@ mod tests {
                     && p.output.is_stdout()
             })
         );
+        assert!(
+            parse_scan_args(&owned(&["--no-chains"]))
+                .is_ok_and(|p| p.inv.chains_mode == scan_engine::ChainsMode::Disable)
+        );
+        assert!(parse_scan_args(&owned(&["--no-chains=true"])).is_err());
         assert!(parse_scan_args(&owned(&["--fail-on-ssvc", "track"])).is_err());
         assert!(parse_scan_args(&owned(&["--fail-on-ssvc", "bogus"])).is_err());
         assert!(
@@ -1735,6 +1794,7 @@ mod tests {
     fn stderr_formatters_truncate_and_sanitize_long_line_and_slow_file_paths() {
         let mut report = ScanReport {
             findings: Vec::new(),
+            attack_chains: Vec::new(),
             suppressed_findings: Vec::new(),
             vex_policy: None,
             files_scanned: 0,

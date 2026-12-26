@@ -125,3 +125,11 @@ The [Project Roadmap](./roadmap.md) tracks several emerging 2026–2027 AppSec s
 | **`OASIS CSAF 2.0` (`csaf_vex`)** | *Common Security Advisory Framework* | Machine-readable JSON standard used by vendors (Red Hat, Cisco, Microsoft, etc.) to publish authoritative security advisories and VEX profiles. |
 | **`AIBOM`** | *AI Bill of Materials* | Inventory of AI models, datasets, prompts, and agent tools embedded inside `CycloneDX 1.6` (`machine-learning-model` components). |
 | **`OmniBOR`** | *Omni Bill of Requirements* | Content-addressable artifact dependency graph (`gitoid:blob:sha256`) linking compiled binaries to exact source inputs for tamper-evident provenance. |
+
+### 4.1. Deterministic Multi-Domain Attack-Chain Correlation (`ADR 0018`)
+
+Modern AI-assisted attackers chain multiple **Medium** and **Low** flaws across infrastructure, dependencies, CI/CD pipelines, secrets, and agent configurations instead of relying on a single `Critical` CVE. Rather than inflating isolated severities (which breaks baselines and creates alert fatigue), Uirapia runs a bounded $O(N)$ post-VEX correlation pass (`UIRAPIA-CHAIN-001..005`) grouped by workload scope:
+
+- **Original findings stay immutable:** `severity`, `fingerprint`, `legacy_fingerprint`, and `ssvc_decision` never change.
+- **High-signal cross-domain paths:** Exposed/privileged IaC + reachable sink (`CHAIN-001`), MCP/agent surface + pivot sink/credential (`CHAIN-002`), cross-engine credential + runtime/sink (`CHAIN-003`), CI/CD drift + untrusted execution/token (`CHAIN-004`), and privileged container/cloud posture + network/data exposure (`CHAIN-005`).
+- **Actionable everywhere:** Emitted as text badges + summary, JSON `attack_chains`, SARIF 2.1.0 `relatedLocations[]` + `properties.attack_chains`, and MCP `uirapia_scan` `attack_chains` (opt out via `--no-chains`, `[chains] enabled = false`, or MCP `include_chains: false`).

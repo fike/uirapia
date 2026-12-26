@@ -1,0 +1,78 @@
+{
+  "$schema": "https://docs.oasis-open.org/sarif/sarif/v2.1.0/errata01/os/schemas/sarif-schema-2.1.0.json",
+  "version": "2.1.0",
+  "runs": [
+    {
+      "tool": {
+        "driver": {
+          "name": "Uirapia",
+          "version": "0.3.0",
+          "rules": []
+        }
+      },
+      "properties": {
+        "attack_chains": [
+          {
+            "attack_chain_id": "UIRAPIA-CHAIN-001:0123456789abcdef",
+            "pattern_id": "UIRAPIA-CHAIN-001",
+            "title": "Exposed/Privileged Infrastructure -> Application/Dependency Exploitation",
+            "scope": ".",
+            "effective_priority": "high",
+            "ssvc_boost_hint": "attend",
+            "rationale": "Fuzz seed sample chain.",
+            "steps": [
+              {
+                "step_index": 1,
+                "role": "privilege-escalation",
+                "rule_id": "UIRAPIA-K8S-003",
+                "engine": "iac",
+                "severity": "medium",
+                "path": "k8s/deploy.yaml",
+                "start": { "line": 1, "column": 1 },
+                "fingerprint": "1111111111111111111111111111111111111111111111111111111111111111"
+              },
+              {
+                "step_index": 2,
+                "role": "sink",
+                "rule_id": "UIRAPIA-RB-004",
+                "engine": "sast",
+                "severity": "medium",
+                "path": "app.rb",
+                "start": { "line": 2, "column": 3 },
+                "fingerprint": "2222222222222222222222222222222222222222222222222222222222222222"
+              }
+            ]
+          }
+        ]
+      },
+      "results": [
+        {
+          "ruleId": "UIRAPIA-K8S-003",
+          "level": "warning",
+          "message": { "text": "Runs as root" },
+          "locations": [
+            {
+              "physicalLocation": {
+                "artifactLocation": { "uri": "k8s/deploy.yaml" },
+                "region": { "startLine": 1, "startColumn": 1 }
+              }
+            }
+          ],
+          "relatedLocations": [
+            {
+              "id": 1,
+              "physicalLocation": {
+                "artifactLocation": { "uri": "app.rb" },
+                "region": { "startLine": 2, "startColumn": 3 }
+              },
+              "message": { "text": "UIRAPIA-CHAIN-001:0123456789abcdef step 2 (sink): UIRAPIA-RB-004 (medium)" }
+            }
+          ],
+          "partialFingerprints": {
+            "uirapia/v2": "1111111111111111111111111111111111111111111111111111111111111111"
+          }
+        }
+      ]
+    }
+  ]
+}

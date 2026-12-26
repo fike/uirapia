@@ -149,7 +149,7 @@ pub(crate) fn execute_image_scan(inv: &ImageScanInvocation) -> Result<ImageCmdRe
         ));
     }
 
-    let (finalized, vex_policy) = finalize_with_vex_and_ssvc(
+    let (mut finalized, vex_policy) = finalize_with_vex_and_ssvc(
         all_findings,
         &report.sbom_report,
         loaded_baseline.as_ref(),
@@ -157,6 +157,19 @@ pub(crate) fn execute_image_scan(inv: &ImageScanInvocation) -> Result<ImageCmdRe
         VendorVexMode::from_ignore_flag(inv.ignore_vendor_vex),
         repo_cfg.context,
     )?;
+    let max_chains = repo_cfg
+        .chains
+        .max_chains
+        .unwrap_or(uirapia_core::DEFAULT_MAX_ATTACK_CHAINS);
+    let attack_chains = uirapia_core::correlate_attack_chains(
+        &mut finalized.findings,
+        uirapia_core::ChainCorrelationConfig::new(
+            repo_cfg.chains.enabled,
+            max_chains,
+            repo_cfg.context.internet_exposed,
+        )
+        .with_scope_mode(uirapia_core::ChainScopeMode::SingleWorkload),
+    );
 
     let packages_inventoried = report
         .sbom_report
@@ -171,6 +184,7 @@ pub(crate) fn execute_image_scan(inv: &ImageScanInvocation) -> Result<ImageCmdRe
     Ok(ImageCmdReport {
         scan: ScanReport {
             findings: finalized.findings,
+            attack_chains,
             suppressed_findings: finalized.suppressed_findings,
             vex_policy,
             files_scanned: packages_inventoried,

@@ -15,9 +15,10 @@ Prioritize using Uirapia's deterministic **SSVC v2.1** decision and **CISA BOD 2
 3. **`Track*` — `60 days`:** Watch-list tier — includes `reachable: false` `CISA KEV` / `Active` CVEs (never silently dropped to bare `Track`) and elevated `PoC`/high-impact findings. Verify no dynamic/reflective load and track upstream fixes closely.
 4. **`Track` — `fix on scheduled upgrade`:** Low operational urgency (e.g., `reachable: false` non-KEV/non-active dependencies or low-exposure findings). Remediate during routine upgrades or record an audited `OpenVEX` `not_affected` statement.
 
-### Workspace Asset Context (`[context]` in `uirapia.toml`)
+### Workspace Asset Context (`[context]` in `uirapia.toml`) & Attack Chains (`attack_chains`)
 
 - Confirm `asset_context` returned by `uirapia_scan` (`internet_exposed` default `false`; `mission_impact` default `"medium"`, valid values `"low" | "medium" | "high"`).
+- Review top-level `attack_chains` returned by `uirapia_scan` (`UIRAPIA-CHAIN-001..005`, opt out via `include_chains: false` or CLI `--no-chains`): correlated chains highlight multi-step paths combining `Low`/`Medium` flaws across IaC, MCP, CI/CD, secrets, and reachable sinks **without** altering individual `severity`, `fingerprint`, or `ssvc_decision` values. Prioritize breaking the highest-leverage link (`ssvc_boost_hint: "act"`) rather than suppressing individual steps blindly.
 - CI pipelines can gate directly on operational urgency via `uirapia scan . --fail-on-ssvc <act|attend|track-star>`.
 
 ## Checking Advisory Telemetry (Offline First)

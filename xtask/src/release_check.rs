@@ -42,13 +42,16 @@ pub(crate) fn check_release_binary_budget(
 pub(crate) fn check_fast_repo_parity(root: &Path) -> Result<(), String> {
     let (_pkg_version, rust_version) = check_cargo_and_version_parity(root, None)?;
     check_docs_navigation(root)?;
+    let _ = crate::site_check::check_docs_no_raw_mermaid(&root.join("docs"))?;
+    let _ = crate::site_check::check_svg_dir(&root.join("docs/assets"))?;
+    let _ = crate::site_check::check_svg_dir(&root.join("site/assets"))?;
     check_defensive_js(root)?;
     check_site_source_hygiene(root)?;
     crate::rules_parity::check_builtin_yaml_files_fast(root)?;
     let _ = check_fuzz_manifest_parity(root, &rust_version)?;
     let _ = writeln!(
         io::stdout(),
-        "xtask: verified fast repo parity (Cargo/MSRV, changelog.d, docs links, site hygiene, rules/*.yaml, fuzz manifest)."
+        "xtask: verified fast repo parity (Cargo/MSRV, changelog.d, docs links/Mermaid/SVGs, site hygiene, rules/*.yaml, fuzz manifest)."
     );
     Ok(())
 }
@@ -808,38 +811,38 @@ fn check_single_built_doc_html(
     }
     let mut edit_links_checked = 0usize;
     let mut rest = html;
-    while let Some((_, after_edit)) = rest.split_once("rel=\"edit\"") {
-        let prefix = rest
-            .get(
-                ..rest
-                    .len()
-                    .saturating_sub(after_edit.len() + "rel=\"edit\"".len()),
-            )
-            .unwrap_or("");
-        if let Some((_, after_href)) = prefix.rsplit_once("href=\"")
+    while let Some((_, after_a)) = rest.split_once("<a ") {
+        let Some((attrs, tail)) = after_a.split_once('>') else {
+            break;
+        };
+        if (attrs.contains("rel=\"edit\"") || attrs.contains("title=\"Suggest an edit\""))
+            && let Some((_, after_href)) = attrs
+                .strip_prefix("href=\"")
+                .map(|r| ("", r))
+                .or_else(|| attrs.split_once(" href=\""))
             && let Some((url, _)) = after_href.split_once('"')
         {
             if url.contains("..") {
                 return Err(format!(
-                    "{} has unnormalized `rel=\"edit\"` URL `{url}`",
+                    "{} has unnormalized edit URL `{url}`",
                     html_path.display()
                 ));
             }
             let Some(rel_doc) = url.strip_prefix(EDIT_PREFIX) else {
                 return Err(format!(
-                    "{} has unexpected `rel=\"edit\"` URL `{url}` (expected `{EDIT_PREFIX}...`)",
+                    "{} has unexpected edit URL `{url}` (expected `{EDIT_PREFIX}...`)",
                     html_path.display()
                 ));
             };
             if !docs_src.join(rel_doc).is_file() {
                 return Err(format!(
-                    "{} `rel=\"edit\"` points to missing source file `docs/{rel_doc}`",
+                    "{} edit link points to missing source file `docs/{rel_doc}`",
                     html_path.display()
                 ));
             }
             edit_links_checked += 1;
         }
-        rest = after_edit;
+        rest = tail;
     }
     if file_name != "toc.html" && file_name != "print.html" {
         if html.matches("<h1").count() > 1 {
@@ -864,7 +867,7 @@ fn check_single_built_doc_html(
     Ok(edit_links_checked)
 }
 
-fn check_built_docs_html_parity(root: &Path, docs_dist: &Path) -> Result<(), String> {
+pub(crate) fn check_built_docs_html_parity(root: &Path, docs_dist: &Path) -> Result<(), String> {
     if docs_dist.join("fonts").exists() {
         return Err(
             ".site-dist/docs/fonts must be stripped by `xtask build-site` (avoids shipping 512 KiB of unused default mdBook fonts)"
@@ -889,7 +892,7 @@ fn check_built_docs_html_parity(root: &Path, docs_dist: &Path) -> Result<(), Str
     Ok(())
 }
 
-fn check_site_html_hygiene(
+pub(crate) fn check_site_html_hygiene(
     index_html: &str,
     not_found_html: &str,
     docs_not_found_html: &str,
@@ -905,7 +908,7 @@ fn check_site_html_hygiene(
     Ok(())
 }
 
-fn check_defensive_js(root: &Path) -> Result<(), String> {
+pub(crate) fn check_defensive_js(root: &Path) -> Result<(), String> {
     for rel_dir in ["site/scripts", "site/mdbook/theme"] {
         let dir = root.join(rel_dir);
         if !dir.is_dir() {
@@ -951,20 +954,11 @@ fn check_site_source_hygiene(root: &Path) -> Result<(), String> {
 
 fn check_site_and_defensive_js(root: &Path) -> Result<(), String> {
     let dist_dir = root.join(".site-dist");
-    crate::build_site(root, &dist_dir)?;
-    check_defensive_js(root)?;
-
-    let index_html = read_text(&dist_dir.join("index.html"))?;
-    let not_found_html = read_text(&dist_dir.join("404.html"))?;
-    let docs_not_found_html = read_text(&dist_dir.join("docs/404.html"))?;
-    let book_css = read_text(&root.join("site/mdbook/theme/uirapia-book.css"))?;
-    check_site_html_hygiene(
-        &index_html,
-        &not_found_html,
-        &docs_not_found_html,
-        &book_css,
-    )?;
-    check_built_docs_html_parity(root, &dist_dir.join("docs"))
+    crate::build_site(
+        root,
+        &dist_dir,
+        crate::site_browser::BrowserCheckMode::Optional,
+    )
 }
 
 fn extract_fuzz_bin_targets(fuzz_toml: &str) -> Vec<String> {
@@ -1438,6 +1432,34 @@ path = "fuzz_targets/fuzz_iac_and_oci.rs"
         std::fs::write(&html_path, valid_built).map_err(|e| e.to_string())?;
         check_built_docs_html_parity(&tmp_docs, &dist_dir)?;
         let _ = std::fs::remove_dir_all(&tmp_docs);
+        Ok(())
+    }
+
+    #[test]
+    fn checks_built_docs_edit_links_for_v04_and_v05() -> Result<(), String> {
+        let tmp_docs = mk_tmp("uirapia-rc-edit")?;
+        let _cleanup = TempCleanup(tmp_docs.clone());
+        write_rel(&tmp_docs, "docs/README.md", "# Hub\n")?;
+        let docs_src = tmp_docs.join("docs");
+        let html_path = tmp_docs.join("index.html");
+        let v04_valid = "<a class=\"uirapia-skip-link\" href=\"#main-content\">Skip</a><a class=\"uirapia-home-link\" href=\"../\">Home</a><a href=\"https://github.com/fike/uirapia/edit/main/docs/README.md\" title=\"Suggest an edit\" aria-label=\"Suggest an edit\">Edit</a><h1>Hub</h1>";
+        assert_eq!(
+            check_single_built_doc_html(&docs_src, &html_path, v04_valid)?,
+            1
+        );
+        let both_attrs = "<a class=\"uirapia-skip-link\" href=\"#main-content\">Skip</a><a class=\"uirapia-home-link\" href=\"../\">Home</a><a href=\"https://github.com/fike/uirapia/edit/main/docs/README.md\" title=\"Suggest an edit\" rel=\"edit\">Edit</a><h1>Hub</h1>";
+        assert_eq!(
+            check_single_built_doc_html(&docs_src, &html_path, both_attrs)?,
+            1
+        );
+        assert!(
+            check_single_built_doc_html(
+                &docs_src,
+                &html_path,
+                "<a href=\"https://github.com/fike/uirapia/edit/main/docs/../../docs/README.md\" title=\"Suggest an edit\">Edit</a>"
+            )
+            .is_err()
+        );
         Ok(())
     }
 

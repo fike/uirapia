@@ -236,7 +236,7 @@ Deleting `.github/workflows/*.yml` outright would break OpenSSF Scorecard (`v5.7
 | :--- | :--- | :--- |
 | **`pre_pr` (Wave 1)** | `changelog-check`, `sync-agents-check`, `docs-parity`, `fmt`, `check`, `fuzz-clippy`, `deny` | Fast static parity, Rust AST early-cutoff check (`ast_early_cutoff`), fuzz target lints, and license/advisory gates |
 | **`pre_pr` (Wave 2)** | `clippy`, `test-unit`, `test-integration` | Strict `-D warnings` lints plus workspace unit and integration suites |
-| **`pre_pr` (Wave 3)** | `coverage`, `coverage-xtask`, `sast-uirapia`, `verify-site` | `>= 80%` workspace `cargo-llvm-cov`, `>= 70%` `xtask` coverage floor, self-scan (`--git-history=auto`), and `mdBook` site assembly |
+| **`pre_pr` (Wave 3)** | `coverage`, `coverage-xtask`, `sast-uirapia`, `verify-site` | `>= 80%` workspace `cargo-llvm-cov`, `>= 70%` `xtask` coverage floor, self-scan (`--git-history=auto`), and `mdBook` site assembly with compiled HTML/SVG/link validation (`docs.yml` also enforces `--require-browser` Chrome/CDP checks) |
 | **`release`** | `release-check`, `cross-build-macos`, `publish-macos-release` | Non-cached 7-gate pre-release check (`cache_policy: "disabled"`), Linux->macOS `osxcross` builds, and isolated `ephemeral_vm` release upload ([ADR 0013](../adr/0013-sumex-osxcross-macos-release-builds.md)) |
 | **`scheduled`** | `mutation-core`, `mutation-engines`, `ossf-scorecard` | Weekly `cargo mutants` runs and clean-snapshot OpenSSF Scorecard audit (`cargo xtask scorecard-local`) |
 

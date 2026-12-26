@@ -20,8 +20,10 @@
 //! - `cargo xtask release-macos [OPTIONS]`: Cross-compiles, verifies (64-bit Mach-O & `< 20 MiB`),
 //!   packages, checksums (`SHA256SUMS.macos.txt`), and optionally uploads macOS release archives
 //!   via `osxcross` (`ADR 0013`).
-//! - `cargo xtask build-site [--out <dir>]`: Assembles static site assets (`site/`) and compiles
-//!   canonical `docs/` via `mdbook` into `.site-dist/` (or `--out <dir>`).
+//! - `cargo xtask build-site [--out <dir>] [--browser | --require-browser]`: Assembles static site
+//!   assets (`site/`), compiles canonical `docs/` via `mdbook` into `.site-dist/` (or `--out <dir>`),
+//!   validates compiled HTML/edit URLs/Mermaid/internal links/SVGs, and optionally runs headless
+//!   Chrome/CDP reflow, zero-JS panel, and SVG bounding-box checks.
 //! - `cargo xtask scorecard-local`: Runs a local `OpenSSF` Scorecard container audit over a clean
 //!   workspace snapshot and enforces target supply-chain check scores.
 
@@ -30,6 +32,8 @@ mod release_check;
 mod release_macos;
 mod rules_parity;
 mod scorecard;
+mod site_browser;
+mod site_check;
 mod sumex_inputs;
 
 use std::collections::BTreeSet;
@@ -1048,6 +1052,28 @@ fn stamp_html_asset_hashes(dir: &Path, replacements: &[(&str, &str)]) -> Result<
     Ok(())
 }
 
+fn find_opening_body_tag_end(html: &str) -> Option<usize> {
+    let bytes = html.as_bytes();
+    let needle = b"<body";
+    let end_limit = bytes.len().checked_sub(needle.len())?;
+    let mut pos = 0usize;
+    while pos <= end_limit {
+        let candidate = bytes.get(pos..pos + needle.len())?;
+        if candidate.eq_ignore_ascii_case(needle)
+            && bytes
+                .get(pos + needle.len())
+                .is_some_and(|&next| next == b'>' || next.is_ascii_whitespace())
+            && let Some(rel_close) = bytes
+                .get(pos + needle.len()..)
+                .and_then(|tail| tail.iter().position(|&ch| ch == b'>'))
+        {
+            return Some(pos + needle.len() + rel_close + 1);
+        }
+        pos += 1;
+    }
+    None
+}
+
 fn postprocess_mdbook_html(html: &str, rel_to_site_root: &str, is_toc: bool) -> String {
     const EDIT_BAD: &str = "https://github.com/fike/uirapia/edit/main/site/mdbook/../../docs/";
     const EDIT_GOOD: &str = "https://github.com/fike/uirapia/edit/main/docs/";
@@ -1099,9 +1125,8 @@ fn postprocess_mdbook_html(html: &str, rel_to_site_root: &str, is_toc: bool) -> 
     }
     if !is_toc {
         if !out.contains("class=\"uirapia-skip-link\"")
-            && let Some(pos) = out.find("<body>")
+            && let Some(insert_at) = find_opening_body_tag_end(&out)
         {
-            let insert_at = pos + "<body>".len();
             out.insert_str(
                 insert_at,
                 "\n    <a class=\"uirapia-skip-link\" href=\"#main-content\">Skip to main content</a>",
@@ -1252,7 +1277,27 @@ fn resolve_confined_site_out_dir(root: &Path, raw: &Path) -> Result<PathBuf, Str
     Ok(final_path)
 }
 
-fn build_site(root: &Path, out_dir: &Path) -> Result<(), String> {
+fn ensure_required_site_files(out_dir: &Path, docs_out: &Path) -> Result<(), String> {
+    for required in [
+        out_dir.join("index.html"),
+        docs_out.join("index.html"),
+        out_dir.join(".well-known/security.txt"),
+    ] {
+        if !required.is_file() {
+            return Err(format!(
+                "site build incomplete: missing {}",
+                required.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn build_site(
+    root: &Path,
+    out_dir: &Path,
+    browser_mode: site_browser::BrowserCheckMode,
+) -> Result<(), String> {
     let out_dir = resolve_confined_site_out_dir(root, out_dir)?;
     let out_dir = out_dir.as_path();
     let site_dir = root.join("site");
@@ -1342,34 +1387,59 @@ fn build_site(root: &Path, out_dir: &Path) -> Result<(), String> {
         ],
     )?;
 
-    for required in [
-        out_dir.join("index.html"),
-        docs_out.join("index.html"),
-        out_dir.join(".well-known/security.txt"),
-    ] {
-        if !required.is_file() {
-            return Err(format!(
-                "site build incomplete: missing {}",
-                required.display()
-            ));
-        }
-    }
+    ensure_required_site_files(out_dir, &docs_out)?;
+    let summary = site_check::validate_built_site(root, out_dir)?;
+    site_browser::run_browser_smoke(out_dir, browser_mode)?;
 
     let _ = writeln!(
         io::stdout(),
-        "xtask: built static site and mdBook docs into {}",
-        out_dir.display()
+        "xtask: built and validated static site into {} ({} HTML pages, {} internal refs, {} SVG files)",
+        out_dir.display(),
+        summary.html_files,
+        summary.internal_refs,
+        summary.svg_files
     );
     Ok(())
 }
 
-fn parse_out_dir(root: &Path, args: &[String]) -> Result<PathBuf, String> {
-    match args.get(1..) {
-        None | Some([]) => resolve_confined_site_out_dir(root, Path::new(".site-dist")),
-        Some([flag, val]) if flag == "--out" => resolve_confined_site_out_dir(root, Path::new(val)),
-        Some([flag]) if flag == "--out" => Err("missing directory value after `--out`".to_string()),
-        Some([other, ..]) => Err(format!("unknown argument for `build-site`: {other}")),
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct BuildSiteOptions {
+    out_dir: PathBuf,
+    browser_mode: site_browser::BrowserCheckMode,
+}
+
+fn parse_build_site_args(root: &Path, args: &[String]) -> Result<BuildSiteOptions, String> {
+    let mut raw_out = Path::new(".site-dist");
+    let mut browser_mode = site_browser::BrowserCheckMode::Skip;
+    let rest = args.get(1..).unwrap_or(&[]);
+    let mut idx = 0usize;
+    while let Some(arg) = rest.get(idx) {
+        match arg.as_str() {
+            "--out" => {
+                let Some(val) = rest.get(idx + 1) else {
+                    return Err("missing directory value after `--out`".to_string());
+                };
+                raw_out = Path::new(val);
+                idx += 2;
+            }
+            "--browser" => {
+                if browser_mode == site_browser::BrowserCheckMode::Skip {
+                    browser_mode = site_browser::BrowserCheckMode::Optional;
+                }
+                idx += 1;
+            }
+            "--require-browser" => {
+                browser_mode = site_browser::BrowserCheckMode::Required;
+                idx += 1;
+            }
+            other => return Err(format!("unknown argument for `build-site`: {other}")),
+        }
     }
+    let out_dir = resolve_confined_site_out_dir(root, raw_out)?;
+    Ok(BuildSiteOptions {
+        out_dir,
+        browser_mode,
+    })
 }
 
 fn parse_sync_agents_args(rest: &[String]) -> Result<bool, String> {
@@ -1411,15 +1481,15 @@ fn main() -> ExitCode {
             Some("release-check") => release_check::run(&root, &args),
             Some("release-macos") => release_macos::run(&root, &args),
             Some("build-site") => {
-                let out_dir = parse_out_dir(&root, &args)?;
-                build_site(&root, &out_dir)
+                let opts = parse_build_site_args(&root, &args)?;
+                build_site(&root, &opts.out_dir, opts.browser_mode)
             }
             Some("scorecard-local") => {
                 ensure_no_extra_args("scorecard-local", rest)?;
                 scorecard::run(&root)
             }
             _ => Err(
-                "usage: cargo xtask <sync-agents [--check] | changelog [--check | --version X.Y.Z [--date YYYY-MM-DD] [--dry-run]] | check-docs | verify | release-check [--tag vX.Y.Z] | release-macos [OPTIONS] | build-site [--out <dir>] | scorecard-local>"
+                "usage: cargo xtask <sync-agents [--check] | changelog [--check | --version X.Y.Z [--date YYYY-MM-DD] [--dry-run]] | check-docs | verify | release-check [--tag vX.Y.Z] | release-macos [OPTIONS] | build-site [--out <dir>] [--browser | --require-browser] | scorecard-local>"
                     .to_string(),
             ),
         }
@@ -1438,7 +1508,7 @@ fn main() -> ExitCode {
 mod tests {
     use super::{
         MAX_AGENTS_MD_BYTES, check_spdx_headers, copy_dir_recursive, ensure_no_extra_args,
-        hash_asset_file, load_subagents_from, parse_frontmatter, parse_out_dir,
+        hash_asset_file, load_subagents_from, parse_build_site_args, parse_frontmatter,
         parse_sync_agents_args, parse_tools_list, postprocess_mdbook_dir, postprocess_mdbook_html,
         prune_orphaned_entries, stamp_html_asset_hashes, stamp_html_file, sync_agents,
         validate_agents_md_budgets, validate_init_cmd_parity, validate_pack_subagents,
@@ -1713,23 +1783,38 @@ mod tests {
         let root = temp_dir("uirapia-xtask-out")?;
         let _cleanup = Cleanup(root.clone());
         assert_eq!(
-            parse_out_dir(&root, &["build-site".to_string()])?,
+            parse_build_site_args(&root, &["build-site".to_string()])?.out_dir,
             root.join(".site-dist")
         );
         assert_eq!(
-            parse_out_dir(
-                &root,
-                &[
-                    "build-site".to_string(),
-                    "--out".to_string(),
-                    "dist/site".to_string(),
-                ]
-            )?,
-            root.join("dist/site")
+            parse_build_site_args(&root, &["build-site".to_string()])?.browser_mode,
+            super::site_browser::BrowserCheckMode::Skip
+        );
+        let opts = parse_build_site_args(
+            &root,
+            &[
+                "build-site".to_string(),
+                "--browser".to_string(),
+                "--out".to_string(),
+                "dist/site".to_string(),
+                "--require-browser".to_string(),
+            ],
+        )?;
+        assert_eq!(opts.out_dir, root.join("dist/site"));
+        assert_eq!(
+            opts.browser_mode,
+            super::site_browser::BrowserCheckMode::Required
+        );
+        assert!(
+            parse_build_site_args(&root, &["build-site".to_string(), "--out".to_string()]).is_err()
+        );
+        assert!(
+            parse_build_site_args(&root, &["build-site".to_string(), "--bogus".to_string()])
+                .is_err()
         );
         for bad in [".", "../escape", "/tmp/outside", "crates", ".git", ""] {
             assert!(
-                parse_out_dir(
+                parse_build_site_args(
                     &root,
                     &[
                         "build-site".to_string(),
@@ -1746,7 +1831,7 @@ mod tests {
             let link = root.join("sym-out");
             std::os::unix::fs::symlink("/tmp", &link).map_err(|e| e.to_string())?;
             assert!(
-                parse_out_dir(
+                parse_build_site_args(
                     &root,
                     &[
                         "build-site".to_string(),
@@ -1800,7 +1885,7 @@ mod tests {
 
         let v04 = "\
 <link rel=\"stylesheet\" href=\"fonts/fonts.css\">\n\
-<body>\n\
+<body class=\"sidebar-visible no-js\">\n\
 <ul id=\"theme-list\">\n\
   <li role=\"none\"><button role=\"menuitem\" class=\"theme\" id=\"rust\">Rust</button></li>\n\
   <li role=\"none\"><button role=\"menuitem\" class=\"theme\" id=\"navy\">Navy</button></li>\n\
@@ -1808,7 +1893,9 @@ mod tests {
   <li role=\"none\"><button role=\"menuitem\" class=\"theme\" id=\"coal\">Coal</button></li>\n\
 </ul>\n\
 <h1 class=\"menu-title\">Uirapia Documentation</h1>\n\
-<div class=\"right-buttons\"></div>\n\
+<div class=\"right-buttons\">\n\
+  <a href=\"https://github.com/fike/uirapia/edit/main/site/mdbook/../../docs/README.md\" title=\"Suggest an edit\" aria-label=\"Suggest an edit\"></a>\n\
+</div>\n\
 <main><h1>Page</h1></main>\n";
         let out_v04 = postprocess_mdbook_html(v04, "../../", false);
         assert!(!out_v04.contains("fonts/fonts.css"));
@@ -1816,7 +1903,11 @@ mod tests {
         assert!(!out_v04.contains("id=\"navy\""));
         assert!(!out_v04.contains("id=\"ayu\""));
         assert!(out_v04.contains("id=\"coal\""));
+        assert!(out_v04.contains(
+            "<body class=\"sidebar-visible no-js\">\n    <a class=\"uirapia-skip-link\" href=\"#main-content\">Skip to main content</a>"
+        ));
         assert!(out_v04.contains("class=\"uirapia-home-link\" href=\"../../\""));
+        assert!(out_v04.contains("https://github.com/fike/uirapia/edit/main/docs/README.md"));
         assert_eq!(out_v04.matches("<h1").count(), 1);
 
         let toc_out = postprocess_mdbook_html(

@@ -68,11 +68,7 @@ const CREDENTIAL_KEY_PARTS: &[&str] = &[
     "AUTH_TOKEN",
 ];
 
-fn is_root_user_spec(raw: &str) -> bool {
-    let trimmed = raw.trim();
-    if trimmed.is_empty() {
-        return true;
-    }
+fn is_explicit_root_user_spec(trimmed: &str) -> bool {
     let primary = trimmed.split(':').next().unwrap_or("").trim();
     primary.eq_ignore_ascii_case("root") || primary == "0"
 }
@@ -718,39 +714,43 @@ pub fn scan_oci_image_config(virtual_path: &Path, config_json: &str) -> Vec<Find
         .or_else(|| root_obj.get("Config"))
         .or_else(|| root_obj.get("container_config"))
     {
-        if has_non_empty_cmd_or_entrypoint(cfg) {
-            let user_raw = cfg
-                .get("User")
-                .or_else(|| cfg.get("user"))
-                .and_then(Value::as_str)
-                .unwrap_or("");
-            if is_root_user_spec(user_raw) {
-                let needle = if user_raw.is_empty() {
-                    "\"config\""
+        let user_raw = cfg
+            .get("User")
+            .or_else(|| cfg.get("user"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let user_trimmed = user_raw.trim();
+        let runs_as_root = if user_trimmed.is_empty() {
+            has_non_empty_cmd_or_entrypoint(cfg)
+        } else {
+            is_explicit_root_user_spec(user_trimmed)
+        };
+        if runs_as_root {
+            let needle = if user_trimmed.is_empty() {
+                "\"config\""
+            } else {
+                user_raw
+            };
+            let snip = format!(
+                "User: {:?}",
+                if user_trimmed.is_empty() {
+                    "root (default)"
                 } else {
                     user_raw
-                };
-                let snip = format!(
-                    "User: {:?}",
-                    if user_raw.is_empty() {
-                        "root (default)"
-                    } else {
-                        user_raw
-                    }
-                );
-                ctx.push(IssueSpec {
-                    rule_id: RULE_IMG_ROOT_USER,
-                    severity: Severity::Medium,
-                    cwe_num: 250,
-                    owasp: "A05:2021",
-                    message: "OCI container image runs as `root` (`User` omitted, `root`, or `0`)."
-                        .to_string(),
-                    remediation: "Add `USER nonroot` (or numeric non-zero UID such as `USER 65532:65532`) before the final `CMD`/`ENTRYPOINT`.",
-                    token_for_fp: "img-root-user",
-                    snippet_raw: &snip,
-                    pos_needle: needle,
-                });
-            }
+                }
+            );
+            ctx.push(IssueSpec {
+                rule_id: RULE_IMG_ROOT_USER,
+                severity: Severity::Medium,
+                cwe_num: 250,
+                owasp: "A05:2021",
+                message: "OCI container image runs as `root` (`User` omitted, `root`, or `0`)."
+                    .to_string(),
+                remediation: "Add `USER nonroot` (or numeric non-zero UID such as `USER 65532:65532`) before the final `CMD`/`ENTRYPOINT`.",
+                token_for_fp: "img-root-user",
+                snippet_raw: &snip,
+                pos_needle: needle,
+            });
         }
 
         if let Some(ports) = cfg
@@ -893,6 +893,82 @@ mod tests {
             ));
             let (_, suppressed) = bl.filter_findings(vec![first.clone()]);
             assert_eq!(suppressed, 1);
+        }
+    }
+
+    #[test]
+    fn oci_img_001_flags_explicit_root_user_without_cmd_while_allowing_data_only_and_nonroot() {
+        for user in [
+            "root",
+            "ROOT",
+            "  root  ",
+            "0",
+            "  0  ",
+            "root:root",
+            "root:1000",
+            "0:0",
+            "0:1000",
+            "  Root : 1000 ",
+        ] {
+            for cfg in [
+                serde_json::json!({ "config": { "User": user } }),
+                serde_json::json!({ "config": { "User": user, "Cmd": [] } }),
+                serde_json::json!({ "config": { "user": user } }),
+            ] {
+                let raw = cfg.to_string();
+                let findings = scan_oci_image_config(Path::new("config.json"), &raw);
+                let img001: Vec<_> = findings
+                    .iter()
+                    .filter(|f| f.rule_id == RULE_IMG_ROOT_USER)
+                    .collect();
+                assert_eq!(img001.len(), 1, "expected IMG-001 for {raw}");
+                assert_eq!(img001.first().and_then(|f| f.cwe), CweId::new(250));
+                assert_eq!(img001.first().map(|f| f.severity), Some(Severity::Medium));
+            }
+        }
+
+        for data_only in [
+            serde_json::json!({ "config": { "Env": ["RUST_LOG=info"] } }),
+            serde_json::json!({ "config": { "User": "" } }),
+            serde_json::json!({ "config": { "User": "   " } }),
+            serde_json::json!({ "config": { "Cmd": [] } }),
+            serde_json::json!({ "config": { "User": "", "Entrypoint": [] } }),
+        ] {
+            let raw = data_only.to_string();
+            let findings = scan_oci_image_config(Path::new("config.json"), &raw);
+            assert!(
+                !findings.iter().any(|f| f.rule_id == RULE_IMG_ROOT_USER),
+                "unexpected IMG-001 on data-only config {raw}: {findings:?}"
+            );
+        }
+
+        for default_root in [
+            serde_json::json!({ "config": { "Cmd": ["/app"] } }),
+            serde_json::json!({ "config": { "User": "", "Cmd": ["/app"] } }),
+            serde_json::json!({ "config": { "User": "   ", "Entrypoint": ["/app"] } }),
+        ] {
+            let raw = default_root.to_string();
+            let findings = scan_oci_image_config(Path::new("config.json"), &raw);
+            let hit = findings.iter().find(|f| f.rule_id == RULE_IMG_ROOT_USER);
+            assert!(
+                hit.and_then(|f| f.snippet.as_deref())
+                    .is_some_and(|s| s.contains("root (default)")),
+                "expected default root snippet for {raw}: {findings:?}"
+            );
+        }
+
+        for nonroot in ["65532:65532", "1000:0", "nonroot", "rootuser"] {
+            for cfg in [
+                serde_json::json!({ "config": { "User": nonroot } }),
+                serde_json::json!({ "config": { "User": nonroot, "Cmd": ["/app"] } }),
+            ] {
+                let raw = cfg.to_string();
+                let findings = scan_oci_image_config(Path::new("config.json"), &raw);
+                assert!(
+                    !findings.iter().any(|f| f.rule_id == RULE_IMG_ROOT_USER),
+                    "unexpected IMG-001 on non-root config {raw}: {findings:?}"
+                );
+            }
         }
     }
 }

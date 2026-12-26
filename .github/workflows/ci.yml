@@ -46,9 +46,9 @@ jobs:
       - name: Run full verification gate
         run: cargo xtask verify
       - name: Enforce >= 80% statement coverage (OpenSSF Silver)
-        run: cargo llvm-cov --workspace --exclude xtask --summary-only --fail-under-lines 80
+        run: cargo llvm-cov --workspace --exclude xtask --ignore-filename-regex '(^|/)xtask/' --summary-only --fail-under-lines 80
       - name: Enforce >= 70% xtask automation coverage floor
-        run: cargo llvm-cov -p xtask --summary-only --fail-under-lines 70
+        run: cargo llvm-cov -p xtask --ignore-filename-regex '(^|/)crates/' --summary-only --fail-under-lines 70
       - name: Self-dogfooding AppSec scan (text + SARIF 2.1.0)
         run: |
           cargo run --release -p uirapia -- scan .

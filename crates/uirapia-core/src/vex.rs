@@ -317,13 +317,21 @@ pub struct OpenVexRule {
 
 fn cpe_vendor_matches_purl(vendor: &str, cand: &ParsedPurl) -> bool {
     let v = vendor.trim().to_ascii_lowercase();
-    let ns = cand.namespace.as_deref().unwrap_or("");
+    let ns = cand.namespace.as_deref().unwrap_or("").to_ascii_lowercase();
     match v.as_str() {
-        "debian" => cand.purl_type == "deb" || ns.eq_ignore_ascii_case("debian"),
-        "ubuntu" | "canonical" => ns.eq_ignore_ascii_case("ubuntu"),
-        "alpine" => cand.purl_type == "apk" || ns.eq_ignore_ascii_case("alpine"),
-        "redhat" | "red_hat" => cand.purl_type == "rpm" || ns.eq_ignore_ascii_case("redhat"),
-        "suse" | "opensuse" => cand.purl_type == "rpm" || ns.to_ascii_lowercase().contains("suse"),
+        "debian" => cand.purl_type == "deb" && ns == "debian",
+        "ubuntu" | "canonical" => cand.purl_type == "deb" && ns == "ubuntu",
+        "alpine" => cand.purl_type == "apk" && ns == "alpine",
+        "redhat" | "red_hat" => {
+            cand.purl_type == "rpm" && matches!(ns.as_str(), "redhat" | "rhel" | "red_hat")
+        }
+        "suse" | "opensuse" => {
+            cand.purl_type == "rpm"
+                && matches!(
+                    ns.as_str(),
+                    "suse" | "opensuse" | "opensuse-leap" | "opensuse-tumbleweed" | "sles" | "sled"
+                )
+        }
         _ => false,
     }
 }
@@ -2088,21 +2096,49 @@ mod tests {
     #[test]
     fn cpe_vendor_matches_all_supported_distros_and_unreach_preset_and_untyped_rule() {
         let cases = [
-            ("debian", "pkg:deb/other/openssl@1.0.0", true),
-            ("debian", "pkg:generic/debian/openssl@1.0.0", true),
+            ("debian", "pkg:deb/debian/openssl@1.0.0", true),
+            ("debian", "pkg:deb/ubuntu/openssl@1.0.0", false),
+            ("debian", "pkg:deb/other/openssl@1.0.0", false),
+            ("debian", "pkg:deb/openssl@1.0.0", false),
+            ("debian", "pkg:npm/debian/openssl@1.0.0", false),
+            ("debian", "pkg:generic/debian/openssl@1.0.0", false),
             ("debian", "pkg:apk/alpine/openssl@1.0.0", false),
             ("ubuntu", "pkg:deb/ubuntu/openssl@1.0.0", true),
             ("canonical", "pkg:deb/ubuntu/openssl@1.0.0", true),
             ("ubuntu", "pkg:deb/debian/openssl@1.0.0", false),
-            ("alpine", "pkg:apk/other/openssl@1.0.0", true),
-            ("alpine", "pkg:generic/alpine/openssl@1.0.0", true),
+            ("ubuntu", "pkg:npm/ubuntu/openssl@1.0.0", false),
+            ("ubuntu", "pkg:deb/openssl@1.0.0", false),
+            ("alpine", "pkg:apk/alpine/openssl@1.0.0", true),
+            ("alpine", "pkg:apk/wolfi/openssl@1.0.0", false),
+            ("alpine", "pkg:apk/chainguard/openssl@1.0.0", false),
+            ("alpine", "pkg:npm/alpine/openssl@1.0.0", false),
+            ("alpine", "pkg:generic/alpine/openssl@1.0.0", false),
             ("alpine", "pkg:deb/debian/openssl@1.0.0", false),
-            ("redhat", "pkg:rpm/other/openssl@1.0.0", true),
-            ("red_hat", "pkg:generic/redhat/openssl@1.0.0", true),
+            ("redhat", "pkg:rpm/redhat/openssl@1.0.0", true),
+            ("redhat", "pkg:rpm/rhel/openssl@1.0.0", true),
+            ("red_hat", "pkg:rpm/red_hat/openssl@1.0.0", true),
+            ("redhat", "pkg:rpm/opensuse/openssl@1.0.0", false),
+            ("redhat", "pkg:rpm/amzn/openssl@1.0.0", false),
+            ("redhat", "pkg:rpm/fedora/openssl@1.0.0", false),
+            ("redhat", "pkg:maven/redhat/openssl@1.0.0", false),
+            ("red_hat", "pkg:generic/redhat/openssl@1.0.0", false),
             ("redhat", "pkg:deb/debian/openssl@1.0.0", false),
-            ("suse", "pkg:rpm/other/openssl@1.0.0", true),
-            ("opensuse", "pkg:generic/opensuse-leap/openssl@1.0.0", true),
+            ("suse", "pkg:rpm/suse/openssl@1.0.0", true),
+            ("opensuse", "pkg:rpm/opensuse/openssl@1.0.0", true),
+            ("opensuse", "pkg:rpm/opensuse-leap/openssl@1.0.0", true),
+            (
+                "opensuse",
+                "pkg:rpm/opensuse-tumbleweed/openssl@1.0.0",
+                true,
+            ),
+            ("suse", "pkg:rpm/sles/openssl@1.0.0", true),
+            ("suse", "pkg:rpm/sled/openssl@1.0.0", true),
+            ("suse", "pkg:rpm/redhat/openssl@1.0.0", false),
+            ("suse", "pkg:rpm/misuse/openssl@1.0.0", false),
+            ("suse", "pkg:npm/suse/openssl@1.0.0", false),
+            ("opensuse", "pkg:generic/opensuse-leap/openssl@1.0.0", false),
             ("suse", "pkg:deb/debian/openssl@1.0.0", false),
+            ("fedora", "pkg:rpm/fedora/openssl@1.0.0", false),
         ];
         for (vendor, purl, expected) in cases {
             let rule = OpenVexRule::from_cpe(

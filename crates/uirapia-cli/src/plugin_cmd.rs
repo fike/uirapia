@@ -724,6 +724,28 @@ fn read_plugin_stdout_bounded(
     Ok(out_bytes)
 }
 
+const ETXTBSY_RETRY_DELAYS_MS: &[u64] = &[2, 5, 10, 20, 40, 80];
+
+fn is_executable_file_busy(err: &io::Error) -> bool {
+    err.kind() == io::ErrorKind::ExecutableFileBusy
+}
+
+fn retry_on_executable_file_busy<T, F>(mut spawn_fn: F) -> io::Result<T>
+where
+    F: FnMut() -> io::Result<T>,
+{
+    for &delay_ms in ETXTBSY_RETRY_DELAYS_MS {
+        match spawn_fn() {
+            Ok(val) => return Ok(val),
+            Err(err) if is_executable_file_busy(&err) => {
+                thread::sleep(Duration::from_millis(delay_ms));
+            }
+            Err(err) => return Err(err),
+        }
+    }
+    spawn_fn()
+}
+
 pub(crate) fn execute_verified_plugin(
     plugin_dir: &Path,
     name: &str,
@@ -751,15 +773,17 @@ pub(crate) fn execute_verified_plugin(
         })?;
     let verified_bin = verify_plugin_binary(plugin_dir, entry).map_err(ScanError::ConfigOrInput)?;
 
-    let mut child = Command::new(&verified_bin)
-        .args(plugin_args)
-        .current_dir(workspace_root)
-        .env("UIRAPIA_PLUGIN_PROTOCOL", "v1")
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .map_err(|err| ScanError::Engine(format!("failed spawning `{valid_name}`: {err}")))?;
+    let mut child = retry_on_executable_file_busy(|| {
+        Command::new(&verified_bin)
+            .args(plugin_args)
+            .current_dir(workspace_root)
+            .env("UIRAPIA_PLUGIN_PROTOCOL", "v1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+    })
+    .map_err(|err| ScanError::Engine(format!("failed spawning `{valid_name}`: {err}")))?;
 
     let stdin_pipe = child.stdin.take();
     let Some(stdout_pipe) = child.stdout.take() else {
@@ -2329,7 +2353,10 @@ mod tests {
         ));
         let start_hang = Instant::now();
         let hang_res = execute_verified_plugin(&pdir, "hang-stderr", &ws, &[], 1);
-        assert!(matches!(hang_res, Err(ScanError::Engine(ref m)) if m.contains("timed out")));
+        assert!(
+            matches!(hang_res, Err(ScanError::Engine(ref m)) if m.contains("timed out")),
+            "expected hang-stderr timeout, got {hang_res:?}"
+        );
         assert!(start_hang.elapsed() < Duration::from_secs(5));
 
         // 3. Parent exits 0 after writing stdout, but detached grandchild holds stderr -> times out cleanly without hanging in .join().
@@ -2339,7 +2366,10 @@ mod tests {
         ));
         let start_gc = Instant::now();
         let gc_res = execute_verified_plugin(&pdir, "grandchild-err", &ws, &[], 1);
-        assert!(matches!(gc_res, Err(ScanError::Engine(ref m)) if m.contains("timed out")));
+        assert!(
+            matches!(gc_res, Err(ScanError::Engine(ref m)) if m.contains("timed out")),
+            "expected grandchild-err timeout, got {gc_res:?}"
+        );
         assert!(start_gc.elapsed() < Duration::from_secs(4));
 
         // 4. Heavy stderr (> 64 KiB) drains completely without deadlock while stdout succeeds.
@@ -2357,7 +2387,10 @@ mod tests {
             "#!/bin/sh\ncat >/dev/null\nhead -c 34000000 /dev/zero | tr '\\0' ' '\n"
         ));
         let huge_res = execute_verified_plugin(&pdir, "huge-stdout", &ws, &[], 5);
-        assert!(matches!(huge_res, Err(ScanError::Engine(ref m)) if m.contains("safety limit")));
+        assert!(
+            matches!(huge_res, Err(ScanError::Engine(ref m)) if m.contains("safety limit")),
+            "expected huge-stdout safety limit error, got {huge_res:?}"
+        );
 
         // 6. Non-zero exit (status 2) includes scrubbed stderr.
         let leak = concat!("ghp_", "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789");
@@ -2365,10 +2398,13 @@ mod tests {
             format!("#!/bin/sh\ncat >/dev/null\nprintf 'failed tok=%s\\n' '{leak}' >&2\nexit 2\n");
         assert!(trust_script("fail-stderr", &fail_script));
         let fail_res = execute_verified_plugin(&pdir, "fail-stderr", &ws, &[], 5);
-        assert!(matches!(
-            fail_res,
-            Err(ScanError::Engine(ref m)) if m.contains("failed with status") && !m.contains(leak)
-        ));
+        assert!(
+            matches!(
+                fail_res,
+                Err(ScanError::Engine(ref m)) if m.contains("failed with status") && !m.contains(leak)
+            ),
+            "expected fail-stderr redacted error, got {fail_res:?}"
+        );
 
         // 7. Exit status 1 with non-empty findings succeeds.
         assert!(trust_script(
@@ -2379,24 +2415,73 @@ mod tests {
             execute_verified_plugin(&pdir, "exit-one", &ws, &[], 5).is_ok_and(|v| v.is_empty())
         );
 
-        // 8. ChildGuard::try_wait & Drop behavior.
-        if let Ok(child) = Command::new("true").spawn() {
-            let mut g = ChildGuard::new(child);
-            thread::sleep(Duration::from_millis(50));
-            assert!(g.try_wait().is_ok_and(|s| s.is_some()));
-            assert!(g.try_wait().is_err());
-        }
-
-        // 9. Exit status 2 with non-empty stdout must STILL fail (never fall into exit-1 branch).
+        // 8. Exit status 2 with non-empty stdout must STILL fail (never fall into exit-1 branch).
         assert!(trust_script(
             "exit-two-stdout",
             "#!/bin/sh\ncat >/dev/null\nprintf '[]\\n'\nexit 2\n"
         ));
         let exit2_res = execute_verified_plugin(&pdir, "exit-two-stdout", &ws, &[], 5);
-        assert!(matches!(
-            exit2_res,
-            Err(ScanError::Engine(ref m)) if m.contains("failed with status")
-        ));
+        assert!(
+            matches!(
+                exit2_res,
+                Err(ScanError::Engine(ref m)) if m.contains("failed with status")
+            ),
+            "expected exit-two-stdout failure, got {exit2_res:?}"
+        );
+    }
+
+    #[test]
+    fn child_guard_try_wait_observes_exit_then_errors() {
+        if let Ok(child) = Command::new("true").spawn() {
+            let mut g = ChildGuard::new(child);
+            let mut exited = false;
+            for _ in 0..200 {
+                if g.try_wait().is_ok_and(|s| s.is_some()) {
+                    exited = true;
+                    break;
+                }
+                thread::sleep(Duration::from_millis(5));
+            }
+            assert!(exited, "expected `true` child to exit within 1s");
+            assert!(g.try_wait().is_err());
+        }
+    }
+
+    #[test]
+    fn retry_on_executable_file_busy_retries_only_etxtbsy_and_caps_attempts() {
+        let mut calls = 0usize;
+        let ok_res = retry_on_executable_file_busy(|| {
+            calls += 1;
+            if calls < 3 {
+                Err(io::Error::from(io::ErrorKind::ExecutableFileBusy))
+            } else {
+                Ok(42usize)
+            }
+        });
+        assert_eq!(ok_res.ok(), Some(42));
+        assert_eq!(calls, 3);
+
+        let mut perm_calls = 0usize;
+        let perm_res: io::Result<()> = retry_on_executable_file_busy(|| {
+            perm_calls += 1;
+            Err(io::Error::from(io::ErrorKind::PermissionDenied))
+        });
+        assert_eq!(
+            perm_res.err().map(|e| e.kind()),
+            Some(io::ErrorKind::PermissionDenied)
+        );
+        assert_eq!(perm_calls, 1);
+
+        let mut busy_calls = 0usize;
+        let busy_res: io::Result<()> = retry_on_executable_file_busy(|| {
+            busy_calls += 1;
+            Err(io::Error::from(io::ErrorKind::ExecutableFileBusy))
+        });
+        assert_eq!(
+            busy_res.err().map(|e| e.kind()),
+            Some(io::ErrorKind::ExecutableFileBusy)
+        );
+        assert_eq!(busy_calls, ETXTBSY_RETRY_DELAYS_MS.len() + 1);
     }
 
     #[test]

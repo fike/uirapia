@@ -42,8 +42,8 @@ jobs:
         with:
           mdbook-version: "0.4.40"
 
-      - name: Build static site and documentation portal
-        run: cargo xtask build-site
+      - name: Build and validate static site and documentation portal
+        run: cargo xtask build-site --require-browser
 
   deploy:
     name: Build & Deploy to GitHub Pages
@@ -66,8 +66,8 @@ jobs:
         with:
           mdbook-version: "0.4.40"
 
-      - name: Build static site and documentation portal
-        run: cargo xtask build-site
+      - name: Build and validate static site and documentation portal
+        run: cargo xtask build-site --require-browser
 
       - name: Deploy to GitHub Pages
         uses: peaceiris/actions-gh-pages@84c30a85c19949d7eee79c4ff27748b70285e453 # v4

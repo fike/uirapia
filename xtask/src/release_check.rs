@@ -42,13 +42,16 @@ pub(crate) fn check_release_binary_budget(
 pub(crate) fn check_fast_repo_parity(root: &Path) -> Result<(), String> {
     let (_pkg_version, rust_version) = check_cargo_and_version_parity(root, None)?;
     check_docs_navigation(root)?;
+    let _ = crate::site_check::check_docs_no_raw_mermaid(&root.join("docs"))?;
+    let _ = crate::site_check::check_svg_dir(&root.join("docs/assets"))?;
+    let _ = crate::site_check::check_svg_dir(&root.join("site/assets"))?;
     check_defensive_js(root)?;
     check_site_source_hygiene(root)?;
     crate::rules_parity::check_builtin_yaml_files_fast(root)?;
     let _ = check_fuzz_manifest_parity(root, &rust_version)?;
     let _ = writeln!(
         io::stdout(),
-        "xtask: verified fast repo parity (Cargo/MSRV, changelog.d, docs links, site hygiene, rules/*.yaml, fuzz manifest)."
+        "xtask: verified fast repo parity (Cargo/MSRV, changelog.d, docs links/Mermaid/SVGs, site hygiene, rules/*.yaml, fuzz manifest)."
     );
     Ok(())
 }
@@ -864,7 +867,7 @@ fn check_single_built_doc_html(
     Ok(edit_links_checked)
 }
 
-fn check_built_docs_html_parity(root: &Path, docs_dist: &Path) -> Result<(), String> {
+pub(crate) fn check_built_docs_html_parity(root: &Path, docs_dist: &Path) -> Result<(), String> {
     if docs_dist.join("fonts").exists() {
         return Err(
             ".site-dist/docs/fonts must be stripped by `xtask build-site` (avoids shipping 512 KiB of unused default mdBook fonts)"
@@ -889,7 +892,7 @@ fn check_built_docs_html_parity(root: &Path, docs_dist: &Path) -> Result<(), Str
     Ok(())
 }
 
-fn check_site_html_hygiene(
+pub(crate) fn check_site_html_hygiene(
     index_html: &str,
     not_found_html: &str,
     docs_not_found_html: &str,
@@ -905,7 +908,7 @@ fn check_site_html_hygiene(
     Ok(())
 }
 
-fn check_defensive_js(root: &Path) -> Result<(), String> {
+pub(crate) fn check_defensive_js(root: &Path) -> Result<(), String> {
     for rel_dir in ["site/scripts", "site/mdbook/theme"] {
         let dir = root.join(rel_dir);
         if !dir.is_dir() {
@@ -951,20 +954,11 @@ fn check_site_source_hygiene(root: &Path) -> Result<(), String> {
 
 fn check_site_and_defensive_js(root: &Path) -> Result<(), String> {
     let dist_dir = root.join(".site-dist");
-    crate::build_site(root, &dist_dir)?;
-    check_defensive_js(root)?;
-
-    let index_html = read_text(&dist_dir.join("index.html"))?;
-    let not_found_html = read_text(&dist_dir.join("404.html"))?;
-    let docs_not_found_html = read_text(&dist_dir.join("docs/404.html"))?;
-    let book_css = read_text(&root.join("site/mdbook/theme/uirapia-book.css"))?;
-    check_site_html_hygiene(
-        &index_html,
-        &not_found_html,
-        &docs_not_found_html,
-        &book_css,
-    )?;
-    check_built_docs_html_parity(root, &dist_dir.join("docs"))
+    crate::build_site(
+        root,
+        &dist_dir,
+        crate::site_browser::BrowserCheckMode::Optional,
+    )
 }
 
 fn extract_fuzz_bin_targets(fuzz_toml: &str) -> Vec<String> {

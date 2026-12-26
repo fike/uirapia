@@ -18,8 +18,8 @@ Uirapia is a single-binary, zero-Docker Application Security (AppSec) engine in 
   `cargo xtask changelog [--check | --version X.Y.Z]`
 - **Sync multi-agent adapters after editing `.agents/`, `AGENTS.md`, or `integrations/agent-pack/`:**
   `cargo xtask sync-agents`
-- **Build static landing page (`site/`) and Diátaxis `mdBook` portal (`docs/` -> `.site-dist/docs`):**
-  `cargo xtask build-site`
+- **Build and validate static landing page (`site/`) and `mdBook` portal (`docs/` -> `.site-dist/docs`):**
+  `cargo xtask build-site [--browser | --require-browser]` (validates compiled HTML, edit URLs, Mermaid, internal links/anchors, and SVGs; optional headless Chrome/CDP reflow, zero-JS panel, and SVG `<text>` overlap gate)
 - **Run local OpenSSF Scorecard snapshot audit (requires Docker):**
   `cargo xtask scorecard-local`
 - **Cross-compile/package macOS releases via Sumex `osxcross` (`ADR 0013`):**

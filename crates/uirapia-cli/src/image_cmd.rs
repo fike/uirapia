@@ -8,16 +8,16 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use uirapia_core::{
-    Baseline, LineIndex, ScannedFile, Severity, UirapiaConfig, apply_ssvc_assessments,
-    discover_workspace_root,
+    Baseline, LineIndex, ScannedFile, Severity, UirapiaConfig, discover_workspace_root,
 };
+use uirapia_sarif::discover_vex_files;
 
 use crate::cli_args::{
-    ColorChoice, format_invalid_value, format_unknown_option, has_help_flag, split_option_arg,
-    take_value,
+    ColorChoice, format_invalid_value, format_unknown_option, has_help_flag, reject_inline_value,
+    split_option_arg, take_value,
 };
 use crate::io_out::{OutputDest, write_rendered_output};
-use crate::scan_engine::{ScanReport, finalize_findings};
+use crate::scan_engine::{ScanReport, VendorVexMode, finalize_with_vex_and_ssvc};
 use crate::workspace_ctx::{
     ScanError, all_builtin_rules, classify_oci_image_error, resolve_default_advisory_db,
     resolve_default_baseline,
@@ -29,6 +29,7 @@ const IMAGE_VALUE_FLAGS: &[&str] = &[
     "-f",
     "--fail-on",
     "--baseline",
+    "--vex",
     "--advisory-db",
     "--output",
     "-o",
@@ -40,6 +41,8 @@ const IMAGE_KNOWN_FLAGS: &[&str] = &[
     "-f",
     "--fail-on",
     "--baseline",
+    "--vex",
+    "--ignore-vendor-vex",
     "--advisory-db",
     "--output",
     "-o",
@@ -58,6 +61,8 @@ OPTIONS:
     -f, --format <FORMAT>      Output format: text, json, sarif, cyclonedx|cdx, openvex|vex (default: text)
     --fail-on <SEVERITY>       Exit 1 if findings >= info|low|medium|high|critical (default: uirapia.toml or high)
     --baseline <FILE>          Suppress findings via .uirapia-baseline.json or OpenVEX JSON
+    --vex <FILE_OR_DIR>        Load external VEX feed(s) (OASIS CSAF 2.0, OpenVEX v0.2.0, CycloneDX VEX; repeatable)
+    --ignore-vendor-vex        Validate --vex fail-closed while ignoring vendor/external VEX suppressions
     --advisory-db <FILE>       Load additional SCA advisories from JSON <FILE>
     -o, --output <FILE|->      Write rendered output to <FILE> or `-` for stdout
     --color <MODE>             ANSI color output: auto, always, or never (default: auto)
@@ -70,6 +75,8 @@ pub(crate) struct ImageScanInvocation {
     pub(crate) archive: PathBuf,
     pub(crate) fail_on_override: Option<Severity>,
     pub(crate) baseline_path: Option<PathBuf>,
+    pub(crate) vex_paths: Vec<PathBuf>,
+    pub(crate) ignore_vendor_vex: bool,
     pub(crate) advisory_db_path: Option<PathBuf>,
 }
 
@@ -113,6 +120,7 @@ pub(crate) fn execute_image_scan(inv: &ImageScanInvocation) -> Result<ImageCmdRe
     } else {
         None
     };
+    let vex_files = discover_vex_files(&inv.vex_paths).map_err(ScanError::ConfigOrInput)?;
 
     let report = uirapia_sca::scan_oci_image_archive_with_visitor(
         &inv.archive,
@@ -139,8 +147,14 @@ pub(crate) fn execute_image_scan(inv: &ImageScanInvocation) -> Result<ImageCmdRe
         ));
     }
 
-    let mut finalized = finalize_findings(all_findings, loaded_baseline.as_ref());
-    apply_ssvc_assessments(&mut finalized.findings, repo_cfg.context);
+    let (finalized, vex_policy) = finalize_with_vex_and_ssvc(
+        all_findings,
+        &report.sbom_report,
+        loaded_baseline.as_ref(),
+        &vex_files,
+        VendorVexMode::from_ignore_flag(inv.ignore_vendor_vex),
+        repo_cfg.context,
+    )?;
 
     let packages_inventoried = report.sbom_report.components.len();
     let effective_fail_on = inv
@@ -150,6 +164,8 @@ pub(crate) fn execute_image_scan(inv: &ImageScanInvocation) -> Result<ImageCmdRe
     Ok(ImageCmdReport {
         scan: ScanReport {
             findings: finalized.findings,
+            suppressed_findings: finalized.suppressed_findings,
+            vex_policy,
             files_scanned: packages_inventoried,
             history_commits_scanned: 0,
             suppressed_count: finalized.suppressed_count,
@@ -158,7 +174,6 @@ pub(crate) fn execute_image_scan(inv: &ImageScanInvocation) -> Result<ImageCmdRe
             asset_context: repo_cfg.context,
             workspace_name: report.image_name,
             sbom_report: report.sbom_report,
-            loaded_baseline,
             active_rules: all_builtin_rules(),
             advisories_status: None,
             git_history_ran: false,
@@ -177,6 +192,8 @@ struct ImageCliArgs {
     fmt: OutputFormat,
     fail_on_override: Option<Severity>,
     baseline: Option<PathBuf>,
+    vex_paths: Vec<PathBuf>,
+    ignore_vendor_vex: bool,
     advisory_db: Option<PathBuf>,
     output: OutputDest,
     color: ColorChoice,
@@ -187,6 +204,8 @@ fn parse_image_args(args: &[String]) -> Result<ImageCliArgs, CliError> {
     let mut fmt = OutputFormat::Text;
     let mut fail_on_override = None;
     let mut baseline = None;
+    let mut vex_paths = Vec::new();
+    let mut ignore_vendor_vex = false;
     let mut advisory_db = None;
     let mut output = OutputDest::Stdout;
     let mut color = ColorChoice::Auto;
@@ -228,6 +247,14 @@ fn parse_image_args(args: &[String]) -> Result<ImageCliArgs, CliError> {
                 let val = take_value(args, &mut idx, inline, "--baseline", "a file path")?;
                 baseline = Some(PathBuf::from(val));
             }
+            "--vex" => {
+                let val = take_value(args, &mut idx, inline, "--vex", "a file or directory path")?;
+                vex_paths.push(PathBuf::from(val));
+            }
+            "--ignore-vendor-vex" => {
+                reject_inline_value(flag, inline)?;
+                ignore_vendor_vex = true;
+            }
             "--advisory-db" => {
                 let val = take_value(args, &mut idx, inline, "--advisory-db", "a file path")?;
                 advisory_db = Some(PathBuf::from(val));
@@ -266,6 +293,8 @@ fn parse_image_args(args: &[String]) -> Result<ImageCliArgs, CliError> {
         fmt,
         fail_on_override,
         baseline,
+        vex_paths,
+        ignore_vendor_vex,
         advisory_db,
         output,
         color,
@@ -281,6 +310,8 @@ pub(crate) fn cmd_image(args: &[String]) -> Result<ExitCode, CliError> {
         archive: parsed.archive,
         fail_on_override: parsed.fail_on_override,
         baseline_path: parsed.baseline,
+        vex_paths: parsed.vex_paths,
+        ignore_vendor_vex: parsed.ignore_vendor_vex,
         advisory_db_path: parsed.advisory_db,
     };
     let out = execute_image_scan(&inv).map_err(|err| match err {
@@ -390,6 +421,10 @@ mod tests {
             "--format=JSON",
             "--fail-on=MEDIUM",
             "--baseline=bl.json",
+            "--vex=vendor.csaf.json",
+            "--vex",
+            "vex-dir",
+            "--ignore-vendor-vex",
             "--advisory-db=adv.json",
             "-o=reports/img.json",
             "--color=always",
@@ -403,6 +438,11 @@ mod tests {
             assert_eq!(ok.fmt, OutputFormat::Json);
             assert_eq!(ok.fail_on_override, Some(Severity::Medium));
             assert_eq!(ok.baseline, Some(PathBuf::from("bl.json")));
+            assert_eq!(
+                ok.vex_paths,
+                vec![PathBuf::from("vendor.csaf.json"), PathBuf::from("vex-dir")]
+            );
+            assert!(ok.ignore_vendor_vex);
             assert_eq!(ok.advisory_db, Some(PathBuf::from("adv.json")));
             assert_eq!(
                 ok.output,
@@ -445,6 +485,8 @@ mod tests {
                 archive: ws.join("missing.tar"),
                 fail_on_override: None,
                 baseline_path: None,
+                vex_paths: Vec::new(),
+                ignore_vendor_vex: false,
                 advisory_db_path: None,
             }),
             Err(ScanError::ConfigOrInput(_))
@@ -457,6 +499,8 @@ mod tests {
                 archive: invalid_tar.clone(),
                 fail_on_override: None,
                 baseline_path: None,
+                vex_paths: Vec::new(),
+                ignore_vendor_vex: false,
                 advisory_db_path: None,
             }),
             Err(ScanError::ConfigOrInput(_))
@@ -466,6 +510,8 @@ mod tests {
                 archive: invalid_tar,
                 fail_on_override: None,
                 baseline_path: Some(ws.join("missing-bl.json")),
+                vex_paths: Vec::new(),
+                ignore_vendor_vex: false,
                 advisory_db_path: None,
             }),
             Err(ScanError::ConfigOrInput(m)) if m.contains("baseline") || m.contains("missing")
@@ -494,5 +540,45 @@ mod tests {
         ]));
         assert!(blocking_res.is_ok_and(|c| c == ExitCode::from(1)));
         assert!(!ws.join("-").exists());
+
+        // Missing or corrupt --vex fails closed before streaming layers.
+        let csaf_tar = ws.join("alpine-vuln.tar");
+        let layer = build_ustar_tar(&[
+            ("etc/os-release", b"ID=alpine\nVERSION_ID=3.18.0\n"),
+            ("lib/apk/db/installed", b"P:openssl\nV:3.0.10-r0\n\n"),
+        ]);
+        let cfg = br#"{"config":{"User":"65532","Cmd":["/app"]}}"#;
+        let manifest =
+            br#"[{"Config":"cfg.json","RepoTags":["alpine-vuln:1.0"],"Layers":["l1.tar"]}]"#;
+        assert!(
+            fs::write(
+                &csaf_tar,
+                build_ustar_tar(&[
+                    ("l1.tar", &layer),
+                    ("cfg.json", cfg),
+                    ("manifest.json", manifest),
+                ])
+            )
+            .is_ok()
+        );
+        let bad_vex = ws.join("bad-csaf.json");
+        assert!(
+            fs::write(
+                &bad_vex,
+                r#"{"document":{"csaf_version":"1.2","category":"csaf_vex"}}"#
+            )
+            .is_ok()
+        );
+        assert!(matches!(
+            execute_image_scan(&ImageScanInvocation {
+                archive: csaf_tar,
+                fail_on_override: None,
+                baseline_path: None,
+                vex_paths: vec![bad_vex],
+                ignore_vendor_vex: true,
+                advisory_db_path: None,
+            }),
+            Err(ScanError::ConfigOrInput(m)) if m.contains("VEX") || m.contains("CSAF")
+        ));
     }
 }

@@ -6,8 +6,8 @@ use std::collections::HashSet;
 
 use serde::{Deserialize, Serialize};
 use uirapia_core::{
-    Baseline, BaselineEntry, ReachabilityProvenance, SbomReport, SbomVulnerability,
-    VexJustification, VexStatus, compute_fingerprint, current_utc_rfc3339,
+    Baseline, BaselineEntry, ReachabilityProvenance, SbomReport, SbomVulnerability, VexAuthority,
+    VexJustification, VexPolicy, VexStatus, compute_fingerprint, current_utc_rfc3339,
     extract_uirapia_fingerprint, sanitize_snippet, sanitize_text_with_limit,
 };
 
@@ -201,7 +201,7 @@ fn osv_vuln_iri(vuln_name: &str) -> Option<String> {
 
 fn build_statement_for_vuln(
     vuln: &SbomVulnerability,
-    baseline: Option<&Baseline>,
+    policy: Option<&VexPolicy>,
     timestamp: &str,
 ) -> OpenVexStatement {
     let clean_id = sanitize_snippet(&vuln.id);
@@ -216,7 +216,7 @@ fn build_statement_for_vuln(
     let (status, status_notes, justification, impact_statement, action_statement) = if let Some(
         decision,
     ) =
-        baseline.and_then(|bl| bl.resolve_sbom_vulnerability(vuln))
+        policy.and_then(|p| p.resolver().resolve_sbom_vulnerability(vuln))
     {
         let ov_status = decision.status.as_openvex_str();
         let ov_just = if ov_status == "not_affected" {
@@ -339,11 +339,13 @@ fn build_statement_for_extra_baseline(
     }
 }
 
-/// Builds a standard `OpenVEX` v0.2.0 `JSON-LD` document from an [`SbomReport`] and optional [`Baseline`].
-pub fn build_openvex_document(
+/// Builds a standard `OpenVEX` v0.2.0 `JSON-LD` document from an [`SbomReport`] and optional
+/// multi-source [`VexPolicy`].
+#[must_use]
+pub fn build_openvex_document_with_policy(
     workspace_name: &str,
     report: &SbomReport,
-    baseline: Option<&Baseline>,
+    policy: Option<&VexPolicy>,
     tool_version: &str,
     timestamp_override: Option<&str>,
 ) -> OpenVexDocument {
@@ -355,12 +357,12 @@ pub fn build_openvex_document(
     let mut statements = Vec::with_capacity(report.vulnerabilities.len());
     for vuln in &report.vulnerabilities {
         covered_fps.insert(vuln.fingerprint.as_str());
-        statements.push(build_statement_for_vuln(vuln, baseline, &timestamp));
+        statements.push(build_statement_for_vuln(vuln, policy, &timestamp));
     }
 
-    if let Some(bl) = baseline {
+    if let Some(pol) = policy {
         let mut extra = Vec::new();
-        for entry in bl.entries.iter().rev() {
+        for entry in pol.local_entries().into_iter().rev() {
             if covered_fps.insert(entry.fingerprint.as_str()) {
                 extra.push(build_statement_for_extra_baseline(
                     entry,
@@ -391,6 +393,27 @@ pub fn build_openvex_document(
         tooling: format!("uirapia/{tool_version}"),
         statements,
     }
+}
+
+/// Builds a standard `OpenVEX` v0.2.0 `JSON-LD` document from an [`SbomReport`] and optional [`Baseline`].
+#[must_use]
+pub fn build_openvex_document(
+    workspace_name: &str,
+    report: &SbomReport,
+    baseline: Option<&Baseline>,
+    tool_version: &str,
+    timestamp_override: Option<&str>,
+) -> OpenVexDocument {
+    let policy = baseline
+        .cloned()
+        .map(|bl| VexPolicy::from_baseline(bl, VexAuthority::Local));
+    build_openvex_document_with_policy(
+        workspace_name,
+        report,
+        policy.as_ref(),
+        tool_version,
+        timestamp_override,
+    )
 }
 
 pub fn to_openvex_json_pretty(doc: &OpenVexDocument) -> Result<String, String> {
@@ -1201,9 +1224,10 @@ mod tests {
                 "component_not_present | Exploitable in prod".to_string(),
             ),
         ]);
+        let policy = VexPolicy::from_baseline(bl, VexAuthority::Local);
         let overridden_na = build_statement_for_vuln(
             &make_vuln("Overridden NA", "0.10.55", true, "e"),
-            Some(&bl),
+            Some(&policy),
             "2026-12-25T00:00:00Z",
         );
         assert_eq!(overridden_na.status, "not_affected");
@@ -1215,7 +1239,7 @@ mod tests {
 
         let overridden_aff = build_statement_for_vuln(
             &make_vuln("Overridden AFF", "0.10.55", false, "f"),
-            Some(&bl),
+            Some(&policy),
             "2026-12-25T00:00:00Z",
         );
         assert_eq!(overridden_aff.status, "affected");

@@ -424,6 +424,80 @@ pub fn parse_purl(raw: &str) -> Option<ParsedPurl> {
     })
 }
 
+/// Parsed concrete `CPE 2.3` software/OS coordinates extracted from vendor `CSAF 2.0` feeds.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub struct ParsedCpe {
+    pub part: String,
+    pub vendor: String,
+    pub product: String,
+    pub version: String,
+}
+
+/// Parses a concrete `CPE 2.3` formatted string (`cpe:2.3:<part>:<vendor>:<product>:<version>...`).
+///
+/// Fails closed (`None`) for non-`2.3` strings, parts outside `a`/`o`, malformed escapes, wrong
+/// field counts, or wildcard/NA (`*` / `-`) `vendor`, `product`, or `version` fields.
+///
+/// # Examples
+///
+/// ```
+/// use uirapia_core::parse_cpe23;
+///
+/// let cpe = parse_cpe23("cpe:2.3:a:debian:openssl:3.0.13-1~deb12u1:*:*:*:*:*:*:*");
+/// assert_eq!(cpe.as_ref().map(|c| c.vendor.as_str()), Some("debian"));
+/// assert_eq!(cpe.as_ref().map(|c| c.product.as_str()), Some("openssl"));
+/// assert_eq!(parse_cpe23("cpe:2.3:a:debian:openssl:*:*:*:*:*:*:*:*"), None);
+/// ```
+#[must_use]
+pub fn parse_cpe23(raw: &str) -> Option<ParsedCpe> {
+    let trimmed = raw.trim();
+    let mut parts = Vec::with_capacity(13);
+    let mut current = String::new();
+    let mut escaped = false;
+    for ch in trimmed.chars() {
+        if escaped {
+            current.push(ch);
+            escaped = false;
+        } else if ch == '\\' {
+            escaped = true;
+        } else if ch == ':' {
+            parts.push(current);
+            current = String::new();
+        } else {
+            current.push(ch);
+        }
+    }
+    if escaped {
+        return None;
+    }
+    parts.push(current);
+    if !(6..=13).contains(&parts.len()) {
+        return None;
+    }
+    if !parts.first()?.eq_ignore_ascii_case("cpe") || parts.get(1)?.as_str() != "2.3" {
+        return None;
+    }
+    let part = clean_untrusted_token(parts.get(2)?).to_ascii_lowercase();
+    if part != "a" && part != "o" {
+        return None;
+    }
+    let vendor = clean_untrusted_token(parts.get(3)?).to_ascii_lowercase();
+    let product = clean_untrusted_token(parts.get(4)?).to_ascii_lowercase();
+    let version = clean_untrusted_token(parts.get(5)?).to_ascii_lowercase();
+    for field in [&vendor, &product, &version] {
+        if field.is_empty() || field == "*" || field == "-" {
+            return None;
+        }
+    }
+    Some(ParsedCpe {
+        part,
+        vendor,
+        product,
+        version,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -567,6 +641,48 @@ mod tests {
                     assert!(lhs.matches(&rhs), "expected `{a}` to match `{b}`");
                 }
             }
+        }
+    }
+
+    #[test]
+    fn parse_cpe23_handles_escapes_and_rejects_wildcards_hardware_and_malformed() {
+        let deb = parse_cpe23("cpe:2.3:a:debian:openssl:3.0.13-1~deb12u1:*:*:*:*:*:*:*");
+        assert_eq!(
+            deb,
+            Some(ParsedCpe {
+                part: "a".to_string(),
+                vendor: "debian".to_string(),
+                product: "openssl".to_string(),
+                version: "3.0.13-1~deb12u1".to_string(),
+            })
+        );
+        let escaped = parse_cpe23(r"CPE:2.3:O:Red_Hat:enterprise\:linux:9\.2");
+        assert_eq!(
+            escaped,
+            Some(ParsedCpe {
+                part: "o".to_string(),
+                vendor: "red_hat".to_string(),
+                product: "enterprise:linux".to_string(),
+                version: "9.2".to_string(),
+            })
+        );
+        let bidi = parse_cpe23("cpe:2.3:a:alpine:\u{202E}busybox\x07:1.36.1-r29");
+        assert_eq!(bidi.as_ref().map(|c| c.product.as_str()), Some("busybox"));
+
+        for invalid in [
+            "cpe:/a:debian:openssl:3.0",
+            "cpe:2.2:a:debian:openssl:3.0",
+            "cpe:2.3:h:vendor:hw:1.0",
+            "cpe:2.3:a:debian:openssl",
+            "cpe:2.3:a:debian:openssl:1.0:a:b:c:d:e:f:g:h:extra",
+            "cpe:2.3:a:*:openssl:1.0",
+            "cpe:2.3:a:debian:-:1.0",
+            "cpe:2.3:a:debian:openssl:*",
+            "cpe:2.3:a:debian:openssl:-",
+            "cpe:2.3:a:debian:openssl:",
+            r"cpe:2.3:a:debian:openssl:1.0\",
+        ] {
+            assert_eq!(parse_cpe23(invalid), None, "expected None for {invalid:?}");
         }
     }
 }

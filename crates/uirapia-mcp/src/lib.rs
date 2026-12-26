@@ -5,6 +5,7 @@
 mod schema;
 mod tools;
 
+use std::collections::BTreeMap;
 use std::io::{self, BufRead, Read, Write};
 
 use serde_json::{Value, json};
@@ -50,6 +51,8 @@ pub struct McpScanRequest {
     pub git_history_mode: Option<GitHistoryMode>,
     pub max_commits: Option<usize>,
     pub rules_dir: Option<String>,
+    pub vex_paths: Vec<String>,
+    pub ignore_vendor_vex: bool,
 }
 
 impl McpScanRequest {
@@ -62,6 +65,8 @@ impl McpScanRequest {
             git_history_mode: None,
             max_commits: None,
             rules_dir: None,
+            vex_paths: Vec::new(),
+            ignore_vendor_vex: false,
         }
     }
 }
@@ -83,6 +88,7 @@ pub struct McpScanOutcome {
     pub findings: Vec<Finding>,
     pub advisories_status: Option<ScanAdvisoriesStatus>,
     pub asset_context: Option<ContextSectionConfig>,
+    pub vex_suppressions: BTreeMap<String, usize>,
     pub git_history_skipped: bool,
     pub git_history_note: Option<String>,
 }
@@ -95,6 +101,7 @@ impl McpScanOutcome {
             findings,
             advisories_status: None,
             asset_context: None,
+            vex_suppressions: BTreeMap::new(),
             git_history_skipped: false,
             git_history_note: None,
         }
@@ -154,6 +161,20 @@ pub trait McpBackend {
     fn scan_image(&self, path: &str) -> Result<Vec<Finding>, String> {
         let _ = path;
         Err("container image scanning is not enabled on this backend".to_string())
+    }
+
+    /// Scans an OCI / Docker container image archive (`path`) with optional multi-source `VEX`
+    /// overlays (`OASIS CSAF 2.0`, `OpenVEX v0.2.0`, `CycloneDX 1.6 VEX`).
+    fn scan_image_with_vex(
+        &self,
+        path: &str,
+        vex_paths: &[String],
+        ignore_vendor_vex: bool,
+    ) -> Result<Vec<Finding>, String> {
+        if vex_paths.is_empty() && !ignore_vendor_vex {
+            return self.scan_image(path);
+        }
+        Err("VEX overlay ingestion on image scans is not enabled on this backend".to_string())
     }
 
     /// Lists SHA-256 pinned plugins from the trusted user plugin registry (read-only JSON).
@@ -853,5 +874,12 @@ mod tests {
         assert_eq!(r_bad.pointer("/error/code"), Some(&json!(-32602)));
         let r_str_bool = invoke(json!({ "path": ".", "git_history": "true" }));
         assert_eq!(r_str_bool.pointer("/error/code"), Some(&json!(-32602)));
+        assert!(StubBackend.scan_image_with_vex("a.tar", &[], false).is_ok());
+        assert!(StubBackend.scan_image_with_vex("a.tar", &[], true).is_err());
+        assert!(
+            StubBackend
+                .scan_image_with_vex("a.tar", &["v.json".to_string()], false)
+                .is_err()
+        );
     }
 }

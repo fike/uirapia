@@ -102,6 +102,11 @@ impl McpBackend for UirapiaMcpEngine {
             .transpose()?
             .into_iter()
             .collect();
+        let vex_paths = req
+            .vex_paths
+            .iter()
+            .map(|p| self.resolve_confined_path(p))
+            .collect::<Result<Vec<_>, _>>()?;
         let inv = ScanInvocation {
             target: canonical,
             fail_on_override: None,
@@ -114,6 +119,10 @@ impl McpBackend for UirapiaMcpEngine {
             git_history_mode: req.git_history_mode,
             max_commits: req.max_commits,
             custom_rule_paths,
+            vex_paths,
+            vendor_vex_mode: crate::scan_engine::VendorVexMode::from_ignore_flag(
+                req.ignore_vendor_vex,
+            ),
             require_fresh_advisories: false,
             max_advisory_age_hours: None,
             max_line_bytes_override: None,
@@ -124,6 +133,10 @@ impl McpBackend for UirapiaMcpEngine {
                 let mut outcome = McpScanOutcome::new(report.findings);
                 outcome.advisories_status = report.advisories_status;
                 outcome.asset_context = Some(report.asset_context);
+                for supp in &report.suppressed_findings {
+                    let key = supp.decision.authority.provenance_label().to_string();
+                    *outcome.vex_suppressions.entry(key).or_insert(0) += 1;
+                }
                 outcome.git_history_skipped = report.git_history_skipped_note.is_some();
                 outcome.git_history_note = report.git_history_skipped_note;
                 outcome
@@ -168,11 +181,26 @@ impl McpBackend for UirapiaMcpEngine {
     }
 
     fn scan_image(&self, path: &str) -> Result<Vec<Finding>, String> {
+        self.scan_image_with_vex(path, &[], false)
+    }
+
+    fn scan_image_with_vex(
+        &self,
+        path: &str,
+        vex_paths: &[String],
+        ignore_vendor_vex: bool,
+    ) -> Result<Vec<Finding>, String> {
         let canonical = self.resolve_confined_path(path)?;
+        let resolved_vex = vex_paths
+            .iter()
+            .map(|p| self.resolve_confined_path(p))
+            .collect::<Result<Vec<_>, _>>()?;
         let inv = crate::image_cmd::ImageScanInvocation {
             archive: canonical,
             fail_on_override: None,
             baseline_path: None,
+            vex_paths: resolved_vex,
+            ignore_vendor_vex,
             advisory_db_path: None,
         };
         crate::image_cmd::execute_image_scan(&inv)

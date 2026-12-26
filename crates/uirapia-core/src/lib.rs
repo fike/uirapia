@@ -48,7 +48,7 @@ pub use model::{
     SourcePosition, SsvcAutomatable, SsvcExploitation, SsvcSignals, SsvcTechnicalImpact,
     sort_findings_deterministic,
 };
-pub use purl::{ParsedPurl, build_purl, parse_purl};
+pub use purl::{ParsedCpe, ParsedPurl, build_purl, parse_cpe23, parse_purl};
 pub use sanitize::{
     is_bidi_override, redact_secret, sanitize_metadata_field, sanitize_snippet,
     sanitize_terminal_text, sanitize_text_with_limit, validate_plugin_name,
@@ -66,8 +66,8 @@ pub use text::{
     is_probably_binary,
 };
 pub use vex::{
-    Baseline, BaselineEntry, OpenVexRule, VexAuthority, VexDecision, VexJustification, VexPolicy,
-    VexResolver, VexStatus, extract_uirapia_fingerprint,
+    Baseline, BaselineEntry, OpenVexRule, SuppressedFinding, VexAuthority, VexDecision,
+    VexJustification, VexPolicy, VexResolver, VexStatus, extract_uirapia_fingerprint,
 };
 pub use walker::{
     ScannedFile, WalkConfig, collect_workspace_files, discover_workspace_candidates,

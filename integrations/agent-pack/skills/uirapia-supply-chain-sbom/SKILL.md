@@ -28,7 +28,8 @@ Uirapia streams `.tar`, `.tar.gz`, and `.tar.zst` archives exported by `docker s
 
 - **MCP:** Call `uirapia_image_scan` with `{"path": "artifacts/app.tar.zst"}` (path must remain inside workspace root without symlinks).
 - **CLI:**
-  - Scan archive: `uirapia image app.tar.zst --fail-on high --format sarif -o image.sarif` (honors `[scan].fail_on` from workspace `uirapia.toml` when `--fail-on` is omitted).
+  - Scan archive: `uirapia image app.tar.zst --vex distro-csaf.json --fail-on high --format sarif -o image.sarif` (auto-detects `OASIS CSAF 2.0` `csaf_vex`, `OpenVEX v0.2.0`, and `CycloneDX 1.6 VEX`; honors `[scan].fail_on` from workspace `uirapia.toml`; pass `--ignore-vendor-vex` to validate without applying vendor suppressions).
+  - MCP with VEX overlays: `uirapia_image_scan` accepts workspace-confined `vex_paths` and `ignore_vendor_vex`.
   - Combined OS + app SBOM: `uirapia sbom --image app.tar.zst --with-vex --output image.cdx.json`.
   - Out-of-band live advisory sync (CLI-only): `uirapia advisories sync --image app.tar.zst`.
 - Prioritize `UIRAPIA-IMG-002` (baked secrets in `config.Env` or build `history`), `UIRAPIA-IMG-003` (exposed admin ports `22`/`23`/`2375`, `LD_PRELOAD`, insecure build steps), `UIRAPIA-IMG-001` (root `User`), and `kev: true` OS/app CVEs.

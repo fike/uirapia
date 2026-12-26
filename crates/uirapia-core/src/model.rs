@@ -596,6 +596,8 @@ pub struct Finding {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vex_status: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vex_provenance: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vuln_id: Option<String>,
@@ -665,6 +667,7 @@ impl Finding {
             kev: None,
             purl: None,
             vex_status: None,
+            vex_provenance: None,
             scope: None,
             vuln_id: None,
             aliases: Vec::new(),

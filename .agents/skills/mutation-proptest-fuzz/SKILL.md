@@ -42,6 +42,11 @@ license: Apache-2.0
    - `0..=3` byte buffers, missing trailing `\n`, multi-byte UTF-8 runes, UTF-16 LE/BE BOMs, NUL bytes, and symlink cycles.
 3. Run standard workspace tests:
    `cargo test --workspace`
-4. When `cargo-mutants` is installed, run targeted mutation analysis on changed files:
-   `cargo mutants -f <path/to/changed_file.rs>`
+4. When `cargo-mutants` is installed, run targeted mutation analysis on changed files (shared settings live in `.cargo/mutants.toml`, excluding `xtask/**`, `fuzz/**`, `tests/**`, and `benches/**`):
+   ```bash
+   git diff origin/main...HEAD -- crates/ > /tmp/pr.diff
+   cargo mutants --in-diff /tmp/pr.diff --no-shuffle
+   # Or target a single file:
+   cargo mutants -f <path/to/changed_file.rs>
+   ```
 5. For any surviving mutant (excluding pure logging/display glue), add an assertion that kills the mutant—never weaken production invariants.

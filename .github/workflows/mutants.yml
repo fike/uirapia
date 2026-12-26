@@ -1,0 +1,197 @@
+# SPDX-License-Identifier: Apache-2.0
+name: Mutation Testing
+
+on:
+  pull_request:
+    branches:
+      - main
+    paths:
+      - "crates/**"
+      - ".cargo/mutants.toml"
+      - ".github/workflows/mutants.yml"
+  workflow_dispatch:
+    inputs:
+      package:
+        description: "Security crate package to mutation-test"
+        required: true
+        type: choice
+        default: "uirapia-core"
+        options:
+          - uirapia-core
+          - uirapia-sarif
+          - uirapia-secrets
+          - uirapia-sast
+          - uirapia-sca
+          - uirapia-iac
+          - uirapia-lsp
+          - uirapia-mcp
+          - uirapia
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  mutants-pr:
+    name: Incremental Mutation Test (--in-diff)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Install cargo-mutants
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+        with:
+          tool: cargo-mutants@27.1.0
+
+      - name: Run incremental PR mutation test (--in-diff)
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          MAX_PR_MUTANTS: "60"
+          MUTANT_TIMEOUT_SECS: "30"
+        run: |
+          set -euo pipefail
+          cargo mutants --list -p uirapia-sarif > /dev/null
+          git diff --no-color "${BASE_SHA}...HEAD" -- crates/ > /tmp/pr-mutants.diff
+          if [ ! -s /tmp/pr-mutants.diff ]; then
+            echo "### Mutation Testing (\`--in-diff\`)" >> "$GITHUB_STEP_SUMMARY"
+            echo "No changes under \`crates/\`; skipped." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          MUTANT_LIST="$(cargo mutants --in-diff /tmp/pr-mutants.diff --list)"
+          if [ -z "$MUTANT_LIST" ]; then
+            echo "### Mutation Testing (\`--in-diff\`)" >> "$GITHUB_STEP_SUMMARY"
+            echo "Diff produced 0 mutable sites under \`crates/\`." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+
+          MUTANT_COUNT="$(printf '%s\n' "$MUTANT_LIST" | wc -l | tr -d '[:space:]')"
+          ARGS=(
+            mutants
+            --in-diff /tmp/pr-mutants.diff
+            --no-shuffle
+            -j 4
+            --timeout "${MUTANT_TIMEOUT_SECS}"
+            --minimum-test-timeout 20
+            --output /tmp/mutants-run
+          )
+          SHARD_NOTE="all ${MUTANT_COUNT} mutant(s)"
+          if [ "$MUTANT_COUNT" -gt "$MAX_PR_MUTANTS" ]; then
+            SHARDS=$(( (MUTANT_COUNT + MAX_PR_MUTANTS - 1) / MAX_PR_MUTANTS ))
+            echo "::warning::PR diff produced ${MUTANT_COUNT} mutants (> ${MAX_PR_MUTANTS} cap); testing --shard 1/${SHARDS} for turnaround. Full 9-crate coverage runs in scheduled Sumex waves."
+            ARGS+=(--shard "1/${SHARDS}")
+            SHARD_NOTE="shard \`1/${SHARDS}\` (${MUTANT_COUNT} total mutants; cap ${MAX_PR_MUTANTS})"
+          fi
+
+          set +e
+          cargo "${ARGS[@]}"
+          STATUS=$?
+          set -e
+
+          OUT_DIR="/tmp/mutants-run/mutants.out"
+          count_lines() {
+            if [ -f "$1" ]; then
+              wc -l < "$1" | tr -d '[:space:]'
+            else
+              echo "0"
+            fi
+          }
+          CAUGHT="$(count_lines "${OUT_DIR}/caught.txt")"
+          MISSED="$(count_lines "${OUT_DIR}/missed.txt")"
+          TIMEOUT="$(count_lines "${OUT_DIR}/timeout.txt")"
+          UNVIABLE="$(count_lines "${OUT_DIR}/unviable.txt")"
+          {
+            echo "### Mutation Testing (\`--in-diff\` — ${SHARD_NOTE})"
+            echo ""
+            echo "| Caught | Missed | Timeout | Unviable |"
+            echo "| ---: | ---: | ---: | ---: |"
+            echo "| ${CAUGHT} | ${MISSED} | ${TIMEOUT} | ${UNVIABLE} |"
+            if [ -s "${OUT_DIR}/missed.txt" ]; then
+              echo ""
+              echo "#### Missed Mutants"
+              echo '```text'
+              cat "${OUT_DIR}/missed.txt"
+              echo '```'
+            fi
+            if [ -s "${OUT_DIR}/timeout.txt" ]; then
+              echo ""
+              echo "#### Timed-Out Mutants"
+              echo '```text'
+              cat "${OUT_DIR}/timeout.txt"
+              echo '```'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$STATUS"
+
+  mutants-dispatch:
+    name: Full Crate Mutation Test (workflow_dispatch)
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Install cargo-mutants
+        uses: taiki-e/install-action@cb21635faa06ceaf680d847699fdb2eecaf38b39 # v2.91.6
+        with:
+          tool: cargo-mutants@27.1.0
+
+      - name: Run full crate mutation test
+        env:
+          TARGET_PACKAGE: ${{ inputs.package }}
+        run: |
+          set -euo pipefail
+          case "$TARGET_PACKAGE" in
+            uirapia-core|uirapia-sarif|uirapia-secrets|uirapia-sast|uirapia-sca|uirapia-iac|uirapia-lsp|uirapia-mcp|uirapia)
+              ;;
+            *)
+              echo "::error::Unsupported package: ${TARGET_PACKAGE}"
+              exit 2
+              ;;
+          esac
+          set +e
+          cargo mutants -p "$TARGET_PACKAGE" --no-shuffle -j 4 --timeout 30 --minimum-test-timeout 20 --output /tmp/mutants-run
+          STATUS=$?
+          set -e
+
+          OUT_DIR="/tmp/mutants-run/mutants.out"
+          count_lines() {
+            if [ -f "$1" ]; then
+              wc -l < "$1" | tr -d '[:space:]'
+            else
+              echo "0"
+            fi
+          }
+          CAUGHT="$(count_lines "${OUT_DIR}/caught.txt")"
+          MISSED="$(count_lines "${OUT_DIR}/missed.txt")"
+          TIMEOUT="$(count_lines "${OUT_DIR}/timeout.txt")"
+          UNVIABLE="$(count_lines "${OUT_DIR}/unviable.txt")"
+          {
+            echo "### Full Crate Mutation Testing (\`${TARGET_PACKAGE}\`)"
+            echo ""
+            echo "| Caught | Missed | Timeout | Unviable |"
+            echo "| ---: | ---: | ---: | ---: |"
+            echo "| ${CAUGHT} | ${MISSED} | ${TIMEOUT} | ${UNVIABLE} |"
+          } >> "$GITHUB_STEP_SUMMARY"
+          exit "$STATUS"

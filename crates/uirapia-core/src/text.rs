@@ -189,6 +189,34 @@ pub fn apply_lsp_utf16_change(
     Some(out)
 }
 
+/// Returns the byte length of the first line in `content` (excluding trailing `\r`/`\n`
+/// terminators) that strictly exceeds `max_line_bytes`, or `None` when every line fits
+/// within `max_line_bytes`.
+///
+/// Performs a single zero-allocation `O(n)` byte scan with immediate early exit.
+///
+/// # Examples
+///
+/// ```
+/// use uirapia_core::first_line_exceeding_bytes;
+///
+/// assert_eq!(first_line_exceeding_bytes("short\r\nok\n", 5), None);
+/// assert_eq!(first_line_exceeding_bytes("ok\nminified_line\n", 5), Some(13));
+/// ```
+#[must_use]
+pub fn first_line_exceeding_bytes(content: &str, max_line_bytes: u64) -> Option<usize> {
+    let Ok(limit) = usize::try_from(max_line_bytes) else {
+        return None;
+    };
+    for raw_line in content.as_bytes().split(|&b| b == b'\n') {
+        let trimmed = raw_line.strip_suffix(b"\r").unwrap_or(raw_line);
+        if trimmed.len() > limit {
+            return Some(trimmed.len());
+        }
+    }
+    None
+}
+
 const ELF_MAGIC: [u8; 4] = [0x7F, b'E', b'L', b'F'];
 const MACHO_MAGIC_64: [u8; 4] = [0xCF, 0xFA, 0xED, 0xFE];
 const WASM_MAGIC: [u8; 4] = [0x00, b'a', b's', b'm'];
@@ -300,5 +328,24 @@ mod tests {
         // '🦀' (1 scalar, 2 UTF-16 code units) + ' ' (1) -> '=' is char col 3, LSP UTF-16 col 3!
         assert_eq!(pos.column.get(), 3);
         assert_eq!(idx.to_lsp_utf16(src, pos), (1, 3));
+    }
+
+    #[test]
+    fn first_line_exceeding_bytes_enforces_exact_byte_and_crlf_boundaries() {
+        assert_eq!(first_line_exceeding_bytes("", 0), None);
+        assert_eq!(first_line_exceeding_bytes("", 1), None);
+        assert_eq!(first_line_exceeding_bytes("abcde", 5), None);
+        assert_eq!(first_line_exceeding_bytes("abcde", 4), Some(5));
+        assert_eq!(first_line_exceeding_bytes("abcde", 3), Some(5));
+        assert_eq!(first_line_exceeding_bytes("abcde\r\nxyz\r\n", 5), None);
+        assert_eq!(first_line_exceeding_bytes("abcdef\r\n", 5), Some(6));
+        assert_eq!(first_line_exceeding_bytes("abcd\nefgh\nijkl", 4), None);
+        assert_eq!(
+            first_line_exceeding_bytes("ok\n123456\n1234567890", 4),
+            Some(6)
+        );
+        assert_eq!(first_line_exceeding_bytes("🦀", 3), Some(4));
+        assert_eq!(first_line_exceeding_bytes("🦀", 4), None);
+        assert_eq!(first_line_exceeding_bytes("abc", u64::MAX), None);
     }
 }

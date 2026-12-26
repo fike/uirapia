@@ -33,7 +33,7 @@ use cli_args::{
 use io_out::{OutputDest, write_rendered_output};
 use lsp_scanner::scan_in_memory_document_in_root;
 use mcp_backend::UirapiaMcpEngine;
-use scan_engine::{ScanInvocation, ScanReport, execute_scan};
+use scan_engine::{ScanInvocation, ScanReport, SlowFileTiming, execute_scan};
 use uirapia_core::{
     EngineKind, Finding, GitHistoryMode, MAX_SARIF_INPUT_BYTES, RuleMetadata, SbomReport, Severity,
     UirapiaConfig, discover_workspace_root, read_bounded_regular_file, sanitize_terminal_text,
@@ -67,6 +67,8 @@ const SCAN_VALUE_FLAGS: &[&str] = &[
     "--fail-on",
     "--diff",
     "--max-commits",
+    "--max-line-bytes",
+    "--slow-files-ms",
     "--baseline",
     "--advisory-db",
     "--max-advisory-age-hours",
@@ -83,6 +85,8 @@ const SCAN_KNOWN_FLAGS: &[&str] = &[
     "--diff",
     "--git-history",
     "--max-commits",
+    "--max-line-bytes",
+    "--slow-files-ms",
     "--baseline",
     "--advisory-db",
     "--require-fresh-advisories",
@@ -143,6 +147,8 @@ SCAN OPTIONS:
     --diff <GIT_REF>                              Scan only files changed relative to <GIT_REF>
     --git-history[=<never|auto|always>]           Stream .git commit history diffs (`auto` skips .git-less sandboxes)
     --max-commits <N>                             Limit --git-history depth (default: 500, 0 = all)
+    --max-line-bytes <BYTES>                      Skip files with any line exceeding <BYTES> (opt-in, stderr warning)
+    --slow-files-ms <MS>                          Report files taking >= <MS> ms to stderr only
     --baseline <FILE>                             Suppress findings via .uirapia-baseline.json or OpenVEX JSON
     --advisory-db <FILE>                          Load additional SCA advisories from JSON <FILE>
     --require-fresh-advisories                    Fail closed (exit 2) if lockfiles lack a fresh advisory cache
@@ -164,6 +170,8 @@ OPTIONS:
     --diff <GIT_REF>           Scan files changed relative to <GIT_REF> plus untracked files
     --git-history[=<MODE>]     Stream .git commit history diffs (`always` default, `auto` skips .git-less sandboxes, `never`)
     --max-commits <N>          Limit --git-history depth (default: 500, 0 = all)
+    --max-line-bytes <BYTES>   Skip files with any line exceeding <BYTES> (opt-in, stderr warning)
+    --slow-files-ms <MS>       Report files taking >= <MS> ms to stderr only
     --baseline <FILE>          Suppress findings via .uirapia-baseline.json or OpenVEX JSON
     --advisory-db <FILE>       Load additional SCA advisories from JSON <FILE>
     --require-fresh-advisories Fail closed (exit 2) when lockfiles lack a fresh advisory cache
@@ -338,6 +346,56 @@ struct ScanCliArgs {
     color: ColorChoice,
 }
 
+fn parse_scan_git_history_flag(
+    inline: Option<&str>,
+    args: &[String],
+    idx: &mut usize,
+    inv: &mut ScanInvocation,
+) -> Result<(), CliError> {
+    if let Some(raw_mode) = inline {
+        let mode = GitHistoryMode::parse(raw_mode).ok_or_else(|| {
+            CliError::Usage(format_invalid_value(
+                "--git-history",
+                raw_mode,
+                &["never", "auto", "always"],
+            ))
+        })?;
+        inv.git_history = mode.is_enabled();
+        inv.git_history_mode = Some(mode);
+    } else if let Some(next) = args.get(*idx + 1)
+        && let Some(mode) = GitHistoryMode::parse(next)
+    {
+        inv.git_history = mode.is_enabled();
+        inv.git_history_mode = Some(mode);
+        *idx += 1;
+    } else {
+        inv.git_history = true;
+        inv.git_history_mode = Some(GitHistoryMode::Always);
+    }
+    Ok(())
+}
+
+fn parse_scan_u64_flag(
+    flag: &str,
+    inline: Option<&str>,
+    args: &[String],
+    idx: &mut usize,
+    expected: &str,
+    require_nonzero: bool,
+) -> Result<u64, CliError> {
+    let val = take_value(args, idx, inline, flag, expected)?;
+    let clean = sanitize_terminal_text(val);
+    let parsed = val
+        .parse::<u64>()
+        .map_err(|_| CliError::Usage(format!("invalid {flag} `{clean}`")))?;
+    if require_nonzero && parsed == 0 {
+        return Err(CliError::Usage(format!(
+            "invalid {flag} `0` (must be greater than 0)"
+        )));
+    }
+    Ok(parsed)
+}
+
 fn apply_scan_flag(
     flag: &str,
     inline: Option<&str>,
@@ -366,26 +424,7 @@ fn apply_scan_flag(
             parsed.inv.diff_ref = Some(val.to_string());
         }
         "--git-history" => {
-            if let Some(raw_mode) = inline {
-                let mode = GitHistoryMode::parse(raw_mode).ok_or_else(|| {
-                    CliError::Usage(format_invalid_value(
-                        "--git-history",
-                        raw_mode,
-                        &["never", "auto", "always"],
-                    ))
-                })?;
-                parsed.inv.git_history = mode.is_enabled();
-                parsed.inv.git_history_mode = Some(mode);
-            } else if let Some(next) = args.get(*idx + 1)
-                && let Some(mode) = GitHistoryMode::parse(next)
-            {
-                parsed.inv.git_history = mode.is_enabled();
-                parsed.inv.git_history_mode = Some(mode);
-                *idx += 1;
-            } else {
-                parsed.inv.git_history = true;
-                parsed.inv.git_history_mode = Some(GitHistoryMode::Always);
-            }
+            parse_scan_git_history_flag(inline, args, idx, &mut parsed.inv)?;
         }
         "--max-commits" => {
             let val = take_value(args, idx, inline, "--max-commits", "a commit count")?;
@@ -393,6 +432,28 @@ fn apply_scan_flag(
                 .parse::<usize>()
                 .map_err(|_| CliError::Usage(format!("invalid --max-commits `{val}`")))?;
             parsed.inv.max_commits = Some(count);
+        }
+        "--max-line-bytes" => {
+            let bytes = parse_scan_u64_flag(
+                "--max-line-bytes",
+                inline,
+                args,
+                idx,
+                "a positive byte count",
+                true,
+            )?;
+            parsed.inv.max_line_bytes_override = Some(bytes);
+        }
+        "--slow-files-ms" => {
+            let ms = parse_scan_u64_flag(
+                "--slow-files-ms",
+                inline,
+                args,
+                idx,
+                "a millisecond threshold",
+                false,
+            )?;
+            parsed.inv.slow_files_ms = Some(ms);
         }
         "--baseline" => {
             let val = take_value(args, idx, inline, "--baseline", "a file path")?;
@@ -589,6 +650,68 @@ fn emit_scan_advisory_note(report: &ScanReport, target: &Path) {
     }
 }
 
+const MAX_SKIPPED_LONG_LINE_PREVIEW: usize = 5;
+const MAX_SLOW_FILES_DISPLAY: usize = 50;
+
+fn write_skipped_long_line_warning(report: &ScanReport, out: &mut dyn Write) -> io::Result<()> {
+    let (Some(limit), false) = (
+        report.effective_max_line_bytes,
+        report.skipped_long_line_files.is_empty(),
+    ) else {
+        return Ok(());
+    };
+    let total = report.skipped_long_line_files.len();
+    let mut parts: Vec<String> = report
+        .skipped_long_line_files
+        .iter()
+        .take(MAX_SKIPPED_LONG_LINE_PREVIEW)
+        .map(|entry| {
+            let clean_path =
+                sanitize_terminal_text(&entry.rel_path.to_string_lossy().replace('\\', "/"));
+            format!("{clean_path} ({} B)", entry.line_bytes)
+        })
+        .collect();
+    if total > MAX_SKIPPED_LONG_LINE_PREVIEW {
+        parts.push(format!(
+            "... (+{} more)",
+            total - MAX_SKIPPED_LONG_LINE_PREVIEW
+        ));
+    }
+    writeln!(
+        out,
+        "uirapia warning: skipped {total} file(s) with lines exceeding max_line_bytes ({limit} B): {}",
+        parts.join(", ")
+    )
+}
+
+fn write_slow_files_report(
+    slow_files: &[SlowFileTiming],
+    threshold_ms: u64,
+    out: &mut dyn Write,
+) -> io::Result<()> {
+    if slow_files.is_empty() {
+        return Ok(());
+    }
+    let total = slow_files.len();
+    writeln!(
+        out,
+        "uirapia slow-files: {total} file(s) >= {threshold_ms} ms (slowest first):"
+    )?;
+    for entry in slow_files.iter().take(MAX_SLOW_FILES_DISPLAY) {
+        let clean_path =
+            sanitize_terminal_text(&entry.rel_path.to_string_lossy().replace('\\', "/"));
+        writeln!(out, "  {:>6} ms  {clean_path}", entry.elapsed_ms)?;
+    }
+    if total > MAX_SLOW_FILES_DISPLAY {
+        writeln!(
+            out,
+            "  ... (+{} more file(s) >= {threshold_ms} ms)",
+            total - MAX_SLOW_FILES_DISPLAY
+        )?;
+    }
+    Ok(())
+}
+
 fn cmd_scan(args: &[String]) -> Result<ExitCode, CliError> {
     if has_help_flag(args, SCAN_VALUE_FLAGS) {
         return write_help(SCAN_USAGE);
@@ -606,7 +729,19 @@ fn cmd_scan(args: &[String]) -> Result<ExitCode, CliError> {
         let _ = writeln!(io::stderr(), "uirapia note: {skip_note}");
     }
     emit_scan_advisory_note(&report, &parsed.inv.target);
+    let _ = write_skipped_long_line_warning(&report, &mut io::stderr());
+    if let Some(threshold_ms) = parsed.inv.slow_files_ms {
+        let _ = write_slow_files_report(&report.slow_files, threshold_ms, &mut io::stderr());
+    }
 
+    let skipped_suffix = if report.skipped_long_line_files.is_empty() {
+        String::new()
+    } else {
+        format!(
+            ", {} skipped (max_line_bytes)",
+            report.skipped_long_line_files.len()
+        )
+    };
     let fail_on = report.effective_fail_on;
     let blocking = report
         .findings
@@ -619,7 +754,7 @@ fn cmd_scan(args: &[String]) -> Result<ExitCode, CliError> {
     {
         let _ = writeln!(
             io::stderr(),
-            "uirapia: scanned {} file(s) and {} commit(s) -> {} finding(s) ({blocking} >= {fail_on}, {} suppressed)",
+            "uirapia: scanned {} file(s) and {} commit(s) -> {} finding(s) ({blocking} >= {fail_on}, {} suppressed{skipped_suffix})",
             report.files_scanned,
             report.history_commits_scanned,
             report.findings.len(),
@@ -628,7 +763,7 @@ fn cmd_scan(args: &[String]) -> Result<ExitCode, CliError> {
     } else {
         let _ = writeln!(
             io::stderr(),
-            "uirapia: scanned {} file(s) -> {} finding(s) ({blocking} >= {fail_on}, {} suppressed)",
+            "uirapia: scanned {} file(s) -> {} finding(s) ({blocking} >= {fail_on}, {} suppressed{skipped_suffix})",
             report.files_scanned,
             report.findings.len(),
             report.suppressed_count
@@ -1451,5 +1586,111 @@ mod tests {
         assert!(dispatch_help(&owned(&["plugin", "bogus"])).is_err());
         assert!(dispatch_help(&owned(&["rules", "explain"])).is_ok());
         assert!(dispatch_help(&owned(&["rules", "bogus"])).is_err());
+    }
+
+    #[test]
+    fn parse_scan_args_validates_max_line_bytes_and_slow_files_ms() {
+        assert!(
+            parse_scan_args(&owned(&[
+                "--max-line-bytes",
+                "65536",
+                "--slow-files-ms",
+                "0"
+            ]))
+            .is_ok_and(|p| {
+                p.inv.max_line_bytes_override == Some(65_536) && p.inv.slow_files_ms == Some(0)
+            })
+        );
+        assert!(
+            parse_scan_args(&owned(&["--max-line-bytes=1024", "--slow-files-ms=250"])).is_ok_and(
+                |p| {
+                    p.inv.max_line_bytes_override == Some(1_024) && p.inv.slow_files_ms == Some(250)
+                }
+            )
+        );
+        for bad in [
+            vec!["--max-line-bytes"],
+            vec!["--max-line-bytes", "0"],
+            vec!["--max-line-bytes=0"],
+            vec!["--max-line-bytes=abc"],
+            vec!["--max-line-bytes=-5"],
+            vec!["--slow-files-ms"],
+            vec!["--slow-files-ms=abc"],
+            vec!["--slow-files-ms=-1"],
+        ] {
+            assert!(
+                parse_scan_args(&owned(&bad)).is_err(),
+                "expected err for {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn stderr_formatters_truncate_and_sanitize_long_line_and_slow_file_paths() {
+        let mut report = ScanReport {
+            findings: Vec::new(),
+            files_scanned: 0,
+            history_commits_scanned: 0,
+            suppressed_count: 0,
+            effective_fail_on: Severity::High,
+            workspace_name: "ws".to_string(),
+            sbom_report: SbomReport::default(),
+            loaded_baseline: None,
+            active_rules: Vec::new(),
+            advisories_status: None,
+            git_history_ran: false,
+            git_history_skipped_note: None,
+            effective_max_line_bytes: Some(256),
+            skipped_long_line_files: Vec::new(),
+            slow_files: Vec::new(),
+        };
+        let mut buf = Vec::new();
+        assert!(write_skipped_long_line_warning(&report, &mut buf).is_ok());
+        assert_eq!(buf, Vec::<u8>::new());
+
+        for idx in 0..7 {
+            let name = if idx == 0 {
+                "bad/\x1b[31m\u{202E}file0.min.js".to_string()
+            } else {
+                format!("file{idx}.min.js")
+            };
+            report
+                .skipped_long_line_files
+                .push(scan_engine::SkippedLongLineFile {
+                    rel_path: PathBuf::from(name),
+                    line_bytes: 500 + idx,
+                });
+        }
+        assert!(write_skipped_long_line_warning(&report, &mut buf).is_ok());
+        let warn_txt = String::from_utf8_lossy(&buf);
+        assert!(warn_txt.contains(
+            "uirapia warning: skipped 7 file(s) with lines exceeding max_line_bytes (256 B):"
+        ));
+        assert!(warn_txt.contains("bad/file0.min.js (500 B)"));
+        assert!(warn_txt.contains("... (+2 more)"));
+        assert!(!warn_txt.contains('\x1b'));
+        assert!(!warn_txt.contains('\u{202E}'));
+
+        let mut slow_buf = Vec::new();
+        assert!(write_slow_files_report(&[], 10, &mut slow_buf).is_ok());
+        assert_eq!(slow_buf, Vec::<u8>::new());
+
+        let slow_items: Vec<SlowFileTiming> = (0..52)
+            .map(|idx| SlowFileTiming {
+                rel_path: PathBuf::from(if idx == 0 {
+                    "src/\x1b[33m\u{202E}slow0.js".to_string()
+                } else {
+                    format!("src/slow{idx}.js")
+                }),
+                elapsed_ms: 1_000 - idx,
+            })
+            .collect();
+        assert!(write_slow_files_report(&slow_items, 10, &mut slow_buf).is_ok());
+        let slow_txt = String::from_utf8_lossy(&slow_buf);
+        assert!(slow_txt.contains("uirapia slow-files: 52 file(s) >= 10 ms (slowest first):"));
+        assert!(slow_txt.contains("  1000 ms  src/slow0.js"));
+        assert!(slow_txt.contains("  ... (+2 more file(s) >= 10 ms)"));
+        assert!(!slow_txt.contains('\x1b'));
+        assert!(!slow_txt.contains('\u{202E}'));
     }
 }

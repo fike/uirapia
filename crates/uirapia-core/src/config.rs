@@ -98,6 +98,7 @@ pub struct UirapiaConfig {
 pub struct ScanSectionConfig {
     pub fail_on: Option<Severity>,
     pub max_file_bytes: Option<u64>,
+    pub max_line_bytes: Option<u64>,
     pub max_history_commits: Option<usize>,
     #[serde(default)]
     pub git_history: Option<GitHistoryMode>,
@@ -132,11 +133,17 @@ pub fn parse_uirapia_config_toml(raw: &str) -> Result<UirapiaConfig, CoreError> 
 }
 
 impl UirapiaConfig {
-    /// Validates semantic invariants on a parsed [`UirapiaConfig`] (for example, `scan.max_file_bytes > 0`).
+    /// Validates semantic invariants on a parsed [`UirapiaConfig`] (for example,
+    /// `scan.max_file_bytes > 0` and `scan.max_line_bytes > 0`).
     pub fn validate(&self) -> Result<(), CoreError> {
         if self.scan.max_file_bytes == Some(0) {
             return Err(CoreError::InvalidInput(
                 "invalid `scan.max_file_bytes`: must be greater than 0".to_string(),
+            ));
+        }
+        if self.scan.max_line_bytes == Some(0) {
+            return Err(CoreError::InvalidInput(
+                "invalid `scan.max_line_bytes`: must be greater than 0".to_string(),
             ));
         }
         Ok(())
@@ -200,6 +207,13 @@ dirs = ["rules/custom", "policies/sast.yaml"]
         assert!(without_rules.is_ok());
         if let Ok(cfg) = without_rules {
             assert_eq!(cfg.rules.dirs, Vec::<String>::new());
+            assert_eq!(cfg.scan.max_line_bytes, None);
+        }
+
+        let with_max_line = parse_uirapia_config_toml("[scan]\nmax_line_bytes = 65536\n");
+        assert!(with_max_line.is_ok());
+        if let Ok(cfg) = with_max_line {
+            assert_eq!(cfg.scan.max_line_bytes, Some(65_536));
         }
     }
 
@@ -262,6 +276,7 @@ max_age_hours = 24
             "[rules]\ndir = [\"rules\"]\n",
             "[advisories]\nrequire_fresh_advisories = true\n",
             "[scan]\nmax_file_bytes = 0\n",
+            "[scan]\nmax_line_bytes = 0\n",
         ] {
             assert!(
                 parse_uirapia_config_toml(bad_toml).is_err(),
@@ -281,6 +296,16 @@ max_age_hours = 24
         );
         let zero_res = UirapiaConfig::load_from_root(tmp.path());
         assert!(matches!(zero_res, Err(CoreError::InvalidInput(_))));
+
+        assert!(
+            fs::write(
+                tmp.path().join("uirapia.toml"),
+                "[scan]\nmax_line_bytes = 0\n"
+            )
+            .is_ok()
+        );
+        let zero_line_res = UirapiaConfig::load_from_root(tmp.path());
+        assert!(matches!(zero_line_res, Err(CoreError::InvalidInput(_))));
 
         assert!(
             fs::write(

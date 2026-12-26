@@ -1,0 +1,84 @@
+# SPDX-License-Identifier: Apache-2.0
+name: PR Size & Atomic-Scope Guardrails
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  guardrails:
+    name: PR Size Labels & Atomic-Scope Guardrails
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+
+      - name: Evaluate PR size label and non-blocking guardrails
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          IS_SAME_REPO: ${{ github.event.pull_request.head.repo.full_name == github.repository }}
+        run: |
+          set -euo pipefail
+          gh api --paginate "repos/${REPO}/pulls/${PR_NUMBER}/files?per_page=100" > /tmp/pr-files.json
+          gh api "repos/${REPO}/pulls/${PR_NUMBER}" --jq '.body // ""' > /tmp/pr-body.md
+
+          cargo xtask pr-guardrails \
+            --files-json /tmp/pr-files.json \
+            --body-file /tmp/pr-body.md \
+            --out-label /tmp/pr-label.txt \
+            --out-comment /tmp/pr-comment.md \
+            --out-summary /tmp/pr-summary.md
+
+          cat /tmp/pr-summary.md >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "$IS_SAME_REPO" != "true" ]; then
+            echo "Fork PR detected; skipping label/comment mutations (summary written)."
+            exit 0
+          fi
+
+          NEW_LABEL="$(tr -d '[:space:]' < /tmp/pr-label.txt)"
+          EXISTING_SIZE_LABELS="$(gh api --paginate "repos/${REPO}/issues/${PR_NUMBER}/labels" --jq '.[].name | select(startswith("size/"))')"
+          HAS_NEW="false"
+          while IFS= read -r existing; do
+            [ -z "$existing" ] && continue
+            if [ "$existing" = "$NEW_LABEL" ]; then
+              HAS_NEW="true"
+            else
+              ENCODED="${existing//\//%2F}"
+              gh api -X DELETE "repos/${REPO}/issues/${PR_NUMBER}/labels/${ENCODED}" >/dev/null || echo "::warning::Could not remove label ${existing}"
+            fi
+          done <<< "$EXISTING_SIZE_LABELS"
+
+          if [ "$HAS_NEW" != "true" ]; then
+            gh api -X POST "repos/${REPO}/issues/${PR_NUMBER}/labels" -f "labels[]=${NEW_LABEL}" >/dev/null || echo "::warning::Could not apply label ${NEW_LABEL}"
+          fi
+
+          MARKER="<!-- uirapia-pr-guardrails -->"
+          COMMENT_ID="$(gh api --paginate "repos/${REPO}/issues/${PR_NUMBER}/comments" --jq '.[] | select((.body // "") | startswith("<!-- uirapia-pr-guardrails -->")) | .id' | head -n 1 || true)"
+
+          if [ -s /tmp/pr-comment.md ]; then
+            if [ -n "$COMMENT_ID" ]; then
+              gh api -X PATCH "repos/${REPO}/issues/comments/${COMMENT_ID}" -F "body=@/tmp/pr-comment.md" >/dev/null
+            else
+              gh api -X POST "repos/${REPO}/issues/${PR_NUMBER}/comments" -F "body=@/tmp/pr-comment.md" >/dev/null
+            fi
+          elif [ -n "$COMMENT_ID" ]; then
+            printf '%s\nAll automated atomic-scope and documentation guardrails are now satisfied.\n' "$MARKER" > /tmp/pr-comment-resolved.md
+            gh api -X PATCH "repos/${REPO}/issues/comments/${COMMENT_ID}" -F "body=@/tmp/pr-comment-resolved.md" >/dev/null
+          fi

@@ -24,10 +24,14 @@
 //!   assets (`site/`), compiles canonical `docs/` via `mdbook` into `.site-dist/` (or `--out <dir>`),
 //!   validates compiled HTML/edit URLs/Mermaid/internal links/SVGs, and optionally runs headless
 //!   Chrome/CDP reflow, zero-JS panel, and SVG bounding-box checks.
+//! - `cargo xtask pr-guardrails --files-json <path> --body-file <path> [OPTIONS]`: Computes PR
+//!   size labels (`size/XS`..`size/XL`, excluding lockfiles, corpus, generated adapters, and assets)
+//!   and evaluates non-blocking atomic-scope and 4-surface documentation guardrails.
 //! - `cargo xtask scorecard-local`: Runs a local `OpenSSF` Scorecard container audit over a clean
 //!   workspace snapshot and enforces target supply-chain check scores.
 
 mod changelog;
+mod pr_guardrails;
 mod release_check;
 mod release_macos;
 mod rules_parity;
@@ -1484,12 +1488,13 @@ fn main() -> ExitCode {
                 let opts = parse_build_site_args(&root, &args)?;
                 build_site(&root, &opts.out_dir, opts.browser_mode)
             }
+            Some("pr-guardrails") => pr_guardrails::run(&args),
             Some("scorecard-local") => {
                 ensure_no_extra_args("scorecard-local", rest)?;
                 scorecard::run(&root)
             }
             _ => Err(
-                "usage: cargo xtask <sync-agents [--check] | changelog [--check | --version X.Y.Z [--date YYYY-MM-DD] [--dry-run]] | check-docs | verify | release-check [--tag vX.Y.Z] | release-macos [OPTIONS] | build-site [--out <dir>] [--browser | --require-browser] | scorecard-local>"
+                "usage: cargo xtask <sync-agents [--check] | changelog [--check | --version X.Y.Z [--date YYYY-MM-DD] [--dry-run]] | check-docs | verify | release-check [--tag vX.Y.Z] | release-macos [OPTIONS] | build-site [--out <dir>] [--browser | --require-browser] | pr-guardrails --files-json <path> --body-file <path> | scorecard-local>"
                     .to_string(),
             ),
         }

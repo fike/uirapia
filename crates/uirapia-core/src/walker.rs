@@ -7,8 +7,56 @@ use std::collections::HashSet;
 use std::env;
 use std::ffi::OsString;
 use std::fs;
+use std::io::Read;
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
+use std::process::{Child, Command, ExitStatus, Stdio};
+
+const MAX_GIT_DIFF_STDOUT_BYTES: usize = 16_777_216;
+const MAX_GIT_STDERR_BYTES: usize = 8_192;
+
+const HARDENED_GIT_ENV_REMOVALS: &[&str] = &[
+    "GIT_DIR",
+    "GIT_WORK_TREE",
+    "GIT_COMMON_DIR",
+    "GIT_INDEX_FILE",
+    "GIT_OBJECT_DIRECTORY",
+    "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+    "GIT_NAMESPACE",
+    "GIT_EXTERNAL_DIFF",
+    "GIT_DIFF_OPTS",
+    "GIT_PAGER",
+    "GIT_SSH",
+    "GIT_SSH_COMMAND",
+    "GIT_ASKPASS",
+    "SSH_ASKPASS",
+    "GIT_EXEC_PATH",
+    "GIT_CONFIG_PARAMETERS",
+    "GIT_CONFIG_COUNT",
+    "GIT_TEMPLATE_DIR",
+];
+
+const HARDENED_GIT_PREFIX_ARGS: &[&str] = &[
+    "--no-pager",
+    "--literal-pathspecs",
+    "-c",
+    "core.quotepath=false",
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "core.hooksPath=",
+    "-c",
+    "core.attributesFile=",
+    "-c",
+    "protocol.allow=never",
+    "-c",
+    "core.sshCommand=false",
+    "-c",
+    "credential.helper=",
+    "-c",
+    "diff.external=",
+    "-c",
+    "gpg.program=false",
+];
 
 use ignore::WalkBuilder;
 use rayon::prelude::*;
@@ -262,6 +310,191 @@ fn parse_git_nul_paths(stdout: &[u8], out: &mut HashSet<PathBuf>) {
     }
 }
 
+fn hardened_git_command(scan_dir: &Path) -> Command {
+    let null_cfg = if cfg!(windows) { "NUL" } else { "/dev/null" };
+    let mut cmd = Command::new("git");
+    cmd.env("LC_ALL", "C")
+        .env("LC_MESSAGES", "C")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", null_cfg);
+    for var in HARDENED_GIT_ENV_REMOVALS {
+        cmd.env_remove(var);
+    }
+    cmd.current_dir(scan_dir)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    cmd
+}
+
+fn build_git_diff_args(trimmed_ref: &str) -> Vec<&str> {
+    let mut args = Vec::with_capacity(HARDENED_GIT_PREFIX_ARGS.len() + 9);
+    args.extend_from_slice(HARDENED_GIT_PREFIX_ARGS);
+    args.extend_from_slice(&[
+        "diff",
+        "-z",
+        "--name-only",
+        "--relative",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--no-color",
+        trimmed_ref,
+        "--",
+    ]);
+    args
+}
+
+fn build_git_ls_files_args() -> Vec<&'static str> {
+    let mut args = Vec::with_capacity(HARDENED_GIT_PREFIX_ARGS.len() + 5);
+    args.extend_from_slice(HARDENED_GIT_PREFIX_ARGS);
+    args.extend_from_slice(&["ls-files", "-z", "--others", "--exclude-standard", "--"]);
+    args
+}
+
+struct ChildGuard(Option<Child>);
+
+impl ChildGuard {
+    fn new(child: Child) -> Self {
+        Self(Some(child))
+    }
+
+    fn take_stdout(&mut self) -> Option<std::process::ChildStdout> {
+        self.0.as_mut().and_then(|c| c.stdout.take())
+    }
+
+    fn take_stderr(&mut self) -> Option<std::process::ChildStderr> {
+        self.0.as_mut().and_then(|c| c.stderr.take())
+    }
+
+    fn wait(&mut self) -> std::io::Result<ExitStatus> {
+        match self.0.as_mut() {
+            Some(child) => {
+                let status = child.wait()?;
+                self.0 = None;
+                Ok(status)
+            }
+            None => Err(std::io::Error::other("child process already awaited")),
+        }
+    }
+}
+
+impl Drop for ChildGuard {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.0.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+    }
+}
+
+fn read_bounded_bytes<R: Read>(
+    mut reader: R,
+    max_bytes: usize,
+) -> std::io::Result<(Vec<u8>, bool)> {
+    let limit = u64::try_from(max_bytes)
+        .unwrap_or(u64::MAX)
+        .saturating_add(1);
+    let mut buf = Vec::new();
+    reader.by_ref().take(limit).read_to_end(&mut buf)?;
+    let exceeded = buf.len() > max_bytes;
+    if exceeded {
+        buf.truncate(max_bytes);
+    }
+    Ok((buf, exceeded))
+}
+
+fn drain_bounded_stderr<R: Read>(mut reader: R, max_bytes: usize) -> String {
+    let mut kept = Vec::new();
+    let mut chunk = [0u8; 4096];
+    loop {
+        match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => {
+                let remaining = max_bytes.saturating_sub(kept.len());
+                let take = n.min(remaining);
+                if let Some(slice) = chunk.get(..take) {
+                    kept.extend_from_slice(slice);
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(_) => break,
+        }
+    }
+    String::from_utf8_lossy(&kept).into_owned()
+}
+
+fn run_hardened_git_bounded(
+    scan_dir: &Path,
+    label: &str,
+    args: &[&str],
+    max_stdout_bytes: usize,
+) -> Result<Vec<u8>, CoreError> {
+    let child = hardened_git_command(scan_dir)
+        .args(args)
+        .spawn()
+        .map_err(|err| CoreError::Io(format!("failed invoking `{label}`: {err}")))?;
+    let mut guard = ChildGuard::new(child);
+    let Some(stdout_pipe) = guard.take_stdout() else {
+        return Err(CoreError::Io(format!("failed capturing `{label}` stdout")));
+    };
+    let stderr_thread = match guard.take_stderr() {
+        Some(pipe) => {
+            let handle = std::thread::Builder::new()
+                .name("uirapia-git-diff-stderr".to_string())
+                .spawn(move || drain_bounded_stderr(pipe, MAX_GIT_STDERR_BYTES))
+                .map_err(|err| {
+                    CoreError::Io(format!("failed spawning `{label}` stderr reader: {err}"))
+                })?;
+            Some(handle)
+        }
+        None => None,
+    };
+
+    let (stdout_bytes, exceeded) = match read_bounded_bytes(stdout_pipe, max_stdout_bytes) {
+        Ok(res) => res,
+        Err(err) => {
+            drop(guard);
+            if let Some(handle) = stderr_thread {
+                let _ = handle.join();
+            }
+            return Err(CoreError::Io(format!(
+                "failed reading `{label}` stdout: {err}"
+            )));
+        }
+    };
+    if exceeded {
+        drop(guard);
+        if let Some(handle) = stderr_thread {
+            let _ = handle.join();
+        }
+        return Err(CoreError::GitCommand(format!(
+            "`{label}` output exceeded {max_stdout_bytes} byte safety limit"
+        )));
+    }
+
+    let status = match guard.wait() {
+        Ok(status) => status,
+        Err(err) => {
+            if let Some(handle) = stderr_thread {
+                let _ = handle.join();
+            }
+            return Err(CoreError::Io(format!(
+                "failed waiting for `{label}`: {err}"
+            )));
+        }
+    };
+    let stderr = stderr_thread.map_or_else(String::new, |h| h.join().unwrap_or_default());
+    if !status.success() {
+        return Err(CoreError::GitCommand(format!(
+            "`{label}` failed: {}",
+            stderr.trim()
+        )));
+    }
+    Ok(stdout_bytes)
+}
+
 /// Queries tracked changes (`git diff -z --name-only --relative <git_ref>`) unioned with untracked
 /// non-ignored working-tree files (`git ls-files -z --others --exclude-standard`) safely.
 pub fn git_changed_rel_paths(
@@ -269,59 +502,20 @@ pub fn git_changed_rel_paths(
     git_ref: &str,
 ) -> Result<HashSet<PathBuf>, CoreError> {
     let trimmed_ref = validate_git_ref(git_ref)?;
-    let diff_out = Command::new("git")
-        .env("LC_ALL", "C")
-        .args([
-            "--no-pager",
-            "-c",
-            "core.quotepath=false",
-            "-c",
-            "core.fsmonitor=false",
-            "diff",
-            "-z",
-            "--name-only",
-            "--relative",
-            trimmed_ref,
-            "--",
-        ])
-        .current_dir(scan_dir)
-        .output()
-        .map_err(|err| CoreError::Io(format!("failed invoking `git diff`: {err}")))?;
-    if !diff_out.status.success() {
-        let stderr = String::from_utf8_lossy(&diff_out.stderr);
-        return Err(CoreError::GitCommand(format!(
-            "`git diff` failed: {}",
-            stderr.trim()
-        )));
-    }
+    let diff_args = build_git_diff_args(trimmed_ref);
+    let diff_stdout =
+        run_hardened_git_bounded(scan_dir, "git diff", &diff_args, MAX_GIT_DIFF_STDOUT_BYTES)?;
     let mut set = HashSet::new();
-    parse_git_nul_paths(&diff_out.stdout, &mut set);
+    parse_git_nul_paths(&diff_stdout, &mut set);
 
-    let untracked_out = Command::new("git")
-        .env("LC_ALL", "C")
-        .args([
-            "--no-pager",
-            "-c",
-            "core.quotepath=false",
-            "-c",
-            "core.fsmonitor=false",
-            "ls-files",
-            "-z",
-            "--others",
-            "--exclude-standard",
-            "--",
-        ])
-        .current_dir(scan_dir)
-        .output()
-        .map_err(|err| CoreError::Io(format!("failed invoking `git ls-files`: {err}")))?;
-    if !untracked_out.status.success() {
-        let stderr = String::from_utf8_lossy(&untracked_out.stderr);
-        return Err(CoreError::GitCommand(format!(
-            "`git ls-files` failed: {}",
-            stderr.trim()
-        )));
-    }
-    parse_git_nul_paths(&untracked_out.stdout, &mut set);
+    let ls_args = build_git_ls_files_args();
+    let untracked_stdout = run_hardened_git_bounded(
+        scan_dir,
+        "git ls-files",
+        &ls_args,
+        MAX_GIT_DIFF_STDOUT_BYTES,
+    )?;
+    parse_git_nul_paths(&untracked_stdout, &mut set);
     Ok(set)
 }
 
@@ -609,5 +803,189 @@ mod tests {
             Path::new(r"vendor2\a.js"),
             &wrapped_backslash
         ));
+    }
+
+    #[test]
+    fn hardened_git_args_and_env_scrubbing_match_security_policy() {
+        let diff_args = build_git_diff_args("HEAD");
+        for required in [
+            "--no-pager",
+            "--literal-pathspecs",
+            "core.quotepath=false",
+            "core.fsmonitor=false",
+            "core.hooksPath=",
+            "core.attributesFile=",
+            "protocol.allow=never",
+            "core.sshCommand=false",
+            "credential.helper=",
+            "diff.external=",
+            "gpg.program=false",
+            "diff",
+            "-z",
+            "--name-only",
+            "--relative",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "HEAD",
+        ] {
+            assert!(
+                diff_args.contains(&required),
+                "missing diff arg `{required}`"
+            );
+        }
+        assert_eq!(diff_args.last().copied(), Some("--"));
+
+        let ls_args = build_git_ls_files_args();
+        for required in [
+            "--no-pager",
+            "--literal-pathspecs",
+            "core.hooksPath=",
+            "protocol.allow=never",
+            "ls-files",
+            "-z",
+            "--others",
+            "--exclude-standard",
+        ] {
+            assert!(
+                ls_args.contains(&required),
+                "missing ls-files arg `{required}`"
+            );
+        }
+        assert_eq!(ls_args.last().copied(), Some("--"));
+
+        let cmd = hardened_git_command(Path::new("."));
+        let envs: std::collections::HashMap<&std::ffi::OsStr, Option<&std::ffi::OsStr>> =
+            cmd.get_envs().collect();
+        let null_cfg = if cfg!(windows) { "NUL" } else { "/dev/null" };
+        for (k, v) in [
+            ("LC_ALL", "C"),
+            ("LC_MESSAGES", "C"),
+            ("GIT_NO_LAZY_FETCH", "1"),
+            ("GIT_TERMINAL_PROMPT", "0"),
+            ("GIT_CONFIG_NOSYSTEM", "1"),
+            ("GIT_CONFIG_GLOBAL", null_cfg),
+        ] {
+            assert_eq!(
+                envs.get(std::ffi::OsStr::new(k)).copied().flatten(),
+                Some(std::ffi::OsStr::new(v)),
+                "env `{k}` mismatch"
+            );
+        }
+        for removed in HARDENED_GIT_ENV_REMOVALS {
+            assert_eq!(
+                envs.get(std::ffi::OsStr::new(removed)).copied(),
+                Some(None),
+                "env `{removed}` must be explicitly removed"
+            );
+        }
+    }
+
+    #[test]
+    fn bounded_stream_readers_and_git_runner_enforce_exact_limits() {
+        assert_eq!(
+            read_bounded_bytes(std::io::Cursor::new(b"ab"), 2).ok(),
+            Some((b"ab".to_vec(), false))
+        );
+        assert_eq!(
+            read_bounded_bytes(std::io::Cursor::new(b"abc"), 2).ok(),
+            Some((b"ab".to_vec(), true))
+        );
+        assert_eq!(
+            read_bounded_bytes(std::io::Cursor::new(b"a"), 2).ok(),
+            Some((b"a".to_vec(), false))
+        );
+
+        let large_err = vec![b'e'; 9_000];
+        let drained = drain_bounded_stderr(std::io::Cursor::new(large_err), 16);
+        assert_eq!(drained, "e".repeat(16));
+        let exact_err = vec![b'x'; 16];
+        assert_eq!(
+            drain_bounded_stderr(std::io::Cursor::new(exact_err), 16),
+            "x".repeat(16)
+        );
+        assert_eq!(drain_bounded_stderr(std::io::Cursor::new(b"hi"), 16), "hi");
+
+        let Ok(tmp) = tempfile::tempdir() else {
+            return;
+        };
+        let root = tmp.path();
+        run_isolated_git(root, &["init", "-q"]);
+        run_isolated_git(root, &["config", "user.email", "ci@uirapia.dev"]);
+        run_isolated_git(root, &["config", "user.name", "Uirapia CI"]);
+        assert!(fs::write(root.join("long_name.py"), "x = 1\n").is_ok());
+        run_isolated_git(root, &["add", "."]);
+        run_isolated_git(root, &["commit", "-q", "-m", "init"]);
+        assert!(fs::write(root.join("long_name.py"), "x = 2\n").is_ok());
+
+        let diff_args = build_git_diff_args("HEAD");
+        let capped = run_hardened_git_bounded(root, "git diff", &diff_args, 2);
+        assert!(
+            matches!(capped, Err(CoreError::GitCommand(ref msg)) if msg.contains("safety limit")),
+            "expected safety-limit error, got {capped:?}"
+        );
+
+        let bad_args = build_git_diff_args("nonexistent_ref_xyz");
+        let failed = run_hardened_git_bounded(root, "git diff", &bad_args, 1024);
+        assert!(
+            matches!(
+                failed,
+                Err(CoreError::GitCommand(ref msg))
+                    if msg.contains("failed:")
+                        && (msg.contains("bad revision")
+                            || msg.contains("unknown revision")
+                            || msg.contains("ambiguous argument"))
+            ),
+            "expected git failure error with stderr, got {failed:?}"
+        );
+    }
+
+    #[test]
+    fn scripted_stderr_handles_interrupted_and_child_guard_drop_kills_child() {
+        struct ScriptedReader {
+            steps: std::collections::VecDeque<std::io::Result<&'static [u8]>>,
+        }
+        impl Read for ScriptedReader {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                match self.steps.pop_front() {
+                    Some(Ok(bytes)) => {
+                        let n = bytes.len().min(buf.len());
+                        if let (Some(dst), Some(src)) = (buf.get_mut(..n), bytes.get(..n)) {
+                            dst.copy_from_slice(src);
+                        }
+                        Ok(n)
+                    }
+                    Some(Err(err)) => Err(err),
+                    None => Ok(0),
+                }
+            }
+        }
+        let scripted = ScriptedReader {
+            steps: std::collections::VecDeque::from([
+                Ok(b"ab".as_slice()),
+                Err(std::io::Error::from(std::io::ErrorKind::Interrupted)),
+                Ok(b"cd".as_slice()),
+                Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe)),
+                Ok(b"ef".as_slice()),
+            ]),
+        };
+        assert_eq!(drain_bounded_stderr(scripted, 16), "abcd");
+
+        #[cfg(unix)]
+        if let Ok(child) = Command::new("sleep").arg("30").spawn() {
+            let pid = child.id();
+            let guard = ChildGuard::new(child);
+            drop(guard);
+            let alive = Command::new("kill")
+                .args(["-0", &pid.to_string()])
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success());
+            if alive {
+                let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
+            }
+            assert!(!alive, "ChildGuard::drop must kill and reap running child");
+        }
     }
 }

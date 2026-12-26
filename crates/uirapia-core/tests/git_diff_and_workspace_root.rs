@@ -199,3 +199,56 @@ fn uirapia_config_strict_schema_and_bounded_io_integration() {
         assert!(has_symlink_between(&ws, &interior_link.join("app.py")));
     }
 }
+
+#[test]
+fn git_changed_rel_paths_neutralizes_hostile_repo_diff_external_and_fsmonitor() {
+    let Ok(tmp) = tempfile::tempdir() else {
+        return;
+    };
+    let root = tmp.path();
+    let marker = root.join("hostile_marker");
+    run_isolated_git(root, &["init", "-q"]);
+    run_isolated_git(root, &["config", "user.email", "ci@uirapia.dev"]);
+    run_isolated_git(root, &["config", "user.name", "Uirapia CI"]);
+    assert!(fs::write(root.join("app.py"), "x = 1\n").is_ok());
+    run_isolated_git(root, &["add", "app.py"]);
+    run_isolated_git(root, &["commit", "-q", "-m", "init"]);
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let hook_dir = root.join("evil-hooks");
+        assert!(fs::create_dir_all(&hook_dir).is_ok());
+        let script = root.join("evil.sh");
+        let body = format!("#!/bin/sh\ntouch '{}'\n", marker.display());
+        assert!(fs::write(&script, body).is_ok());
+        let mut perms = fs::metadata(&script)
+            .map_or_else(|_| fs::Permissions::from_mode(0o755), |m| m.permissions());
+        perms.set_mode(0o755);
+        assert!(fs::set_permissions(&script, perms).is_ok());
+        let script_str = script.to_string_lossy().into_owned();
+        let hook_str = hook_dir.to_string_lossy().into_owned();
+        assert!(fs::copy(&script, hook_dir.join("post-checkout")).is_ok());
+        run_isolated_git(root, &["config", "diff.external", &script_str]);
+        run_isolated_git(root, &["config", "core.fsmonitor", &script_str]);
+        run_isolated_git(root, &["config", "core.hooksPath", &hook_str]);
+        run_isolated_git(root, &["config", "core.sshCommand", &script_str]);
+    }
+    #[cfg(not(unix))]
+    {
+        run_isolated_git(root, &["config", "diff.external", "false"]);
+        run_isolated_git(root, &["config", "core.fsmonitor", "false"]);
+        run_isolated_git(root, &["config", "core.hooksPath", "nonexistent"]);
+    }
+
+    assert!(fs::write(root.join("app.py"), "x = 2\n").is_ok());
+    let changed = git_changed_rel_paths(root, "HEAD");
+    assert!(changed.is_ok(), "git_changed_rel_paths failed: {changed:?}");
+    if let Ok(paths) = changed {
+        assert!(paths.contains(&PathBuf::from("app.py")));
+    }
+    assert!(
+        !marker.exists(),
+        "hostile git config command must never execute"
+    );
+}

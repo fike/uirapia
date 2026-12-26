@@ -58,6 +58,7 @@ export default definePipeline({
         "README.md",
         "CHANGELOG.md",
         "changelog.d/**/*",
+        ".github/workflows/scorecard.yml",
         "fuzz/Cargo.toml",
         "docs/**/*",
         "site/**/*",

@@ -44,7 +44,8 @@ pub use fs_safe::{
 };
 pub use model::{
     Confidence, CweId, EngineKind, Finding, RuleMetadata, ScanAdvisoriesStatus, Severity,
-    SourcePosition, sort_findings_deterministic,
+    SourcePosition, SsvcAutomatable, SsvcExploitation, SsvcSignals, SsvcTechnicalImpact,
+    sort_findings_deterministic,
 };
 pub use purl::{ParsedPurl, build_purl, parse_purl};
 pub use sanitize::{

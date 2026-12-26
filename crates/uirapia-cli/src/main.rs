@@ -131,7 +131,7 @@ COMMANDS:
     scan [PATH]               Scan repository or file (SAST, Secrets, Reachable SCA, IaC/MCP)
     image <ARCHIVE>           Stream OCI / Docker archive (.tar, .tar.gz, .tar.zst) without Docker
     sbom [PATH|--image TAR]   Emit CycloneDX 1.6 SBOM or OpenVEX v0.2.0 statement (--with-vex)
-    advisories <sync|status>  Sync OSV.dev + EPSS/KEV advisories or inspect offline cache freshness
+    advisories <sync|status>  Sync OSV.dev + EPSS/KEV/SSVC advisories or inspect offline cache freshness
     plugin <SUBCMD>           Manage & run SHA-256 verified plugins (list, trust, verify, remove, run)
     rules [explain|OPTIONS]   List or explain built-in and custom YAML detection rules
     merge <SARIF...>          Deduplicate and merge multiple SARIF 2.1.0 reports

@@ -24,6 +24,7 @@ use crate::epss_kev_sync::{
     ensure_http_success, read_bounded_body, resolve_sync_urls, send_get, send_post_json,
 };
 use crate::lockfiles::{is_lockfile, parse_lockfile};
+use crate::vulnrichment_sync::enrich_advisories_with_vulnrichment;
 
 /// Default `OSV.dev` v1 `HTTPS` API base URL.
 pub const DEFAULT_OSV_API_URL: &str = "https://api.osv.dev/v1";
@@ -42,6 +43,7 @@ pub struct OsvSyncReport {
     pub unique_packages_queried: usize,
     pub epss_enriched_count: usize,
     pub kev_enriched_count: usize,
+    pub ssvc_enriched_count: usize,
     pub advisories: Vec<AdvisoryEntry>,
 }
 
@@ -1119,6 +1121,7 @@ fn build_advisory_entry(target: &QueryTarget, vuln: &OsvVulnerability) -> Option
         kev_date_added: None,
         kev_due_date: None,
         kev_ransomware_use: None,
+        ssvc: None,
         summary,
     })
 }
@@ -1308,6 +1311,12 @@ fn merge_ranged_advisory(
         existing.cvss_score = Some(new_score);
         existing.cvss_vector.clone_from(&incoming.cvss_vector);
     }
+    if let Some(incoming_ssvc) = incoming.ssvc {
+        existing.ssvc = Some(match existing.ssvc {
+            Some(old) => old.merged_with(incoming_ssvc),
+            None => incoming_ssvc,
+        });
+    }
 }
 
 fn execute_osv_sync(
@@ -1315,19 +1324,20 @@ fn execute_osv_sync(
     targets: &[QueryTarget],
     opts: &AdvisorySyncOptions<'_>,
 ) -> Result<OsvSyncReport, String> {
-    let (base_url, epss_url, kev_url) = resolve_sync_urls(opts, DEFAULT_OSV_API_URL)?;
+    let urls = resolve_sync_urls(opts, DEFAULT_OSV_API_URL)?;
     if targets.is_empty() {
         return Ok(OsvSyncReport {
             lockfiles_scanned,
             unique_packages_queried: 0,
             epss_enriched_count: 0,
             kev_enriched_count: 0,
+            ssvc_enriched_count: 0,
             advisories: Vec::new(),
         });
     }
 
     let agent = build_http_agent();
-    let batch_hits = query_osv_batches(&agent, &base_url, targets)?;
+    let batch_hits = query_osv_batches(&agent, &urls.osv, targets)?;
     let unique_ids = collect_unique_vuln_ids(&batch_hits, MAX_UNIQUE_OSV_VULN_IDS)?;
 
     if unique_ids.is_empty() {
@@ -1336,11 +1346,12 @@ fn execute_osv_sync(
             unique_packages_queried: targets.len(),
             epss_enriched_count: 0,
             kev_enriched_count: 0,
+            ssvc_enriched_count: 0,
             advisories: Vec::new(),
         });
     }
 
-    let hydrated = hydrate_vulnerabilities(&agent, &base_url, &unique_ids)?;
+    let hydrated = hydrate_vulnerabilities(&agent, &urls.osv, &unique_ids)?;
     let mut seen_entries = BTreeSet::new();
     let mut ranged_entry_idx: BTreeMap<(String, String, String), usize> = BTreeMap::new();
     let mut advisories: Vec<AdvisoryEntry> = Vec::new();
@@ -1388,15 +1399,18 @@ fn execute_osv_sync(
     let (epss_enriched_count, kev_enriched_count) = enrich_advisories_with_epss_and_kev(
         &agent,
         &mut advisories,
-        epss_url.as_deref(),
-        kev_url.as_deref(),
+        urls.epss.as_deref(),
+        urls.kev.as_deref(),
     )?;
+    let ssvc_enriched_count =
+        enrich_advisories_with_vulnrichment(&agent, &mut advisories, urls.vulnrichment.as_deref())?;
 
     Ok(OsvSyncReport {
         lockfiles_scanned,
         unique_packages_queried: targets.len(),
         epss_enriched_count,
         kev_enriched_count,
+        ssvc_enriched_count,
         advisories,
     })
 }

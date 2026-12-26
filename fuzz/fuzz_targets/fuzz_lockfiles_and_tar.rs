@@ -10,11 +10,13 @@ use uirapia_core::{LineIndex, ScannedFile};
 use uirapia_sca::{
     AdvisoryVersionRange, collect_lockfile_components, compare_ecosystem_versions,
     fuzz_advisory_entries_json, fuzz_js_ts_imports, fuzz_osv_vuln_json, fuzz_tar_stream_bytes,
-    is_ecosystem_version_vulnerable, parse_cvss_base_score, parse_semver_tuple,
+    fuzz_vulnrichment_payload, is_ecosystem_version_vulnerable, parse_cvss_base_score,
+    parse_semver_tuple,
 };
 
 fuzz_target!(|data: &[u8]| {
     let _ = fuzz_tar_stream_bytes(data);
+    fuzz_vulnrichment_payload(data);
 
     if data.len() > 65_536 {
         return;

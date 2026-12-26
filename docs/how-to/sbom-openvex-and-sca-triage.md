@@ -13,11 +13,14 @@ This guide provides goal-oriented recipes for syncing live vulnerability telemet
 `uirapia scan` runs **100% offline** by default. To enrich your repository's 16 supported lockfile/manifest formats (`Cargo.lock`, `poetry.lock`, `uv.lock`, `requirements*.txt`, `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `go.mod`, `pom.xml`, `build.gradle`, `build.gradle.kts`, `composer.lock`, `conanfile.txt`, `vcpkg.json`, `Gemfile.lock`) with fresh upstream data:
 
 ```bash
-# Query OSV.dev + FIRST.org EPSS (epss & epss_percentile) + CISA KEV over HTTPS (rustls)
+# Query OSV.dev + FIRST.org EPSS (epss & epss_percentile) + CISA KEV + CISA Vulnrichment SSVC over HTTPS (rustls)
 # Writes .uirapia-advisories.json in the current directory
 uirapia advisories sync .
 
-# Optional: query OSV.dev only (skip EPSS & KEV enrichment)
+# Optional: use a compact pre-indexed SSVC mirror (.json or .json.gz)
+uirapia advisories sync . --vulnrichment-url https://mirror.example.org/vulnrichment-ssvc.json.gz
+
+# Optional: query OSV.dev only (skip EPSS, KEV & Vulnrichment SSVC enrichment)
 uirapia advisories sync . --no-enrich
 
 # Optional: stream synced advisories JSON to stdout instead of writing a file
@@ -35,6 +38,7 @@ uirapia advisories status . --format json
 ### How Cache Freshness, OSV Ranges & CVSS Scoring Work
 
 - **OSV Ecosystem Coverage:** `uirapia advisories sync` queries `OSV.dev` for `cargo`, `npm`, `pypi`, `go`, `maven`, `packagist`, and `rubygems` lockfiles plus container `Alpine`/`Debian` OS packages (`--image`). Workspace C/C++ files (`conanfile.txt`, `vcpkg.json`) use the built-in catalog or a custom `--advisory-db`.
+- **Compact `CISA Vulnrichment` SSVC Signals (`ADR 0014`):** `uirapia advisories sync` populates compact 1-byte bit-packed `ssvc` attributes (`exploitation`, `automatable`, `technical_impact`) inside `.uirapia-advisories.json` using targeted CVE 5.1 ADP lookups (`https://raw.githubusercontent.com/cisagov/vulnrichment/develop`, capped at `500` prioritized CVEs) or streaming compact `.json`/`.json.gz` index feeds via `--vulnrichment-url <URL>`. Legacy caches without `ssvc` continue to load cleanly and report `vulnrichment_status: "unenriched"` in `uirapia advisories status` and MCP `uirapia_advisories_status`, while `uirapia scan` stays 100% offline.
 - **Multi-Branch OSV Ranges, CVSS Scoring & Unpatched Advisories:** Synced caches filter `OSV` `affected[].package`, preserve multi-branch `introduced`/`fixed`/`last_affected`/`limit` intervals unioned with out-of-range `versions[]` entries (backward-compatible with legacy `fixed_version`-only JSON), retain all `aliases`, `CVSS` vectors/scores, and `CISA KEV` dates/ransomware metadata, and scope `GIT`-only hits to the exact queried version. Unpatched advisories store `fixed_version: null` (legacy `"999999.0.0"` sentinels normalize to `None`) and render `"no upstream fix available"`. `CVSS` v3.0/v3.1 use exact `FIRST.org` Base Score formulas, and `CVSS` v4.0 uses exact `FIRST.org` `MacroVector` lookup and severity-distance interpolation for Base vectors.
 - **Ecosystem-Scoped Reachability & Container Images:** Workspace reachability scopes imports to each language ecosystem (avoiding cross-language and scoped-npm collisions across `.mts`/`.cts`/`.kt`/`.kts`/`.scala`/`.groovy`, hyphenated C/C++ headers, dotted Python modules, and PHP group `use` imports). Container image scans (`uirapia image`, `uirapia sbom --image`) record `reachability_provenance: "unknown"` (`reachable: null`, `medium` confidence, CycloneDX `in_triage`, OpenVEX `under_investigation`) because source reachability is not analyzed on archives.
 - **Cache Precedence & CI Freshness Gate:** Synced `.uirapia-advisories.json` records override built-in entries for matched CVEs during `uirapia scan`. Missing, stale, or corrupt caches emit a single-line `stderr` notice by default, or fail closed with exit code `2` when `--require-fresh-advisories` / `[advisories].require_fresh = true` is enforced (`--max-advisory-age-hours` defaults to `168` hours / 7 days).

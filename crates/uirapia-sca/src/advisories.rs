@@ -11,7 +11,8 @@ use std::time::SystemTime;
 
 use serde::{Deserialize, Deserializer, Serialize};
 use uirapia_core::{
-    CweId, DEFAULT_MAX_ADVISORY_AGE_HOURS, ScanAdvisoriesStatus, Severity, format_unix_utc_rfc3339,
+    CweId, DEFAULT_MAX_ADVISORY_AGE_HOURS, ScanAdvisoriesStatus, Severity, SsvcExploitation,
+    SsvcSignals, format_unix_utc_rfc3339,
 };
 
 use crate::lockfiles::ParsedDependency;
@@ -156,6 +157,8 @@ pub struct AdvisoryEntry {
     pub kev_due_date: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kev_ransomware_use: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssvc: Option<SsvcSignals>,
     #[serde(default)]
     pub summary: String,
 }
@@ -715,6 +718,7 @@ fn builtin_entry(
         kev_date_added: None,
         kev_due_date: None,
         kev_ransomware_use: None,
+        ssvc: None,
         summary: summary.to_string(),
     }
 }
@@ -1352,6 +1356,12 @@ pub fn fuzz_advisory_entries_json(raw_json: &str) {
         let _ = entry.matches_version(eco, "1.2.3");
         let _ = entry.effective_fixed_version(eco, "1.2.3");
         let _ = entry.matches_version("deb", "1:1.2.11.dfsg-2");
+        if let Some(ssvc) = entry.ssvc {
+            let _ = ssvc.exploitation();
+            let _ = ssvc.automatable();
+            let _ = ssvc.technical_impact();
+            let _ = ssvc.is_complete();
+        }
     }
 }
 
@@ -1383,6 +1393,16 @@ pub struct AdvisoryDbStatus {
     pub effective_advisories_count: usize,
     pub kev_advisories_count: usize,
     pub high_epss_advisories_count: usize,
+    #[serde(default)]
+    pub ssvc_advisories_count: usize,
+    #[serde(default)]
+    pub ssvc_complete_count: usize,
+    #[serde(default)]
+    pub ssvc_active_exploitation_count: usize,
+    #[serde(default)]
+    pub ssvc_automatable_count: usize,
+    #[serde(default)]
+    pub vulnrichment_status: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cache_size_bytes: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -1395,9 +1415,23 @@ pub struct AdvisoryDbStatus {
     pub sync_recommended: bool,
 }
 
-fn summarize_advisories(entries: &[AdvisoryEntry]) -> (usize, usize, BTreeMap<String, usize>) {
+struct AdvisorySummary {
+    kev_count: usize,
+    high_epss_count: usize,
+    ssvc_count: usize,
+    ssvc_complete_count: usize,
+    ssvc_active_count: usize,
+    ssvc_automatable_count: usize,
+    ecosystems: BTreeMap<String, usize>,
+}
+
+fn summarize_advisories(entries: &[AdvisoryEntry]) -> AdvisorySummary {
     let mut kev_count = 0usize;
     let mut high_epss_count = 0usize;
+    let mut ssvc_count = 0usize;
+    let mut ssvc_complete_count = 0usize;
+    let mut ssvc_active_count = 0usize;
+    let mut ssvc_automatable_count = 0usize;
     let mut ecosystems = BTreeMap::new();
     for entry in entries {
         if entry.kev {
@@ -1405,6 +1439,18 @@ fn summarize_advisories(entries: &[AdvisoryEntry]) -> (usize, usize, BTreeMap<St
         }
         if entry.epss >= 0.10 {
             high_epss_count += 1;
+        }
+        if let Some(ssvc) = entry.ssvc {
+            ssvc_count += 1;
+            if ssvc.is_complete() {
+                ssvc_complete_count += 1;
+            }
+            if ssvc.exploitation() == Some(SsvcExploitation::Active) {
+                ssvc_active_count += 1;
+            }
+            if ssvc.automatable() == Some(uirapia_core::SsvcAutomatable::Yes) {
+                ssvc_automatable_count += 1;
+            }
         }
         let eco = entry
             .ecosystem
@@ -1419,7 +1465,38 @@ fn summarize_advisories(entries: &[AdvisoryEntry]) -> (usize, usize, BTreeMap<St
         };
         *ecosystems.entry(key).or_insert(0) += 1;
     }
-    (kev_count, high_epss_count, ecosystems)
+    AdvisorySummary {
+        kev_count,
+        high_epss_count,
+        ssvc_count,
+        ssvc_complete_count,
+        ssvc_active_count,
+        ssvc_automatable_count,
+        ecosystems,
+    }
+}
+
+fn classify_vulnrichment_status(
+    cache_present: bool,
+    cache_valid: bool,
+    cached_count: usize,
+    ssvc_count: usize,
+    cache_age_seconds: Option<u64>,
+    max_age_secs: u64,
+) -> &'static str {
+    if !cache_present {
+        "missing"
+    } else if !cache_valid {
+        "invalid"
+    } else if cached_count == 0 {
+        "empty"
+    } else if ssvc_count == 0 {
+        "unenriched"
+    } else if cache_age_seconds.is_none_or(|age| age > max_age_secs) {
+        "stale"
+    } else {
+        "fresh"
+    }
 }
 
 #[cfg(unix)]
@@ -1674,7 +1751,7 @@ pub fn inspect_advisory_cache_with_max_age(
             },
         };
 
-    let (kev_count, high_epss_count, ecosystems) = summarize_advisories(&combined);
+    let summary = summarize_advisories(&combined);
     let now_secs = SystemTime::now()
         .duration_since(SystemTime::UNIX_EPOCH)
         .ok()
@@ -1689,6 +1766,15 @@ pub fn inspect_advisory_cache_with_max_age(
         cache_age_seconds,
         max_age_secs,
     );
+    let vulnrichment_status = classify_vulnrichment_status(
+        cache_present,
+        cache_valid,
+        cached_count,
+        summary.ssvc_count,
+        cache_age_seconds,
+        max_age_secs,
+    )
+    .to_string();
 
     AdvisoryDbStatus {
         builtin_advisories_count: builtin_count,
@@ -1698,12 +1784,17 @@ pub fn inspect_advisory_cache_with_max_age(
         cache_error,
         cached_advisories_count: cached_count,
         effective_advisories_count: combined.len(),
-        kev_advisories_count: kev_count,
-        high_epss_advisories_count: high_epss_count,
+        kev_advisories_count: summary.kev_count,
+        high_epss_advisories_count: summary.high_epss_count,
+        ssvc_advisories_count: summary.ssvc_count,
+        ssvc_complete_count: summary.ssvc_complete_count,
+        ssvc_active_exploitation_count: summary.ssvc_active_count,
+        ssvc_automatable_count: summary.ssvc_automatable_count,
+        vulnrichment_status,
         cache_size_bytes: size_bytes,
         cache_modified_utc,
         cache_age_seconds,
-        ecosystems,
+        ecosystems: summary.ecosystems,
         workspace_lockfiles_count: lockfiles_count,
         workspace_lockfiles,
         sync_recommended,
@@ -1851,6 +1942,7 @@ mod tests {
             kev_date_added: None,
             kev_due_date: None,
             kev_ransomware_use: None,
+            ssvc: None,
             summary: "Test cached advisory".to_string(),
         };
         let encoded = serde_json::to_string(&vec![entry]).unwrap_or_default();
@@ -1913,6 +2005,7 @@ mod tests {
             kev_date_added: None,
             kev_due_date: None,
             kev_ransomware_use: None,
+            ssvc: None,
             summary: "Multi-branch fix".to_string(),
         };
         assert!(!multi.matches_version("npm", "0.0.9"));
@@ -2061,6 +2154,7 @@ mod tests {
             kev_date_added: None,
             kev_due_date: None,
             kev_ransomware_use: None,
+            ssvc: None,
             summary: "OS and PEP503 range check".to_string(),
         };
         assert!(matches_package(&deb_entry, "pypi", "zope_interface"));
@@ -2468,5 +2562,87 @@ mod tests {
             "5.3.18.RELEASE",
             "5.3.18"
         ));
+    }
+
+    #[test]
+    fn advisory_db_status_tracks_ssvc_counts_and_all_vulnrichment_states() {
+        assert_eq!(
+            classify_vulnrichment_status(false, false, 0, 0, None, 3600),
+            "missing"
+        );
+        assert_eq!(
+            classify_vulnrichment_status(true, false, 0, 0, None, 3600),
+            "invalid"
+        );
+        assert_eq!(
+            classify_vulnrichment_status(true, true, 0, 0, Some(0), 3600),
+            "empty"
+        );
+        assert_eq!(
+            classify_vulnrichment_status(true, true, 2, 0, Some(0), 3600),
+            "unenriched"
+        );
+        assert_eq!(
+            classify_vulnrichment_status(true, true, 2, 1, Some(3601), 3600),
+            "stale"
+        );
+        assert_eq!(
+            classify_vulnrichment_status(true, true, 2, 1, None, 3600),
+            "stale"
+        );
+        assert_eq!(
+            classify_vulnrichment_status(true, true, 2, 1, Some(3600), 3600),
+            "fresh"
+        );
+
+        let nanos = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let dir = std::env::temp_dir().join(format!(
+            "uirapia-sca-ssvc-status-{}-{nanos}",
+            std::process::id()
+        ));
+        assert!(fs::create_dir_all(&dir).is_ok());
+        let cache = dir.join(".uirapia-advisories.json");
+
+        let mut e1 = builtin_entry(
+            "pypi",
+            "pillow",
+            "10.0.1",
+            "CVE-2023-4863",
+            787,
+            (Severity::Critical, 0.94, true),
+            "Full SSVC entry",
+        );
+        e1.ssvc = SsvcSignals::new(
+            Some(SsvcExploitation::Active),
+            Some(uirapia_core::SsvcAutomatable::Yes),
+            Some(uirapia_core::SsvcTechnicalImpact::Total),
+        );
+        let mut e2 = builtin_entry(
+            "npm",
+            "lodash",
+            "4.17.21",
+            "CVE-2021-23337",
+            94,
+            (Severity::High, 0.02, false),
+            "Partial SSVC entry",
+        );
+        e2.ssvc = SsvcSignals::new(Some(SsvcExploitation::Poc), None, None);
+
+        let encoded = serde_json::to_string(&vec![e1, e2]).unwrap_or_default();
+        assert!(fs::write(&cache, encoded).is_ok());
+        let st = inspect_advisory_cache(
+            &cache,
+            ".uirapia-advisories.json".to_string(),
+            vec!["Cargo.lock".to_string()],
+        );
+        assert_eq!(st.ssvc_advisories_count, 2);
+        assert_eq!(st.ssvc_complete_count, 1);
+        assert_eq!(st.ssvc_active_exploitation_count, 1);
+        assert_eq!(st.ssvc_automatable_count, 1);
+        assert_eq!(st.vulnrichment_status, "fresh");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

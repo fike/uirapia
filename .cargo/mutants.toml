@@ -7,6 +7,9 @@ exclude_globs = [
   "crates/*/tests/**",
   "crates/*/benches/**",
 ]
+exclude_re = [
+  "\\bfuzz_[a-z0-9_]+\\b",
+]
 cap_lints = true
 minimum_test_timeout = 20.0
 timeout_multiplier = 3.0

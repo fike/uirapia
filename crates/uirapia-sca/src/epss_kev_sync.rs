@@ -12,6 +12,7 @@ use ureq::Agent;
 
 use crate::advisories::AdvisoryEntry;
 use crate::osv_sync::{parse_sync_url, validate_api_url, validate_epss_api_url};
+use crate::vulnrichment_sync::DEFAULT_VULNRICHMENT_URL;
 
 /// Default `FIRST.org` `EPSS` v1 `HTTPS` API endpoint.
 pub const DEFAULT_EPSS_API_URL: &str = "https://api.first.org/data/v1/epss";
@@ -32,7 +33,16 @@ pub struct AdvisorySyncOptions<'a> {
     pub osv_api_url: Option<&'a str>,
     pub epss_api_url: Option<&'a str>,
     pub kev_feed_url: Option<&'a str>,
+    pub vulnrichment_url: Option<&'a str>,
     pub skip_enrichment: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct ResolvedSyncUrls {
+    pub(crate) osv: String,
+    pub(crate) epss: Option<String>,
+    pub(crate) kev: Option<String>,
+    pub(crate) vulnrichment: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -138,28 +148,44 @@ pub(crate) fn send_post_json(
 pub(crate) fn resolve_sync_urls(
     opts: &AdvisorySyncOptions<'_>,
     default_osv_url: &str,
-) -> Result<(String, Option<String>, Option<String>), String> {
+) -> Result<ResolvedSyncUrls, String> {
     let osv_url = validate_api_url(opts.osv_api_url.unwrap_or(default_osv_url))?;
     let validated_epss = opts.epss_api_url.map(validate_epss_api_url).transpose()?;
     let validated_kev = opts.kev_feed_url.map(validate_api_url).transpose()?;
+    let validated_vulnrichment = opts.vulnrichment_url.map(validate_api_url).transpose()?;
 
     if opts.skip_enrichment {
-        return Ok((osv_url, None, None));
+        return Ok(ResolvedSyncUrls {
+            osv: osv_url,
+            epss: None,
+            kev: None,
+            vulnrichment: None,
+        });
     }
 
     let use_loopback_hermetic_default = opts.osv_api_url.is_some_and(is_loopback_http);
-    let epss_url = match validated_epss {
+    let epss = match validated_epss {
         Some(url) => Some(url),
         None if use_loopback_hermetic_default => None,
         None => Some(DEFAULT_EPSS_API_URL.to_string()),
     };
-    let kev_url = match validated_kev {
+    let kev = match validated_kev {
         Some(url) => Some(url),
         None if use_loopback_hermetic_default => None,
         None => Some(DEFAULT_KEV_FEED_URL.to_string()),
     };
+    let vulnrichment = match validated_vulnrichment {
+        Some(url) => Some(url),
+        None if use_loopback_hermetic_default => None,
+        None => Some(DEFAULT_VULNRICHMENT_URL.to_string()),
+    };
 
-    Ok((osv_url, epss_url, kev_url))
+    Ok(ResolvedSyncUrls {
+        osv: osv_url,
+        epss,
+        kev,
+        vulnrichment,
+    })
 }
 
 pub(crate) fn read_bounded_body(
@@ -282,7 +308,7 @@ fn fetch_kev_cves(agent: &Agent, kev_url: &str) -> Result<BTreeMap<String, KevMe
     Ok(map)
 }
 
-fn entry_cves(entry: &AdvisoryEntry) -> Vec<String> {
+pub(crate) fn entry_cves(entry: &AdvisoryEntry) -> Vec<String> {
     let mut set = BTreeSet::new();
     if let Some(cve) = normalize_valid_cve(&entry.cve) {
         set.insert(cve);
@@ -462,6 +488,7 @@ mod tests {
             osv_api_url: Some("http://127.0.0.1:9999/v1"),
             epss_api_url: Some("http://example.com/epss"),
             kev_feed_url: None,
+            vulnrichment_url: None,
             skip_enrichment: false,
         };
         assert!(sync_osv_advisories_with_options(&[], &opts_epss).is_err());
@@ -470,6 +497,7 @@ mod tests {
             osv_api_url: Some("http://127.0.0.1:9999/v1"),
             epss_api_url: None,
             kev_feed_url: Some("http://example.com/kev.json"),
+            vulnrichment_url: None,
             skip_enrichment: false,
         };
         assert!(sync_osv_advisories_with_options(&[], &opts_kev).is_err());
@@ -499,6 +527,7 @@ mod tests {
             osv_api_url: Some(&osv_url),
             epss_api_url: Some(&epss_url),
             kev_feed_url: Some(&kev_url),
+            vulnrichment_url: None,
             skip_enrichment: false,
         };
         let res = sync_osv_advisories_with_options(&files, &opts);
@@ -576,6 +605,7 @@ mod tests {
             osv_api_url: Some(&osv_url),
             epss_api_url: Some(&epss_url),
             kev_feed_url: Some(&kev_url),
+            vulnrichment_url: None,
             skip_enrichment: true,
         };
         let res = sync_osv_advisories_with_options(&files, &opts);
@@ -611,6 +641,7 @@ mod tests {
             osv_api_url: Some(&osv_url),
             epss_api_url: Some(&epss_url),
             kev_feed_url: None,
+            vulnrichment_url: None,
             skip_enrichment: false,
         };
         let res = sync_osv_advisories_with_options(&files, &opts);
@@ -719,6 +750,7 @@ mod tests {
                 osv_api_url: Some(&osv_url_1),
                 epss_api_url: Some(&epss_url_1),
                 kev_feed_url: None,
+                vulnrichment_url: None,
                 skip_enrichment: false,
             },
         );
@@ -742,6 +774,7 @@ mod tests {
                 osv_api_url: Some(&osv_url_2),
                 epss_api_url: None,
                 kev_feed_url: Some(&kev_url_2),
+                vulnrichment_url: None,
                 skip_enrichment: false,
             },
         );

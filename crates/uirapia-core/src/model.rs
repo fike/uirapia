@@ -437,6 +437,10 @@ const fn max_u8(a: u8, b: u8) -> u8 {
     if a >= b { a } else { b }
 }
 
+const fn pack_ssvc_bits(exp_bits: u8, auto_bits: u8, impact_bits: u8) -> u8 {
+    exp_bits + (auto_bits << SSVC_AUTOMATABLE_SHIFT) + (impact_bits << SSVC_TECH_IMPACT_SHIFT)
+}
+
 impl SsvcSignals {
     /// Packs up to three optional SSVC decision points into 1 byte.
     ///
@@ -452,14 +456,14 @@ impl SsvcSignals {
             None => 0,
         };
         let auto_bits = match automatable {
-            Some(v) => v.to_bits() << SSVC_AUTOMATABLE_SHIFT,
+            Some(v) => v.to_bits(),
             None => 0,
         };
         let impact_bits = match technical_impact {
-            Some(v) => v.to_bits() << SSVC_TECH_IMPACT_SHIFT,
+            Some(v) => v.to_bits(),
             None => 0,
         };
-        match NonZeroU8::new(exp_bits | auto_bits | impact_bits) {
+        match NonZeroU8::new(pack_ssvc_bits(exp_bits, auto_bits, impact_bits)) {
             Some(bits) => Some(Self(bits)),
             None => None,
         }
@@ -500,12 +504,12 @@ impl SsvcSignals {
         let auto = max_u8(
             (a & SSVC_AUTOMATABLE_MASK) >> SSVC_AUTOMATABLE_SHIFT,
             (b & SSVC_AUTOMATABLE_MASK) >> SSVC_AUTOMATABLE_SHIFT,
-        ) << SSVC_AUTOMATABLE_SHIFT;
+        );
         let impact = max_u8(
             (a & SSVC_TECH_IMPACT_MASK) >> SSVC_TECH_IMPACT_SHIFT,
             (b & SSVC_TECH_IMPACT_MASK) >> SSVC_TECH_IMPACT_SHIFT,
-        ) << SSVC_TECH_IMPACT_SHIFT;
-        let combined = exp | auto | impact;
+        );
+        let combined = pack_ssvc_bits(exp, auto, impact);
         match NonZeroU8::new(combined) {
             Some(bits) => Self(bits),
             None => self,

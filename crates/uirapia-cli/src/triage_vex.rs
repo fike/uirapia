@@ -7,9 +7,10 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::{Value, json};
 use uirapia_core::{
-    Baseline, BaselineEntry, CoreError, MAX_BASELINE_BYTES, ensure_no_symlink_between,
-    is_bidi_override, normalize_rel_path, parse_purl, read_bounded_regular_file,
-    safe_write_file_atomic_no_symlink, sanitize_snippet, validate_finding_fingerprint,
+    Baseline, BaselineEntry, CoreError, MAX_BASELINE_BYTES, MissionImpact, SsvcDecision,
+    UirapiaConfig, ensure_no_symlink_between, is_bidi_override, normalize_rel_path, parse_purl,
+    read_bounded_regular_file, safe_write_file_atomic_no_symlink, sanitize_snippet,
+    validate_finding_fingerprint,
 };
 use uirapia_mcp::TriageVexRequest;
 use uirapia_sarif::{
@@ -280,6 +281,39 @@ fn detect_format_and_validate(
     Ok(detected)
 }
 
+fn resolve_triage_ssvc_decision(
+    requested: Option<&str>,
+    status: &str,
+    vex_justification: Option<&str>,
+    asset_context: uirapia_core::ContextSectionConfig,
+) -> Result<SsvcDecision, String> {
+    let ssvc_decision = match requested {
+        Some(raw) => SsvcDecision::parse(raw).ok_or_else(|| {
+            format!(
+                "invalid ssvc_decision `{raw}` (expected `track`, `track*`, `attend`, or `act`)"
+            )
+        })?,
+        None => match status {
+            "not_affected" | "fixed" => SsvcDecision::Track,
+            "under_investigation" => SsvcDecision::TrackStar,
+            _ if asset_context.internet_exposed
+                && asset_context.mission_impact == MissionImpact::High =>
+            {
+                SsvcDecision::Act
+            }
+            _ => SsvcDecision::Attend,
+        },
+    };
+    if ssvc_decision == SsvcDecision::Act && status == "not_affected" && vex_justification.is_none()
+    {
+        return Err(
+            "refusing to suppress an SSVC `Act` finding as `not_affected` without an explicit `vex_justification` code (e.g. `vulnerable_code_not_in_execute_path`)"
+                .to_string(),
+        );
+    }
+    Ok(ssvc_decision)
+}
+
 /// Validates and persists an audited `OpenVEX` v0.2.0 or `.uirapia-baseline.json` decision within
 /// `allowed_root`, returning a concise JSON confirmation payload.
 pub(crate) fn record_confined_triage(
@@ -296,6 +330,17 @@ pub(crate) fn record_confined_triage(
 
     let (canon_root, target) =
         resolve_confined_baseline_target(allowed_root, req.baseline_path.as_deref())?;
+    let asset_context = UirapiaConfig::load_from_root(&canon_root)
+        .map(|cfg| cfg.context)
+        .unwrap_or_default();
+    let ssvc_decision = resolve_triage_ssvc_decision(
+        req.ssvc_decision.as_deref(),
+        status,
+        vex_justification,
+        asset_context,
+    )?;
+    let bod_26_04_sla = ssvc_decision.bod_26_04_sla();
+
     let existing_raw = read_existing_triage_file(&target)?;
     let effective_fmt = detect_format_and_validate(existing_raw.as_deref(), requested_fmt)?;
 
@@ -351,6 +396,9 @@ pub(crate) fn record_confined_triage(
         "format": effective_fmt.as_str(),
         "baseline_path": rel_display,
         "total_entries": total_entries,
+        "ssvc_decision": ssvc_decision.as_str(),
+        "bod_26_04_sla": bod_26_04_sla.as_str(),
+        "asset_context": asset_context,
         "entry": {
             "fingerprint": fingerprint,
             "rule_id": rule_id,
@@ -707,5 +755,148 @@ mod tests {
         );
         assert_eq!(validate_optional_purl(None), Ok(None));
         assert_eq!(validate_optional_purl(Some("   ")), Ok(None));
+    }
+
+    #[test]
+    fn triage_vex_emits_ssvc_sla_context_and_guards_act_suppression() {
+        let Ok(tmp) = tempfile::tempdir() else {
+            return;
+        };
+        let root = fs::canonicalize(tmp.path()).unwrap_or_else(|_| tmp.path().to_path_buf());
+        assert!(
+            fs::write(
+                root.join("uirapia.toml"),
+                "[context]\ninternet_exposed = true\nmission_impact = \"high\"\n"
+            )
+            .is_ok()
+        );
+
+        let mut act_no_vj = TriageVexRequest::new(
+            "d".repeat(64),
+            "UIRAPIA-SCA-001".to_string(),
+            "not_affected".to_string(),
+            "Attempted suppression without justification code".to_string(),
+        );
+        act_no_vj.ssvc_decision = Some("act".to_string());
+        let refused = record_confined_triage(&root, &act_no_vj);
+        assert!(
+            refused
+                .as_ref()
+                .is_err_and(|m| m.contains("vex_justification")),
+            "expected refusal for Act without vex_justification, got: {refused:?}"
+        );
+
+        let mut act_with_vj = act_no_vj;
+        act_with_vj.vex_justification = Some("vulnerable_code_not_in_execute_path".to_string());
+        let ok = record_confined_triage(&root, &act_with_vj);
+        assert!(
+            ok.is_ok(),
+            "expected success with vex_justification: {ok:?}"
+        );
+        if let Ok(raw) = ok {
+            let parsed: Value = serde_json::from_str(&raw).unwrap_or_default();
+            assert_eq!(
+                parsed.get("ssvc_decision").and_then(Value::as_str),
+                Some("act")
+            );
+            assert_eq!(
+                parsed.get("bod_26_04_sla").and_then(Value::as_str),
+                Some("3 days & forensic triage")
+            );
+            assert_eq!(
+                parsed
+                    .pointer("/asset_context/internet_exposed")
+                    .and_then(Value::as_bool),
+                Some(true)
+            );
+            assert_eq!(
+                parsed
+                    .pointer("/asset_context/mission_impact")
+                    .and_then(Value::as_str),
+                Some("high")
+            );
+        }
+
+        // Omitted ssvc_decision on `affected` derives `act` under exposed + high mission context.
+        let affected_req = TriageVexRequest::new(
+            "e".repeat(64),
+            "UIRAPIA-SCA-001".to_string(),
+            "affected".to_string(),
+            "Confirmed actively reachable vulnerable dependency".to_string(),
+        );
+        let aff_res = record_confined_triage(&root, &affected_req);
+        assert!(aff_res.is_ok());
+        if let Ok(raw) = aff_res {
+            let parsed: Value = serde_json::from_str(&raw).unwrap_or_default();
+            assert_eq!(
+                parsed.get("ssvc_decision").and_then(Value::as_str),
+                Some("act")
+            );
+            assert_eq!(
+                parsed.get("bod_26_04_sla").and_then(Value::as_str),
+                Some("3 days & forensic triage")
+            );
+        }
+    }
+
+    #[test]
+    fn resolve_triage_ssvc_decision_covers_all_fallback_and_guard_branches() {
+        let exposed_high = uirapia_core::ContextSectionConfig {
+            internet_exposed: true,
+            mission_impact: MissionImpact::High,
+        };
+        let exposed_med = uirapia_core::ContextSectionConfig {
+            internet_exposed: true,
+            mission_impact: MissionImpact::Medium,
+        };
+        let internal_high = uirapia_core::ContextSectionConfig {
+            internet_exposed: false,
+            mission_impact: MissionImpact::High,
+        };
+        let internal_med = uirapia_core::ContextSectionConfig::default();
+
+        assert_eq!(
+            resolve_triage_ssvc_decision(None, "not_affected", None, exposed_high),
+            Ok(SsvcDecision::Track)
+        );
+        assert_eq!(
+            resolve_triage_ssvc_decision(None, "fixed", None, exposed_high),
+            Ok(SsvcDecision::Track)
+        );
+        assert_eq!(
+            resolve_triage_ssvc_decision(None, "under_investigation", None, exposed_high),
+            Ok(SsvcDecision::TrackStar)
+        );
+        assert_eq!(
+            resolve_triage_ssvc_decision(None, "affected", None, exposed_high),
+            Ok(SsvcDecision::Act)
+        );
+        assert_eq!(
+            resolve_triage_ssvc_decision(None, "affected", None, exposed_med),
+            Ok(SsvcDecision::Attend)
+        );
+        assert_eq!(
+            resolve_triage_ssvc_decision(None, "affected", None, internal_high),
+            Ok(SsvcDecision::Attend)
+        );
+        assert_eq!(
+            resolve_triage_ssvc_decision(None, "affected", None, internal_med),
+            Ok(SsvcDecision::Attend)
+        );
+        assert!(
+            resolve_triage_ssvc_decision(Some("bogus"), "affected", None, internal_med).is_err()
+        );
+        assert!(
+            resolve_triage_ssvc_decision(Some("act"), "not_affected", None, internal_med).is_err()
+        );
+        assert_eq!(
+            resolve_triage_ssvc_decision(
+                Some("act"),
+                "not_affected",
+                Some("vulnerable_code_not_in_execute_path"),
+                internal_med,
+            ),
+            Ok(SsvcDecision::Act)
+        );
     }
 }

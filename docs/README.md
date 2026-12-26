@@ -40,3 +40,4 @@ Documentation in Uirapia follows the four **Diátaxis** quadrants so contributor
   - **[ADR 0012: Live FIRST.org EPSS + CISA KEV Sync Enrichment and pnpm / Yarn Lockfile Parsers](./adr/0012-live-epss-kev-sync-and-pnpm-yarn-lockfiles.md)**
   - **[ADR 0013: Sumex `osxcross` Cross-Build Worker for macOS Release Binaries](./adr/0013-sumex-osxcross-macos-release-builds.md)**
   - **[ADR 0014: Compact CISA Vulnrichment SSVC Signal Sync and Offline Index](./adr/0014-compact-cisa-vulnrichment-ssvc-index.md)**
+  - **[ADR 0015: Deterministic SSVC v2.1 and CISA BOD 26-04 Decision Engine](./adr/0015-deterministic-ssvc-v2-1-and-cisa-bod-26-04-engine.md)**

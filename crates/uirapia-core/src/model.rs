@@ -601,6 +601,12 @@ pub struct Finding {
     pub vuln_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub aliases: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssvc: Option<SsvcSignals>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ssvc_decision: Option<crate::ssvc::SsvcDecision>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bod_26_04_sla: Option<crate::ssvc::Bod2604Sla>,
 }
 
 impl Finding {
@@ -662,6 +668,9 @@ impl Finding {
             scope: None,
             vuln_id: None,
             aliases: Vec::new(),
+            ssvc: None,
+            ssvc_decision: None,
+            bod_26_04_sla: None,
         }
     }
 }

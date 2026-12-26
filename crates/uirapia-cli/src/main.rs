@@ -36,7 +36,8 @@ use mcp_backend::UirapiaMcpEngine;
 use scan_engine::{ScanInvocation, ScanReport, SlowFileTiming, execute_scan};
 use uirapia_core::{
     EngineKind, Finding, GitHistoryMode, MAX_SARIF_INPUT_BYTES, RuleMetadata, SbomReport, Severity,
-    UirapiaConfig, discover_workspace_root, read_bounded_regular_file, sanitize_terminal_text,
+    SsvcDecision, UirapiaConfig, discover_workspace_root, read_bounded_regular_file,
+    sanitize_terminal_text,
 };
 use uirapia_sarif::{
     build_cyclonedx_bom_with_baseline, build_openvex_document, findings_to_sarif, merge_sarif_logs,
@@ -65,6 +66,7 @@ const SCAN_VALUE_FLAGS: &[&str] = &[
     "--format",
     "-f",
     "--fail-on",
+    "--fail-on-ssvc",
     "--diff",
     "--max-commits",
     "--max-line-bytes",
@@ -82,6 +84,7 @@ const SCAN_KNOWN_FLAGS: &[&str] = &[
     "--format",
     "-f",
     "--fail-on",
+    "--fail-on-ssvc",
     "--diff",
     "--git-history",
     "--max-commits",
@@ -144,6 +147,7 @@ COMMANDS:
 SCAN OPTIONS:
     -f, --format <FORMAT>                         text, json, sarif, cyclonedx|cdx, openvex|vex (default: text)
     --fail-on <SEVERITY>                          Exit 1 if findings >= info|low|medium|high|critical (default: high)
+    --fail-on-ssvc <DECISION>                     Exit 1 if SSVC v2.1 decision >= act|attend|track-star
     --diff <GIT_REF>                              Scan only files changed relative to <GIT_REF>
     --git-history[=<never|auto|always>]           Stream .git commit history diffs (`auto` skips .git-less sandboxes)
     --max-commits <N>                             Limit --git-history depth (default: 500, 0 = all)
@@ -167,6 +171,7 @@ USAGE:
 OPTIONS:
     -f, --format <FORMAT>      Output format: text, json, sarif, cyclonedx|cdx, openvex|vex (default: text)
     --fail-on <SEVERITY>       Exit 1 if findings >= info|low|medium|high|critical (default: uirapia.toml or high)
+    --fail-on-ssvc <DECISION>  Exit 1 if SSVC v2.1 decision >= act|attend|track-star
     --diff <GIT_REF>           Scan files changed relative to <GIT_REF> plus untracked files
     --git-history[=<MODE>]     Stream .git commit history diffs (`always` default, `auto` skips .git-less sandboxes, `never`)
     --max-commits <N>          Limit --git-history depth (default: 500, 0 = all)
@@ -322,11 +327,14 @@ fn write_text_report(findings: &[Finding], out: &mut dyn Write, color: bool) -> 
         let vex_str = f.vex_status.as_deref().map_or_else(String::new, |v| {
             format!(" [vex: {}]", sanitize_terminal_text(v))
         });
+        let ssvc_str = f
+            .ssvc_decision
+            .map_or_else(String::new, |d| format!(" [ssvc: {}]", d.as_cli_label()));
         let path = sanitize_terminal_text(&f.path.to_string_lossy());
         let message = sanitize_terminal_text(&f.message);
         writeln!(
             out,
-            "{badge} {rule_id}{cwe_str}{vex_str} {path}:{}:{} — {message}",
+            "{badge} {rule_id}{cwe_str}{vex_str}{ssvc_str} {path}:{}:{} — {message}",
             f.start.line, f.start.column
         )?;
         if let Some(snippet) = &f.snippet {
@@ -396,18 +404,14 @@ fn parse_scan_u64_flag(
     Ok(parsed)
 }
 
-fn apply_scan_flag(
+fn apply_scan_threshold_flag(
     flag: &str,
     inline: Option<&str>,
     args: &[String],
     idx: &mut usize,
-    parsed: &mut ScanCliArgs,
-) -> Result<(), CliError> {
+    inv: &mut ScanInvocation,
+) -> Result<bool, CliError> {
     match flag {
-        "--format" | "-f" => {
-            let val = take_value(args, idx, inline, "--format", "a format value")?;
-            parsed.fmt = OutputFormat::parse(val)?;
-        }
         "--fail-on" => {
             let val = take_value(args, idx, inline, "--fail-on", "a severity")?;
             let sev = Severity::parse(val).ok_or_else(|| {
@@ -417,7 +421,45 @@ fn apply_scan_flag(
                     &["info", "low", "medium", "high", "critical"],
                 ))
             })?;
-            parsed.inv.fail_on_override = Some(sev);
+            inv.fail_on_override = Some(sev);
+            Ok(true)
+        }
+        "--fail-on-ssvc" => {
+            let val = take_value(
+                args,
+                idx,
+                inline,
+                "--fail-on-ssvc",
+                "act, attend, or track-star",
+            )?;
+            let decision = SsvcDecision::parse_fail_on_threshold(val).ok_or_else(|| {
+                CliError::Usage(format_invalid_value(
+                    "--fail-on-ssvc",
+                    val,
+                    &["act", "attend", "track-star"],
+                ))
+            })?;
+            inv.fail_on_ssvc = Some(decision);
+            Ok(true)
+        }
+        _ => Ok(false),
+    }
+}
+
+fn apply_scan_flag(
+    flag: &str,
+    inline: Option<&str>,
+    args: &[String],
+    idx: &mut usize,
+    parsed: &mut ScanCliArgs,
+) -> Result<(), CliError> {
+    if apply_scan_threshold_flag(flag, inline, args, idx, &mut parsed.inv)? {
+        return Ok(());
+    }
+    match flag {
+        "--format" | "-f" => {
+            let val = take_value(args, idx, inline, "--format", "a format value")?;
+            parsed.fmt = OutputFormat::parse(val)?;
         }
         "--diff" => {
             let val = take_value(args, idx, inline, "--diff", "a git ref")?;
@@ -712,6 +754,34 @@ fn write_slow_files_report(
     Ok(())
 }
 
+fn count_blocking_findings(
+    findings: &[Finding],
+    fail_on: Severity,
+    fail_on_override: Option<Severity>,
+    fail_on_ssvc: Option<SsvcDecision>,
+) -> (usize, String) {
+    match (fail_on_ssvc, fail_on_override) {
+        (Some(ssvc_thresh), Some(sev)) => (
+            findings
+                .iter()
+                .filter(|f| f.severity >= sev || f.ssvc_decision.is_some_and(|d| d >= ssvc_thresh))
+                .count(),
+            format!("{sev} or ssvc:{ssvc_thresh}"),
+        ),
+        (Some(ssvc_thresh), None) => (
+            findings
+                .iter()
+                .filter(|f| f.ssvc_decision.is_some_and(|d| d >= ssvc_thresh))
+                .count(),
+            format!("ssvc:{ssvc_thresh}"),
+        ),
+        (None, _) => (
+            findings.iter().filter(|f| f.severity >= fail_on).count(),
+            fail_on.to_string(),
+        ),
+    }
+}
+
 fn cmd_scan(args: &[String]) -> Result<ExitCode, CliError> {
     if has_help_flag(args, SCAN_VALUE_FLAGS) {
         return write_help(SCAN_USAGE);
@@ -742,19 +812,19 @@ fn cmd_scan(args: &[String]) -> Result<ExitCode, CliError> {
             report.skipped_long_line_files.len()
         )
     };
-    let fail_on = report.effective_fail_on;
-    let blocking = report
-        .findings
-        .iter()
-        .filter(|f| f.severity >= fail_on)
-        .count();
+    let (blocking, gate_label) = count_blocking_findings(
+        &report.findings,
+        report.effective_fail_on,
+        parsed.inv.fail_on_override,
+        report.effective_fail_on_ssvc,
+    );
     if report.history_commits_scanned > 0
         || report.git_history_ran
         || (parsed.inv.git_history && report.git_history_skipped_note.is_none())
     {
         let _ = writeln!(
             io::stderr(),
-            "uirapia: scanned {} file(s) and {} commit(s) -> {} finding(s) ({blocking} >= {fail_on}, {} suppressed{skipped_suffix})",
+            "uirapia: scanned {} file(s) and {} commit(s) -> {} finding(s) ({blocking} >= {gate_label}, {} suppressed{skipped_suffix})",
             report.files_scanned,
             report.history_commits_scanned,
             report.findings.len(),
@@ -763,7 +833,7 @@ fn cmd_scan(args: &[String]) -> Result<ExitCode, CliError> {
     } else {
         let _ = writeln!(
             io::stderr(),
-            "uirapia: scanned {} file(s) -> {} finding(s) ({blocking} >= {fail_on}, {} suppressed{skipped_suffix})",
+            "uirapia: scanned {} file(s) -> {} finding(s) ({blocking} >= {gate_label}, {} suppressed{skipped_suffix})",
             report.files_scanned,
             report.findings.len(),
             report.suppressed_count
@@ -1504,6 +1574,7 @@ mod tests {
                 "--git-history=auto",
                 "--require-fresh-advisories",
                 "--max-advisory-age-hours=48",
+                "--fail-on-ssvc=track-star",
                 "-o",
                 "-",
             ]))
@@ -1512,9 +1583,12 @@ mod tests {
                     && p.inv.git_history_mode == Some(GitHistoryMode::Auto)
                     && p.inv.require_fresh_advisories
                     && p.inv.max_advisory_age_hours == Some(48)
+                    && p.inv.fail_on_ssvc == Some(SsvcDecision::TrackStar)
                     && p.output.is_stdout()
             })
         );
+        assert!(parse_scan_args(&owned(&["--fail-on-ssvc", "track"])).is_err());
+        assert!(parse_scan_args(&owned(&["--fail-on-ssvc", "bogus"])).is_err());
         assert!(
             parse_scan_args(&owned(&["--git-history=never"])).is_ok_and(|p| {
                 !p.inv.git_history && p.inv.git_history_mode == Some(GitHistoryMode::Never)
@@ -1633,6 +1707,8 @@ mod tests {
             history_commits_scanned: 0,
             suppressed_count: 0,
             effective_fail_on: Severity::High,
+            effective_fail_on_ssvc: None,
+            asset_context: uirapia_core::ContextSectionConfig::default(),
             workspace_name: "ws".to_string(),
             sbom_report: SbomReport::default(),
             loaded_baseline: None,
@@ -1692,5 +1768,87 @@ mod tests {
         assert!(slow_txt.contains("  ... (+2 more file(s) >= 10 ms)"));
         assert!(!slow_txt.contains('\x1b'));
         assert!(!slow_txt.contains('\u{202E}'));
+    }
+
+    #[test]
+    fn count_blocking_findings_evaluates_severity_ssvc_and_combined_gates() {
+        let mk = |sev: Severity, dec: SsvcDecision| {
+            let mut f = Finding::new(
+                "UIRAPIA-TEST-001".to_string(),
+                EngineKind::Sast,
+                sev,
+                uirapia_core::Confidence::High,
+                "msg".to_string(),
+                PathBuf::from("a.rs"),
+                uirapia_core::SourcePosition::one(),
+                "0".repeat(64),
+            );
+            f.ssvc_decision = Some(dec);
+            f
+        };
+
+        assert_eq!(
+            count_blocking_findings(
+                &[mk(Severity::Critical, SsvcDecision::Track)],
+                Severity::High,
+                Some(Severity::Critical),
+                Some(SsvcDecision::Act),
+            ),
+            (1, "critical or ssvc:act".to_string())
+        );
+        assert_eq!(
+            count_blocking_findings(
+                &[mk(Severity::Medium, SsvcDecision::Attend)],
+                Severity::High,
+                Some(Severity::Critical),
+                Some(SsvcDecision::Attend),
+            ),
+            (1, "critical or ssvc:attend".to_string())
+        );
+        assert_eq!(
+            count_blocking_findings(
+                &[mk(Severity::Medium, SsvcDecision::Track)],
+                Severity::High,
+                Some(Severity::Critical),
+                Some(SsvcDecision::Act),
+            ),
+            (0, "critical or ssvc:act".to_string())
+        );
+        assert_eq!(
+            count_blocking_findings(
+                &[mk(Severity::Medium, SsvcDecision::Track)],
+                Severity::High,
+                None,
+                Some(SsvcDecision::Attend),
+            ),
+            (0, "ssvc:attend".to_string())
+        );
+        assert_eq!(
+            count_blocking_findings(
+                &[mk(Severity::Medium, SsvcDecision::Attend)],
+                Severity::High,
+                None,
+                Some(SsvcDecision::Attend),
+            ),
+            (1, "ssvc:attend".to_string())
+        );
+        assert_eq!(
+            count_blocking_findings(
+                &[mk(Severity::Low, SsvcDecision::Track)],
+                Severity::High,
+                None,
+                None,
+            ),
+            (0, "high".to_string())
+        );
+        assert_eq!(
+            count_blocking_findings(
+                &[mk(Severity::High, SsvcDecision::Track)],
+                Severity::High,
+                None,
+                None,
+            ),
+            (1, "high".to_string())
+        );
     }
 }

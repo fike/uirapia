@@ -4133,3 +4133,163 @@ fn cli_vulnrichment_sync_persists_ssvc_and_surfaces_status_offline_in_cli_and_mc
         .output();
     assert!(legacy_scan.is_ok_and(|o| o.status.code() == Some(1)));
 }
+
+fn assert_mcp_ssvc_scan_and_triage_vex(root: &std::path::Path) {
+    use std::io::Write;
+
+    let Ok(mut mcp_child) = Command::new(uirapia_bin())
+        .arg("mcp")
+        .current_dir(root)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::piped())
+        .spawn()
+    else {
+        return;
+    };
+    let fp = "f".repeat(64);
+    let reqs = format!(
+        concat!(
+            r#"{{"jsonrpc":"2.0","id":1,"method":"initialize","params":{{}}}}"#,
+            "\n",
+            r#"{{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{{"name":"uirapia_scan","arguments":{{"path":"."}}}}}}"#,
+            "\n",
+            r#"{{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{{"name":"uirapia_triage_vex","arguments":{{"fingerprint":"{fp}","rule_id":"UIRAPIA-SCA-001","status":"not_affected","ssvc_decision":"act","justification":"Attempt suppress without vex code"}}}}}}"#,
+            "\n",
+            r#"{{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{{"name":"uirapia_triage_vex","arguments":{{"fingerprint":"{fp}","rule_id":"UIRAPIA-SCA-001","status":"not_affected","ssvc_decision":"act","vex_justification":"vulnerable_code_not_in_execute_path","justification":"Verified call path is dead code in prod"}}}}}}"#,
+            "\n",
+            r#"{{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{{"name":"uirapia_triage_vex","arguments":{{"fingerprint":"{fp}","rule_id":"UIRAPIA-SCA-001","status":"affected","ssvc_decision":"invalid","justification":"Should return -32602 invalid params"}}}}}}"#,
+            "\n"
+        ),
+        fp = fp
+    );
+    if let Some(mut stdin) = mcp_child.stdin.take() {
+        let _ = stdin.write_all(reqs.as_bytes());
+    }
+    let mcp_out = mcp_child.wait_with_output();
+    assert!(mcp_out.is_ok());
+    let Ok(out) = mcp_out else { return };
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let lines: Vec<&str> = stdout.lines().collect();
+    assert!(lines.len() >= 5, "expected 5 MCP responses, got: {stdout}");
+
+    let scan_line = lines.get(1).copied().unwrap_or("");
+    assert!(
+        scan_line.contains("asset_context")
+            && scan_line.contains("ssvc_decision")
+            && scan_line.contains("bod_26_04_sla"),
+        "unexpected MCP scan output: {scan_line}"
+    );
+    let denied_triage = lines.get(2).copied().unwrap_or("");
+    assert!(
+        denied_triage.contains("isError") && denied_triage.contains("vex_justification"),
+        "expected Act refusal in MCP triage: {denied_triage}"
+    );
+    let ok_triage = lines.get(3).copied().unwrap_or("");
+    assert!(
+        ok_triage.contains("ssvc_decision") && ok_triage.contains("3 days & forensic triage"),
+        "expected SSVC/SLA in MCP triage: {ok_triage}"
+    );
+    let bad_param = lines.get(4).copied().unwrap_or("");
+    assert!(
+        bad_param.contains("-32602"),
+        "expected -32602 for invalid ssvc_decision: {bad_param}"
+    );
+}
+
+#[test]
+fn cli_ssvc_context_fail_on_ssvc_sarif_and_mcp_end_to_end() {
+    let Ok(dir) = TempDir::new() else {
+        return;
+    };
+    let root = dir.path();
+    assert!(
+        fs::write(
+            root.join("uirapia.toml"),
+            "[context]\ninternet_exposed = true\nmission_impact = \"high\"\n"
+        )
+        .is_ok()
+    );
+    assert!(
+        fs::write(
+            root.join("package-lock.json"),
+            r#"{"packages":{"node_modules/lodash":{"version":"4.17.20"},"node_modules/axios":{"version":"1.6.0"}}}"#
+        )
+        .is_ok()
+    );
+    assert!(fs::write(root.join("requirements.txt"), "pillow==10.0.0\n").is_ok());
+    assert!(fs::write(root.join("app.py"), "import PIL\n").is_ok());
+    assert!(
+        fs::write(
+            root.join(".uirapia-advisories.json"),
+            r#"[
+  {"package":"pillow","ecosystem":"pypi","fixed_version":"10.0.1","cve":"CVE-2023-4863","severity":"critical","epss":0.94,"kev":true,"ssvc":{"exploitation":"active","automatable":"yes","technical_impact":"total"},"summary":"Active KEV"},
+  {"package":"lodash","ecosystem":"npm","fixed_version":"4.17.21","cve":"CVE-2021-23337","severity":"high","epss":0.01,"kev":false,"summary":"Unreachable std"},
+  {"package":"axios","ecosystem":"npm","fixed_version":"1.7.0","cve":"CVE-2024-9999","severity":"high","epss":0.50,"kev":true,"summary":"Unreachable KEV"}
+]"#
+        )
+        .is_ok()
+    );
+
+    let json_out = Command::new(uirapia_bin())
+        .args(["scan", "--format", "json", "--fail-on-ssvc", "act"])
+        .arg(root)
+        .output();
+    assert!(json_out.is_ok());
+    if let Ok(out) = json_out {
+        assert_eq!(out.status.code(), Some(1));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("ssvc:act"), "unexpected stderr: {stderr}");
+        let items: Vec<serde_json::Value> = serde_json::from_slice(&out.stdout).unwrap_or_default();
+        let dec_for = |cve: &str| {
+            items
+                .iter()
+                .find(|v| v.get("vuln_id").and_then(serde_json::Value::as_str) == Some(cve))
+                .and_then(|v| v.get("ssvc_decision"))
+                .and_then(serde_json::Value::as_str)
+                .map(str::to_string)
+        };
+        assert_eq!(dec_for("CVE-2023-4863").as_deref(), Some("act"));
+        assert_eq!(dec_for("CVE-2024-9999").as_deref(), Some("track*"));
+        assert_eq!(dec_for("CVE-2021-23337").as_deref(), Some("track"));
+    }
+
+    let sarif_out = Command::new(uirapia_bin())
+        .args(["scan", "--format", "sarif"])
+        .arg(root)
+        .output();
+    assert!(sarif_out.is_ok());
+    if let Ok(out) = sarif_out {
+        let sarif_txt = String::from_utf8_lossy(&out.stdout);
+        assert!(sarif_txt.contains(r#""ssvc_decision": "act""#));
+        assert!(sarif_txt.contains(r#""bod_26_04_sla": "3 days & forensic triage""#));
+        assert!(sarif_txt.contains(r#""ssvc_decision": "track*""#));
+    }
+
+    // Remove reachable `app.py` so only unreachable High/Critical findings remain:
+    // `--fail-on-ssvc act` exits 0 even though raw severity is High!
+    assert!(fs::remove_file(root.join("app.py")).is_ok());
+    assert!(fs::remove_file(root.join("requirements.txt")).is_ok());
+    let pass_ssvc = Command::new(uirapia_bin())
+        .args(["scan", "--fail-on-ssvc", "act"])
+        .env("NO_COLOR", "1")
+        .arg(root)
+        .output();
+    assert!(pass_ssvc.is_ok());
+    if let Ok(out) = pass_ssvc {
+        assert_eq!(out.status.code(), Some(0));
+        let txt = String::from_utf8_lossy(&out.stdout);
+        assert!(txt.contains("[ssvc: Track*]"), "got: {txt}");
+        assert!(txt.contains("[ssvc: Track]"), "got: {txt}");
+    }
+
+    for bad in ["track", "bogus"] {
+        let bad_out = Command::new(uirapia_bin())
+            .args(["scan", "--fail-on-ssvc", bad])
+            .arg(root)
+            .output();
+        assert!(bad_out.is_ok_and(|o| o.status.code() == Some(2)));
+    }
+
+    assert_mcp_ssvc_scan_and_triage_vex(root);
+}

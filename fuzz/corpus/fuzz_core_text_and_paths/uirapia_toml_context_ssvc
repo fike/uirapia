@@ -1,0 +1,6 @@
+[scan]
+fail_on = "high"
+
+[context]
+internet_exposed = true
+mission_impact = "high"

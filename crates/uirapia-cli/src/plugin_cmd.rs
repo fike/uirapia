@@ -1550,6 +1550,8 @@ fn cmd_plugin_run(args: &[String]) -> Result<ExitCode, CliError> {
         history_commits_scanned: 0,
         suppressed_count: finalized.suppressed_count,
         effective_fail_on,
+        effective_fail_on_ssvc: None,
+        asset_context: uirapia_core::ContextSectionConfig::default(),
         workspace_name: parsed.name.clone(),
         sbom_report: SbomReport::default(),
         loaded_baseline,

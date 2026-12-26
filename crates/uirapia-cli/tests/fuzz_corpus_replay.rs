@@ -15,9 +15,10 @@ use std::sync::LazyLock;
 
 use serde_json::{Value, json};
 use uirapia_core::{
-    Baseline, Confidence, CweId, EngineKind, Finding, GitHistoryMode, LineIndex, RuleMetadata,
-    SbomComponent, SbomReport, SbomVulnerability, ScanAdvisoriesStatus, ScannedFile, Severity,
-    SourcePosition, apply_lsp_utf16_change, compute_fingerprint, compute_fingerprint_v2,
+    Baseline, Bod2604Sla, Confidence, CweId, EngineKind, Finding, GitHistoryMode, LineIndex,
+    MissionImpact, RuleMetadata, SbomComponent, SbomReport, SbomVulnerability,
+    ScanAdvisoriesStatus, ScannedFile, Severity, SourcePosition, SsvcDecision,
+    apply_lsp_utf16_change, compute_fingerprint, compute_fingerprint_v2,
     compute_secret_fingerprint_v2, decode_text_bytes, discover_workspace_root,
     first_line_exceeding_bytes, is_probably_binary, normalize_rel_path, normalize_structural_token,
     parse_purl, parse_uirapia_config_toml, redact_secret, sanitize_metadata_field,
@@ -227,6 +228,10 @@ fn replay_core_text_and_paths(data: &[u8]) {
         let _ = discover_workspace_root(probe_path);
         let _ = normalize_rel_path(Path::new("."), probe_path);
         let _ = parse_uirapia_config_toml(text);
+        let _ = SsvcDecision::parse(text);
+        let _ = SsvcDecision::parse_fail_on_threshold(text);
+        let _ = Bod2604Sla::parse(text);
+        let _ = MissionImpact::parse(text);
         let _ = first_line_exceeding_bytes(text, 64);
         let _ = compute_secret_fingerprint_v2("UIRAPIA-SEC-004", "fuzz.env", text);
         let _ = scan_secrets_file(&mem_file("fuzz.env", text.to_string()));

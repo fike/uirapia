@@ -12,6 +12,7 @@ mod model;
 mod purl;
 mod sanitize;
 mod sbom;
+mod ssvc;
 mod text;
 pub mod vex;
 mod walker;
@@ -29,8 +30,8 @@ pub const MAX_SARIF_INPUT_BYTES: u64 = 64 * 1024 * 1024;
 pub const DEFAULT_MAX_ADVISORY_AGE_HOURS: u64 = 168;
 
 pub use config::{
-    AdvisoriesSectionConfig, GitHistoryMode, RulesSectionConfig, ScanSectionConfig, UirapiaConfig,
-    parse_uirapia_config_toml,
+    AdvisoriesSectionConfig, ContextSectionConfig, GitHistoryMode, MissionImpact,
+    RulesSectionConfig, ScanSectionConfig, UirapiaConfig, parse_uirapia_config_toml,
 };
 pub use error::CoreError;
 pub use fingerprint::{
@@ -55,6 +56,10 @@ pub use sanitize::{
 pub use sbom::{
     ReachabilityProvenance, SbomComponent, SbomComponentType, SbomDependencyEdge, SbomHash,
     SbomReport, SbomVulnerability, current_utc_rfc3339, format_unix_utc_rfc3339,
+};
+pub use ssvc::{
+    Bod2604Sla, SsvcAssessment, SsvcDecision, apply_ssvc_assessment, apply_ssvc_assessments,
+    evaluate_cisa_ssvc_table, evaluate_finding_ssvc,
 };
 pub use text::{
     LineIndex, apply_lsp_utf16_change, decode_text_bytes, first_line_exceeding_bytes,

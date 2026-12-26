@@ -19,12 +19,14 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
+pub use uirapia_core::{
+    Bod2604Sla, ContextSectionConfig, MissionImpact, ReachabilityProvenance, SsvcAssessment,
+    SsvcAutomatable, SsvcDecision, SsvcExploitation, SsvcSignals, SsvcTechnicalImpact,
+    evaluate_cisa_ssvc_table, evaluate_finding_ssvc,
+};
 use uirapia_core::{
     Confidence, CweId, EngineKind, Finding, RuleMetadata, SbomComponent, SbomReport,
     SbomVulnerability, ScannedFile, Severity, build_purl, compute_fingerprint,
-};
-pub use uirapia_core::{
-    ReachabilityProvenance, SsvcAutomatable, SsvcExploitation, SsvcSignals, SsvcTechnicalImpact,
 };
 
 #[doc(hidden)]
@@ -222,6 +224,7 @@ pub(crate) fn build_sca_finding_from_parts(
     finding.purl = Some(purl);
     finding.vuln_id = Some(adv.cve.clone());
     finding.aliases.clone_from(&adv.aliases);
+    finding.ssvc = adv.ssvc;
     finding
 }
 

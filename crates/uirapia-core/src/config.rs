@@ -90,6 +90,58 @@ pub struct UirapiaConfig {
     pub rules: RulesSectionConfig,
     #[serde(default)]
     pub advisories: AdvisoriesSectionConfig,
+    #[serde(default)]
+    pub context: ContextSectionConfig,
+}
+
+/// Organizational mission & well-being impact tier used by the `SSVC v2.1` decision table.
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Default, Serialize, Deserialize,
+)]
+#[serde(rename_all = "lowercase")]
+pub enum MissionImpact {
+    Low,
+    #[default]
+    Medium,
+    High,
+}
+
+impl MissionImpact {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+        }
+    }
+
+    #[must_use]
+    pub fn parse(raw: &str) -> Option<Self> {
+        match raw.trim().to_ascii_lowercase().as_str() {
+            "low" => Some(Self::Low),
+            "medium" => Some(Self::Medium),
+            "high" => Some(Self::High),
+            _ => None,
+        }
+    }
+}
+
+impl fmt::Display for MissionImpact {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+/// Asset posture configuration (`[context]` section in `uirapia.toml`) feeding deterministic
+/// `SSVC v2.1` and `CISA BOD 26-04` triage evaluation (`ADR 0015`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ContextSectionConfig {
+    #[serde(default)]
+    pub internet_exposed: bool,
+    #[serde(default)]
+    pub mission_impact: MissionImpact,
 }
 
 /// Workspace `[scan]` configuration section inside `uirapia.toml`.
@@ -316,5 +368,43 @@ max_age_hours = 24
         );
         let unknown_res = UirapiaConfig::load_from_root(tmp.path());
         assert!(matches!(unknown_res, Err(CoreError::InvalidInput(_))));
+    }
+
+    #[test]
+    fn context_section_parses_defaults_enums_and_rejects_invalid_keys() {
+        let omitted = parse_uirapia_config_toml("[scan]\nfail_on = \"high\"\n");
+        assert!(omitted.is_ok());
+        if let Ok(cfg) = omitted {
+            assert!(!cfg.context.internet_exposed);
+            assert_eq!(cfg.context.mission_impact, MissionImpact::Medium);
+        }
+
+        let explicit = parse_uirapia_config_toml(
+            "[context]\ninternet_exposed = true\nmission_impact = \"high\"\n",
+        );
+        assert!(explicit.is_ok());
+        if let Ok(cfg) = explicit {
+            assert!(cfg.context.internet_exposed);
+            assert_eq!(cfg.context.mission_impact, MissionImpact::High);
+        }
+
+        assert_eq!(MissionImpact::parse(" LOW "), Some(MissionImpact::Low));
+        assert_eq!(MissionImpact::parse("Medium"), Some(MissionImpact::Medium));
+        assert_eq!(MissionImpact::parse("HIGH"), Some(MissionImpact::High));
+        assert_eq!(MissionImpact::parse("critical"), None);
+        assert_eq!(MissionImpact::Low.to_string(), "low");
+        assert_eq!(MissionImpact::Medium.to_string(), "medium");
+        assert_eq!(MissionImpact::High.to_string(), "high");
+
+        for bad in [
+            "[context]\nmission_impact = \"critical\"\n",
+            "[context]\ninternet_exposed = \"yes\"\n",
+            "[context]\nextra = true\n",
+        ] {
+            assert!(
+                parse_uirapia_config_toml(bad).is_err(),
+                "expected rejection for:\n{bad}"
+            );
+        }
     }
 }

@@ -58,7 +58,7 @@ fn scan_and_rule_tools() -> Vec<Value> {
     vec![
         tool_def(
             "uirapia_scan",
-            "Scan a file or workspace directory with Uirapia (SAST, Secrets, Reachable SCA, IaC/MCP).",
+            "Scan a file or workspace directory with Uirapia (SAST, Secrets, Reachable SCA, IaC/MCP) and evaluate CISA SSVC v2.1 + BOD 26-04 decisions using `[context]` in `uirapia.toml`.",
             &json!({
                 "path": { "type": "string", "minLength": 1, "description": "Workspace-confined target path to scan (defaults to `.`)." },
                 "diff": { "type": "string", "minLength": 1, "description": "Optional Git revision for `--diff` incremental scanning." },
@@ -138,7 +138,7 @@ fn supply_chain_and_plugin_tools() -> Vec<Value> {
         ),
         tool_def(
             "uirapia_triage_vex",
-            "Record or update an audited OpenVEX v0.2.0 or `.uirapia-baseline.json` triage decision bound to a 64-hex finding fingerprint.",
+            "Record or update an audited OpenVEX v0.2.0 or `.uirapia-baseline.json` triage decision bound to a 64-hex finding fingerprint, returning CISA SSVC v2.1 & BOD 26-04 SLA context (suppressing `act` as `not_affected` requires `vex_justification`).",
             &json!({
                 "fingerprint": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[0-9a-fA-F]{64}$", "description": "Canonical 64-char SHA-256 hex finding fingerprint." },
                 "rule_id": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Uirapia rule ID or CVE/GHSA identifier associated with the finding." },
@@ -152,12 +152,13 @@ fn supply_chain_and_plugin_tools() -> Vec<Value> {
                         "vulnerable_code_cannot_be_controlled_by_adversary",
                         "inline_mitigations_already_exist"
                     ],
-                    "description": "Optional OpenVEX v0.2.0 `not_affected` justification code."
+                    "description": "Optional OpenVEX v0.2.0 `not_affected` justification code (required when suppressing an SSVC `act` finding)."
                 },
                 "justification": { "type": "string", "minLength": 8, "description": "Human-auditable technical rationale (>= 8 chars, e.g. unreachable test fixture or mitigation reference)." },
                 "purl": { "type": "string", "minLength": 5, "maxLength": 512, "pattern": "^pkg:", "description": "Optional `pkg:` Package URL identifying an SCA component." },
                 "format": { "type": "string", "enum": ["baseline", "openvex"], "description": "Target persistence format (auto-detected from existing file, defaults to `baseline`)." },
-                "baseline_path": { "type": "string", "minLength": 1, "description": "Optional workspace-confined `.json` path (defaults to `.uirapia-baseline.json`)." }
+                "baseline_path": { "type": "string", "minLength": 1, "description": "Optional workspace-confined `.json` path (defaults to `.uirapia-baseline.json`)." },
+                "ssvc_decision": { "type": "string", "enum": ["track", "track*", "track-star", "attend", "act"], "description": "Optional SSVC v2.1 decision associated with the finding (defaults from triage status and workspace `[context]`)." }
             }),
             &["fingerprint", "rule_id", "status", "justification"],
             ToolProfile::WorkspaceWriteIdempotent,

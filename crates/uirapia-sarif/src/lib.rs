@@ -380,6 +380,18 @@ fn finding_to_sarif_result(f: &Finding) -> SarifResult {
     if let Some(vex_status) = &f.vex_status {
         props.insert("vex_status".to_string(), serde_json::json!(vex_status));
     }
+    if let Some(ssvc) = f.ssvc {
+        props.insert("ssvc".to_string(), serde_json::json!(ssvc));
+    }
+    if let Some(ssvc_decision) = f.ssvc_decision {
+        props.insert(
+            "ssvc_decision".to_string(),
+            serde_json::json!(ssvc_decision),
+        );
+    }
+    if let Some(bod_sla) = f.bod_26_04_sla {
+        props.insert("bod_26_04_sla".to_string(), serde_json::json!(bod_sla));
+    }
 
     SarifResult {
         rule_id: Some(f.rule_id.clone()),
@@ -775,6 +787,20 @@ fn sarif_result_to_finding(res: &SarifResult, ctx: &RunRuleContext<'_>) -> Findi
         .and_then(serde_json::Value::as_bool);
     finding.purl = sarif_prop_str(res, "purl");
     finding.vex_status = sarif_prop_str(res, "vex_status");
+    finding.ssvc = res
+        .properties
+        .get("ssvc")
+        .and_then(|v| serde_json::from_value(v.clone()).ok());
+    finding.ssvc_decision = res
+        .properties
+        .get("ssvc_decision")
+        .and_then(serde_json::Value::as_str)
+        .and_then(uirapia_core::SsvcDecision::parse);
+    finding.bod_26_04_sla = res
+        .properties
+        .get("bod_26_04_sla")
+        .and_then(serde_json::Value::as_str)
+        .and_then(uirapia_core::Bod2604Sla::parse);
     finding
 }
 
@@ -1047,13 +1073,31 @@ mod tests {
         finding.reachable = Some(true);
         finding.epss = Some(0.12);
         finding.epss_percentile = Some(0.95);
+        finding.ssvc = uirapia_core::SsvcSignals::new(
+            Some(uirapia_core::SsvcExploitation::Active),
+            Some(uirapia_core::SsvcAutomatable::Yes),
+            Some(uirapia_core::SsvcTechnicalImpact::Total),
+        );
+        finding.ssvc_decision = Some(uirapia_core::SsvcDecision::Act);
+        finding.bod_26_04_sla = Some(uirapia_core::Bod2604Sla::Days3ForensicTriage);
         let log1 = findings_to_sarif(std::slice::from_ref(&finding), &[], "0.1.0");
         let json = to_sarif_json_pretty(&log1).unwrap_or_default();
+        assert!(json.contains(r#""ssvc_decision": "act""#));
+        assert!(json.contains(r#""bod_26_04_sla": "3 days & forensic triage""#));
         let parsed = parse_sarif_json(&json);
         assert!(parsed.is_ok());
         if let Ok(log2) = parsed {
             let rt = sarif_to_findings(&log2);
             assert_eq!(rt.first().and_then(|f| f.epss_percentile), Some(0.95));
+            assert_eq!(rt.first().and_then(|f| f.ssvc), finding.ssvc);
+            assert_eq!(
+                rt.first().and_then(|f| f.ssvc_decision),
+                Some(uirapia_core::SsvcDecision::Act)
+            );
+            assert_eq!(
+                rt.first().and_then(|f| f.bod_26_04_sla),
+                Some(uirapia_core::Bod2604Sla::Days3ForensicTriage)
+            );
             let merged = merge_sarif_logs(&[log1, log2], "0.1.0");
             assert_eq!(merged.runs.len(), 1);
             assert_eq!(merged.runs.first().map_or(0, |r| r.results.len()), 1);

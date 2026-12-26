@@ -230,7 +230,7 @@ fn populate_ai_workspace(root: &std::path::Path, secrets: &AiSecrets, reqs: &str
 }
 
 fn assert_no_secret_leaked(stdout: &str, stderr: &str, secrets: &AiSecrets) {
-    for needle in [
+    for (idx, needle) in [
         secrets.env_secret.as_str(),
         secrets.hdr_secret.as_str(),
         secrets.arg_secret.as_str(),
@@ -242,9 +242,18 @@ fn assert_no_secret_leaked(stdout: &str, stderr: &str, secrets: &AiSecrets) {
         secrets.skill_secret.as_str(),
         secrets.modelfile_secret.as_str(),
         "10.20.30.40",
-    ] {
-        assert!(!stdout.contains(needle), "stdout leaked `{needle}`");
-        assert!(!stderr.contains(needle), "stderr leaked `{needle}`");
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert!(
+            !stdout.contains(needle),
+            "stdout leaked synthetic test fixture secret at index {idx}"
+        );
+        assert!(
+            !stderr.contains(needle),
+            "stderr leaked synthetic test fixture secret at index {idx}"
+        );
     }
 }
 

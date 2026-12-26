@@ -112,7 +112,7 @@ fn extract_aibom_redacts_mcp_opencode_skill_modelfile_and_hf_config() {
     );
     let ext = extract_aibom_from_file(&mem_file("opencode.jsonc", &opencode));
     let dump = format!("{ext:?}");
-    for secret in [
+    for (idx, secret) in [
         env_secret,
         hdr_secret,
         arg_secret,
@@ -121,8 +121,14 @@ fn extract_aibom_redacts_mcp_opencode_skill_modelfile_and_hf_config() {
         frag_secret,
         pass_secret,
         "172.16.5.4",
-    ] {
-        assert!(!dump.contains(secret), "leaked secret `{secret}` in {dump}");
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert!(
+            !dump.contains(secret),
+            "AIBOM extraction leaked synthetic test fixture secret at index {idx}"
+        );
     }
     assert_eq!(ext.services.len(), 2);
     assert!(ext.services.iter().any(|s| {

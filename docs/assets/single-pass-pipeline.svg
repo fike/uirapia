@@ -1,0 +1,260 @@
+<svg class="uirapia-svg-bench" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 500" role="img" aria-labelledby="sp-title sp-desc">
+  <!-- SPDX-License-Identifier: Apache-2.0 -->
+  <title id="sp-title">Uirapia Single-Pass O(F + R) Scanning Pipeline</title>
+  <desc id="sp-desc">Four-stage pipeline: Stage 01 reads and decodes each file once with ignore and rayon; Stage 02 fans the buffer into four parallel engines (Tree-sitter SAST, SIMD Secrets, Reachable SCA, and Cloud IaC/AIBOM/MCP); Stage 03 applies multi-source VEX precedence, SSVC v2.1 + BOD 26-04 scoring, and attack-chain correlation; Stage 04 emits sanitized terminal/JSON, SARIF/CycloneDX AIBOM with OmniBOR, MCP/LSP responses, and deterministic exit codes 0, 1, 2, and 3.</desc>
+  <style>
+    .uirapia-svg-bench {
+      --s-bg: #f2f3ed;
+      --s-surface: #fafbf7;
+      --s-surface-alt: #e6e8df;
+      --s-ink: #101915;
+      --s-ink-muted: #394841;
+      --s-rule: #c5cbbd;
+      --s-rule-strong: #16231d;
+      --s-dot: #d5dacd;
+      --s-emerald: #086646;
+      --s-emerald-tint: #ddeee7;
+      --s-signal: #b4360a;
+      --s-signal-tint: #f8e6df;
+      --s-amber: #9a5400;
+      --s-amber-tint: #f7ecd6;
+      --s-blue: #1e4e79;
+      --s-blue-tint: #e0ecf5;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root:not(.light) .uirapia-svg-bench,
+      svg.uirapia-svg-bench:root {
+        --s-bg: #0b0f0e;
+        --s-surface: #131a18;
+        --s-surface-alt: #1a2421;
+        --s-ink: #eef1ea;
+        --s-ink-muted: #a2b3aa;
+        --s-rule: #25332e;
+        --s-rule-strong: #cfd6c8;
+        --s-dot: #202d28;
+        --s-emerald: #3cd89f;
+        --s-emerald-tint: #112b21;
+        --s-signal: #ff8f5c;
+        --s-signal-tint: #2b1812;
+        --s-amber: #f5b855;
+        --s-amber-tint: #292111;
+        --s-blue: #7bb8f5;
+        --s-blue-tint: #132230;
+      }
+    }
+    :root.coal .uirapia-svg-bench {
+      --s-bg: #0b0f0e;
+      --s-surface: #131a18;
+      --s-surface-alt: #1a2421;
+      --s-ink: #eef1ea;
+      --s-ink-muted: #a2b3aa;
+      --s-rule: #25332e;
+      --s-rule-strong: #cfd6c8;
+      --s-dot: #202d28;
+      --s-emerald: #3cd89f;
+      --s-emerald-tint: #112b21;
+      --s-signal: #ff8f5c;
+      --s-signal-tint: #2b1812;
+      --s-amber: #f5b855;
+      --s-amber-tint: #292111;
+      --s-blue: #7bb8f5;
+      --s-blue-tint: #132230;
+    }
+    :root.light .uirapia-svg-bench {
+      --s-bg: #f2f3ed;
+      --s-surface: #fafbf7;
+      --s-surface-alt: #e6e8df;
+      --s-ink: #101915;
+      --s-ink-muted: #394841;
+      --s-rule: #c5cbbd;
+      --s-rule-strong: #16231d;
+      --s-dot: #d5dacd;
+      --s-emerald: #086646;
+      --s-emerald-tint: #ddeee7;
+      --s-signal: #b4360a;
+      --s-signal-tint: #f8e6df;
+      --s-amber: #9a5400;
+      --s-amber-tint: #f7ecd6;
+      --s-blue: #1e4e79;
+      --s-blue-tint: #e0ecf5;
+    }
+    .canvas { fill: var(--s-surface); stroke: var(--s-rule-strong); stroke-width: 1; }
+    .band { fill: var(--s-surface-alt); }
+    .rule { stroke: var(--s-rule); stroke-width: 1; }
+    .tick { stroke: var(--s-rule-strong); stroke-width: 1.5; fill: none; }
+    .card { fill: var(--s-surface); stroke: var(--s-rule-strong); stroke-width: 1.2; }
+    .card-em { fill: var(--s-emerald-tint); stroke: var(--s-emerald); stroke-width: 1.4; }
+    .card-blu { fill: var(--s-blue-tint); stroke: var(--s-blue); stroke-width: 1.3; }
+    .card-amb { fill: var(--s-amber-tint); stroke: var(--s-amber); stroke-width: 1.3; }
+    .card-sig { fill: var(--s-signal-tint); stroke: var(--s-signal); stroke-width: 1.3; }
+    .well { fill: var(--s-surface); stroke: var(--s-rule); stroke-width: 1; }
+    .flow-em { stroke: var(--s-emerald); stroke-width: 1.6; fill: none; }
+    .flow-blu { stroke: var(--s-blue); stroke-width: 1.5; fill: none; }
+    .flow-mut { stroke: var(--s-rule-strong); stroke-width: 1.4; fill: none; }
+    .ico-em { stroke: var(--s-emerald); stroke-width: 1.6; fill: none; stroke-linecap: square; }
+    .ico-blu { stroke: var(--s-blue); stroke-width: 1.6; fill: none; stroke-linecap: square; }
+    .ico-amb { stroke: var(--s-amber); stroke-width: 1.6; fill: none; stroke-linecap: square; }
+    .ico-sig { stroke: var(--s-signal); stroke-width: 1.6; fill: none; stroke-linecap: square; }
+    .head-title { font: 700 13px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-ink); letter-spacing: 0.04em; }
+    .col-head { font: 700 10px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-ink-muted); letter-spacing: 0.07em; }
+    .badge-em { font: 700 10px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-emerald); letter-spacing: 0.04em; }
+    .badge-blu { font: 700 9.5px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-blue); letter-spacing: 0.04em; }
+    .badge-amb { font: 700 9.5px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-amber); letter-spacing: 0.04em; }
+    .badge-sig { font: 700 9.5px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-signal); letter-spacing: 0.04em; }
+    .card-title { font: 700 13px "Bricolage Grotesque", "Work Sans", ui-sans-serif, system-ui, sans-serif; fill: var(--s-ink); }
+    .card-sub { font: 400 10.5px "Work Sans", ui-sans-serif, system-ui, sans-serif; fill: var(--s-ink-muted); }
+    .mono { font: 600 10px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-ink); font-variant-numeric: tabular-nums; }
+    .mono-mut { font: 500 10px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-ink-muted); font-variant-numeric: tabular-nums; }
+  </style>
+
+  <defs>
+    <pattern id="sp-dots" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="10" cy="10" r="0.9" fill="var(--s-dot)"/>
+    </pattern>
+    <marker id="sp-arr-em" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="var(--s-emerald)"/>
+    </marker>
+    <marker id="sp-arr-blu" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="var(--s-blue)"/>
+    </marker>
+    <marker id="sp-arr-mut" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="var(--s-rule-strong)"/>
+    </marker>
+  </defs>
+
+  <rect class="canvas" x="0.5" y="0.5" width="999" height="499"/>
+  <rect fill="url(#sp-dots)" x="1" y="49" width="998" height="414"/>
+
+  <rect class="band" x="1" y="1" width="998" height="48"/>
+  <line class="rule" x1="1" y1="49" x2="999" y2="49"/>
+  <text class="head-title" x="24" y="30">SINGLE-PASS ENGINE PIPELINE · O(F + R) ARCHITECTURE</text>
+  <rect fill="var(--s-emerald-tint)" stroke="var(--s-emerald)" stroke-width="1" x="782" y="13" width="194" height="24"/>
+  <text class="badge-em" x="879" y="29" text-anchor="middle">58 RULES · 5 CHAIN PATTERNS</text>
+
+  <rect class="band" x="1" y="463" width="998" height="36"/>
+  <line class="rule" x1="1" y1="463" x2="999" y2="463"/>
+  <text class="mono-mut" x="24" y="485">EXIT CODES:  0 CLEAN   ·   1 FINDINGS &gt;= THRESHOLD   ·   2 CLI / CONFIG ERROR   ·   3 ENGINE ERROR</text>
+  <text class="mono-mut" x="976" y="485" text-anchor="end">ZERO DOCKER</text>
+
+  <path class="tick" d="M 10 59 v -6 h 6 M 990 59 v -6 h -6 M 10 453 v 6 h 6 M 990 453 v 6 h -6"/>
+
+  <!-- Column headers -->
+  <text class="col-head" x="24" y="74">01 · READ ONCE</text>
+  <line stroke="var(--s-rule-strong)" stroke-width="2" x1="24" y1="80" x2="200" y2="80"/>
+
+  <text class="col-head" x="256" y="74">02 · 4 PARALLEL ENGINES</text>
+  <line stroke="var(--s-emerald)" stroke-width="2" x1="256" y1="80" x2="478" y2="80"/>
+
+  <text class="col-head" x="534" y="74">03 · RISK &amp; CORRELATION</text>
+  <line stroke="var(--s-blue)" stroke-width="2" x1="534" y1="80" x2="736" y2="80"/>
+
+  <text class="col-head" x="792" y="74">04 · OUTPUTS</text>
+  <line stroke="var(--s-emerald)" stroke-width="2" x1="792" y1="80" x2="976" y2="80"/>
+
+  <!-- Stage 01: Single-Pass Reader -->
+  <rect class="card" x="24" y="168" width="176" height="168"/>
+  <rect fill="var(--s-rule-strong)" x="24" y="168" width="4" height="168"/>
+  <rect class="well" x="40" y="184" width="28" height="28"/>
+  <path class="ico-em" d="M 48 191 h 8 l 4 4 v 10 h -12 z M 56 191 v 4 h 4"/>
+  <text class="badge-em" x="76" y="196">1x FILE I/O</text>
+  <text class="card-title" x="40" y="234">Workspace Walk</text>
+  <text class="card-sub" x="40" y="254">ignore + rayon pool</text>
+  <text class="card-sub" x="40" y="272">No-symlink confinement</text>
+  <text class="card-sub" x="40" y="290">UTF-8 / UTF-16 LineIndex</text>
+  <rect fill="var(--s-surface-alt)" stroke="var(--s-rule)" stroke-width="1" x="40" y="304" width="144" height="20"/>
+  <text class="mono" x="112" y="318" text-anchor="middle">Arc&lt;ScannedFile&gt;</text>
+
+  <!-- Stage 02: 4 Parallel Engines (y=100, 186, 272, 358; h=72) -->
+  <rect class="card-em" x="256" y="100" width="222" height="72"/>
+  <rect fill="var(--s-emerald)" x="256" y="100" width="4" height="72"/>
+  <rect class="well" x="270" y="114" width="26" height="26"/>
+  <path class="ico-em" d="M 277 127 l 4 -5 l 4 5 l 4 -5"/>
+  <text class="card-title" x="306" y="128">Tree-sitter SAST</text>
+  <text class="badge-em" x="466" y="128" text-anchor="end">29</text>
+  <text class="card-sub" x="270" y="154">11 grammars + custom YAML packs</text>
+
+  <rect class="card-sig" x="256" y="186" width="222" height="72"/>
+  <rect fill="var(--s-signal)" x="256" y="186" width="4" height="72"/>
+  <rect class="well" x="270" y="200" width="26" height="26"/>
+  <circle class="ico-sig" cx="280" cy="213" r="4"/>
+  <path class="ico-sig" d="M 284 213 h 7 v 3"/>
+  <text class="card-title" x="306" y="214">SIMD Secrets</text>
+  <text class="badge-sig" x="466" y="214" text-anchor="end">4</text>
+  <text class="card-sub" x="270" y="240">Aho-Corasick · entropy · --git-history</text>
+
+  <rect class="card-blu" x="256" y="272" width="222" height="72"/>
+  <rect fill="var(--s-blue)" x="256" y="272" width="4" height="72"/>
+  <rect class="well" x="270" y="286" width="26" height="26"/>
+  <rect class="ico-blu" x="277" y="293" width="12" height="12"/>
+  <path class="ico-blu" d="M 283 293 v 12 M 277 299 h 12"/>
+  <text class="card-title" x="306" y="300">Reachable SCA</text>
+  <text class="badge-blu" x="466" y="300" text-anchor="end">16 FMT</text>
+  <text class="card-sub" x="270" y="326">Import graph · OSV · EPSS · KEV · OCI</text>
+
+  <rect class="card-amb" x="256" y="358" width="222" height="72"/>
+  <rect fill="var(--s-amber)" x="256" y="358" width="4" height="72"/>
+  <rect class="well" x="270" y="372" width="26" height="26"/>
+  <path class="ico-amb" d="M 277 389 l 6 -10 l 6 10 z"/>
+  <text class="card-title" x="306" y="386">IaC, AIBOM &amp; MCP</text>
+  <text class="badge-amb" x="466" y="386" text-anchor="end">24</text>
+  <text class="card-sub" x="270" y="412">K8s · TF · OCI · GHA · Sumex · MCP</text>
+
+  <!-- Stage 03: Risk & Correlation Stack (y=128, 224, 320; h=78) -->
+  <rect class="card-blu" x="534" y="128" width="202" height="78"/>
+  <rect fill="var(--s-blue)" x="534" y="128" width="4" height="78"/>
+  <text class="badge-blu" x="550" y="149">STEP 3A · TRIAGE POLICY</text>
+  <text class="card-title" x="550" y="170">VEX Precedence</text>
+  <text class="card-sub" x="550" y="191">Local &gt; CSAF 2.0 &gt; Ext &gt; AST</text>
+
+  <rect class="card-amb" x="534" y="224" width="202" height="78"/>
+  <rect fill="var(--s-amber)" x="534" y="224" width="4" height="78"/>
+  <text class="badge-amb" x="550" y="245">STEP 3B · URGENCY SLA</text>
+  <text class="card-title" x="550" y="266">SSVC v2.1 + BOD 26-04</text>
+  <text class="card-sub" x="550" y="287">Act · Attend · Track* · Track</text>
+
+  <rect class="card-sig" x="534" y="320" width="202" height="78"/>
+  <rect fill="var(--s-signal)" x="534" y="320" width="4" height="78"/>
+  <text class="badge-sig" x="550" y="341">STEP 3C · CORRELATION</text>
+  <text class="card-title" x="550" y="362">Attack Chains</text>
+  <text class="card-sub" x="550" y="383">CHAIN-001..005 (non-mutating)</text>
+
+  <!-- Stage 04: Outputs (y=118, 214, 310; h=78) -->
+  <rect class="card" x="792" y="118" width="184" height="78"/>
+  <rect fill="var(--s-emerald)" x="792" y="118" width="4" height="78"/>
+  <text class="badge-em" x="808" y="139">CLI &amp; CI</text>
+  <text class="card-title" x="808" y="160">Text &amp; JSON</text>
+  <text class="card-sub" x="808" y="181">ANSI-scrubbed · stdout/stderr</text>
+
+  <rect class="card" x="792" y="214" width="184" height="78"/>
+  <rect fill="var(--s-blue)" x="792" y="214" width="4" height="78"/>
+  <text class="badge-blu" x="808" y="235">STANDARDS</text>
+  <text class="card-title" x="808" y="256">SARIF · CycloneDX</text>
+  <text class="card-sub" x="808" y="277">AIBOM + OmniBOR · OpenVEX</text>
+
+  <rect class="card" x="792" y="310" width="184" height="78"/>
+  <rect fill="var(--s-emerald)" x="792" y="310" width="4" height="78"/>
+  <text class="badge-em" x="808" y="331">INTERACTIVE</text>
+  <text class="card-title" x="808" y="352">MCP (9) &amp; LSP</text>
+  <text class="card-sub" x="808" y="373">Offline stdio · UTF-16 editor</text>
+
+  <!-- Smooth Cubic-Bezier Fan-Out: Stage 01 -> Stage 02 -->
+  <path class="flow-em" d="M 200 252 C 232 252, 224 136, 254 136" marker-end="url(#sp-arr-em)"/>
+  <path class="flow-em" d="M 200 252 C 228 252, 228 222, 254 222" marker-end="url(#sp-arr-em)"/>
+  <path class="flow-em" d="M 200 252 C 228 252, 228 308, 254 308" marker-end="url(#sp-arr-em)"/>
+  <path class="flow-em" d="M 200 252 C 232 252, 224 394, 254 394" marker-end="url(#sp-arr-em)"/>
+
+  <!-- Converge: Stage 02 -> Stage 03A -->
+  <path class="flow-blu" d="M 478 136 C 508 136, 504 167, 532 167" marker-end="url(#sp-arr-blu)"/>
+  <path class="flow-blu" d="M 478 222 C 508 222, 504 167, 532 167" marker-end="url(#sp-arr-blu)"/>
+  <path class="flow-blu" d="M 478 308 C 512 308, 504 167, 532 167" marker-end="url(#sp-arr-blu)"/>
+  <path class="flow-blu" d="M 478 394 C 518 394, 506 167, 532 167" marker-end="url(#sp-arr-blu)"/>
+
+  <!-- Stage 03 vertical chain -->
+  <path class="flow-mut" d="M 635 206 L 635 222" marker-end="url(#sp-arr-mut)"/>
+  <path class="flow-mut" d="M 635 302 L 635 318" marker-end="url(#sp-arr-mut)"/>
+
+  <!-- Stage 03 -> Stage 04 fan-out -->
+  <path class="flow-em" d="M 736 263 C 766 263, 760 157, 790 157" marker-end="url(#sp-arr-em)"/>
+  <path class="flow-em" d="M 736 263 C 764 263, 764 253, 790 253" marker-end="url(#sp-arr-em)"/>
+  <path class="flow-em" d="M 736 263 C 766 263, 760 349, 790 349" marker-end="url(#sp-arr-em)"/>
+</svg>

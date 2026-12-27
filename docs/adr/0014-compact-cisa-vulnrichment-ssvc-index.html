@@ -1,0 +1,362 @@
+<!DOCTYPE HTML>
+<html lang="en" class="light" dir="ltr">
+    <head>
+        <!-- Book generated using mdBook -->
+        <meta charset="UTF-8">
+        <title>ADR 0014: Compact CISA Vulnrichment SSVC Signal Sync - Uirapia Documentation</title>
+
+
+        <!-- Custom HTML head -->
+        <!-- SPDX-License-Identifier: Apache-2.0 -->
+        <meta name="color-scheme" content="light dark">
+        <link rel="preload" href="../../assets/fonts/bricolage-grotesque-latin.woff2" as="font" type="font/woff2" crossorigin>
+        <link rel="preload" href="../../assets/fonts/work-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
+        <link rel="preload" href="../../assets/fonts/jetbrains-mono-latin.woff2" as="font" type="font/woff2" crossorigin>
+        <script>
+        try {
+          const scheme = localStorage.getItem("color-scheme");
+          if (scheme === "light" || scheme === "dark") {
+            localStorage.setItem("mdbook-theme", scheme === "dark" ? "coal" : "light");
+          } else {
+            const saved = localStorage.getItem("mdbook-theme");
+            if (saved === "rust") localStorage.setItem("mdbook-theme", "light");
+            else if (saved === "navy" || saved === "ayu") localStorage.setItem("mdbook-theme", "coal");
+          }
+        } catch {}
+        </script>
+
+        <meta name="description" content="Official documentation for Uirapia — single-binary Rust 2024 AppSec engine (Tree-sitter SAST, SIMD Secrets, Reachable OSV SCA, Cloud IaC, OCI images, MCP &amp; LSP).">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="theme-color" content="#ffffff">
+
+        <link rel="icon" href="../favicon.svg">
+        <link rel="stylesheet" href="../css/variables.css">
+        <link rel="stylesheet" href="../css/general.css">
+        <link rel="stylesheet" href="../css/chrome.css">
+        <link rel="stylesheet" href="../css/print.css" media="print">
+
+        <!-- Fonts -->
+        <link rel="stylesheet" href="../FontAwesome/css/font-awesome.css">
+
+        <!-- Highlight.js Stylesheets -->
+        <link rel="stylesheet" href="../highlight.css">
+        <link rel="stylesheet" href="../tomorrow-night.css">
+        <link rel="stylesheet" href="../ayu-highlight.css">
+
+        <!-- Custom theme stylesheets -->
+        <link rel="stylesheet" href="../theme/uirapia-book.css?v=2a5c90a06cd6">
+
+    </head>
+    <body class="sidebar-visible no-js">
+    <a class="uirapia-skip-link" href="#main-content">Skip to main content</a>
+    <div id="body-container">
+        <!-- Provide site root to javascript -->
+        <script>
+            var path_to_root = "../";
+            var default_theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? "coal" : "light";
+        </script>
+
+        <!-- Work around some values being stored in localStorage wrapped in quotes -->
+        <script>
+            try {
+                var theme = localStorage.getItem('mdbook-theme');
+                var sidebar = localStorage.getItem('mdbook-sidebar');
+
+                if (theme.startsWith('"') && theme.endsWith('"')) {
+                    localStorage.setItem('mdbook-theme', theme.slice(1, theme.length - 1));
+                }
+
+                if (sidebar.startsWith('"') && sidebar.endsWith('"')) {
+                    localStorage.setItem('mdbook-sidebar', sidebar.slice(1, sidebar.length - 1));
+                }
+            } catch (e) { }
+        </script>
+
+        <!-- Set the theme before any content is loaded, prevents flash -->
+        <script>
+            var theme;
+            try { theme = localStorage.getItem('mdbook-theme'); } catch(e) { }
+            if (theme === null || theme === undefined) { theme = default_theme; }
+            var html = document.querySelector('html');
+            html.classList.remove('light')
+            html.classList.add(theme);
+            var body = document.querySelector('body');
+            body.classList.remove('no-js')
+            body.classList.add('js');
+        </script>
+
+        <input type="checkbox" id="sidebar-toggle-anchor" class="hidden">
+
+        <!-- Hide / unhide sidebar before it is displayed -->
+        <script>
+            var body = document.querySelector('body');
+            var sidebar = null;
+            var sidebar_toggle = document.getElementById("sidebar-toggle-anchor");
+            if (document.body.clientWidth >= 1080) {
+                try { sidebar = localStorage.getItem('mdbook-sidebar'); } catch(e) { }
+                sidebar = sidebar || 'visible';
+            } else {
+                sidebar = 'hidden';
+            }
+            sidebar_toggle.checked = sidebar === 'visible';
+            body.classList.remove('sidebar-visible');
+            body.classList.add("sidebar-" + sidebar);
+        </script>
+
+        <nav id="sidebar" class="sidebar" aria-label="Table of contents">
+            <div class="sidebar-scrollbox">
+                <ol class="chapter"><li class="chapter-item expanded affix "><a href="../index.html">Documentation Hub</a></li><li class="chapter-item expanded affix "><li class="part-title">Tutorials</li><li class="chapter-item expanded "><a href="../tutorials/quickstart.html"><strong aria-hidden="true">1.</strong> Quickstart: First Scan, Advisory Sync & Suppression</a></li><li class="chapter-item expanded "><a href="../tutorials/reading-and-fixing-findings.html"><strong aria-hidden="true">2.</strong> Reading Findings & Fixing Vulnerabilities</a></li><li class="chapter-item expanded affix "><li class="part-title">How-To Guides</li><li class="chapter-item expanded "><a href="../how-to/ai-agents-and-ci.html"><strong aria-hidden="true">3.</strong> AI Code Agents (MCP, Skills), LSP & CI/CD</a></li><li class="chapter-item expanded "><a href="../how-to/sbom-openvex-and-sca-triage.html"><strong aria-hidden="true">4.</strong> SBOM (CycloneDX 1.6), OpenVEX & SCA Triage</a></li><li class="chapter-item expanded "><a href="../how-to/containers-git-history-and-iac.html"><strong aria-hidden="true">5.</strong> Containers (OCI), Git History & Cloud IaC</a></li><li class="chapter-item expanded "><a href="../how-to/custom-rules-and-plugins.html"><strong aria-hidden="true">6.</strong> Custom YAML SAST Rules & Zero-Trust Plugins</a></li><li class="chapter-item expanded affix "><li class="part-title">Reference</li><li class="chapter-item expanded "><a href="../reference/cli.html"><strong aria-hidden="true">7.</strong> CLI Subcommands, Flags, uirapia.toml & MCP/LSP</a></li><li class="chapter-item expanded "><a href="../reference/rules.html"><strong aria-hidden="true">8.</strong> Built-in Detection Rules Catalog (58 Rules)</a></li><li class="chapter-item expanded "><a href="../reference/releases.html"><strong aria-hidden="true">9.</strong> Releases, Binaries & Changelog</a></li><li class="chapter-item expanded affix "><li class="part-title">Explanation & Security</li><li class="chapter-item expanded "><a href="../explanation/appsec-concepts-and-glossary.html"><strong aria-hidden="true">10.</strong> Modern AppSec Concepts & Glossary</a></li><li class="chapter-item expanded "><a href="../explanation/motivation-and-architecture.html"><strong aria-hidden="true">11.</strong> Motivation & Single-Pass Architecture</a></li><li class="chapter-item expanded "><a href="../explanation/benchmarks-and-comparison.html"><strong aria-hidden="true">12.</strong> Empirical Benchmarks & Competitor Comparison</a></li><li class="chapter-item expanded "><a href="../explanation/roadmap.html"><strong aria-hidden="true">13.</strong> Project Roadmap & Maintenance Policy</a></li><li class="chapter-item expanded "><a href="../security/assurance-case.html"><strong aria-hidden="true">14.</strong> Security Assurance Case & Requirements</a></li><li class="chapter-item expanded "><a href="../security/threat-model.html"><strong aria-hidden="true">15.</strong> STRIDE Threat Model & Defensive Controls</a></li><li class="chapter-item expanded affix "><li class="part-title">Architecture Decision Records</li><li class="chapter-item expanded "><a href="../adr/0001-architecture-and-agentic-workflow.html"><strong aria-hidden="true">16.</strong> ADR 0001: Single-Binary Rust & Multi-Agent Harness</a></li><li class="chapter-item expanded "><a href="../adr/0002-mvp-v0-1-engine-and-protocols.html"><strong aria-hidden="true">17.</strong> ADR 0002: MVP v0.1 Engines, Protocols & Dependencies</a></li><li class="chapter-item expanded "><a href="../adr/0003-modular-plugins-and-roadmap.html"><strong aria-hidden="true">18.</strong> ADR 0003: Compact Core & Modular Plugin Architecture</a></li><li class="chapter-item expanded "><a href="../adr/0004-static-website-mdbook-and-tech-writer.html"><strong aria-hidden="true">19.</strong> ADR 0004: Static Website, mdBook & Tech Writer Harness</a></li><li class="chapter-item expanded "><a href="../adr/0005-zero-alloc-k8s-helm-terraform-iac.html"><strong aria-hidden="true">20.</strong> ADR 0005: Zero-Allocation Kubernetes, Helm & Terraform IaC</a></li><li class="chapter-item expanded "><a href="../adr/0006-native-cyclonedx-sbom-and-openvex.html"><strong aria-hidden="true">21.</strong> ADR 0006: Native CycloneDX 1.6 SBOM & OpenVEX v0.2.0</a></li><li class="chapter-item expanded "><a href="../adr/0007-streaming-git-history-secret-scanning.html"><strong aria-hidden="true">22.</strong> ADR 0007: Streaming Git History Secret Scanning</a></li><li class="chapter-item expanded "><a href="../adr/0008-streaming-oci-container-image-inspection.html"><strong aria-hidden="true">23.</strong> ADR 0008: Streaming OCI Container Image Inspection</a></li><li class="chapter-item expanded "><a href="../adr/0009-zero-trust-subprocess-plugin-dispatcher.html"><strong aria-hidden="true">24.</strong> ADR 0009: Zero-Trust Subprocess Plugin Dispatcher</a></li><li class="chapter-item expanded "><a href="../adr/0010-agentic-mcp-triage-and-advisory-telemetry.html"><strong aria-hidden="true">25.</strong> ADR 0010: Agentic MCP Triage & Advisory Telemetry</a></li><li class="chapter-item expanded "><a href="../adr/0011-declarative-yaml-custom-sast-rules.html"><strong aria-hidden="true">26.</strong> ADR 0011: Declarative YAML Custom SAST Rule Packs</a></li><li class="chapter-item expanded "><a href="../adr/0012-live-epss-kev-sync-and-pnpm-yarn-lockfiles.html"><strong aria-hidden="true">27.</strong> ADR 0012: Live EPSS/KEV Sync & pnpm/Yarn Lockfiles</a></li><li class="chapter-item expanded "><a href="../adr/0013-sumex-osxcross-macos-release-builds.html"><strong aria-hidden="true">28.</strong> ADR 0013: Sumex osxcross macOS Release Cross-Builds</a></li><li class="chapter-item expanded "><a href="../adr/0014-compact-cisa-vulnrichment-ssvc-index.html" class="active"><strong aria-hidden="true">29.</strong> ADR 0014: Compact CISA Vulnrichment SSVC Signal Sync</a></li><li class="chapter-item expanded "><a href="../adr/0015-deterministic-ssvc-v2-1-and-cisa-bod-26-04-engine.html"><strong aria-hidden="true">30.</strong> ADR 0015: Deterministic SSVC v2.1 & CISA BOD 26-04 Engine</a></li><li class="chapter-item expanded "><a href="../adr/0016-multi-source-oasis-csaf-2-0-vex-ingestion-and-precedence.html"><strong aria-hidden="true">31.</strong> ADR 0016: Multi-Source OASIS CSAF 2.0 (csaf_vex) & VEX Precedence</a></li><li class="chapter-item expanded "><a href="../adr/0017-cyclonedx-1-6-aibom-and-omnibor-artifact-hashes.html"><strong aria-hidden="true">32.</strong> ADR 0017: CycloneDX 1.6 AIBOM & OmniBOR (gitoid:blob:sha256) Hashes</a></li><li class="chapter-item expanded "><a href="../adr/0018-deterministic-multi-domain-attack-chain-correlation.html"><strong aria-hidden="true">33.</strong> ADR 0018: Deterministic Multi-Domain Attack-Chain Correlation</a></li></ol>
+            </div>
+            <div id="sidebar-resize-handle" class="sidebar-resize-handle">
+                <div class="sidebar-resize-indicator"></div>
+            </div>
+        </nav>
+
+        <!-- Track and set sidebar scroll position -->
+        <script>
+            var sidebarScrollbox = document.querySelector('#sidebar .sidebar-scrollbox');
+            sidebarScrollbox.addEventListener('click', function(e) {
+                if (e.target.tagName === 'A') {
+                    sessionStorage.setItem('sidebar-scroll', sidebarScrollbox.scrollTop);
+                }
+            }, { passive: true });
+            var sidebarScrollTop = sessionStorage.getItem('sidebar-scroll');
+            sessionStorage.removeItem('sidebar-scroll');
+            if (sidebarScrollTop) {
+                // preserve sidebar scroll position when navigating via links within sidebar
+                sidebarScrollbox.scrollTop = sidebarScrollTop;
+            } else {
+                // scroll sidebar to current active section when navigating via "next/previous chapter" buttons
+                var activeSection = document.querySelector('#sidebar .active');
+                if (activeSection) {
+                    activeSection.scrollIntoView({ block: 'center' });
+                }
+            }
+        </script>
+
+        <div id="page-wrapper" class="page-wrapper">
+
+            <div class="page">
+                                <div id="menu-bar-hover-placeholder"></div>
+                <div id="menu-bar" class="menu-bar sticky">
+                    <div class="left-buttons">
+                        <label id="sidebar-toggle" class="icon-button" for="sidebar-toggle-anchor" title="Toggle Table of Contents" aria-label="Toggle Table of Contents" aria-controls="sidebar">
+                            <i class="fa fa-bars"></i>
+                        </label>
+                        <button id="theme-toggle" class="icon-button" type="button" title="Change theme" aria-label="Change theme" aria-haspopup="true" aria-expanded="false" aria-controls="theme-list">
+                            <i class="fa fa-paint-brush"></i>
+                        </button>
+                        <ul id="theme-list" class="theme-popup" aria-label="Themes" role="menu">
+                            <li role="none"><button role="menuitem" class="theme" id="light">Light</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="coal">Coal</button></li>
+                        </ul>
+                        <button id="search-toggle" class="icon-button" type="button" title="Search. (Shortkey: s)" aria-label="Toggle Searchbar" aria-expanded="false" aria-keyshortcuts="S" aria-controls="searchbar">
+                            <i class="fa fa-search"></i>
+                        </button>
+                    </div>
+
+                    <div class="menu-title">Uirapia Documentation</div>
+
+                    <div class="right-buttons">
+                        <a class="uirapia-home-link" href="../../" aria-label="Uirapia Home"><span aria-hidden="true">&#8592;</span> <span class="uirapia-home-full">Uirapia</span> <span>Home</span></a>
+                        <a href="../print.html" title="Print this book" aria-label="Print this book">
+                            <i id="print-button" class="fa fa-print"></i>
+                        </a>
+                        <a href="https://github.com/fike/uirapia" title="Git repository" aria-label="Git repository">
+                            <i id="git-repository-button" class="fa fa-github"></i>
+                        </a>
+                        <a href="https://github.com/fike/uirapia/edit/main/docs/adr/0014-compact-cisa-vulnrichment-ssvc-index.md" title="Suggest an edit" aria-label="Suggest an edit">
+                            <i id="git-edit-button" class="fa fa-edit"></i>
+                        </a>
+
+                    </div>
+                </div>
+
+                <div id="search-wrapper" class="hidden">
+                    <form id="searchbar-outer" class="searchbar-outer">
+                        <input type="search" id="searchbar" name="searchbar" placeholder="Search this book ..." aria-controls="searchresults-outer" aria-describedby="searchresults-header">
+                    </form>
+                    <div id="searchresults-outer" class="searchresults-outer hidden">
+                        <div id="searchresults-header" class="searchresults-header"></div>
+                        <ul id="searchresults">
+                        </ul>
+                    </div>
+                </div>
+
+                <!-- Apply ARIA attributes after the sidebar and the sidebar toggle button are added to the DOM -->
+                <script>
+                    document.getElementById('sidebar-toggle').setAttribute('aria-expanded', sidebar === 'visible');
+                    document.getElementById('sidebar').setAttribute('aria-hidden', sidebar !== 'visible');
+                    Array.from(document.querySelectorAll('#sidebar a')).forEach(function(link) {
+                        link.setAttribute('tabIndex', sidebar === 'visible' ? 0 : -1);
+                    });
+                </script>
+
+                <div id="content" class="content">
+                    <main id="main-content" tabindex="-1">
+                        <!-- SPDX-License-Identifier: Apache-2.0 -->
+<h1 id="adr-0014-compact-cisa-vulnrichment-ssvc-signal-sync-and-offline-index"><a class="header" href="#adr-0014-compact-cisa-vulnrichment-ssvc-signal-sync-and-offline-index">ADR 0014: Compact CISA Vulnrichment SSVC Signal Sync and Offline Index</a></h1>
+<ul>
+<li><strong>Status:</strong> Accepted</li>
+<li><strong>Date:</strong> 2026-12-26</li>
+<li><strong>Deciders:</strong> Uirapia maintainers</li>
+<li><strong>License:</strong> Apache-2.0</li>
+</ul>
+<h2 id="context"><a class="header" href="#context">Context</a></h2>
+<p>Per <a href="https://github.com/fike/uirapia/issues/22">Issue #22</a>, closing the prioritization gap for actively exploited CVEs requires authoritative SSVC decision inputs beyond static CVSS scores and raw <code>EPSS</code>/<code>KEV</code> flags (<a href="./0012-live-epss-kev-sync-and-pnpm-yarn-lockfiles.html">ADR 0012</a>). <a href="https://github.com/cisagov/vulnrichment">CISA Vulnrichment</a> publishes CVE 5.1 <code>containers.adp[]</code> records containing three core SSVC decision points:</p>
+<ul>
+<li><strong><code>Exploitation</code></strong>: <code>none</code> | <code>poc</code> | <code>active</code></li>
+<li><strong><code>Automatable</code></strong>: <code>no</code> | <code>yes</code></li>
+<li><strong><code>Technical Impact</code></strong>: <code>partial</code> | <code>total</code></li>
+</ul>
+<p>However, cloning or unpacking the full <code>cisagov/vulnrichment</code> repository (hundreds of thousands of individual CVE 5.1 JSON files totaling hundreds of megabytes) directly on developer laptops or CI runners violates Uirapia's low-memory RSS target, <code>&lt; 20 MiB</code> release binary budget (<a href="./0003-modular-plugins-and-roadmap.html">ADR 0003</a>), and offline-by-default CLI ergonomics.</p>
+<p>At the same time, Uirapia must preserve:</p>
+<ol>
+<li><strong>100% Offline-by-Default Scanning:</strong> <code>uirapia scan</code>, <code>uirapia image</code>, <code>uirapia sbom</code>, <code>uirapia advisories status</code>, and <code>uirapia mcp</code> must never initiate outbound network requests.</li>
+<li><strong>Compact In-Memory Footprint:</strong> Target <code>&lt;= 4 bytes</code> in-memory overhead per indexed CVE inside <code>AdvisoryEntry</code> and offline caches.</li>
+<li><strong>Zero New Cargo Dependencies:</strong> Reuse existing <code>rustls</code>, <code>ureq</code>, <code>flate2</code>, <code>rayon</code>, <code>serde</code>, and <code>serde_json</code> (<code>Cargo.lock</code> and <code>deny.toml</code> unchanged).</li>
+<li><strong>Bounded Hostile-Feed Parsing:</strong> Enforce HTTPS-only transport, zero HTTP redirects, decompression-ratio ceilings, JSON nesting-depth limits, and byte/entry/fan-out caps during explicit <code>uirapia advisories sync</code>.</li>
+</ol>
+<h2 id="considered-alternatives"><a class="header" href="#considered-alternatives">Considered Alternatives</a></h2>
+<ol>
+<li><strong>Option A — Targeted CVE 5.1 ADP Lookup per Matched CVE:</strong>
+<ul>
+<li>Construct deterministic raw file URLs <code>{base_url}/{year}/{bucket}xxx/{CVE}.json</code> against <code>https://raw.githubusercontent.com/cisagov/vulnrichment/develop</code> strictly for the unique CVEs already matched by <code>OSV.dev</code> sync.</li>
+<li><strong>Pros:</strong> Zero external proxy or custom mirror infrastructure required; <code>O(M)</code> requests bounded to the repository's matched CVEs (<code>MAX_VULNRICHMENT_CVES = 500</code>, <code>6</code>-thread Rayon pool); HTTP <code>404</code> cleanly represents an unenriched CVE; streams CVE 5.1 JSON directly through typed <code>serde</code> structs without building a <code>serde_json::Value</code> DOM.</li>
+<li><strong>Cons:</strong> Higher round-trip count than a single pre-indexed feed when a workspace matches hundreds of CVEs; depends on upstream GitHub raw file availability unless mirrored.</li>
+</ul>
+</li>
+<li><strong>Option B — Compact Pre-Indexed / Packed Feed (<code>.json</code> / <code>.json.gz</code>):</strong>
+<ul>
+<li>Fetch a single pre-indexed JSON (optionally gzip-compressed) map (<code>{"CVE-...": {...}}</code> or <code>{"schema_version": 1, "ssvc": {"CVE-...": {...}}}</code>) from an enterprise mirror or release artifact.</li>
+<li><strong>Pros:</strong> Single HTTP GET; streaming <code>serde::de::Visitor</code> / <code>DeserializeSeed</code> skips non-matching CVEs via <code>IgnoredAny</code> so peak RAM remains <code>O(M)</code> even across 300k-CVE feeds; ideal for air-gapped mirrors and CI caches.</li>
+<li><strong>Cons:</strong> Requires an upstream publisher or internal mirror to produce the compacted index artifact (CISA does not currently publish a single official packed SSVC JSON file).</li>
+</ul>
+</li>
+<li><strong>Full Repository Clone / Bulk Zip Download / Scan-Time Network Lookups (Rejected):</strong>
+<ul>
+<li>Cloning or downloading hundreds of megabytes wastes disk/RSS/CI minutes and adds unnecessary archive complexity; querying feeds during <code>uirapia scan</code> breaks air-gapped determinism and adds variable latency to IDE/MCP workflows.</li>
+</ul>
+</li>
+</ol>
+<h2 id="decision"><a class="header" href="#decision">Decision</a></h2>
+<p>Adopt a <strong>hybrid dual-mode ingestion strategy</strong> paired with a <strong>1-byte bit-packed <code>SsvcSignals</code> type</strong>:</p>
+<ol>
+<li>
+<p><strong>1-Byte Bit-Packed <code>SsvcSignals</code> (<code>uirapia-core</code>, re-exported from <code>uirapia-sca</code>):</strong></p>
+<ul>
+<li>Define <code>SsvcExploitation</code> (<code>none</code> | <code>poc</code> | <code>active</code>), <code>SsvcAutomatable</code> (<code>no</code> | <code>yes</code>), and <code>SsvcTechnicalImpact</code> (<code>partial</code> | <code>total</code>).</li>
+<li>Pack all three optional dimensions into <code>#[repr(transparent)] pub struct SsvcSignals(NonZeroU8)</code>:
+<ul>
+<li>Bits <code>0..=1</code>: <code>exploitation</code> (<code>0</code> = absent, <code>1</code> = <code>None</code>, <code>2</code> = <code>Poc</code>, <code>3</code> = <code>Active</code>)</li>
+<li>Bits <code>2..=3</code>: <code>automatable</code> (<code>0</code> = absent, <code>1</code> = <code>No</code>, <code>2</code> = <code>Yes</code>)</li>
+<li>Bits <code>4..=5</code>: <code>technical_impact</code> (<code>0</code> = absent, <code>1</code> = <code>Partial</code>, <code>2</code> = <code>Total</code>)</li>
+<li>Bits <code>6..=7</code>: reserved (<code>0</code>)</li>
+</ul>
+</li>
+<li>Because <code>NonZeroU8</code> provides niche optimization, both <code>size_of::&lt;SsvcSignals&gt;()</code> and <code>size_of::&lt;Option&lt;SsvcSignals&gt;&gt;()</code> are <strong><code>1 byte</code></strong> — 4× tighter than the <code>&lt;= 4 bytes</code> target — enforced by compile-time <code>const</code> assertions.</li>
+<li>Serialize/deserialize readable JSON objects (<code>{"exploitation": "...", "automatable": "...", "technical_impact": "..."}</code>, skipping absent keys and rejecting empty <code>{}</code> or unknown fields).</li>
+<li>Provide <code>const fn is_complete(self) -&gt; bool</code> and conservative lattice merge <code>const fn merged_with(self, other: Self) -&gt; Self</code> (<code>Active &gt; Poc &gt; None</code>, <code>Yes &gt; No</code>, <code>Total &gt; Partial</code>) for combining multiple CVE aliases.</li>
+</ul>
+</li>
+<li>
+<p><strong>Hybrid Dual-Mode <code>uirapia advisories sync</code> (<code>--vulnrichment-url &lt;URL&gt;</code>):</strong></p>
+<ul>
+<li>Default <code>--vulnrichment-url</code> to <code>https://raw.githubusercontent.com/cisagov/vulnrichment/develop</code> (Option A targeted CVE 5.1 ADP lookup).</li>
+<li>Automatically switch to Option B streaming compact index mode whenever the normalized <code>--vulnrichment-url</code> ends with <code>.json</code> or <code>.json.gz</code> (ASCII case-insensitive).</li>
+<li>Honor <code>--no-enrich</code> (skips Vulnrichment alongside <code>EPSS</code>/<code>KEV</code>) and preserve hermetic loopback-OSV mock behavior (skipping default public endpoints when <code>--api-url</code> targets loopback HTTP without explicit <code>--vulnrichment-url</code>).</li>
+<li>Prefer <code>CISA-ADP</code> (<code>providerMetadata.shortName == "CISA-ADP"</code> or <code>orgId == "134c704f-9b21-4f2e-91b3-4a467353bcc0"</code>) when multiple ADP containers carry SSVC metrics.</li>
+<li>Prioritize targeted lookups deterministically (<code>kev == true</code> first, then highest <code>epss</code>, then lexicographical CVE ID) capped at <code>MAX_VULNRICHMENT_CVES = 500</code>.</li>
+</ul>
+</li>
+<li>
+<p><strong>Backward-Compatible Offline Cache &amp; Status Telemetry:</strong></p>
+<ul>
+<li>Extend <code>AdvisoryEntry</code> with <code>#[serde(default, skip_serializing_if = "Option::is_none")] pub ssvc: Option&lt;SsvcSignals&gt;</code>, keeping existing <code>.uirapia-advisories.json</code> files 100% compatible and keeping <code>uirapia scan</code> strictly offline.</li>
+<li>Extend <code>OsvSyncReport</code> with <code>ssvc_enriched_count</code>.</li>
+<li>Extend <code>AdvisoryDbStatus</code> (surfaced by both <code>uirapia advisories status</code> and MCP <code>uirapia_advisories_status</code>, <a href="./0010-agentic-mcp-triage-and-advisory-telemetry.html">ADR 0010</a>) with <code>ssvc_advisories_count</code>, <code>ssvc_complete_count</code>, <code>ssvc_active_exploitation_count</code>, <code>ssvc_automatable_count</code>, and <code>vulnrichment_status</code> (<code>"missing"</code>, <code>"invalid"</code>, <code>"empty"</code>, <code>"unenriched"</code>, <code>"stale"</code>, <code>"fresh"</code>).</li>
+</ul>
+</li>
+</ol>
+<h2 id="consequences"><a class="header" href="#consequences">Consequences</a></h2>
+<ul>
+<li><strong>Positive:</strong>
+<ul>
+<li><code>1 byte</code> per <code>Option&lt;SsvcSignals&gt;</code> in memory (<code>4×</code> better than the <code>&lt;= 4 B</code> target) with zero extra heap allocations per CVE.</li>
+<li>Zero-proxy compatibility with upstream <code>cisagov/vulnrichment</code> out of the box <strong>and</strong> single-request streaming <code>.json</code>/<code>.json.gz</code> support for enterprise mirrors.</li>
+<li>Full foundation in place for deterministic SSVC v2.1 &amp; CISA BOD 26-04 triage (<code>#23</code>) without touching <code>.uirapia-advisories.json</code> again.</li>
+<li><code>uirapia scan</code>, <code>uirapia image</code>, <code>uirapia sbom</code>, <code>uirapia advisories status</code>, and <code>uirapia mcp</code> remain 100% offline.</li>
+</ul>
+</li>
+<li><strong>Trade-offs / Risks:</strong>
+<ul>
+<li>Workspaces matching more than <code>500</code> unique CVEs in targeted mode truncate lower-priority tail lookups (mitigated by <code>KEV</code>-first / <code>EPSS</code>-descending prioritization and by Option B compact mirrors).</li>
+<li>Upstream GitHub raw URL rate limits or unenriched CVEs can leave some records partial or <code>ssvc: None</code>; status telemetry surfaces exact coverage counts (<code>ssvc_advisories_count</code>, <code>ssvc_complete_count</code>).</li>
+</ul>
+</li>
+<li><strong>Security &amp; License Impact:</strong>
+<ul>
+<li><strong>Supply Chain (<code>Cargo.lock</code> / <code>deny.toml</code>):</strong> Zero new Cargo dependencies; <code>Apache-2.0</code> unchanged.</li>
+<li><strong>Threat Model (<a href="../security/threat-model.html"><code>threat-model.md</code></a>):</strong>
+<ul>
+<li><strong>Spoofing / Tampering:</strong> Enforce HTTPS-only endpoints via <code>rustls</code> (exact loopback HTTP allowed for unit/smoke mocks only), <code>max_redirects(0)</code> with explicit 3xx rejection, strict <code>CVE_RECORD</code> / <code>containers</code> / <code>cveMetadata.cveId</code> / <code>content.id</code> verification, strict SSVC enum validation, and <code>#[serde(deny_unknown_fields)]</code> on wire payloads.</li>
+<li><strong>Denial of Service:</strong> Stream responses directly through bounded readers enforcing <code>MAX_VULNRICHMENT_CVE_BYTES = 2 MiB</code>, <code>MAX_VULNRICHMENT_INDEX_BYTES = 16 MiB</code>, <code>MAX_VULNRICHMENT_COMPRESSED_BYTES = 16 MiB</code>, <code>MAX_TOTAL_VULNRICHMENT_BYTES = 32 MiB</code>, <code>MAX_VULNRICHMENT_CVES = 500</code>, <code>MAX_COMPACT_INDEX_ENTRIES = 500_000</code>, <code>MAX_VULNRICHMENT_JSON_DEPTH = 32</code>, and <code>100:1</code> gzip decompression ratio ceiling after a <code>256 KiB</code> floor (both for <code>.json.gz</code> magic-header streams and <code>Content-Encoding: gzip</code> HTTP responses).</li>
+<li><strong>No Unsolicited Network Access:</strong> Outbound HTTP calls occur solely during explicit <code>uirapia advisories sync</code> when <code>--no-enrich</code> is not set.</li>
+</ul>
+</li>
+</ul>
+</li>
+</ul>
+
+                    </main>
+
+                    <nav class="nav-wrapper" aria-label="Page navigation">
+                        <!-- Mobile navigation buttons -->
+                            <a rel="prev" href="../adr/0013-sumex-osxcross-macos-release-builds.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                                <i class="fa fa-angle-left"></i>
+                            </a>
+
+                            <a rel="next prefetch" href="../adr/0015-deterministic-ssvc-v2-1-and-cisa-bod-26-04-engine.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                                <i class="fa fa-angle-right"></i>
+                            </a>
+
+                        <div style="clear: both"></div>
+                    </nav>
+                </div>
+            </div>
+
+            <nav class="nav-wide-wrapper" aria-label="Page navigation">
+                    <a rel="prev" href="../adr/0013-sumex-osxcross-macos-release-builds.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                        <i class="fa fa-angle-left"></i>
+                    </a>
+
+                    <a rel="next prefetch" href="../adr/0015-deterministic-ssvc-v2-1-and-cisa-bod-26-04-engine.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                        <i class="fa fa-angle-right"></i>
+                    </a>
+            </nav>
+
+        </div>
+
+
+
+
+        <script>
+            window.playground_copyable = true;
+        </script>
+
+
+        <script src="../elasticlunr.min.js"></script>
+        <script src="../mark.min.js"></script>
+        <script src="../searcher.js"></script>
+
+        <script src="../clipboard.min.js"></script>
+        <script src="../highlight.js"></script>
+        <script src="../book.js"></script>
+
+        <!-- Custom JS scripts -->
+        <script src="../theme/uirapia-book.js?v=72a2967b5198"></script>
+
+
+    </div>
+    </body>
+</html>

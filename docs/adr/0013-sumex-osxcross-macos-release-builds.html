@@ -1,0 +1,322 @@
+<!DOCTYPE HTML>
+<html lang="en" class="light" dir="ltr">
+    <head>
+        <!-- Book generated using mdBook -->
+        <meta charset="UTF-8">
+        <title>ADR 0013: Sumex osxcross macOS Release Cross-Builds - Uirapia Documentation</title>
+
+
+        <!-- Custom HTML head -->
+        <!-- SPDX-License-Identifier: Apache-2.0 -->
+        <meta name="color-scheme" content="light dark">
+        <link rel="preload" href="../../assets/fonts/bricolage-grotesque-latin.woff2" as="font" type="font/woff2" crossorigin>
+        <link rel="preload" href="../../assets/fonts/work-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
+        <link rel="preload" href="../../assets/fonts/jetbrains-mono-latin.woff2" as="font" type="font/woff2" crossorigin>
+        <script>
+        try {
+          const scheme = localStorage.getItem("color-scheme");
+          if (scheme === "light" || scheme === "dark") {
+            localStorage.setItem("mdbook-theme", scheme === "dark" ? "coal" : "light");
+          } else {
+            const saved = localStorage.getItem("mdbook-theme");
+            if (saved === "rust") localStorage.setItem("mdbook-theme", "light");
+            else if (saved === "navy" || saved === "ayu") localStorage.setItem("mdbook-theme", "coal");
+          }
+        } catch {}
+        </script>
+
+        <meta name="description" content="Official documentation for Uirapia — single-binary Rust 2024 AppSec engine (Tree-sitter SAST, SIMD Secrets, Reachable OSV SCA, Cloud IaC, OCI images, MCP &amp; LSP).">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="theme-color" content="#ffffff">
+
+        <link rel="icon" href="../favicon.svg">
+        <link rel="stylesheet" href="../css/variables.css">
+        <link rel="stylesheet" href="../css/general.css">
+        <link rel="stylesheet" href="../css/chrome.css">
+        <link rel="stylesheet" href="../css/print.css" media="print">
+
+        <!-- Fonts -->
+        <link rel="stylesheet" href="../FontAwesome/css/font-awesome.css">
+
+        <!-- Highlight.js Stylesheets -->
+        <link rel="stylesheet" href="../highlight.css">
+        <link rel="stylesheet" href="../tomorrow-night.css">
+        <link rel="stylesheet" href="../ayu-highlight.css">
+
+        <!-- Custom theme stylesheets -->
+        <link rel="stylesheet" href="../theme/uirapia-book.css?v=2a5c90a06cd6">
+
+    </head>
+    <body class="sidebar-visible no-js">
+    <a class="uirapia-skip-link" href="#main-content">Skip to main content</a>
+    <div id="body-container">
+        <!-- Provide site root to javascript -->
+        <script>
+            var path_to_root = "../";
+            var default_theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? "coal" : "light";
+        </script>
+
+        <!-- Work around some values being stored in localStorage wrapped in quotes -->
+        <script>
+            try {
+                var theme = localStorage.getItem('mdbook-theme');
+                var sidebar = localStorage.getItem('mdbook-sidebar');
+
+                if (theme.startsWith('"') && theme.endsWith('"')) {
+                    localStorage.setItem('mdbook-theme', theme.slice(1, theme.length - 1));
+                }
+
+                if (sidebar.startsWith('"') && sidebar.endsWith('"')) {
+                    localStorage.setItem('mdbook-sidebar', sidebar.slice(1, sidebar.length - 1));
+                }
+            } catch (e) { }
+        </script>
+
+        <!-- Set the theme before any content is loaded, prevents flash -->
+        <script>
+            var theme;
+            try { theme = localStorage.getItem('mdbook-theme'); } catch(e) { }
+            if (theme === null || theme === undefined) { theme = default_theme; }
+            var html = document.querySelector('html');
+            html.classList.remove('light')
+            html.classList.add(theme);
+            var body = document.querySelector('body');
+            body.classList.remove('no-js')
+            body.classList.add('js');
+        </script>
+
+        <input type="checkbox" id="sidebar-toggle-anchor" class="hidden">
+
+        <!-- Hide / unhide sidebar before it is displayed -->
+        <script>
+            var body = document.querySelector('body');
+            var sidebar = null;
+            var sidebar_toggle = document.getElementById("sidebar-toggle-anchor");
+            if (document.body.clientWidth >= 1080) {
+                try { sidebar = localStorage.getItem('mdbook-sidebar'); } catch(e) { }
+                sidebar = sidebar || 'visible';
+            } else {
+                sidebar = 'hidden';
+            }
+            sidebar_toggle.checked = sidebar === 'visible';
+            body.classList.remove('sidebar-visible');
+            body.classList.add("sidebar-" + sidebar);
+        </script>
+
+        <nav id="sidebar" class="sidebar" aria-label="Table of contents">
+            <div class="sidebar-scrollbox">
+                <ol class="chapter"><li class="chapter-item expanded affix "><a href="../index.html">Documentation Hub</a></li><li class="chapter-item expanded affix "><li class="part-title">Tutorials</li><li class="chapter-item expanded "><a href="../tutorials/quickstart.html"><strong aria-hidden="true">1.</strong> Quickstart: First Scan, Advisory Sync & Suppression</a></li><li class="chapter-item expanded "><a href="../tutorials/reading-and-fixing-findings.html"><strong aria-hidden="true">2.</strong> Reading Findings & Fixing Vulnerabilities</a></li><li class="chapter-item expanded affix "><li class="part-title">How-To Guides</li><li class="chapter-item expanded "><a href="../how-to/ai-agents-and-ci.html"><strong aria-hidden="true">3.</strong> AI Code Agents (MCP, Skills), LSP & CI/CD</a></li><li class="chapter-item expanded "><a href="../how-to/sbom-openvex-and-sca-triage.html"><strong aria-hidden="true">4.</strong> SBOM (CycloneDX 1.6), OpenVEX & SCA Triage</a></li><li class="chapter-item expanded "><a href="../how-to/containers-git-history-and-iac.html"><strong aria-hidden="true">5.</strong> Containers (OCI), Git History & Cloud IaC</a></li><li class="chapter-item expanded "><a href="../how-to/custom-rules-and-plugins.html"><strong aria-hidden="true">6.</strong> Custom YAML SAST Rules & Zero-Trust Plugins</a></li><li class="chapter-item expanded affix "><li class="part-title">Reference</li><li class="chapter-item expanded "><a href="../reference/cli.html"><strong aria-hidden="true">7.</strong> CLI Subcommands, Flags, uirapia.toml & MCP/LSP</a></li><li class="chapter-item expanded "><a href="../reference/rules.html"><strong aria-hidden="true">8.</strong> Built-in Detection Rules Catalog (58 Rules)</a></li><li class="chapter-item expanded "><a href="../reference/releases.html"><strong aria-hidden="true">9.</strong> Releases, Binaries & Changelog</a></li><li class="chapter-item expanded affix "><li class="part-title">Explanation & Security</li><li class="chapter-item expanded "><a href="../explanation/appsec-concepts-and-glossary.html"><strong aria-hidden="true">10.</strong> Modern AppSec Concepts & Glossary</a></li><li class="chapter-item expanded "><a href="../explanation/motivation-and-architecture.html"><strong aria-hidden="true">11.</strong> Motivation & Single-Pass Architecture</a></li><li class="chapter-item expanded "><a href="../explanation/benchmarks-and-comparison.html"><strong aria-hidden="true">12.</strong> Empirical Benchmarks & Competitor Comparison</a></li><li class="chapter-item expanded "><a href="../explanation/roadmap.html"><strong aria-hidden="true">13.</strong> Project Roadmap & Maintenance Policy</a></li><li class="chapter-item expanded "><a href="../security/assurance-case.html"><strong aria-hidden="true">14.</strong> Security Assurance Case & Requirements</a></li><li class="chapter-item expanded "><a href="../security/threat-model.html"><strong aria-hidden="true">15.</strong> STRIDE Threat Model & Defensive Controls</a></li><li class="chapter-item expanded affix "><li class="part-title">Architecture Decision Records</li><li class="chapter-item expanded "><a href="../adr/0001-architecture-and-agentic-workflow.html"><strong aria-hidden="true">16.</strong> ADR 0001: Single-Binary Rust & Multi-Agent Harness</a></li><li class="chapter-item expanded "><a href="../adr/0002-mvp-v0-1-engine-and-protocols.html"><strong aria-hidden="true">17.</strong> ADR 0002: MVP v0.1 Engines, Protocols & Dependencies</a></li><li class="chapter-item expanded "><a href="../adr/0003-modular-plugins-and-roadmap.html"><strong aria-hidden="true">18.</strong> ADR 0003: Compact Core & Modular Plugin Architecture</a></li><li class="chapter-item expanded "><a href="../adr/0004-static-website-mdbook-and-tech-writer.html"><strong aria-hidden="true">19.</strong> ADR 0004: Static Website, mdBook & Tech Writer Harness</a></li><li class="chapter-item expanded "><a href="../adr/0005-zero-alloc-k8s-helm-terraform-iac.html"><strong aria-hidden="true">20.</strong> ADR 0005: Zero-Allocation Kubernetes, Helm & Terraform IaC</a></li><li class="chapter-item expanded "><a href="../adr/0006-native-cyclonedx-sbom-and-openvex.html"><strong aria-hidden="true">21.</strong> ADR 0006: Native CycloneDX 1.6 SBOM & OpenVEX v0.2.0</a></li><li class="chapter-item expanded "><a href="../adr/0007-streaming-git-history-secret-scanning.html"><strong aria-hidden="true">22.</strong> ADR 0007: Streaming Git History Secret Scanning</a></li><li class="chapter-item expanded "><a href="../adr/0008-streaming-oci-container-image-inspection.html"><strong aria-hidden="true">23.</strong> ADR 0008: Streaming OCI Container Image Inspection</a></li><li class="chapter-item expanded "><a href="../adr/0009-zero-trust-subprocess-plugin-dispatcher.html"><strong aria-hidden="true">24.</strong> ADR 0009: Zero-Trust Subprocess Plugin Dispatcher</a></li><li class="chapter-item expanded "><a href="../adr/0010-agentic-mcp-triage-and-advisory-telemetry.html"><strong aria-hidden="true">25.</strong> ADR 0010: Agentic MCP Triage & Advisory Telemetry</a></li><li class="chapter-item expanded "><a href="../adr/0011-declarative-yaml-custom-sast-rules.html"><strong aria-hidden="true">26.</strong> ADR 0011: Declarative YAML Custom SAST Rule Packs</a></li><li class="chapter-item expanded "><a href="../adr/0012-live-epss-kev-sync-and-pnpm-yarn-lockfiles.html"><strong aria-hidden="true">27.</strong> ADR 0012: Live EPSS/KEV Sync & pnpm/Yarn Lockfiles</a></li><li class="chapter-item expanded "><a href="../adr/0013-sumex-osxcross-macos-release-builds.html" class="active"><strong aria-hidden="true">28.</strong> ADR 0013: Sumex osxcross macOS Release Cross-Builds</a></li><li class="chapter-item expanded "><a href="../adr/0014-compact-cisa-vulnrichment-ssvc-index.html"><strong aria-hidden="true">29.</strong> ADR 0014: Compact CISA Vulnrichment SSVC Signal Sync</a></li><li class="chapter-item expanded "><a href="../adr/0015-deterministic-ssvc-v2-1-and-cisa-bod-26-04-engine.html"><strong aria-hidden="true">30.</strong> ADR 0015: Deterministic SSVC v2.1 & CISA BOD 26-04 Engine</a></li><li class="chapter-item expanded "><a href="../adr/0016-multi-source-oasis-csaf-2-0-vex-ingestion-and-precedence.html"><strong aria-hidden="true">31.</strong> ADR 0016: Multi-Source OASIS CSAF 2.0 (csaf_vex) & VEX Precedence</a></li><li class="chapter-item expanded "><a href="../adr/0017-cyclonedx-1-6-aibom-and-omnibor-artifact-hashes.html"><strong aria-hidden="true">32.</strong> ADR 0017: CycloneDX 1.6 AIBOM & OmniBOR (gitoid:blob:sha256) Hashes</a></li><li class="chapter-item expanded "><a href="../adr/0018-deterministic-multi-domain-attack-chain-correlation.html"><strong aria-hidden="true">33.</strong> ADR 0018: Deterministic Multi-Domain Attack-Chain Correlation</a></li></ol>
+            </div>
+            <div id="sidebar-resize-handle" class="sidebar-resize-handle">
+                <div class="sidebar-resize-indicator"></div>
+            </div>
+        </nav>
+
+        <!-- Track and set sidebar scroll position -->
+        <script>
+            var sidebarScrollbox = document.querySelector('#sidebar .sidebar-scrollbox');
+            sidebarScrollbox.addEventListener('click', function(e) {
+                if (e.target.tagName === 'A') {
+                    sessionStorage.setItem('sidebar-scroll', sidebarScrollbox.scrollTop);
+                }
+            }, { passive: true });
+            var sidebarScrollTop = sessionStorage.getItem('sidebar-scroll');
+            sessionStorage.removeItem('sidebar-scroll');
+            if (sidebarScrollTop) {
+                // preserve sidebar scroll position when navigating via links within sidebar
+                sidebarScrollbox.scrollTop = sidebarScrollTop;
+            } else {
+                // scroll sidebar to current active section when navigating via "next/previous chapter" buttons
+                var activeSection = document.querySelector('#sidebar .active');
+                if (activeSection) {
+                    activeSection.scrollIntoView({ block: 'center' });
+                }
+            }
+        </script>
+
+        <div id="page-wrapper" class="page-wrapper">
+
+            <div class="page">
+                                <div id="menu-bar-hover-placeholder"></div>
+                <div id="menu-bar" class="menu-bar sticky">
+                    <div class="left-buttons">
+                        <label id="sidebar-toggle" class="icon-button" for="sidebar-toggle-anchor" title="Toggle Table of Contents" aria-label="Toggle Table of Contents" aria-controls="sidebar">
+                            <i class="fa fa-bars"></i>
+                        </label>
+                        <button id="theme-toggle" class="icon-button" type="button" title="Change theme" aria-label="Change theme" aria-haspopup="true" aria-expanded="false" aria-controls="theme-list">
+                            <i class="fa fa-paint-brush"></i>
+                        </button>
+                        <ul id="theme-list" class="theme-popup" aria-label="Themes" role="menu">
+                            <li role="none"><button role="menuitem" class="theme" id="light">Light</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="coal">Coal</button></li>
+                        </ul>
+                        <button id="search-toggle" class="icon-button" type="button" title="Search. (Shortkey: s)" aria-label="Toggle Searchbar" aria-expanded="false" aria-keyshortcuts="S" aria-controls="searchbar">
+                            <i class="fa fa-search"></i>
+                        </button>
+                    </div>
+
+                    <div class="menu-title">Uirapia Documentation</div>
+
+                    <div class="right-buttons">
+                        <a class="uirapia-home-link" href="../../" aria-label="Uirapia Home"><span aria-hidden="true">&#8592;</span> <span class="uirapia-home-full">Uirapia</span> <span>Home</span></a>
+                        <a href="../print.html" title="Print this book" aria-label="Print this book">
+                            <i id="print-button" class="fa fa-print"></i>
+                        </a>
+                        <a href="https://github.com/fike/uirapia" title="Git repository" aria-label="Git repository">
+                            <i id="git-repository-button" class="fa fa-github"></i>
+                        </a>
+                        <a href="https://github.com/fike/uirapia/edit/main/docs/adr/0013-sumex-osxcross-macos-release-builds.md" title="Suggest an edit" aria-label="Suggest an edit">
+                            <i id="git-edit-button" class="fa fa-edit"></i>
+                        </a>
+
+                    </div>
+                </div>
+
+                <div id="search-wrapper" class="hidden">
+                    <form id="searchbar-outer" class="searchbar-outer">
+                        <input type="search" id="searchbar" name="searchbar" placeholder="Search this book ..." aria-controls="searchresults-outer" aria-describedby="searchresults-header">
+                    </form>
+                    <div id="searchresults-outer" class="searchresults-outer hidden">
+                        <div id="searchresults-header" class="searchresults-header"></div>
+                        <ul id="searchresults">
+                        </ul>
+                    </div>
+                </div>
+
+                <!-- Apply ARIA attributes after the sidebar and the sidebar toggle button are added to the DOM -->
+                <script>
+                    document.getElementById('sidebar-toggle').setAttribute('aria-expanded', sidebar === 'visible');
+                    document.getElementById('sidebar').setAttribute('aria-hidden', sidebar !== 'visible');
+                    Array.from(document.querySelectorAll('#sidebar a')).forEach(function(link) {
+                        link.setAttribute('tabIndex', sidebar === 'visible' ? 0 : -1);
+                    });
+                </script>
+
+                <div id="content" class="content">
+                    <main id="main-content" tabindex="-1">
+                        <h1 id="adr-0013-sumex-osxcross-cross-build-worker-for-macos-release-binaries"><a class="header" href="#adr-0013-sumex-osxcross-cross-build-worker-for-macos-release-binaries">ADR 0013: Sumex <code>osxcross</code> Cross-Build Worker for macOS Release Binaries</a></h1>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<ul>
+<li><strong>Status:</strong> Accepted</li>
+<li><strong>Date:</strong> 2026-12-17</li>
+<li><strong>License:</strong> Apache-2.0</li>
+</ul>
+<h2 id="context"><a class="header" href="#context">Context</a></h2>
+<p>In the <a href="https://github.com/fike/uirapia/actions/runs/50026773090"><code>v0.3.0</code> Release Binaries run (<code>50026773090</code>)</a> triggered by <a href="https://github.com/fike/uirapia/blob/main/.github/workflows/release.yml"><code>.github/workflows/release.yml</code></a>, GitHub-hosted Linux and Windows runners built all four non-macOS targets rapidly (<code>aarch64-unknown-linux-gnu</code> in <code>1m02s</code>, <code>x86_64-unknown-linux-gnu</code> in <code>1m26s</code>, <code>aarch64-pc-windows-msvc</code> in <code>3m01s</code>, and <code>x86_64-pc-windows-msvc</code> in <code>3m02s</code>). However, requesting two parallel <code>macos-15</code> runners queued <code>Build (aarch64-apple-darwin)</code> for <strong>~9 minutes</strong> due to GitHub Actions macOS ARM64 runner capacity limits (<code>total workflow duration ~12+ minutes</code>), delaying checksum aggregation, SLSA Build Provenance, Sigstore Cosign signing, and release publication.</p>
+<p>Cross-compiling Uirapia for <code>aarch64-apple-darwin</code> and <code>x86_64-apple-darwin</code> cannot rely on pure-Rust target specs alone because workspace dependencies include native C/C++ and assembly (<code>ring</code> and 11 <code>tree-sitter</code> language grammars) compiled by <code>cc-rs</code>, which require an authentic Apple macOS SDK (<code>MacOSX*.sdk</code>) and Darwin-targeting Clang/LLVM wrappers (<code>osxcross</code>). At the same time, Apple's Xcode Software License Agreement prohibits redistributing <code>MacOSX.sdk</code> inside public Git repositories, public Docker registries, or public GitHub Actions caches.</p>
+<h2 id="considered-alternatives"><a class="header" href="#considered-alternatives">Considered Alternatives</a></h2>
+<ol>
+<li><strong>Keep dual <code>macos-15</code> jobs in <code>.github/workflows/release.yml</code>:</strong> Zero new automation, but preserves 9–15+ minute unpredictable GitHub macOS queue delays on every release tag and consumes scarce macOS runner minutes.</li>
+<li><strong>Consolidate both macOS targets into one single <code>macos-15</code> job:</strong> Halves GitHub macOS concurrency demand (1 runner instead of 2), but still suffers GitHub <code>macos-15</code> queue contention and slower hosted hardware (~5–15 minutes).</li>
+<li><strong>Use <code>cargo-zigbuild</code> without Apple SDK headers:</strong> Eliminates <code>osxcross</code> setup in simple pure-C builds, but still requires an Apple SDK sysroot for Darwin framework/system headers needed cleanly across <code>ring</code> / C++ standard headers and introduces an external host build tool dependency rather than standard <code>osxcross</code> Clang wrappers already available in Linux CI containers.</li>
+<li><strong>Private Linux Sumex <code>osxcross</code> + <code>MacOSX.sdk</code> worker (<code>cargo xtask release-macos</code>) paired with slim GitHub Linux/Windows SLSA L3 <code>release.yml</code> <em>(Selected)</em>:</strong> Offloads routine <code>aarch64-apple-darwin</code> and <code>x86_64-apple-darwin</code> cross-builds to the maintainer's Linux Sumex worker (zero macOS queue latency, no Apple SDK in Git), while keeping GitHub Actions fast for the 4 Linux/Windows targets (<code>~3m</code>) plus an opt-in <code>workflow_dispatch</code> <code>include_macos=true</code> emergency fallback on a single <code>macos-15</code> runner.</li>
+</ol>
+<h2 id="decision"><a class="header" href="#decision">Decision</a></h2>
+<p>Adopt a <strong>Two-Plane Release Publication Architecture</strong>:</p>
+<ol>
+<li>
+<p><strong>Zero-Dependency <code>cargo xtask release-macos</code> (<code>xtask/src/release_macos.rs</code>):</strong></p>
+<ul>
+<li>Resolves <code>osxcross</code> wrappers (<code>oa64-clang</code> / <code>o64-clang</code> or triple-prefixed <code>*-apple-darwin*-clang</code>, <code>clang++</code>, and <code>*-ar</code> / <code>llvm-ar</code>) from <code>--osxcross-root</code> (<code>OSXCROSS_ROOT</code>, default <code>/opt/osxcross</code>) and an existing private <code>MacOSX*.sdk</code> directory (<code>--sdk-root</code> / <code>SDKROOT</code>).</li>
+<li>Cross-compiles <code>uirapia</code> (<code>--release --locked --target &lt;aarch64|x86_64&gt;-apple-darwin</code>) strictly via explicit <code>std::process::Command</code> argument arrays (zero <code>sh -c</code> shell interpolation).</li>
+<li>Verifies each binary is a regular non-symlink file, stays strictly under <code>20 MiB</code> (<code>release_check::MAX_RELEASE_BINARY_BYTES</code>), starts with a thin 64-bit little-endian <strong>Mach-O magic header</strong> (<code>0xcffaedfe</code>, rejecting <code>0xcafebabe</code>, ELF, or short files) matching the expected <code>cputype</code> (<code>ARM64</code> <code>0x0100000c</code> or <code>x86_64</code> <code>0x01000007</code>), packages with <code>COPYFILE_DISABLE=1</code>, verifies SHA-256 checksums and rejects symlinks on <code>--upload-only</code>, and uses race-safe <code>gh release view -&gt; upload</code> / <code>create || (view &amp;&amp; upload)</code> coordination.</li>
+<li>Stages <code>{uirapia,LICENSE,NOTICE,README.md}</code> into <code>uirapia-&lt;tag&gt;-&lt;target&gt;.tar.gz</code> under repository-confined <code>dist/macos/</code> (<code>CWE-22</code> / symlink rejection), writes a deterministic <strong><code>SHA256SUMS.macos.txt</code></strong> manifest, optionally signs with keyless/keyed Sigstore Cosign (<code>--sign</code> -&gt; <code>SHA256SUMS.macos.txt.sigstore.json</code>), and uploads assets via <code>gh release upload --clobber</code> (<code>--upload</code> / <code>--upload-only</code>).</li>
+</ul>
+</li>
+<li>
+<p><strong>Sumex Execution Plane (<code>.sumex/pipeline.ts</code> — <code>stage: "release"</code>):</strong></p>
+<ul>
+<li>Add <code>cross-build-macos</code> (<code>depends_on: ["release-check"]</code>, <code>cache_policy: "disabled"</code>, <code>outputs: ["dist/macos/**/*"]</code>, <code>env_allowlist: ["CARGO_TARGET_DIR", "OSXCROSS_ROOT", "SDKROOT", "UIRAPIA_RELEASE_TAG"]</code>) running <code>cargo xtask release-macos --target all</code>.</li>
+<li>Add <code>publish-macos-release</code> (<code>stage: "release"</code>, <code>isolation: "ephemeral_vm"</code>, <code>depends_on: ["cross-build-macos"]</code>, <code>cache_policy: "disabled"</code>, <code>env_allowlist: ["CARGO_TARGET_DIR", "UIRAPIA_RELEASE_TAG", "GH_TOKEN"]</code>) running <code>cargo xtask release-macos --target all --upload-only</code>, satisfying <code>UIRAPIA-SUMEX-001..004</code>.</li>
+</ul>
+</li>
+<li>
+<p><strong>GitHub Actions OIDC Release Plane (<code>.github/workflows/release.yml</code>):</strong></p>
+<ul>
+<li>Tag pushes (<code>v*</code>) build only the 4 fast Linux/Windows targets (<code>x86_64-unknown-linux-gnu</code>, <code>aarch64-unknown-linux-gnu</code>, <code>x86_64-pc-windows-msvc</code>, <code>aarch64-pc-windows-msvc</code>), compute <code>SHA256SUMS.txt</code>, generate GitHub <code>actions/attest-build-provenance</code> (SLSA Build Provenance), sign <code>SHA256SUMS.txt</code> via keyless Cosign (<code>SHA256SUMS.txt.sigstore.json</code> with Rekor v2 failover), and publish/upload to GitHub Releases.</li>
+<li>Retain an explicit <code>workflow_dispatch</code> boolean input <code>include_macos</code> (default <code>false</code>) triggering a consolidated sequential <code>build-macos-fallback</code> job on a single <code>macos-15</code> runner whenever the Sumex <code>osxcross</code> worker is unavailable.</li>
+</ul>
+</li>
+<li>
+<p><strong>Race-Free Checksum Manifest &amp; Installer Fallback (<code>install.sh</code>):</strong></p>
+<ul>
+<li>Because GitHub's <code>publish</code> job and Sumex's <code>publish-macos-release</code> run concurrently after a <code>v*</code> tag push, overwriting <code>SHA256SUMS.txt</code> from two places would race or invalidate <code>SHA256SUMS.txt.sigstore.json</code>. Separating checksum manifests (<code>SHA256SUMS.txt</code> from GitHub Actions, <code>SHA256SUMS.macos.txt</code> from Sumex) eliminates write races completely.</li>
+<li><code>install.sh</code> checks <code>SHA256SUMS.txt</code> first (preserving backward compatibility with <code>v0.1.0</code>–<code>v0.3.0</code> and <code>include_macos=true</code> fallback runs) and falls back automatically to <code>SHA256SUMS.macos.txt</code> when running on <code>Darwin</code> (<code>macOS</code>) if the archive entry is absent from <code>SHA256SUMS.txt</code>.</li>
+</ul>
+</li>
+</ol>
+<h2 id="consequences"><a class="header" href="#consequences">Consequences</a></h2>
+<ul>
+<li><strong>Positive:</strong>
+<ul>
+<li>Eliminates GitHub Actions ~9–15 minute <code>macos-15</code> runner queues during routine releases without losing Linux/Windows release speed (~3m total on GitHub).</li>
+<li>Keeps <code>xtask/Cargo.toml</code> at <strong>0 external dependencies</strong>, <code>#![forbid(unsafe_code)]</code>, and <code>deny.toml</code> 100% Apache-2.0.</li>
+<li>Preserves an instant one-click GitHub <code>workflow_dispatch</code> emergency fallback (<code>include_macos=true</code>) if the local Sumex worker is offline.</li>
+</ul>
+</li>
+<li><strong>Trade-offs / Risks:</strong>
+<ul>
+<li>Because <code>actions/attest-build-provenance</code> only attests artifacts built inside GitHub Actions workflows, Linux/Windows tarballs/zips carry GitHub SLSA Build Provenance + <code>SHA256SUMS.txt.sigstore.json</code>, whereas Sumex-built macOS tarballs verify against <code>SHA256SUMS.macos.txt</code> (and optional <code>SHA256SUMS.macos.txt.sigstore.json</code> / Sumex SLSA v1 run provenance) unless built via <code>include_macos=true</code>. Docs must state this distinction honestly without overclaiming GitHub SLSA attestations for off-GitHub builds.</li>
+<li><code>osxcross</code> builds cross-compile on Linux without running Apple's runtime unit suite; release validation on <code>main</code> (<code>cargo xtask release-check</code>) and optional native smoke checks (<code>include_macos=true</code> when needed) continue guarding runtime behavior.</li>
+</ul>
+</li>
+<li><strong>Security &amp; License Impact:</strong>
+<ul>
+<li>Zero Apple SDK headers/libraries are ever stored in Git, <code>crates/</code>, container recipes published to external registries, or public CI caches (honoring Apple Xcode EULA).</li>
+<li><code>--out-dir</code> rejects path traversal (<code>..</code>) and symlinks (<code>CWE-22</code> / <code>CWE-59</code>), Mach-O 64-bit magic validation catches accidental host ELF packaging, and <code>.sumex/pipeline.ts</code> isolates <code>GH_TOKEN</code> strictly to <code>stage: "release"</code> inside <code>isolation: "ephemeral_vm"</code> with <code>cache_policy: "disabled"</code>.</li>
+</ul>
+</li>
+</ul>
+
+                    </main>
+
+                    <nav class="nav-wrapper" aria-label="Page navigation">
+                        <!-- Mobile navigation buttons -->
+                            <a rel="prev" href="../adr/0012-live-epss-kev-sync-and-pnpm-yarn-lockfiles.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                                <i class="fa fa-angle-left"></i>
+                            </a>
+
+                            <a rel="next prefetch" href="../adr/0014-compact-cisa-vulnrichment-ssvc-index.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                                <i class="fa fa-angle-right"></i>
+                            </a>
+
+                        <div style="clear: both"></div>
+                    </nav>
+                </div>
+            </div>
+
+            <nav class="nav-wide-wrapper" aria-label="Page navigation">
+                    <a rel="prev" href="../adr/0012-live-epss-kev-sync-and-pnpm-yarn-lockfiles.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                        <i class="fa fa-angle-left"></i>
+                    </a>
+
+                    <a rel="next prefetch" href="../adr/0014-compact-cisa-vulnrichment-ssvc-index.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                        <i class="fa fa-angle-right"></i>
+                    </a>
+            </nav>
+
+        </div>
+
+
+
+
+        <script>
+            window.playground_copyable = true;
+        </script>
+
+
+        <script src="../elasticlunr.min.js"></script>
+        <script src="../mark.min.js"></script>
+        <script src="../searcher.js"></script>
+
+        <script src="../clipboard.min.js"></script>
+        <script src="../highlight.js"></script>
+        <script src="../book.js"></script>
+
+        <!-- Custom JS scripts -->
+        <script src="../theme/uirapia-book.js?v=72a2967b5198"></script>
+
+
+    </div>
+    </body>
+</html>

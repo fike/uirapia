@@ -1,0 +1,352 @@
+<!DOCTYPE HTML>
+<html lang="en" class="light" dir="ltr">
+    <head>
+        <!-- Book generated using mdBook -->
+        <meta charset="UTF-8">
+        <title>ADR 0017: CycloneDX 1.6 AIBOM &amp; OmniBOR (gitoid:blob:sha256) Hashes - Uirapia Documentation</title>
+
+
+        <!-- Custom HTML head -->
+        <!-- SPDX-License-Identifier: Apache-2.0 -->
+        <meta name="color-scheme" content="light dark">
+        <link rel="preload" href="../../assets/fonts/bricolage-grotesque-latin.woff2" as="font" type="font/woff2" crossorigin>
+        <link rel="preload" href="../../assets/fonts/work-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
+        <link rel="preload" href="../../assets/fonts/jetbrains-mono-latin.woff2" as="font" type="font/woff2" crossorigin>
+        <script>
+        try {
+          const scheme = localStorage.getItem("color-scheme");
+          if (scheme === "light" || scheme === "dark") {
+            localStorage.setItem("mdbook-theme", scheme === "dark" ? "coal" : "light");
+          } else {
+            const saved = localStorage.getItem("mdbook-theme");
+            if (saved === "rust") localStorage.setItem("mdbook-theme", "light");
+            else if (saved === "navy" || saved === "ayu") localStorage.setItem("mdbook-theme", "coal");
+          }
+        } catch {}
+        </script>
+
+        <meta name="description" content="Official documentation for Uirapia — single-binary Rust 2024 AppSec engine (Tree-sitter SAST, SIMD Secrets, Reachable OSV SCA, Cloud IaC, OCI images, MCP &amp; LSP).">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="theme-color" content="#ffffff">
+
+        <link rel="icon" href="../favicon.svg">
+        <link rel="stylesheet" href="../css/variables.css">
+        <link rel="stylesheet" href="../css/general.css">
+        <link rel="stylesheet" href="../css/chrome.css">
+        <link rel="stylesheet" href="../css/print.css" media="print">
+
+        <!-- Fonts -->
+        <link rel="stylesheet" href="../FontAwesome/css/font-awesome.css">
+
+        <!-- Highlight.js Stylesheets -->
+        <link rel="stylesheet" href="../highlight.css">
+        <link rel="stylesheet" href="../tomorrow-night.css">
+        <link rel="stylesheet" href="../ayu-highlight.css">
+
+        <!-- Custom theme stylesheets -->
+        <link rel="stylesheet" href="../theme/uirapia-book.css?v=2a5c90a06cd6">
+
+    </head>
+    <body class="sidebar-visible no-js">
+    <a class="uirapia-skip-link" href="#main-content">Skip to main content</a>
+    <div id="body-container">
+        <!-- Provide site root to javascript -->
+        <script>
+            var path_to_root = "../";
+            var default_theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? "coal" : "light";
+        </script>
+
+        <!-- Work around some values being stored in localStorage wrapped in quotes -->
+        <script>
+            try {
+                var theme = localStorage.getItem('mdbook-theme');
+                var sidebar = localStorage.getItem('mdbook-sidebar');
+
+                if (theme.startsWith('"') && theme.endsWith('"')) {
+                    localStorage.setItem('mdbook-theme', theme.slice(1, theme.length - 1));
+                }
+
+                if (sidebar.startsWith('"') && sidebar.endsWith('"')) {
+                    localStorage.setItem('mdbook-sidebar', sidebar.slice(1, sidebar.length - 1));
+                }
+            } catch (e) { }
+        </script>
+
+        <!-- Set the theme before any content is loaded, prevents flash -->
+        <script>
+            var theme;
+            try { theme = localStorage.getItem('mdbook-theme'); } catch(e) { }
+            if (theme === null || theme === undefined) { theme = default_theme; }
+            var html = document.querySelector('html');
+            html.classList.remove('light')
+            html.classList.add(theme);
+            var body = document.querySelector('body');
+            body.classList.remove('no-js')
+            body.classList.add('js');
+        </script>
+
+        <input type="checkbox" id="sidebar-toggle-anchor" class="hidden">
+
+        <!-- Hide / unhide sidebar before it is displayed -->
+        <script>
+            var body = document.querySelector('body');
+            var sidebar = null;
+            var sidebar_toggle = document.getElementById("sidebar-toggle-anchor");
+            if (document.body.clientWidth >= 1080) {
+                try { sidebar = localStorage.getItem('mdbook-sidebar'); } catch(e) { }
+                sidebar = sidebar || 'visible';
+            } else {
+                sidebar = 'hidden';
+            }
+            sidebar_toggle.checked = sidebar === 'visible';
+            body.classList.remove('sidebar-visible');
+            body.classList.add("sidebar-" + sidebar);
+        </script>
+
+        <nav id="sidebar" class="sidebar" aria-label="Table of contents">
+            <div class="sidebar-scrollbox">
+                <ol class="chapter"><li class="chapter-item expanded affix "><a href="../index.html">Documentation Hub</a></li><li class="chapter-item expanded affix "><li class="part-title">Tutorials</li><li class="chapter-item expanded "><a href="../tutorials/quickstart.html"><strong aria-hidden="true">1.</strong> Quickstart: First Scan, Advisory Sync & Suppression</a></li><li class="chapter-item expanded "><a href="../tutorials/reading-and-fixing-findings.html"><strong aria-hidden="true">2.</strong> Reading Findings & Fixing Vulnerabilities</a></li><li class="chapter-item expanded affix "><li class="part-title">How-To Guides</li><li class="chapter-item expanded "><a href="../how-to/ai-agents-and-ci.html"><strong aria-hidden="true">3.</strong> AI Code Agents (MCP, Skills), LSP & CI/CD</a></li><li class="chapter-item expanded "><a href="../how-to/sbom-openvex-and-sca-triage.html"><strong aria-hidden="true">4.</strong> SBOM (CycloneDX 1.6), OpenVEX & SCA Triage</a></li><li class="chapter-item expanded "><a href="../how-to/containers-git-history-and-iac.html"><strong aria-hidden="true">5.</strong> Containers (OCI), Git History & Cloud IaC</a></li><li class="chapter-item expanded "><a href="../how-to/custom-rules-and-plugins.html"><strong aria-hidden="true">6.</strong> Custom YAML SAST Rules & Zero-Trust Plugins</a></li><li class="chapter-item expanded affix "><li class="part-title">Reference</li><li class="chapter-item expanded "><a href="../reference/cli.html"><strong aria-hidden="true">7.</strong> CLI Subcommands, Flags, uirapia.toml & MCP/LSP</a></li><li class="chapter-item expanded "><a href="../reference/rules.html"><strong aria-hidden="true">8.</strong> Built-in Detection Rules Catalog (58 Rules)</a></li><li class="chapter-item expanded "><a href="../reference/releases.html"><strong aria-hidden="true">9.</strong> Releases, Binaries & Changelog</a></li><li class="chapter-item expanded affix "><li class="part-title">Explanation & Security</li><li class="chapter-item expanded "><a href="../explanation/appsec-concepts-and-glossary.html"><strong aria-hidden="true">10.</strong> Modern AppSec Concepts & Glossary</a></li><li class="chapter-item expanded "><a href="../explanation/motivation-and-architecture.html"><strong aria-hidden="true">11.</strong> Motivation & Single-Pass Architecture</a></li><li class="chapter-item expanded "><a href="../explanation/benchmarks-and-comparison.html"><strong aria-hidden="true">12.</strong> Empirical Benchmarks & Competitor Comparison</a></li><li class="chapter-item expanded "><a href="../explanation/roadmap.html"><strong aria-hidden="true">13.</strong> Project Roadmap & Maintenance Policy</a></li><li class="chapter-item expanded "><a href="../security/assurance-case.html"><strong aria-hidden="true">14.</strong> Security Assurance Case & Requirements</a></li><li class="chapter-item expanded "><a href="../security/threat-model.html"><strong aria-hidden="true">15.</strong> STRIDE Threat Model & Defensive Controls</a></li><li class="chapter-item expanded affix "><li class="part-title">Architecture Decision Records</li><li class="chapter-item expanded "><a href="../adr/0001-architecture-and-agentic-workflow.html"><strong aria-hidden="true">16.</strong> ADR 0001: Single-Binary Rust & Multi-Agent Harness</a></li><li class="chapter-item expanded "><a href="../adr/0002-mvp-v0-1-engine-and-protocols.html"><strong aria-hidden="true">17.</strong> ADR 0002: MVP v0.1 Engines, Protocols & Dependencies</a></li><li class="chapter-item expanded "><a href="../adr/0003-modular-plugins-and-roadmap.html"><strong aria-hidden="true">18.</strong> ADR 0003: Compact Core & Modular Plugin Architecture</a></li><li class="chapter-item expanded "><a href="../adr/0004-static-website-mdbook-and-tech-writer.html"><strong aria-hidden="true">19.</strong> ADR 0004: Static Website, mdBook & Tech Writer Harness</a></li><li class="chapter-item expanded "><a href="../adr/0005-zero-alloc-k8s-helm-terraform-iac.html"><strong aria-hidden="true">20.</strong> ADR 0005: Zero-Allocation Kubernetes, Helm & Terraform IaC</a></li><li class="chapter-item expanded "><a href="../adr/0006-native-cyclonedx-sbom-and-openvex.html"><strong aria-hidden="true">21.</strong> ADR 0006: Native CycloneDX 1.6 SBOM & OpenVEX v0.2.0</a></li><li class="chapter-item expanded "><a href="../adr/0007-streaming-git-history-secret-scanning.html"><strong aria-hidden="true">22.</strong> ADR 0007: Streaming Git History Secret Scanning</a></li><li class="chapter-item expanded "><a href="../adr/0008-streaming-oci-container-image-inspection.html"><strong aria-hidden="true">23.</strong> ADR 0008: Streaming OCI Container Image Inspection</a></li><li class="chapter-item expanded "><a href="../adr/0009-zero-trust-subprocess-plugin-dispatcher.html"><strong aria-hidden="true">24.</strong> ADR 0009: Zero-Trust Subprocess Plugin Dispatcher</a></li><li class="chapter-item expanded "><a href="../adr/0010-agentic-mcp-triage-and-advisory-telemetry.html"><strong aria-hidden="true">25.</strong> ADR 0010: Agentic MCP Triage & Advisory Telemetry</a></li><li class="chapter-item expanded "><a href="../adr/0011-declarative-yaml-custom-sast-rules.html"><strong aria-hidden="true">26.</strong> ADR 0011: Declarative YAML Custom SAST Rule Packs</a></li><li class="chapter-item expanded "><a href="../adr/0012-live-epss-kev-sync-and-pnpm-yarn-lockfiles.html"><strong aria-hidden="true">27.</strong> ADR 0012: Live EPSS/KEV Sync & pnpm/Yarn Lockfiles</a></li><li class="chapter-item expanded "><a href="../adr/0013-sumex-osxcross-macos-release-builds.html"><strong aria-hidden="true">28.</strong> ADR 0013: Sumex osxcross macOS Release Cross-Builds</a></li><li class="chapter-item expanded "><a href="../adr/0014-compact-cisa-vulnrichment-ssvc-index.html"><strong aria-hidden="true">29.</strong> ADR 0014: Compact CISA Vulnrichment SSVC Signal Sync</a></li><li class="chapter-item expanded "><a href="../adr/0015-deterministic-ssvc-v2-1-and-cisa-bod-26-04-engine.html"><strong aria-hidden="true">30.</strong> ADR 0015: Deterministic SSVC v2.1 & CISA BOD 26-04 Engine</a></li><li class="chapter-item expanded "><a href="../adr/0016-multi-source-oasis-csaf-2-0-vex-ingestion-and-precedence.html"><strong aria-hidden="true">31.</strong> ADR 0016: Multi-Source OASIS CSAF 2.0 (csaf_vex) & VEX Precedence</a></li><li class="chapter-item expanded "><a href="../adr/0017-cyclonedx-1-6-aibom-and-omnibor-artifact-hashes.html" class="active"><strong aria-hidden="true">32.</strong> ADR 0017: CycloneDX 1.6 AIBOM & OmniBOR (gitoid:blob:sha256) Hashes</a></li><li class="chapter-item expanded "><a href="../adr/0018-deterministic-multi-domain-attack-chain-correlation.html"><strong aria-hidden="true">33.</strong> ADR 0018: Deterministic Multi-Domain Attack-Chain Correlation</a></li></ol>
+            </div>
+            <div id="sidebar-resize-handle" class="sidebar-resize-handle">
+                <div class="sidebar-resize-indicator"></div>
+            </div>
+        </nav>
+
+        <!-- Track and set sidebar scroll position -->
+        <script>
+            var sidebarScrollbox = document.querySelector('#sidebar .sidebar-scrollbox');
+            sidebarScrollbox.addEventListener('click', function(e) {
+                if (e.target.tagName === 'A') {
+                    sessionStorage.setItem('sidebar-scroll', sidebarScrollbox.scrollTop);
+                }
+            }, { passive: true });
+            var sidebarScrollTop = sessionStorage.getItem('sidebar-scroll');
+            sessionStorage.removeItem('sidebar-scroll');
+            if (sidebarScrollTop) {
+                // preserve sidebar scroll position when navigating via links within sidebar
+                sidebarScrollbox.scrollTop = sidebarScrollTop;
+            } else {
+                // scroll sidebar to current active section when navigating via "next/previous chapter" buttons
+                var activeSection = document.querySelector('#sidebar .active');
+                if (activeSection) {
+                    activeSection.scrollIntoView({ block: 'center' });
+                }
+            }
+        </script>
+
+        <div id="page-wrapper" class="page-wrapper">
+
+            <div class="page">
+                                <div id="menu-bar-hover-placeholder"></div>
+                <div id="menu-bar" class="menu-bar sticky">
+                    <div class="left-buttons">
+                        <label id="sidebar-toggle" class="icon-button" for="sidebar-toggle-anchor" title="Toggle Table of Contents" aria-label="Toggle Table of Contents" aria-controls="sidebar">
+                            <i class="fa fa-bars"></i>
+                        </label>
+                        <button id="theme-toggle" class="icon-button" type="button" title="Change theme" aria-label="Change theme" aria-haspopup="true" aria-expanded="false" aria-controls="theme-list">
+                            <i class="fa fa-paint-brush"></i>
+                        </button>
+                        <ul id="theme-list" class="theme-popup" aria-label="Themes" role="menu">
+                            <li role="none"><button role="menuitem" class="theme" id="light">Light</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="coal">Coal</button></li>
+                        </ul>
+                        <button id="search-toggle" class="icon-button" type="button" title="Search. (Shortkey: s)" aria-label="Toggle Searchbar" aria-expanded="false" aria-keyshortcuts="S" aria-controls="searchbar">
+                            <i class="fa fa-search"></i>
+                        </button>
+                    </div>
+
+                    <div class="menu-title">Uirapia Documentation</div>
+
+                    <div class="right-buttons">
+                        <a class="uirapia-home-link" href="../../" aria-label="Uirapia Home"><span aria-hidden="true">&#8592;</span> <span class="uirapia-home-full">Uirapia</span> <span>Home</span></a>
+                        <a href="../print.html" title="Print this book" aria-label="Print this book">
+                            <i id="print-button" class="fa fa-print"></i>
+                        </a>
+                        <a href="https://github.com/fike/uirapia" title="Git repository" aria-label="Git repository">
+                            <i id="git-repository-button" class="fa fa-github"></i>
+                        </a>
+                        <a href="https://github.com/fike/uirapia/edit/main/docs/adr/0017-cyclonedx-1-6-aibom-and-omnibor-artifact-hashes.md" title="Suggest an edit" aria-label="Suggest an edit">
+                            <i id="git-edit-button" class="fa fa-edit"></i>
+                        </a>
+
+                    </div>
+                </div>
+
+                <div id="search-wrapper" class="hidden">
+                    <form id="searchbar-outer" class="searchbar-outer">
+                        <input type="search" id="searchbar" name="searchbar" placeholder="Search this book ..." aria-controls="searchresults-outer" aria-describedby="searchresults-header">
+                    </form>
+                    <div id="searchresults-outer" class="searchresults-outer hidden">
+                        <div id="searchresults-header" class="searchresults-header"></div>
+                        <ul id="searchresults">
+                        </ul>
+                    </div>
+                </div>
+
+                <!-- Apply ARIA attributes after the sidebar and the sidebar toggle button are added to the DOM -->
+                <script>
+                    document.getElementById('sidebar-toggle').setAttribute('aria-expanded', sidebar === 'visible');
+                    document.getElementById('sidebar').setAttribute('aria-hidden', sidebar !== 'visible');
+                    Array.from(document.querySelectorAll('#sidebar a')).forEach(function(link) {
+                        link.setAttribute('tabIndex', sidebar === 'visible' ? 0 : -1);
+                    });
+                </script>
+
+                <div id="content" class="content">
+                    <main id="main-content" tabindex="-1">
+                        <!-- SPDX-License-Identifier: Apache-2.0 -->
+<h1 id="adr-0017-cyclonedx-16-aibom-components-and-omnibor-gitoidblobsha256-artifact-hashes"><a class="header" href="#adr-0017-cyclonedx-16-aibom-components-and-omnibor-gitoidblobsha256-artifact-hashes">ADR 0017: CycloneDX 1.6 AIBOM Components and OmniBOR (<code>gitoid:blob:sha256</code>) Artifact Hashes</a></h1>
+<ul>
+<li><strong>Status:</strong> Accepted</li>
+<li><strong>Date:</strong> 2026-12-26</li>
+<li><strong>Deciders:</strong> Uirapia maintainers</li>
+<li><strong>License:</strong> Apache-2.0</li>
+</ul>
+<h2 id="context"><a class="header" href="#context">Context</a></h2>
+<p>Per <a href="https://github.com/fike/uirapia/issues/25">Issue #25</a>, EU Cyber Resilience Act (CRA, mandatory from 2027) compliance and AI-era PSIRT guidance (CERT.br 2026) require both <strong>AI Bill of Materials (<code>AIBOM</code>)</strong> visibility and cryptographic artifact identification (<strong><code>OmniBOR</code></strong> <code>gitoid:blob:sha256</code> alongside <code>PURL</code> and <code>CPE</code>).</p>
+<p>Uirapia already parses 16 lockfile/manifest formats, AI/ML SDK ecosystems (<code>openai</code>, <code>anthropic</code>, <code>transformers</code>, <code>vllm</code>, <code>langchain</code>, <code>@modelcontextprotocol/sdk</code>, etc.), agent manifests (<code>mcp.json</code>, <code>opencode.json*</code>, <code>SKILL.md</code>, <code>AGENTS.md</code>, <code>CLAUDE.md</code>, <code>.cursor/rules/*.mdc</code>), streaming OCI container layers, and <code>SHA-256</code>-pinned subprocess plugins in a single pass. Extending <code>uirapia sbom</code>, <code>uirapia scan --format cyclonedx</code>, <code>uirapia image</code>, and MCP <code>uirapia_sbom</code> yields unified <strong>SBOM + AIBOM</strong> provenance with cryptographic artifact hashes without introducing any external tools or dependencies.</p>
+<p>Constraints:</p>
+<ul>
+<li><strong>Zero New Third-Party Cargo Crates:</strong> Reuse existing <code>sha2</code>, <code>serde</code>, <code>serde_json</code>, and <code>uirapia-core</code> (<code>Cargo.toml</code>, <code>Cargo.lock</code>, and <code>deny.toml</code> unchanged) to stay well under the <code>&lt; 20 MiB</code> release binary budget.</li>
+<li><strong>Single-Pass Performance:</strong> Reuse already-read file buffers (<code>O(F + R)</code> during <code>scan</code>, <code>O(L + A)</code> on fast <code>uirapia sbom</code>) and stream OCI layers once without buffering whole layers in memory.</li>
+<li><strong>Strict STRIDE Redaction:</strong> Never serialize credentials, environment variable values, <code>Authorization</code> headers, raw CLI arguments, URL userinfo/query/fragment/private hosts/secret path segments, or raw Markdown/prompt bodies into emitted AIBOMs.</li>
+<li><strong>Hermeticity &amp; Symlink Safety:</strong> Bound JSON nesting depth, entries per file, and binary weight hashing (<code>max_file_bytes</code>); reject symlinks and concurrent file replacements (<code>O_NOFOLLOW | O_NONBLOCK</code>, <code>(dev, ino)</code>, exact-length checks); keep plugin registry inspection opt-in (<code>--include-plugins</code> / <code>--plugin-dir</code>).</li>
+</ul>
+<h2 id="considered-alternatives"><a class="header" href="#considered-alternatives">Considered Alternatives</a></h2>
+<ol>
+<li><strong>Option A — External CycloneDX / OmniBOR Crates:</strong> Add third-party <code>cyclonedx-bom</code> or <code>gitoid</code> crates. <strong>Rejected:</strong> Expands dependency tree, license-audit surface, and release binary footprint when <code>sha2</code> and <code>serde_json</code> already cover the exact requirements cleanly.</li>
+<li><strong>Option B — Emit Lockfiles as Top-Level Components &amp; Raw MCP Metadata:</strong> Record lockfiles directly inside <code>components[]</code> and copy MCP <code>env</code>, <code>args</code>, or <code>url</code> fields verbatim. <strong>Rejected:</strong> Inflates package counts, conflates lockfile digests with compiled library digests, and risks severe credential disclosure in CI/audit artifacts.</li>
+<li><strong>Option C — Zero-Dependency <code>OmniBOR</code> Core + Allowlist-Only Redacted <code>AIBOM</code> Extractor + Full <code>CycloneDX 1.6</code> Mapping:</strong> Streaming <code>SHA-256</code> + <code>gitoid:blob:sha256</code> helpers in <code>uirapia-core</code>, strict allowlist extractor in <code>uirapia-iac</code>, lockfile &amp; streaming OCI layer provenance in <code>uirapia-sca</code>, full CycloneDX 1.6 <code>hashes</code> / <code>omniborId</code> / <code>externalReferences</code> / <code>modelCard</code> / <code>services</code> / <code>metadata.tools.components</code> emission in <code>uirapia-sarif</code>, default-enabled AIBOM with <code>--no-aibom</code> opt-out and opt-in <code>--include-plugins</code> / <code>--plugin-dir</code> on <code>uirapia sbom</code>, plus <code>include_aibom</code> on MCP <code>uirapia_sbom</code>. <strong>Selected.</strong></li>
+</ol>
+<h2 id="decision"><a class="header" href="#decision">Decision</a></h2>
+<ol>
+<li>
+<p><strong>OmniBOR (<code>gitoid:blob:sha256</code>) Primitives (<code>uirapia-core::omnibor</code> &amp; <code>fs_safe</code>):</strong></p>
+<ul>
+<li>Compute <code>SHA-256</code> of raw bytes alongside Git-compatible SHA-256 blob object ID: <code>SHA-256("blob &lt;byte_len&gt;\0" || raw_bytes)</code>, formatted as <code>gitoid:blob:sha256:&lt;64-lowercase-hex&gt;</code>.</li>
+<li>Provide <code>ArtifactDigests</code>, <code>StreamingArtifactHasher</code> (fails closed if <code>bytes_hashed != expected_len</code>), <code>compute_artifact_digests_bytes</code>, <code>compute_sha256_hex_bytes</code>, <code>compute_omnibor_gitoid_bytes</code>, <code>is_valid_omnibor_gitoid</code>, and <code>compute_file_artifact_digests</code> (<code>O_NOFOLLOW | O_NONBLOCK</code>, <code>(dev, ino)</code> verification, exact-length TOCTOU guard).</li>
+</ul>
+</li>
+<li>
+<p><strong>Backward-Compatible SBOM/AIBOM Domain Model (<code>uirapia-core::sbom</code>):</strong></p>
+<ul>
+<li>Add <code>SbomComponentType::File</code> (<code>"file"</code>).</li>
+<li>Add <code>SbomProperty</code>, <code>SbomExternalReference</code>, <code>SbomModelCard</code>, <code>SbomService</code>, and <code>SbomToolComponent</code>.</li>
+<li>Extend <code>SbomComponent</code> with <code>properties</code>, <code>external_references</code>, and <code>model_card</code>, and extend <code>SbomReport</code> with <code>services</code>, <code>root_external_references</code>, and <code>tool_components</code>. All new fields use <code>#[serde(default, skip_serializing_if = ...)]</code> to remain 100% compatible with <code>v0.3.x</code> JSON.</li>
+</ul>
+</li>
+<li>
+<p><strong>CycloneDX 1.6 Schema Mapping (<code>uirapia-sarif::cyclonedx</code>):</strong></p>
+<ul>
+<li><strong>Software &amp; AI/ML SDK Packages:</strong> <code>components[]</code> (<code>type: "library"</code>) with <code>PURL</code>, lockfile <code>externalReferences[]</code> (<code>type: "build-meta"</code>, <code>url: "gitoid:blob:sha256:..."</code>, <code>hashes: [SHA-256]</code>), and opt-out-able AI SDK tags (<code>uirapia:aibom_kind = "ai-sdk"</code>, <code>uirapia:ai_category = "llm-sdk" | "ml-framework" | "inference-runtime" | "agent-framework" | "mcp-sdk"</code>).</li>
+<li><strong>AI Models:</strong> <code>components[]</code> (<code>type: "machine-learning-model"</code>) with structured <code>modelCard.modelParameters</code> (architecture family, model architecture, task, learning type, datasets, input/output formats) extracted from HuggingFace <code>config.json</code>, Ollama <code>Modelfile</code>, declared <code>opencode.json*</code> models, and local <code>.safetensors</code> / <code>.gguf</code> / <code>.onnx</code> weight files (hashed within <code>max_file_bytes</code>, inventoried as <code>unhashed</code> when larger, symlinks rejected).</li>
+<li><strong>MCP Servers:</strong> <code>services[]</code> with deterministic <code>bom-ref</code>, <code>endpoints[]</code> (strictly sanitized), <code>authenticated</code>, <code>externalReferences[]</code> pointing to the declaring manifest's <code>gitoid:blob:sha256</code>, and non-secret properties (<code>uirapia:mcp_transport</code>, <code>uirapia:mcp_command</code> basename, optional safe <code>uirapia:mcp_package</code>, <code>uirapia:mcp_pinned</code>, <code>uirapia:mcp_arg_count</code>, <code>uirapia:mcp_env_keys</code>, <code>uirapia:mcp_header_names</code>, optional <code>uirapia:mcp_enabled</code> / allowlisted <code>uirapia:mcp_tools</code>).</li>
+<li><strong>Agent Skills &amp; Instructions:</strong> <code>components[]</code> (<code>type: "file"</code>, group <code>"agent-skill"</code> or <code>"agent-instructions"</code>) with content-addressed <code>version: "sha256:&lt;12-hex&gt;"</code>, <code>hashes: [SHA-256]</code>, <code>omniborId: ["gitoid:blob:sha256:..."]</code>, <code>externalReferences[]</code>, and bounded frontmatter <code>name</code>/<code>license</code> only (no raw Markdown body text).</li>
+<li><strong>OCI Container Layers:</strong> <code>components[]</code> (<code>type: "container"</code>, <code>ecosystem: "oci"</code>) streamed directly in RAM with exact compressed/raw outer layer <code>SHA-256</code> and <code>gitoid:blob:sha256</code>, mirrored into <code>metadata.component.externalReferences[]</code>.</li>
+<li><strong>Zero-Trust Plugins (Opt-In):</strong> When <code>--include-plugins</code> or <code>--plugin-dir &lt;DIR&gt;</code> is passed, verified <code>SHA-256</code> plugin binaries emit under <code>metadata.tools.components[]</code> with <code>hashes</code>, <code>omniborId</code>, <code>externalReferences</code>, and <code>uirapia:plugin_verified = "true"</code>.</li>
+<li><strong>Dependency Graph:</strong> Include service <code>bom-ref</code>s in root <code>dependencies[0].dependsOn</code> with a <code>dependencies[]</code> node per service, and fold <code>services</code>, <code>tool_components</code>, and artifact hashes into the deterministic <code>serialNumber</code> (<code>urn:uuid:...</code>).</li>
+</ul>
+</li>
+<li>
+<p><strong>Strict STRIDE Redaction Guarantees (<code>uirapia-iac::aibom</code>):</strong></p>
+<ul>
+<li>Never read or serialize <code>env</code>, <code>environment</code>, or <code>headers</code> values; emit sorted allowlisted key/header names only (dropping secret-like keys).</li>
+<li>Never serialize raw MCP <code>args</code> arrays; emit <code>uirapia:mcp_arg_count</code>, executable basename, and validated safe package specs only.</li>
+<li><code>sanitize_aibom_endpoint_url</code> permits only <code>http</code>/<code>https</code>/<code>ws</code>/<code>wss</code>, strips userinfo (<code>...@</code>), query strings (<code>?...</code>), and fragments (<code>#...</code>), redacts RFC 1918 / link-local / CGNAT / unspecified / IPv6 ULA/link-local hosts and internal TLDs (<code>.internal</code>, <code>.local</code>, <code>.corp</code>, <code>.lan</code>, <code>.home</code>, <code>.intranet</code>, <code>.private</code>) to <code>&lt;redacted-private-host&gt;</code> (preserving <code>localhost</code>, <code>127.0.0.1</code>, <code>[::1]</code>), and scrubs secret-looking path segments to <code>&lt;redacted&gt;</code>.</li>
+<li>Ignore <code>provider.&lt;id&gt;.options</code> / <code>apiKey</code> / <code>baseURL</code> / <code>headers</code> inside <code>opencode.json*</code>, ignore <code>SYSTEM</code> / <code>MESSAGE</code> / <code>PROMPT</code> / <code>TEMPLATE</code> / <code>PARAMETER</code> in <code>Modelfile</code>, and never ingest Markdown body prose from <code>SKILL.md</code> / <code>AGENTS.md</code> / <code>CLAUDE.md</code>.</li>
+<li>Run cross-engine <code>uirapia_secrets::scrub_secrets</code> over all non-hash/non-gitoid text fields as defense in depth before serialization.</li>
+</ul>
+</li>
+<li>
+<p><strong>CLI &amp; MCP Surface:</strong></p>
+<ul>
+<li><code>uirapia sbom</code>: AIBOM enabled by default; <code>--no-aibom</code> opts out (preserving lockfile components and <code>OmniBOR</code> <code>externalReferences</code>); <code>--include-plugins</code> and <code>--plugin-dir &lt;DIR&gt;</code> opt into verified plugin <code>metadata.tools.components[]</code> (failing closed with exit <code>2</code> on tampered plugins or missing/invalid explicit dirs).</li>
+<li><code>uirapia scan --format cyclonedx</code> and <code>uirapia image --format cyclonedx</code>: include <code>services</code>, <code>root_external_references</code>, and <code>tool_components</code> from <code>SbomReport</code>; <code>uirapia image</code> stderr <code>N package(s)</code> excludes <code>container</code> layer components so package counts remain semantically accurate.</li>
+<li>MCP <code>uirapia_sbom</code>: adds optional boolean <code>include_aibom</code> (default <code>true</code>, strict JSON Schema <code>additionalProperties: false</code>, <code>-32602</code> on wrong type) while preserving <code>&lt;untrusted_code_snippet&gt;</code> / <code>SECURITY BOUNDARY</code> framing and <code>2 MiB</code> cap.</li>
+</ul>
+</li>
+<li>
+<p><strong>Resource &amp; Security Bounds:</strong></p>
+<ul>
+<li><code>MAX_AIBOM_JSON_DEPTH = 64</code> (linear byte-level pre-check before <code>serde_json::from_str</code>)</li>
+<li><code>MAX_AIBOM_ENTRIES_PER_FILE = 256</code></li>
+<li><code>SKILL.md</code> frontmatter bounded to <code>&lt;= 4 KiB</code>; model IDs allowlisted (<code>1..=128</code> <code>[A-Za-z0-9._:/@-]</code>)</li>
+<li>Binary model weights hashed only when <code>size &lt;= max_file_bytes</code> (default <code>4 MiB</code>); larger weights are inventoried as <code>unhashed</code> without reading bytes into RAM</li>
+<li>Symlinks rejected across workspace manifests, weight files, and plugin binaries</li>
+</ul>
+</li>
+</ol>
+<h2 id="consequences"><a class="header" href="#consequences">Consequences</a></h2>
+<ul>
+<li><strong>Positive:</strong>
+<ul>
+<li>Single offline binary emits CRA-ready <code>CycloneDX 1.6</code> SBOM + AIBOM with cryptographic <code>SHA-256</code> and <code>OmniBOR</code> (<code>gitoid:blob:sha256</code>) hashes across lockfiles, AI models, MCP services, agent skills, OCI layers, and verified plugins.</li>
+<li>Zero new Cargo crates; minimal binary size and runtime overhead.</li>
+</ul>
+</li>
+<li><strong>Trade-offs / Risks:</strong>
+<ul>
+<li>Large binary model weight files (<code>&gt; max_file_bytes</code>) are recorded as <code>unhashed</code> with their exact byte size rather than read into memory during routine scans.</li>
+<li>Unstructured prose fields (<code>Modelfile</code> <code>SYSTEM</code>, <code>SKILL.md</code> bodies, MCP <code>args</code>) are intentionally excluded to prevent credential leakage and indirect prompt injection.</li>
+</ul>
+</li>
+<li><strong>Security &amp; License Impact:</strong>
+<ul>
+<li><strong>Supply Chain (<code>Cargo.lock</code> / <code>deny.toml</code>):</strong> Zero new third-party Cargo crates; <code>deny.toml</code> and <code>Apache-2.0</code> unchanged.</li>
+<li><strong>Threat Model (<a href="../security/threat-model.html"><code>threat-model.md</code></a>):</strong> Prevents Information Disclosure from agent manifests, URL credentials, private hosts, and prompts; enforces depth, entry, size, symlink, and TOCTOU bounds; preserves opt-in plugin hermeticity.</li>
+</ul>
+</li>
+</ul>
+
+                    </main>
+
+                    <nav class="nav-wrapper" aria-label="Page navigation">
+                        <!-- Mobile navigation buttons -->
+                            <a rel="prev" href="../adr/0016-multi-source-oasis-csaf-2-0-vex-ingestion-and-precedence.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                                <i class="fa fa-angle-left"></i>
+                            </a>
+
+                            <a rel="next prefetch" href="../adr/0018-deterministic-multi-domain-attack-chain-correlation.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                                <i class="fa fa-angle-right"></i>
+                            </a>
+
+                        <div style="clear: both"></div>
+                    </nav>
+                </div>
+            </div>
+
+            <nav class="nav-wide-wrapper" aria-label="Page navigation">
+                    <a rel="prev" href="../adr/0016-multi-source-oasis-csaf-2-0-vex-ingestion-and-precedence.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                        <i class="fa fa-angle-left"></i>
+                    </a>
+
+                    <a rel="next prefetch" href="../adr/0018-deterministic-multi-domain-attack-chain-correlation.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                        <i class="fa fa-angle-right"></i>
+                    </a>
+            </nav>
+
+        </div>
+
+
+
+
+        <script>
+            window.playground_copyable = true;
+        </script>
+
+
+        <script src="../elasticlunr.min.js"></script>
+        <script src="../mark.min.js"></script>
+        <script src="../searcher.js"></script>
+
+        <script src="../clipboard.min.js"></script>
+        <script src="../highlight.js"></script>
+        <script src="../book.js"></script>
+
+        <!-- Custom JS scripts -->
+        <script src="../theme/uirapia-book.js?v=72a2967b5198"></script>
+
+
+    </div>
+    </body>
+</html>

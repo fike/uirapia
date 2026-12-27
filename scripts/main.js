@@ -49,10 +49,10 @@ function initSiteNav() {
     if (menuBtn) menuBtn.setAttribute("aria-expanded", "true");
   }
 
-  function syncLayout() {
+  function syncLayout(force = false) {
     const isCurrentlyWide = header.classList.contains("is-wide");
     const currentWidth = header.getBoundingClientRect().width;
-    if (!isCurrentlyWide && currentWidth <= lastMeasuredWidth && lastMeasuredWidth > 0) {
+    if (!force && !isCurrentlyWide && currentWidth <= lastMeasuredWidth && lastMeasuredWidth > 0) {
       return;
     }
 
@@ -87,6 +87,11 @@ function initSiteNav() {
     observer.observe(menu);
   }
   syncLayout();
+  header.classList.add("nav-ready");
+
+  if (document.fonts && typeof document.fonts.ready?.then === "function") {
+    document.fonts.ready.then(() => syncLayout(true)).catch(() => {});
+  }
 
   /* Auto-close mobile popover after clicking an in-page #section link */
   menu.addEventListener("click", (event) => {
@@ -420,6 +425,14 @@ function initScrollableTables() {
     }
   } else {
     for (const w of wrappers) syncWrapper(w);
+  }
+
+  if (document.fonts && typeof document.fonts.ready?.then === "function") {
+    document.fonts.ready
+      .then(() => {
+        for (const w of wrappers) syncWrapper(w);
+      })
+      .catch(() => {});
   }
 }
 

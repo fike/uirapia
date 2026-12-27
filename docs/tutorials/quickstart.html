@@ -7,13 +7,29 @@
 
 
         <!-- Custom HTML head -->
-        
-        <meta name="description" content="">
+        <!-- SPDX-License-Identifier: Apache-2.0 -->
+        <meta name="color-scheme" content="light dark">
+        <link rel="preload" href="../../assets/fonts/bricolage-grotesque-latin.woff2" as="font" type="font/woff2" crossorigin>
+        <link rel="preload" href="../../assets/fonts/work-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
+        <link rel="preload" href="../../assets/fonts/jetbrains-mono-latin.woff2" as="font" type="font/woff2" crossorigin>
+        <script>
+        try {
+          const scheme = localStorage.getItem("color-scheme");
+          if (scheme === "light" || scheme === "dark") {
+            localStorage.setItem("mdbook-theme", scheme === "dark" ? "coal" : "light");
+          } else {
+            const saved = localStorage.getItem("mdbook-theme");
+            if (saved === "rust") localStorage.setItem("mdbook-theme", "light");
+            else if (saved === "navy" || saved === "ayu") localStorage.setItem("mdbook-theme", "coal");
+          }
+        } catch {}
+        </script>
+
+        <meta name="description" content="Official documentation for Uirapia — single-binary Rust 2024 AppSec engine (Tree-sitter SAST, SIMD Secrets, Reachable OSV SCA, Cloud IaC, OCI images, MCP &amp; LSP).">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <meta name="theme-color" content="#ffffff">
 
         <link rel="icon" href="../favicon.svg">
-        <link rel="shortcut icon" href="../favicon.png">
         <link rel="stylesheet" href="../css/variables.css">
         <link rel="stylesheet" href="../css/general.css">
         <link rel="stylesheet" href="../css/chrome.css">
@@ -21,7 +37,6 @@
 
         <!-- Fonts -->
         <link rel="stylesheet" href="../FontAwesome/css/font-awesome.css">
-        <link rel="stylesheet" href="../fonts/fonts.css">
 
         <!-- Highlight.js Stylesheets -->
         <link rel="stylesheet" href="../highlight.css">
@@ -29,10 +44,11 @@
         <link rel="stylesheet" href="../ayu-highlight.css">
 
         <!-- Custom theme stylesheets -->
-        <link rel="stylesheet" href="../theme/uirapia-book.css?v=5d51d2551099">
+        <link rel="stylesheet" href="../theme/uirapia-book.css?v=2a5c90a06cd6">
 
     </head>
     <body class="sidebar-visible no-js">
+    <a class="uirapia-skip-link" href="#main-content">Skip to main content</a>
     <div id="body-container">
         <!-- Provide site root to javascript -->
         <script>
@@ -89,7 +105,7 @@
 
         <nav id="sidebar" class="sidebar" aria-label="Table of contents">
             <div class="sidebar-scrollbox">
-                <ol class="chapter"><li class="chapter-item expanded affix "><a href="../index.html">Documentation Hub</a></li><li class="chapter-item expanded affix "><li class="part-title">Tutorials</li><li class="chapter-item expanded "><a href="../tutorials/quickstart.html" class="active"><strong aria-hidden="true">1.</strong> Quickstart: First Scan, Advisory Sync & Suppression</a></li><li class="chapter-item expanded affix "><li class="part-title">How-To Guides</li><li class="chapter-item expanded "><a href="../how-to/ai-agents-and-ci.html"><strong aria-hidden="true">2.</strong> AI Code Agents (MCP, Skills), LSP & CI/CD</a></li><li class="chapter-item expanded "><a href="../how-to/sbom-openvex-and-sca-triage.html"><strong aria-hidden="true">3.</strong> SBOM (CycloneDX 1.6), OpenVEX & SCA Triage</a></li><li class="chapter-item expanded "><a href="../how-to/containers-git-history-and-iac.html"><strong aria-hidden="true">4.</strong> Containers (OCI), Git History & Cloud IaC</a></li><li class="chapter-item expanded "><a href="../how-to/custom-rules-and-plugins.html"><strong aria-hidden="true">5.</strong> Custom YAML SAST Rules & Zero-Trust Plugins</a></li><li class="chapter-item expanded affix "><li class="part-title">Reference</li><li class="chapter-item expanded "><a href="../reference/cli.html"><strong aria-hidden="true">6.</strong> CLI Subcommands, Flags, uirapia.toml & MCP/LSP</a></li><li class="chapter-item expanded "><a href="../reference/rules.html"><strong aria-hidden="true">7.</strong> Built-in Detection Rules Catalog (56 Rules)</a></li><li class="chapter-item expanded "><a href="../reference/releases.html"><strong aria-hidden="true">8.</strong> Releases, Binaries & Changelog</a></li><li class="chapter-item expanded affix "><li class="part-title">Explanation & Security</li><li class="chapter-item expanded "><a href="../explanation/appsec-concepts-and-glossary.html"><strong aria-hidden="true">9.</strong> Modern AppSec Concepts & Glossary</a></li><li class="chapter-item expanded "><a href="../explanation/motivation-and-architecture.html"><strong aria-hidden="true">10.</strong> Motivation & Single-Pass Architecture</a></li><li class="chapter-item expanded "><a href="../explanation/benchmarks-and-comparison.html"><strong aria-hidden="true">11.</strong> Empirical Benchmarks & Competitor Comparison</a></li><li class="chapter-item expanded "><a href="../explanation/roadmap.html"><strong aria-hidden="true">12.</strong> Project Roadmap & Maintenance Policy</a></li><li class="chapter-item expanded "><a href="../security/assurance-case.html"><strong aria-hidden="true">13.</strong> Security Assurance Case & Requirements</a></li><li class="chapter-item expanded "><a href="../security/threat-model.html"><strong aria-hidden="true">14.</strong> STRIDE Threat Model & Defensive Controls</a></li><li class="chapter-item expanded affix "><li class="part-title">Architecture Decision Records</li><li class="chapter-item expanded "><a href="../adr/0001-architecture-and-agentic-workflow.html"><strong aria-hidden="true">15.</strong> ADR 0001: Single-Binary Rust & Multi-Agent Harness</a></li><li class="chapter-item expanded "><a href="../adr/0002-mvp-v0-1-engine-and-protocols.html"><strong aria-hidden="true">16.</strong> ADR 0002: MVP v0.1 Engines, Protocols & Dependencies</a></li><li class="chapter-item expanded "><a href="../adr/0003-modular-plugins-and-roadmap.html"><strong aria-hidden="true">17.</strong> ADR 0003: Compact Core & Modular Plugin Architecture</a></li><li class="chapter-item expanded "><a href="../adr/0004-static-website-mdbook-and-tech-writer.html"><strong aria-hidden="true">18.</strong> ADR 0004: Static Website, mdBook & Tech Writer Harness</a></li><li class="chapter-item expanded "><a href="../adr/0005-zero-alloc-k8s-helm-terraform-iac.html"><strong aria-hidden="true">19.</strong> ADR 0005: Zero-Allocation Kubernetes, Helm & Terraform IaC</a></li><li class="chapter-item expanded "><a href="../adr/0006-native-cyclonedx-sbom-and-openvex.html"><strong aria-hidden="true">20.</strong> ADR 0006: Native CycloneDX 1.6 SBOM & OpenVEX v0.2.0</a></li><li class="chapter-item expanded "><a href="../adr/0007-streaming-git-history-secret-scanning.html"><strong aria-hidden="true">21.</strong> ADR 0007: Streaming Git History Secret Scanning</a></li><li class="chapter-item expanded "><a href="../adr/0008-streaming-oci-container-image-inspection.html"><strong aria-hidden="true">22.</strong> ADR 0008: Streaming OCI Container Image Inspection</a></li><li class="chapter-item expanded "><a href="../adr/0009-zero-trust-subprocess-plugin-dispatcher.html"><strong aria-hidden="true">23.</strong> ADR 0009: Zero-Trust Subprocess Plugin Dispatcher</a></li><li class="chapter-item expanded "><a href="../adr/0010-agentic-mcp-triage-and-advisory-telemetry.html"><strong aria-hidden="true">24.</strong> ADR 0010: Agentic MCP Triage & Advisory Telemetry</a></li><li class="chapter-item expanded "><a href="../adr/0011-declarative-yaml-custom-sast-rules.html"><strong aria-hidden="true">25.</strong> ADR 0011: Declarative YAML Custom SAST Rule Packs</a></li><li class="chapter-item expanded "><a href="../adr/0012-live-epss-kev-sync-and-pnpm-yarn-lockfiles.html"><strong aria-hidden="true">26.</strong> ADR 0012: Live EPSS/KEV Sync & pnpm/Yarn Lockfiles</a></li></ol>
+                <ol class="chapter"><li class="chapter-item expanded affix "><a href="../index.html">Documentation Hub</a></li><li class="chapter-item expanded affix "><li class="part-title">Tutorials</li><li class="chapter-item expanded "><a href="../tutorials/quickstart.html" class="active"><strong aria-hidden="true">1.</strong> Quickstart: First Scan, Advisory Sync & Suppression</a></li><li class="chapter-item expanded "><a href="../tutorials/reading-and-fixing-findings.html"><strong aria-hidden="true">2.</strong> Reading Findings & Fixing Vulnerabilities</a></li><li class="chapter-item expanded affix "><li class="part-title">How-To Guides</li><li class="chapter-item expanded "><a href="../how-to/ai-agents-and-ci.html"><strong aria-hidden="true">3.</strong> AI Code Agents (MCP, Skills), LSP & CI/CD</a></li><li class="chapter-item expanded "><a href="../how-to/sbom-openvex-and-sca-triage.html"><strong aria-hidden="true">4.</strong> SBOM (CycloneDX 1.6), OpenVEX & SCA Triage</a></li><li class="chapter-item expanded "><a href="../how-to/containers-git-history-and-iac.html"><strong aria-hidden="true">5.</strong> Containers (OCI), Git History & Cloud IaC</a></li><li class="chapter-item expanded "><a href="../how-to/custom-rules-and-plugins.html"><strong aria-hidden="true">6.</strong> Custom YAML SAST Rules & Zero-Trust Plugins</a></li><li class="chapter-item expanded affix "><li class="part-title">Reference</li><li class="chapter-item expanded "><a href="../reference/cli.html"><strong aria-hidden="true">7.</strong> CLI Subcommands, Flags, uirapia.toml & MCP/LSP</a></li><li class="chapter-item expanded "><a href="../reference/rules.html"><strong aria-hidden="true">8.</strong> Built-in Detection Rules Catalog (58 Rules)</a></li><li class="chapter-item expanded "><a href="../reference/releases.html"><strong aria-hidden="true">9.</strong> Releases, Binaries & Changelog</a></li><li class="chapter-item expanded affix "><li class="part-title">Explanation & Security</li><li class="chapter-item expanded "><a href="../explanation/appsec-concepts-and-glossary.html"><strong aria-hidden="true">10.</strong> Modern AppSec Concepts & Glossary</a></li><li class="chapter-item expanded "><a href="../explanation/motivation-and-architecture.html"><strong aria-hidden="true">11.</strong> Motivation & Single-Pass Architecture</a></li><li class="chapter-item expanded "><a href="../explanation/benchmarks-and-comparison.html"><strong aria-hidden="true">12.</strong> Empirical Benchmarks & Competitor Comparison</a></li><li class="chapter-item expanded "><a href="../explanation/roadmap.html"><strong aria-hidden="true">13.</strong> Project Roadmap & Maintenance Policy</a></li><li class="chapter-item expanded "><a href="../security/assurance-case.html"><strong aria-hidden="true">14.</strong> Security Assurance Case & Requirements</a></li><li class="chapter-item expanded "><a href="../security/threat-model.html"><strong aria-hidden="true">15.</strong> STRIDE Threat Model & Defensive Controls</a></li><li class="chapter-item expanded affix "><li class="part-title">Architecture Decision Records</li><li class="chapter-item expanded "><a href="../adr/0001-architecture-and-agentic-workflow.html"><strong aria-hidden="true">16.</strong> ADR 0001: Single-Binary Rust & Multi-Agent Harness</a></li><li class="chapter-item expanded "><a href="../adr/0002-mvp-v0-1-engine-and-protocols.html"><strong aria-hidden="true">17.</strong> ADR 0002: MVP v0.1 Engines, Protocols & Dependencies</a></li><li class="chapter-item expanded "><a href="../adr/0003-modular-plugins-and-roadmap.html"><strong aria-hidden="true">18.</strong> ADR 0003: Compact Core & Modular Plugin Architecture</a></li><li class="chapter-item expanded "><a href="../adr/0004-static-website-mdbook-and-tech-writer.html"><strong aria-hidden="true">19.</strong> ADR 0004: Static Website, mdBook & Tech Writer Harness</a></li><li class="chapter-item expanded "><a href="../adr/0005-zero-alloc-k8s-helm-terraform-iac.html"><strong aria-hidden="true">20.</strong> ADR 0005: Zero-Allocation Kubernetes, Helm & Terraform IaC</a></li><li class="chapter-item expanded "><a href="../adr/0006-native-cyclonedx-sbom-and-openvex.html"><strong aria-hidden="true">21.</strong> ADR 0006: Native CycloneDX 1.6 SBOM & OpenVEX v0.2.0</a></li><li class="chapter-item expanded "><a href="../adr/0007-streaming-git-history-secret-scanning.html"><strong aria-hidden="true">22.</strong> ADR 0007: Streaming Git History Secret Scanning</a></li><li class="chapter-item expanded "><a href="../adr/0008-streaming-oci-container-image-inspection.html"><strong aria-hidden="true">23.</strong> ADR 0008: Streaming OCI Container Image Inspection</a></li><li class="chapter-item expanded "><a href="../adr/0009-zero-trust-subprocess-plugin-dispatcher.html"><strong aria-hidden="true">24.</strong> ADR 0009: Zero-Trust Subprocess Plugin Dispatcher</a></li><li class="chapter-item expanded "><a href="../adr/0010-agentic-mcp-triage-and-advisory-telemetry.html"><strong aria-hidden="true">25.</strong> ADR 0010: Agentic MCP Triage & Advisory Telemetry</a></li><li class="chapter-item expanded "><a href="../adr/0011-declarative-yaml-custom-sast-rules.html"><strong aria-hidden="true">26.</strong> ADR 0011: Declarative YAML Custom SAST Rule Packs</a></li><li class="chapter-item expanded "><a href="../adr/0012-live-epss-kev-sync-and-pnpm-yarn-lockfiles.html"><strong aria-hidden="true">27.</strong> ADR 0012: Live EPSS/KEV Sync & pnpm/Yarn Lockfiles</a></li><li class="chapter-item expanded "><a href="../adr/0013-sumex-osxcross-macos-release-builds.html"><strong aria-hidden="true">28.</strong> ADR 0013: Sumex osxcross macOS Release Cross-Builds</a></li><li class="chapter-item expanded "><a href="../adr/0014-compact-cisa-vulnrichment-ssvc-index.html"><strong aria-hidden="true">29.</strong> ADR 0014: Compact CISA Vulnrichment SSVC Signal Sync</a></li><li class="chapter-item expanded "><a href="../adr/0015-deterministic-ssvc-v2-1-and-cisa-bod-26-04-engine.html"><strong aria-hidden="true">30.</strong> ADR 0015: Deterministic SSVC v2.1 & CISA BOD 26-04 Engine</a></li><li class="chapter-item expanded "><a href="../adr/0016-multi-source-oasis-csaf-2-0-vex-ingestion-and-precedence.html"><strong aria-hidden="true">31.</strong> ADR 0016: Multi-Source OASIS CSAF 2.0 (csaf_vex) & VEX Precedence</a></li><li class="chapter-item expanded "><a href="../adr/0017-cyclonedx-1-6-aibom-and-omnibor-artifact-hashes.html"><strong aria-hidden="true">32.</strong> ADR 0017: CycloneDX 1.6 AIBOM & OmniBOR (gitoid:blob:sha256) Hashes</a></li><li class="chapter-item expanded "><a href="../adr/0018-deterministic-multi-domain-attack-chain-correlation.html"><strong aria-hidden="true">33.</strong> ADR 0018: Deterministic Multi-Domain Attack-Chain Correlation</a></li></ol>
             </div>
             <div id="sidebar-resize-handle" class="sidebar-resize-handle">
                 <div class="sidebar-resize-indicator"></div>
@@ -132,26 +148,24 @@
                         </button>
                         <ul id="theme-list" class="theme-popup" aria-label="Themes" role="menu">
                             <li role="none"><button role="menuitem" class="theme" id="light">Light</button></li>
-                            <li role="none"><button role="menuitem" class="theme" id="rust">Rust</button></li>
                             <li role="none"><button role="menuitem" class="theme" id="coal">Coal</button></li>
-                            <li role="none"><button role="menuitem" class="theme" id="navy">Navy</button></li>
-                            <li role="none"><button role="menuitem" class="theme" id="ayu">Ayu</button></li>
                         </ul>
                         <button id="search-toggle" class="icon-button" type="button" title="Search. (Shortkey: s)" aria-label="Toggle Searchbar" aria-expanded="false" aria-keyshortcuts="S" aria-controls="searchbar">
                             <i class="fa fa-search"></i>
                         </button>
                     </div>
 
-                    <h1 class="menu-title">Uirapia Documentation</h1>
+                    <div class="menu-title">Uirapia Documentation</div>
 
                     <div class="right-buttons">
+                        <a class="uirapia-home-link" href="../../" aria-label="Uirapia Home"><span aria-hidden="true">&#8592;</span> <span class="uirapia-home-full">Uirapia</span> <span>Home</span></a>
                         <a href="../print.html" title="Print this book" aria-label="Print this book">
                             <i id="print-button" class="fa fa-print"></i>
                         </a>
                         <a href="https://github.com/fike/uirapia" title="Git repository" aria-label="Git repository">
                             <i id="git-repository-button" class="fa fa-github"></i>
                         </a>
-                        <a href="https://github.com/fike/uirapia/edit/main/docs/../../docs/tutorials/quickstart.md" title="Suggest an edit" aria-label="Suggest an edit">
+                        <a href="https://github.com/fike/uirapia/edit/main/docs/tutorials/quickstart.md" title="Suggest an edit" aria-label="Suggest an edit">
                             <i id="git-edit-button" class="fa fa-edit"></i>
                         </a>
 
@@ -179,7 +193,7 @@
                 </script>
 
                 <div id="content" class="content">
-                    <main>
+                    <main id="main-content" tabindex="-1">
                         <h1 id="quickstart-tutorial-your-first-scan-live-advisory-sync--suppression"><a class="header" href="#quickstart-tutorial-your-first-scan-live-advisory-sync--suppression">Quickstart Tutorial: Your First Scan, Live Advisory Sync &amp; Suppression</a></h1>
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 <p>In 10 minutes, this hands-on tutorial walks you through installing <code>uirapia</code>, running your first <strong>100% offline</strong> scan, reading the output (including <code>reachable: true</code> vs. <code>false</code>), enriching results with live <code>OSV.dev</code> + <code>FIRST.org EPSS</code> + <code>CISA KEV</code> telemetry, and recording a reviewed suppression so CI exits <code>0</code>.</p>
@@ -188,10 +202,13 @@
 </blockquote>
 <hr />
 <h2 id="step-1-install-uirapia-and-verify-the-binary"><a class="header" href="#step-1-install-uirapia-and-verify-the-binary">Step 1. Install <code>uirapia</code> and Verify the Binary</a></h2>
-<p>Install the pre-built release binary for Linux or macOS (<code>x86_64</code> / <code>ARM64</code> — verifies <code>SHA256SUMS.txt</code> automatically):</p>
+<p>Install the pre-built release binary for Linux or macOS (<code>x86_64</code> / <code>ARM64</code> — verifies <code>SHA256SUMS.txt</code> / <code>SHA256SUMS.macos.txt</code> automatically):</p>
 <pre><code class="language-bash">curl -fsSL https://raw.githubusercontent.com/fike/uirapia/main/install.sh | sh
 uirapia --version
 </code></pre>
+<blockquote>
+<p><strong>Note (<code>PATH</code>):</strong> By default, <code>install.sh</code> installs <code>uirapia</code> to <code>$HOME/.local/bin</code>. If <code>uirapia --version</code> reports <code>command not found</code>, add it to your shell <code>PATH</code> (<code>export PATH="$HOME/.local/bin:$PATH"</code>) or install directly into a system directory with <code>--dir /usr/local/bin</code>.</p>
+</blockquote>
 <p><em>(Alternative channels—Cargo <code>cargo install uirapia --locked</code>, Windows <code>.zip</code> archives, source builds, and SLSA/Cosign signature verification—are documented in <a href="../reference/releases.html">Releases &amp; Pre-Built Binaries</a>.)</em></p>
 <hr />
 <h2 id="step-2-initialize-project-configuration-uirapiatoml"><a class="header" href="#step-2-initialize-project-configuration-uirapiatoml">Step 2. Initialize Project Configuration (<code>uirapia.toml</code>)</a></h2>
@@ -203,6 +220,7 @@ uirapia init
 <pre><code class="language-toml">[scan]
 fail_on = "high"
 max_file_bytes = 4194304
+# max_line_bytes = 65536
 # git_history = "auto"
 
 # [advisories]
@@ -211,6 +229,14 @@ max_file_bytes = 4194304
 
 # [rules]
 # dirs = ["rules/custom"]
+
+# [context]
+# internet_exposed = false
+# mission_impact = "medium"
+
+# [chains]
+# enabled = true
+# max_chains = 64
 </code></pre>
 <p>You can optionally add <code>exclude = ["testdata/corpus"]</code> or <code>max_history_commits = 500</code> under <code>[scan]</code> as your workflow grows (see <a href="../reference/cli.html#configuration-uirapiatoml">CLI &amp; Configuration Reference</a>).</p>
 <hr />
@@ -219,35 +245,52 @@ max_file_bytes = 4194304
 <pre><code class="language-bash">uirapia scan .
 </code></pre>
 <p>Findings write to <code>stdout</code>, while the scan summary writes to <code>stderr</code> so you can pipe structured output cleanly:</p>
-<pre><code class="language-text">[HIGH] UIRAPIA-PY-001 (CWE-78) app/worker.py:42:12 — `subprocess.run` invoked with `shell=True` on dynamic command input.
+<pre><code class="language-text">[HIGH] UIRAPIA-PY-001 (CWE-78) [ssvc: Attend] app/worker.py:42:12 — `subprocess.run` invoked with `shell=True` on dynamic command input.
     | subprocess.run(f"tar -czf {archive} .", shell=True)
-[CRITICAL] UIRAPIA-SEC-001 (CWE-798) config/dev.env:3:1 — Hardcoded AWS access key detected.
+[CRITICAL] UIRAPIA-SEC-001 (CWE-798) [ssvc: Attend] config/dev.env:3:1 — Hardcoded AWS access key detected.
     | AWS_ACCESS_KEY_ID=AKIA************MPLE
-[CRITICAL] UIRAPIA-SCA-001 (CWE-502) requirements.txt:12:1 — Vulnerable dependency `PyYAML@5.3.1` (CVE-2020-14343 [CISA KEV]; upgrade to &gt;= `5.4`; reachable: imported in workspace sources)
+[CRITICAL] UIRAPIA-SCA-001 (CWE-502) [ssvc: Act] requirements.txt:12:1 — Vulnerable dependency `PyYAML@5.3.1` (CVE-2020-14343 [CISA KEV]; upgrade to &gt;= `5.4`; reachable: imported in workspace sources)
     | PyYAML==5.3.1
 
 uirapia: scanned 128 file(s) -&gt; 3 finding(s) (3 &gt;= high, 0 suppressed)
 </code></pre>
-<p>Notice three built-in AppSec safeguards right away:</p>
+<p>Notice four built-in AppSec safeguards right away:</p>
 <ol>
 <li><strong>Redacted snippets:</strong> Secrets are masked (<code>AKIA************MPLE</code>) before reaching your terminal, CI logs, or AI agent context.</li>
 <li><strong>Workspace Import Reachability:</strong> <code>PyYAML</code> is flagged as <code>reachable: imported in workspace sources</code> (<code>high</code> confidence) because your Python files actually <code>import yaml</code>. Transitive packages never imported in your workspace are downgraded to <code>low</code> confidence (<code>reachable: false</code> in JSON/SARIF).</li>
+<li><strong>Deterministic <code>SSVC v2.1</code> + <code>CISA BOD 26-04</code> prioritization &amp; Attack Chains:</strong> Every finding carries an inline <code>[ssvc: Act|Attend|Track*|Track]</code> urgency badge driven by <code>[context]</code> in <code>uirapia.toml</code> (gate CI directly with <code>--fail-on-ssvc act</code>), and correlated cross-domain paths annotate participating findings (<code>UIRAPIA-CHAIN-001..005</code>; opt out via <code>--no-chains</code>).</li>
 <li><strong>Deterministic exit codes:</strong> <code>0</code> (clean / below <code>--fail-on</code>), <code>1</code> (finding met or exceeded <code>--fail-on</code>), <code>2</code> (invalid CLI flag, config, or rule), <code>3</code> (internal I/O/engine error).</li>
 </ol>
+<p><img src="../assets/finding-anatomy.svg" alt="Anatomy of a Uirapia Finding Line" /></p>
 <p>To scan only files changed on your current branch:</p>
 <pre><code class="language-bash">uirapia scan . --diff origin/main --fail-on high
 </code></pre>
+<h3 id="inspect--fix-a-finding-uirapia-rules-explain"><a class="header" href="#inspect--fix-a-finding-uirapia-rules-explain">Inspect &amp; Fix a Finding (<code>uirapia rules explain</code>)</a></h3>
+<p>Always try explaining and fixing a finding before reaching for suppression (Step 5):</p>
+<pre><code class="language-bash"># Works 100% offline for all 58 built-in rules and UIRAPIA-CHAIN-001..005
+uirapia rules explain UIRAPIA-PY-001
+</code></pre>
+<p>Replacing <code>shell=True</code> with an explicit argument sequence fixes <code>UIRAPIA-PY-001</code> cleanly:</p>
+<pre><code class="language-python"># Before (unsafe — invokes a shell)
+subprocess.run(f"tar -czf {archive} .", shell=True, check=True)
+
+# After (safe — explicit argument array)
+subprocess.run(["tar", "-czf", archive, "."], check=True)
+</code></pre>
+<p>For <em>Unsafe → Safe</em> examples covering SQL injection, secrets, SCA dependencies, Kubernetes, and MCP configs, see <strong><a href="./reading-and-fixing-findings.html">Reading Findings, Explaining Rules &amp; Fixing Common Vulnerabilities</a></strong>.</p>
 <hr />
 <h2 id="step-4-sync-live-osvdev-firstorg-epss--cisa-kev-telemetry-optional"><a class="header" href="#step-4-sync-live-osvdev-firstorg-epss--cisa-kev-telemetry-optional">Step 4. Sync Live <code>OSV.dev</code>, <code>FIRST.org EPSS</code> &amp; <code>CISA KEV</code> Telemetry (Optional)</a></h2>
 <p>Because <code>uirapia scan</code> is offline by default, you opt in explicitly whenever you want fresh upstream vulnerability and exploitability data for your workspace lockfiles:</p>
 <pre><code class="language-bash"># Queries OSV.dev + FIRST.org EPSS (30-day exploit probability + percentile) + CISA KEV
-# and caches results locally in .uirapia-advisories.json (pass --no-enrich for OSV.dev only)
+# + CISA Vulnrichment SSVC signals and caches results locally in .uirapia-advisories.json
+# (pass --no-enrich for OSV.dev only)
 uirapia advisories sync .
 
 # Inspect cache coverage and freshness offline
 uirapia advisories status .
 
-# Re-run offline scan in JSON format to see fingerprints, reachable flags, epss, and kev
+# Re-run offline scan in JSON format to see fingerprints, reachable flags, epss, kev,
+# ssvc_decision, and bod_26_04_sla
 uirapia scan . --format json
 </code></pre>
 <p>Every finding in <code>--format json</code> includes a canonical <strong>64-character <code>SHA-256</code> hex <code>fingerprint</code></strong>, which you will use in Step 5.</p>
@@ -284,9 +327,10 @@ uirapia scan . --format json
 </div>
 <hr />
 <h2 id="next-steps-how-to-guides"><a class="header" href="#next-steps-how-to-guides">Next Steps (How-To Guides)</a></h2>
-<p>Now that your first scan is running, pick the task guide you need next:</p>
+<p>Now that your first scan is running, pick the guide you need next:</p>
 <ul>
-<li><strong><a href="../how-to/ai-agents-and-ci.html">AI Code Agents (<code>MCP</code>, <code>Skills</code>), Editors (<code>LSP</code>), and CI/CD</a></strong> — Connect Claude Code, Cursor, Antigravity, Copilot, OpenCode, Neovim/VS Code, and GitHub Actions SARIF uploads.</li>
+<li><strong><a href="./reading-and-fixing-findings.html">Reading Findings, Explaining Rules &amp; Fixing Common Vulnerabilities</a></strong> — Field-by-field finding anatomy, <code>uirapia rules explain</code>, 5 <em>Unsafe → Safe</em> code fixes, and a Fix vs. Suppress guide.</li>
+<li><strong><a href="../how-to/ai-agents-and-ci.html">AI Code Agents (<code>MCP</code>, <code>Skills</code>), Editors (<code>LSP</code>), and CI/CD</a></strong> — Connect Claude Code, Cursor, Antigravity, Copilot, OpenCode, Neovim/VS Code/Helix, and GitHub Actions SARIF uploads.</li>
 <li><strong><a href="../how-to/sbom-openvex-and-sca-triage.html">SBOM Generation (<code>CycloneDX 1.6</code>), <code>OpenVEX v0.2.0</code> &amp; SCA Triage</a></strong> — Export SBOMs, prioritize with Reachability + EPSS + KEV, and manage OpenVEX baselines.</li>
 <li><strong><a href="../how-to/containers-git-history-and-iac.html">Containers (<code>uirapia image</code>), Git History Secrets &amp; Cloud IaC</a></strong> — Scan <code>docker save</code> / <code>podman save</code> archives without Docker, audit Kubernetes/Helm &amp; Terraform, and sweep <code>.git</code> commit history.</li>
 <li><strong><a href="../how-to/custom-rules-and-plugins.html">Custom YAML SAST Rules &amp; Zero-Trust Plugins</a></strong> — Author org-specific <code>Tree-sitter</code> YAML rules and run <code>SHA-256</code>-pinned external plugins.</li>
@@ -300,7 +344,7 @@ uirapia scan . --format json
                                 <i class="fa fa-angle-left"></i>
                             </a>
 
-                            <a rel="next prefetch" href="../how-to/ai-agents-and-ci.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                            <a rel="next prefetch" href="../tutorials/reading-and-fixing-findings.html" class="mobile-nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                                 <i class="fa fa-angle-right"></i>
                             </a>
 
@@ -314,7 +358,7 @@ uirapia scan . --format json
                         <i class="fa fa-angle-left"></i>
                     </a>
 
-                    <a rel="next prefetch" href="../how-to/ai-agents-and-ci.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
+                    <a rel="next prefetch" href="../tutorials/reading-and-fixing-findings.html" class="nav-chapters next" title="Next chapter" aria-label="Next chapter" aria-keyshortcuts="Right">
                         <i class="fa fa-angle-right"></i>
                     </a>
             </nav>
@@ -338,7 +382,7 @@ uirapia scan . --format json
         <script src="../book.js"></script>
 
         <!-- Custom JS scripts -->
-        <script src="../theme/uirapia-book.js?v=74934ce4ecec"></script>
+        <script src="../theme/uirapia-book.js?v=72a2967b5198"></script>
 
 
     </div>

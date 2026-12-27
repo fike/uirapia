@@ -1,0 +1,302 @@
+<!DOCTYPE HTML>
+<html lang="en" class="light" dir="ltr">
+    <head>
+        <!-- Book generated using mdBook -->
+        <meta charset="UTF-8">
+        <title>ADR 0018: Deterministic Multi-Domain Attack-Chain Correlation - Uirapia Documentation</title>
+
+
+        <!-- Custom HTML head -->
+        <!-- SPDX-License-Identifier: Apache-2.0 -->
+        <meta name="color-scheme" content="light dark">
+        <link rel="preload" href="../../assets/fonts/bricolage-grotesque-latin.woff2" as="font" type="font/woff2" crossorigin>
+        <link rel="preload" href="../../assets/fonts/work-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
+        <link rel="preload" href="../../assets/fonts/jetbrains-mono-latin.woff2" as="font" type="font/woff2" crossorigin>
+        <script>
+        try {
+          const scheme = localStorage.getItem("color-scheme");
+          if (scheme === "light" || scheme === "dark") {
+            localStorage.setItem("mdbook-theme", scheme === "dark" ? "coal" : "light");
+          } else {
+            const saved = localStorage.getItem("mdbook-theme");
+            if (saved === "rust") localStorage.setItem("mdbook-theme", "light");
+            else if (saved === "navy" || saved === "ayu") localStorage.setItem("mdbook-theme", "coal");
+          }
+        } catch {}
+        </script>
+
+        <meta name="description" content="Official documentation for Uirapia — single-binary Rust 2024 AppSec engine (Tree-sitter SAST, SIMD Secrets, Reachable OSV SCA, Cloud IaC, OCI images, MCP &amp; LSP).">
+        <meta name="viewport" content="width=device-width, initial-scale=1">
+        <meta name="theme-color" content="#ffffff">
+
+        <link rel="icon" href="../favicon.svg">
+        <link rel="stylesheet" href="../css/variables.css">
+        <link rel="stylesheet" href="../css/general.css">
+        <link rel="stylesheet" href="../css/chrome.css">
+        <link rel="stylesheet" href="../css/print.css" media="print">
+
+        <!-- Fonts -->
+        <link rel="stylesheet" href="../FontAwesome/css/font-awesome.css">
+
+        <!-- Highlight.js Stylesheets -->
+        <link rel="stylesheet" href="../highlight.css">
+        <link rel="stylesheet" href="../tomorrow-night.css">
+        <link rel="stylesheet" href="../ayu-highlight.css">
+
+        <!-- Custom theme stylesheets -->
+        <link rel="stylesheet" href="../theme/uirapia-book.css?v=2a5c90a06cd6">
+
+    </head>
+    <body class="sidebar-visible no-js">
+    <a class="uirapia-skip-link" href="#main-content">Skip to main content</a>
+    <div id="body-container">
+        <!-- Provide site root to javascript -->
+        <script>
+            var path_to_root = "../";
+            var default_theme = window.matchMedia("(prefers-color-scheme: dark)").matches ? "coal" : "light";
+        </script>
+
+        <!-- Work around some values being stored in localStorage wrapped in quotes -->
+        <script>
+            try {
+                var theme = localStorage.getItem('mdbook-theme');
+                var sidebar = localStorage.getItem('mdbook-sidebar');
+
+                if (theme.startsWith('"') && theme.endsWith('"')) {
+                    localStorage.setItem('mdbook-theme', theme.slice(1, theme.length - 1));
+                }
+
+                if (sidebar.startsWith('"') && sidebar.endsWith('"')) {
+                    localStorage.setItem('mdbook-sidebar', sidebar.slice(1, sidebar.length - 1));
+                }
+            } catch (e) { }
+        </script>
+
+        <!-- Set the theme before any content is loaded, prevents flash -->
+        <script>
+            var theme;
+            try { theme = localStorage.getItem('mdbook-theme'); } catch(e) { }
+            if (theme === null || theme === undefined) { theme = default_theme; }
+            var html = document.querySelector('html');
+            html.classList.remove('light')
+            html.classList.add(theme);
+            var body = document.querySelector('body');
+            body.classList.remove('no-js')
+            body.classList.add('js');
+        </script>
+
+        <input type="checkbox" id="sidebar-toggle-anchor" class="hidden">
+
+        <!-- Hide / unhide sidebar before it is displayed -->
+        <script>
+            var body = document.querySelector('body');
+            var sidebar = null;
+            var sidebar_toggle = document.getElementById("sidebar-toggle-anchor");
+            if (document.body.clientWidth >= 1080) {
+                try { sidebar = localStorage.getItem('mdbook-sidebar'); } catch(e) { }
+                sidebar = sidebar || 'visible';
+            } else {
+                sidebar = 'hidden';
+            }
+            sidebar_toggle.checked = sidebar === 'visible';
+            body.classList.remove('sidebar-visible');
+            body.classList.add("sidebar-" + sidebar);
+        </script>
+
+        <nav id="sidebar" class="sidebar" aria-label="Table of contents">
+            <div class="sidebar-scrollbox">
+                <ol class="chapter"><li class="chapter-item expanded affix "><a href="../index.html">Documentation Hub</a></li><li class="chapter-item expanded affix "><li class="part-title">Tutorials</li><li class="chapter-item expanded "><a href="../tutorials/quickstart.html"><strong aria-hidden="true">1.</strong> Quickstart: First Scan, Advisory Sync & Suppression</a></li><li class="chapter-item expanded "><a href="../tutorials/reading-and-fixing-findings.html"><strong aria-hidden="true">2.</strong> Reading Findings & Fixing Vulnerabilities</a></li><li class="chapter-item expanded affix "><li class="part-title">How-To Guides</li><li class="chapter-item expanded "><a href="../how-to/ai-agents-and-ci.html"><strong aria-hidden="true">3.</strong> AI Code Agents (MCP, Skills), LSP & CI/CD</a></li><li class="chapter-item expanded "><a href="../how-to/sbom-openvex-and-sca-triage.html"><strong aria-hidden="true">4.</strong> SBOM (CycloneDX 1.6), OpenVEX & SCA Triage</a></li><li class="chapter-item expanded "><a href="../how-to/containers-git-history-and-iac.html"><strong aria-hidden="true">5.</strong> Containers (OCI), Git History & Cloud IaC</a></li><li class="chapter-item expanded "><a href="../how-to/custom-rules-and-plugins.html"><strong aria-hidden="true">6.</strong> Custom YAML SAST Rules & Zero-Trust Plugins</a></li><li class="chapter-item expanded affix "><li class="part-title">Reference</li><li class="chapter-item expanded "><a href="../reference/cli.html"><strong aria-hidden="true">7.</strong> CLI Subcommands, Flags, uirapia.toml & MCP/LSP</a></li><li class="chapter-item expanded "><a href="../reference/rules.html"><strong aria-hidden="true">8.</strong> Built-in Detection Rules Catalog (58 Rules)</a></li><li class="chapter-item expanded "><a href="../reference/releases.html"><strong aria-hidden="true">9.</strong> Releases, Binaries & Changelog</a></li><li class="chapter-item expanded affix "><li class="part-title">Explanation & Security</li><li class="chapter-item expanded "><a href="../explanation/appsec-concepts-and-glossary.html"><strong aria-hidden="true">10.</strong> Modern AppSec Concepts & Glossary</a></li><li class="chapter-item expanded "><a href="../explanation/motivation-and-architecture.html"><strong aria-hidden="true">11.</strong> Motivation & Single-Pass Architecture</a></li><li class="chapter-item expanded "><a href="../explanation/benchmarks-and-comparison.html"><strong aria-hidden="true">12.</strong> Empirical Benchmarks & Competitor Comparison</a></li><li class="chapter-item expanded "><a href="../explanation/roadmap.html"><strong aria-hidden="true">13.</strong> Project Roadmap & Maintenance Policy</a></li><li class="chapter-item expanded "><a href="../security/assurance-case.html"><strong aria-hidden="true">14.</strong> Security Assurance Case & Requirements</a></li><li class="chapter-item expanded "><a href="../security/threat-model.html"><strong aria-hidden="true">15.</strong> STRIDE Threat Model & Defensive Controls</a></li><li class="chapter-item expanded affix "><li class="part-title">Architecture Decision Records</li><li class="chapter-item expanded "><a href="../adr/0001-architecture-and-agentic-workflow.html"><strong aria-hidden="true">16.</strong> ADR 0001: Single-Binary Rust & Multi-Agent Harness</a></li><li class="chapter-item expanded "><a href="../adr/0002-mvp-v0-1-engine-and-protocols.html"><strong aria-hidden="true">17.</strong> ADR 0002: MVP v0.1 Engines, Protocols & Dependencies</a></li><li class="chapter-item expanded "><a href="../adr/0003-modular-plugins-and-roadmap.html"><strong aria-hidden="true">18.</strong> ADR 0003: Compact Core & Modular Plugin Architecture</a></li><li class="chapter-item expanded "><a href="../adr/0004-static-website-mdbook-and-tech-writer.html"><strong aria-hidden="true">19.</strong> ADR 0004: Static Website, mdBook & Tech Writer Harness</a></li><li class="chapter-item expanded "><a href="../adr/0005-zero-alloc-k8s-helm-terraform-iac.html"><strong aria-hidden="true">20.</strong> ADR 0005: Zero-Allocation Kubernetes, Helm & Terraform IaC</a></li><li class="chapter-item expanded "><a href="../adr/0006-native-cyclonedx-sbom-and-openvex.html"><strong aria-hidden="true">21.</strong> ADR 0006: Native CycloneDX 1.6 SBOM & OpenVEX v0.2.0</a></li><li class="chapter-item expanded "><a href="../adr/0007-streaming-git-history-secret-scanning.html"><strong aria-hidden="true">22.</strong> ADR 0007: Streaming Git History Secret Scanning</a></li><li class="chapter-item expanded "><a href="../adr/0008-streaming-oci-container-image-inspection.html"><strong aria-hidden="true">23.</strong> ADR 0008: Streaming OCI Container Image Inspection</a></li><li class="chapter-item expanded "><a href="../adr/0009-zero-trust-subprocess-plugin-dispatcher.html"><strong aria-hidden="true">24.</strong> ADR 0009: Zero-Trust Subprocess Plugin Dispatcher</a></li><li class="chapter-item expanded "><a href="../adr/0010-agentic-mcp-triage-and-advisory-telemetry.html"><strong aria-hidden="true">25.</strong> ADR 0010: Agentic MCP Triage & Advisory Telemetry</a></li><li class="chapter-item expanded "><a href="../adr/0011-declarative-yaml-custom-sast-rules.html"><strong aria-hidden="true">26.</strong> ADR 0011: Declarative YAML Custom SAST Rule Packs</a></li><li class="chapter-item expanded "><a href="../adr/0012-live-epss-kev-sync-and-pnpm-yarn-lockfiles.html"><strong aria-hidden="true">27.</strong> ADR 0012: Live EPSS/KEV Sync & pnpm/Yarn Lockfiles</a></li><li class="chapter-item expanded "><a href="../adr/0013-sumex-osxcross-macos-release-builds.html"><strong aria-hidden="true">28.</strong> ADR 0013: Sumex osxcross macOS Release Cross-Builds</a></li><li class="chapter-item expanded "><a href="../adr/0014-compact-cisa-vulnrichment-ssvc-index.html"><strong aria-hidden="true">29.</strong> ADR 0014: Compact CISA Vulnrichment SSVC Signal Sync</a></li><li class="chapter-item expanded "><a href="../adr/0015-deterministic-ssvc-v2-1-and-cisa-bod-26-04-engine.html"><strong aria-hidden="true">30.</strong> ADR 0015: Deterministic SSVC v2.1 & CISA BOD 26-04 Engine</a></li><li class="chapter-item expanded "><a href="../adr/0016-multi-source-oasis-csaf-2-0-vex-ingestion-and-precedence.html"><strong aria-hidden="true">31.</strong> ADR 0016: Multi-Source OASIS CSAF 2.0 (csaf_vex) & VEX Precedence</a></li><li class="chapter-item expanded "><a href="../adr/0017-cyclonedx-1-6-aibom-and-omnibor-artifact-hashes.html"><strong aria-hidden="true">32.</strong> ADR 0017: CycloneDX 1.6 AIBOM & OmniBOR (gitoid:blob:sha256) Hashes</a></li><li class="chapter-item expanded "><a href="../adr/0018-deterministic-multi-domain-attack-chain-correlation.html" class="active"><strong aria-hidden="true">33.</strong> ADR 0018: Deterministic Multi-Domain Attack-Chain Correlation</a></li></ol>
+            </div>
+            <div id="sidebar-resize-handle" class="sidebar-resize-handle">
+                <div class="sidebar-resize-indicator"></div>
+            </div>
+        </nav>
+
+        <!-- Track and set sidebar scroll position -->
+        <script>
+            var sidebarScrollbox = document.querySelector('#sidebar .sidebar-scrollbox');
+            sidebarScrollbox.addEventListener('click', function(e) {
+                if (e.target.tagName === 'A') {
+                    sessionStorage.setItem('sidebar-scroll', sidebarScrollbox.scrollTop);
+                }
+            }, { passive: true });
+            var sidebarScrollTop = sessionStorage.getItem('sidebar-scroll');
+            sessionStorage.removeItem('sidebar-scroll');
+            if (sidebarScrollTop) {
+                // preserve sidebar scroll position when navigating via links within sidebar
+                sidebarScrollbox.scrollTop = sidebarScrollTop;
+            } else {
+                // scroll sidebar to current active section when navigating via "next/previous chapter" buttons
+                var activeSection = document.querySelector('#sidebar .active');
+                if (activeSection) {
+                    activeSection.scrollIntoView({ block: 'center' });
+                }
+            }
+        </script>
+
+        <div id="page-wrapper" class="page-wrapper">
+
+            <div class="page">
+                                <div id="menu-bar-hover-placeholder"></div>
+                <div id="menu-bar" class="menu-bar sticky">
+                    <div class="left-buttons">
+                        <label id="sidebar-toggle" class="icon-button" for="sidebar-toggle-anchor" title="Toggle Table of Contents" aria-label="Toggle Table of Contents" aria-controls="sidebar">
+                            <i class="fa fa-bars"></i>
+                        </label>
+                        <button id="theme-toggle" class="icon-button" type="button" title="Change theme" aria-label="Change theme" aria-haspopup="true" aria-expanded="false" aria-controls="theme-list">
+                            <i class="fa fa-paint-brush"></i>
+                        </button>
+                        <ul id="theme-list" class="theme-popup" aria-label="Themes" role="menu">
+                            <li role="none"><button role="menuitem" class="theme" id="light">Light</button></li>
+                            <li role="none"><button role="menuitem" class="theme" id="coal">Coal</button></li>
+                        </ul>
+                        <button id="search-toggle" class="icon-button" type="button" title="Search. (Shortkey: s)" aria-label="Toggle Searchbar" aria-expanded="false" aria-keyshortcuts="S" aria-controls="searchbar">
+                            <i class="fa fa-search"></i>
+                        </button>
+                    </div>
+
+                    <div class="menu-title">Uirapia Documentation</div>
+
+                    <div class="right-buttons">
+                        <a class="uirapia-home-link" href="../../" aria-label="Uirapia Home"><span aria-hidden="true">&#8592;</span> <span class="uirapia-home-full">Uirapia</span> <span>Home</span></a>
+                        <a href="../print.html" title="Print this book" aria-label="Print this book">
+                            <i id="print-button" class="fa fa-print"></i>
+                        </a>
+                        <a href="https://github.com/fike/uirapia" title="Git repository" aria-label="Git repository">
+                            <i id="git-repository-button" class="fa fa-github"></i>
+                        </a>
+                        <a href="https://github.com/fike/uirapia/edit/main/docs/adr/0018-deterministic-multi-domain-attack-chain-correlation.md" title="Suggest an edit" aria-label="Suggest an edit">
+                            <i id="git-edit-button" class="fa fa-edit"></i>
+                        </a>
+
+                    </div>
+                </div>
+
+                <div id="search-wrapper" class="hidden">
+                    <form id="searchbar-outer" class="searchbar-outer">
+                        <input type="search" id="searchbar" name="searchbar" placeholder="Search this book ..." aria-controls="searchresults-outer" aria-describedby="searchresults-header">
+                    </form>
+                    <div id="searchresults-outer" class="searchresults-outer hidden">
+                        <div id="searchresults-header" class="searchresults-header"></div>
+                        <ul id="searchresults">
+                        </ul>
+                    </div>
+                </div>
+
+                <!-- Apply ARIA attributes after the sidebar and the sidebar toggle button are added to the DOM -->
+                <script>
+                    document.getElementById('sidebar-toggle').setAttribute('aria-expanded', sidebar === 'visible');
+                    document.getElementById('sidebar').setAttribute('aria-hidden', sidebar !== 'visible');
+                    Array.from(document.querySelectorAll('#sidebar a')).forEach(function(link) {
+                        link.setAttribute('tabIndex', sidebar === 'visible' ? 0 : -1);
+                    });
+                </script>
+
+                <div id="content" class="content">
+                    <main id="main-content" tabindex="-1">
+                        <h1 id="adr-0018-deterministic-multi-domain-attack-chain-correlation"><a class="header" href="#adr-0018-deterministic-multi-domain-attack-chain-correlation">ADR 0018: Deterministic Multi-Domain Attack-Chain Correlation</a></h1>
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+<ul>
+<li><strong>Status:</strong> Accepted</li>
+<li><strong>Date:</strong> 2026-12-26</li>
+<li><strong>License:</strong> Apache-2.0</li>
+</ul>
+<h2 id="context"><a class="header" href="#context">Context</a></h2>
+<p>Recent frontier AI offensive evaluations and incidents—including the July 2026 Hugging Face / OpenAI security report and the UK AISI <em>The Last Ones</em> 32-step cyber range cited at CERT.br 14º Fórum de CSIRTs 2026—show that automated attackers routinely chain <strong>Medium</strong> and <strong>Low</strong> findings across infrastructure manifests, dependencies, secrets, CI/CD pipelines, and application code at machine scale. Defending purely via cloud frontier LLM correlation runs into prohibitive token budgets (<code>10×100M</code> tokens) and compliance refusals.</p>
+<p>Because Uirapia already evaluates <strong>SAST</strong>, <strong>Secrets</strong>, <strong>Workspace Import Reachability SCA</strong>, and <strong>IaC / Kubernetes / Helm / Terraform / OCI / Sumex / MCP</strong> findings in a single offline pass, it can correlate high-signal cross-domain <strong>attack chains deterministically</strong> in Rust—without introducing false-positive alert fatigue on isolated Low/Medium findings and without outbound LLM calls.</p>
+<h2 id="considered-alternatives"><a class="header" href="#considered-alternatives">Considered Alternatives</a></h2>
+<ol>
+<li><strong>Blanket severity uplift on Medium/Low findings:</strong> Rejected. Promoting isolated flaws destroys triage signal, causes alert fatigue, and churns <code>.uirapia-baseline.json</code> and <code>OpenVEX v0.2.0</code> suppressions.</li>
+<li><strong>Unbounded $O(N^2)$ graph correlation or LLM-in-the-loop correlation:</strong> Rejected. Pairwise correlation over adversarial repositories with thousands of identical findings creates algorithmic-complexity DoS ($O(N^2)$ CPU/RAM), while cloud LLM calls break Uirapia's offline single-binary architecture and latency budget.</li>
+<li><strong>Bounded, bucket-indexed $O(N)$ deterministic post-scan correlation (<code>uirapia-core::chains</code>):</strong> Chosen. Runs once over already-collected active <code>Vec&lt;Finding&gt;</code> after VEX/SSVC evaluation with strict input, bucket, per-role representative, chain, and step caps, emitting synthetic chain metadata while leaving individual finding severities, fingerprints, and SSVC decisions completely immutable.</li>
+</ol>
+<h2 id="decision"><a class="header" href="#decision">Decision</a></h2>
+<h3 id="1-crate-boundaries--zero-new-dependencies"><a class="header" href="#1-crate-boundaries--zero-new-dependencies">1. Crate Boundaries &amp; Zero New Dependencies</a></h3>
+<ul>
+<li>Add <code>crates/uirapia-core/src/chains.rs</code> re-exported from <code>uirapia-core</code> with zero new third-party crates (<code>Cargo.toml</code>, <code>Cargo.lock</code>, and <code>deny.toml</code> unchanged).</li>
+<li>Extend <code>Finding</code> with backward-compatible <code>#[serde(default, skip_serializing_if = "Vec::is_empty")] pub attack_chains: Vec&lt;FindingChainSummary&gt;</code>.</li>
+<li>Extend <code>UirapiaConfig</code> with <code>[chains]</code> (<code>enabled: bool</code> default <code>true</code>, <code>max_chains: Option&lt;usize&gt;</code> validated in <code>1..=MAX_ATTACK_CHAINS_CAP</code>).</li>
+<li>Wire post-VEX correlation in <code>crates/uirapia-cli/src/scan_engine.rs</code> (<code>ChainScopeMode::WorkspaceBuckets</code>) and <code>crates/uirapia-cli/src/image_cmd.rs</code> (<code>ChainScopeMode::SingleWorkload</code>).</li>
+<li>Surface chains via <code>crates/uirapia-sarif</code> (<code>relatedLocations</code> + <code>properties</code>), <code>crates/uirapia-mcp</code> (<code>include_chains</code> + <code>attack_chains</code>), and <code>crates/uirapia-cli</code> (<code>--no-chains</code>, text badges/section, JSON, and <code>stderr</code> summary).</li>
+</ul>
+<h3 id="2-workload-scope-isolation--strict-on-resource-bounds"><a class="header" href="#2-workload-scope-isolation--strict-on-resource-bounds">2. Workload Scope Isolation &amp; Strict $O(N)$ Resource Bounds</a></h3>
+<p><code>derive_workload_scope(path)</code> isolates monorepo workloads (<code>services/&lt;name&gt;</code>, <code>apps/&lt;name&gt;</code>, <code>packages/&lt;name&gt;</code>, <code>crates/&lt;name&gt;</code>, <code>microservices/&lt;name&gt;</code>, <code>modules/&lt;name&gt;</code>, <code>workloads/&lt;name&gt;</code>), individual GitHub Actions workflows (<code>.github/workflows/&lt;file&gt;</code>), and <code>.sumex</code>, while grouping root-level shared manifests (<code>k8s/</code>, <code>deploy/</code>, <code>terraform/</code>, <code>src/</code>, <code>.agents/</code>, etc.) under <code>"."</code>.</p>
+<p>Bounded constants enforced in <code>correlate_attack_chains</code>:</p>
+<ul>
+<li><code>MAX_CORRELATION_INPUT_FINDINGS = 50_000</code></li>
+<li><code>MAX_BUCKETS = 256</code></li>
+<li>Top-2 distinct-fingerprint representatives per <code>(scope, role)</code> slot (preferring distinct <code>rule_id</code> for the second slot)</li>
+<li><code>DEFAULT_MAX_ATTACK_CHAINS = 64</code> (configurable up to <code>MAX_ATTACK_CHAINS_CAP = 256</code>)</li>
+<li><code>MAX_CHAIN_STEPS = 4</code></li>
+<li><code>MAX_RELATED_LOCATIONS_PER_RESULT = 16</code></li>
+</ul>
+<h3 id="3-five-deterministic-cross-domain-chain-patterns"><a class="header" href="#3-five-deterministic-cross-domain-chain-patterns">3. Five Deterministic Cross-Domain Chain Patterns</a></h3>
+<p>Each chain produces a deterministic identifier <code>format!("{pattern_id}:{short_hex}")</code> using the first 16 hex chars of <code>compute_fingerprint("attack-chain-v1", pattern_id, &amp;ordered_step_fingerprints)</code>:</p>
+<div class="table-wrapper"><table><thead><tr><th style="text-align: left">Pattern ID</th><th style="text-align: left">Title</th><th style="text-align: left">Required Capabilities</th><th style="text-align: left">Priority &amp; SSVC Hint</th></tr></thead><tbody>
+<tr><td style="text-align: left"><code>UIRAPIA-CHAIN-001</code></td><td style="text-align: left">Exposed/Privileged Infrastructure → Application/Dependency Exploitation</td><td style="text-align: left">Exposure or Privileged + App/Dep Sink (<code>reachable != Some(false)</code>) in same scope (optional 3rd step: complementary Exposure/Privileged or Credential)</td><td style="text-align: left"><code>Critical</code>/<code>Act</code> for 3-step or <code>internet_exposed</code>; else <code>High</code>/<code>Attend</code></td></tr>
+<tr><td style="text-align: left"><code>UIRAPIA-CHAIN-002</code></td><td style="text-align: left">Agent / MCP Surface → Application Sink or Credential Pivot</td><td style="text-align: left">Agent/MCP (bucket or root <code>"."</code>) + Pivot Sink (<code>reachable == Some(true)</code> for SCA) or Credential (distinct finding)</td><td style="text-align: left"><code>Critical</code>/<code>Act</code> for 3-step or <code>UIRAPIA-MCP-003</code> + Credential; else <code>High</code>/<code>Attend</code></td></tr>
+<tr><td style="text-align: left"><code>UIRAPIA-CHAIN-003</code></td><td style="text-align: left">Credential Exposure → Exposed Runtime or Exploitable Sink</td><td style="text-align: left">Credential (or <code>CWE-327</code> weak crypto, scoped strictly to <code>CHAIN-003</code> and excluded from agent/CI credential pivots) + (Exposure, Privileged, or Pivot Sink) across <strong>distinct <code>EngineKind</code></strong></td><td style="text-align: left"><code>Critical</code>/<code>Act</code> for <code>Secrets</code>/<code>IMG-002</code>/<code>MCP-002</code>/<code>CWE-798</code>; else <code>High</code>/<code>Attend</code></td></tr>
+<tr><td style="text-align: left"><code>UIRAPIA-CHAIN-004</code></td><td style="text-align: left">CI/CD Supply-Chain Drift → Untrusted Execution or Token Exposure</td><td style="text-align: left">CI Supply Chain (<code>GHA-001</code>/<code>SUMEX-004</code>) + (CI Exec/Token in same bucket or Credential in bucket/<code>"."</code>)</td><td style="text-align: left"><code>Critical</code>/<code>Act</code> for <code>GHA-002</code>/<code>SUMEX-002</code> or Credential; else <code>High</code>/<code>Attend</code></td></tr>
+<tr><td style="text-align: left"><code>UIRAPIA-CHAIN-005</code></td><td style="text-align: left">Privileged Container/Cloud Posture → Network or Data Exposure</td><td style="text-align: left">(Exposure or Unencrypted Data) + Privileged Runtime with <strong>distinct <code>rule_id</code></strong></td><td style="text-align: left"><code>Critical</code>/<code>Act</code> if any step is <code>Critical</code> or high-risk pair (<code>TF-001</code>/<code>TF-002</code>/<code>K8S-002</code> × <code>K8S-001</code>/<code>K8S-004</code>/<code>TF-004</code>); else <code>High</code>/<code>Attend</code></td></tr>
+</tbody></table>
+</div>
+<h3 id="4-immutability-sarif-210-cli--mcp-schema"><a class="header" href="#4-immutability-sarif-210-cli--mcp-schema">4. Immutability, SARIF 2.1.0, CLI &amp; MCP Schema</a></h3>
+<ul>
+<li><strong>Signal Integrity:</strong> Correlation runs <em>after</em> VEX suppression (so suppressed findings cannot form phantom chains) and <strong>never</strong> mutates individual <code>severity</code>, <code>fingerprint</code>, <code>legacy_fingerprint</code>, or <code>ssvc_decision</code>.</li>
+<li><strong>SARIF 2.1.0:</strong> <code>findings_to_sarif_with_chains</code> emits <code>properties.attack_chains</code> and deduplicated <code>relatedLocations[]</code> (1-based <code>id</code>, capped at <code>16</code> per result) on participating results, plus <code>run.properties.attack_chains</code> when non-empty.</li>
+<li><strong>CLI &amp; Config:</strong> Enabled by default; opt out via <code>--no-chains</code> or <code>[chains] enabled = false</code>. Invalid <code>[chains].max_chains</code> (<code>0</code> or <code>&gt; 256</code>) fails closed with exit code <code>2</code>.</li>
+<li><strong>MCP (<code>uirapia_scan</code>):</strong> Accepts <code>include_chains: bool</code> (default <code>true</code>), sanitizes all chain metadata and peer fingerprints against prompt/control-character injection, and returns top-level <code>attack_chains</code> summary alongside paginated findings.</li>
+</ul>
+<h2 id="consequences"><a class="header" href="#consequences">Consequences</a></h2>
+<ul>
+<li><strong>Positive:</strong> Highlights real multi-step exploit paths built from Low/Medium flaws in linear $O(N)$ time with zero extra disk I/O, zero network calls, and stable baseline/OpenVEX fingerprints.</li>
+<li><strong>Trade-offs / Risks:</strong> Heuristic scope bucketing and top-2 representative slots trade exhaustive path enumeration for guaranteed bounded $O(N)$ execution. Uncommon custom monorepo directory layouts outside the allowlist fall back to first-segment or root <code>"."</code> bucketing.</li>
+<li><strong>Security &amp; License Impact:</strong> Zero new dependencies (<code>deny.toml</code> unchanged). Strict caps prevent algorithmic complexity DoS (<code>CWE-400</code>); all emitted chain strings pass terminal/MCP sanitization (<code>CWE-150</code>, <code>CWE-94</code>). Documented in <code>docs/security/threat-model.md</code> and <code>docs/security/assurance-case.md</code>.</li>
+</ul>
+
+                    </main>
+
+                    <nav class="nav-wrapper" aria-label="Page navigation">
+                        <!-- Mobile navigation buttons -->
+                            <a rel="prev" href="../adr/0017-cyclonedx-1-6-aibom-and-omnibor-artifact-hashes.html" class="mobile-nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                                <i class="fa fa-angle-left"></i>
+                            </a>
+
+
+                        <div style="clear: both"></div>
+                    </nav>
+                </div>
+            </div>
+
+            <nav class="nav-wide-wrapper" aria-label="Page navigation">
+                    <a rel="prev" href="../adr/0017-cyclonedx-1-6-aibom-and-omnibor-artifact-hashes.html" class="nav-chapters previous" title="Previous chapter" aria-label="Previous chapter" aria-keyshortcuts="Left">
+                        <i class="fa fa-angle-left"></i>
+                    </a>
+
+            </nav>
+
+        </div>
+
+
+
+
+        <script>
+            window.playground_copyable = true;
+        </script>
+
+
+        <script src="../elasticlunr.min.js"></script>
+        <script src="../mark.min.js"></script>
+        <script src="../searcher.js"></script>
+
+        <script src="../clipboard.min.js"></script>
+        <script src="../highlight.js"></script>
+        <script src="../book.js"></script>
+
+        <!-- Custom JS scripts -->
+        <script src="../theme/uirapia-book.js?v=72a2967b5198"></script>
+
+
+    </div>
+    </body>
+</html>

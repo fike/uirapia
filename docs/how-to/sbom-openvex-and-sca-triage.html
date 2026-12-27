@@ -7,13 +7,29 @@
 
 
         <!-- Custom HTML head -->
-        
-        <meta name="description" content="">
+        <!-- SPDX-License-Identifier: Apache-2.0 -->
+        <meta name="color-scheme" content="light dark">
+        <link rel="preload" href="../../assets/fonts/bricolage-grotesque-latin.woff2" as="font" type="font/woff2" crossorigin>
+        <link rel="preload" href="../../assets/fonts/work-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
+        <link rel="preload" href="../../assets/fonts/jetbrains-mono-latin.woff2" as="font" type="font/woff2" crossorigin>
+        <script>
+        try {
+          const scheme = localStorage.getItem("color-scheme");
+          if (scheme === "light" || scheme === "dark") {
+            localStorage.setItem("mdbook-theme", scheme === "dark" ? "coal" : "light");
+          } else {
+            const saved = localStorage.getItem("mdbook-theme");
+            if (saved === "rust") localStorage.setItem("mdbook-theme", "light");
+            else if (saved === "navy" || saved === "ayu") localStorage.setItem("mdbook-theme", "coal");
+          }
+        } catch {}
+        </script>
+
+        <meta name="description" content="Official documentation for Uirapia — single-binary Rust 2024 AppSec engine (Tree-sitter SAST, SIMD Secrets, Reachable OSV SCA, Cloud IaC, OCI images, MCP &amp; LSP).">
         <meta name="viewport" content="width=device-width, initial-scale=1">
         <meta name="theme-color" content="#ffffff">
 
         <link rel="icon" href="../favicon.svg">
-        <link rel="shortcut icon" href="../favicon.png">
         <link rel="stylesheet" href="../css/variables.css">
         <link rel="stylesheet" href="../css/general.css">
         <link rel="stylesheet" href="../css/chrome.css">
@@ -21,7 +37,6 @@
 
         <!-- Fonts -->
         <link rel="stylesheet" href="../FontAwesome/css/font-awesome.css">
-        <link rel="stylesheet" href="../fonts/fonts.css">
 
         <!-- Highlight.js Stylesheets -->
         <link rel="stylesheet" href="../highlight.css">
@@ -29,10 +44,11 @@
         <link rel="stylesheet" href="../ayu-highlight.css">
 
         <!-- Custom theme stylesheets -->
-        <link rel="stylesheet" href="../theme/uirapia-book.css?v=5d51d2551099">
+        <link rel="stylesheet" href="../theme/uirapia-book.css?v=2a5c90a06cd6">
 
     </head>
     <body class="sidebar-visible no-js">
+    <a class="uirapia-skip-link" href="#main-content">Skip to main content</a>
     <div id="body-container">
         <!-- Provide site root to javascript -->
         <script>
@@ -89,7 +105,7 @@
 
         <nav id="sidebar" class="sidebar" aria-label="Table of contents">
             <div class="sidebar-scrollbox">
-                <ol class="chapter"><li class="chapter-item expanded affix "><a href="../index.html">Documentation Hub</a></li><li class="chapter-item expanded affix "><li class="part-title">Tutorials</li><li class="chapter-item expanded "><a href="../tutorials/quickstart.html"><strong aria-hidden="true">1.</strong> Quickstart: First Scan, Advisory Sync & Suppression</a></li><li class="chapter-item expanded affix "><li class="part-title">How-To Guides</li><li class="chapter-item expanded "><a href="../how-to/ai-agents-and-ci.html"><strong aria-hidden="true">2.</strong> AI Code Agents (MCP, Skills), LSP & CI/CD</a></li><li class="chapter-item expanded "><a href="../how-to/sbom-openvex-and-sca-triage.html" class="active"><strong aria-hidden="true">3.</strong> SBOM (CycloneDX 1.6), OpenVEX & SCA Triage</a></li><li class="chapter-item expanded "><a href="../how-to/containers-git-history-and-iac.html"><strong aria-hidden="true">4.</strong> Containers (OCI), Git History & Cloud IaC</a></li><li class="chapter-item expanded "><a href="../how-to/custom-rules-and-plugins.html"><strong aria-hidden="true">5.</strong> Custom YAML SAST Rules & Zero-Trust Plugins</a></li><li class="chapter-item expanded affix "><li class="part-title">Reference</li><li class="chapter-item expanded "><a href="../reference/cli.html"><strong aria-hidden="true">6.</strong> CLI Subcommands, Flags, uirapia.toml & MCP/LSP</a></li><li class="chapter-item expanded "><a href="../reference/rules.html"><strong aria-hidden="true">7.</strong> Built-in Detection Rules Catalog (56 Rules)</a></li><li class="chapter-item expanded "><a href="../reference/releases.html"><strong aria-hidden="true">8.</strong> Releases, Binaries & Changelog</a></li><li class="chapter-item expanded affix "><li class="part-title">Explanation & Security</li><li class="chapter-item expanded "><a href="../explanation/appsec-concepts-and-glossary.html"><strong aria-hidden="true">9.</strong> Modern AppSec Concepts & Glossary</a></li><li class="chapter-item expanded "><a href="../explanation/motivation-and-architecture.html"><strong aria-hidden="true">10.</strong> Motivation & Single-Pass Architecture</a></li><li class="chapter-item expanded "><a href="../explanation/benchmarks-and-comparison.html"><strong aria-hidden="true">11.</strong> Empirical Benchmarks & Competitor Comparison</a></li><li class="chapter-item expanded "><a href="../explanation/roadmap.html"><strong aria-hidden="true">12.</strong> Project Roadmap & Maintenance Policy</a></li><li class="chapter-item expanded "><a href="../security/assurance-case.html"><strong aria-hidden="true">13.</strong> Security Assurance Case & Requirements</a></li><li class="chapter-item expanded "><a href="../security/threat-model.html"><strong aria-hidden="true">14.</strong> STRIDE Threat Model & Defensive Controls</a></li><li class="chapter-item expanded affix "><li class="part-title">Architecture Decision Records</li><li class="chapter-item expanded "><a href="../adr/0001-architecture-and-agentic-workflow.html"><strong aria-hidden="true">15.</strong> ADR 0001: Single-Binary Rust & Multi-Agent Harness</a></li><li class="chapter-item expanded "><a href="../adr/0002-mvp-v0-1-engine-and-protocols.html"><strong aria-hidden="true">16.</strong> ADR 0002: MVP v0.1 Engines, Protocols & Dependencies</a></li><li class="chapter-item expanded "><a href="../adr/0003-modular-plugins-and-roadmap.html"><strong aria-hidden="true">17.</strong> ADR 0003: Compact Core & Modular Plugin Architecture</a></li><li class="chapter-item expanded "><a href="../adr/0004-static-website-mdbook-and-tech-writer.html"><strong aria-hidden="true">18.</strong> ADR 0004: Static Website, mdBook & Tech Writer Harness</a></li><li class="chapter-item expanded "><a href="../adr/0005-zero-alloc-k8s-helm-terraform-iac.html"><strong aria-hidden="true">19.</strong> ADR 0005: Zero-Allocation Kubernetes, Helm & Terraform IaC</a></li><li class="chapter-item expanded "><a href="../adr/0006-native-cyclonedx-sbom-and-openvex.html"><strong aria-hidden="true">20.</strong> ADR 0006: Native CycloneDX 1.6 SBOM & OpenVEX v0.2.0</a></li><li class="chapter-item expanded "><a href="../adr/0007-streaming-git-history-secret-scanning.html"><strong aria-hidden="true">21.</strong> ADR 0007: Streaming Git History Secret Scanning</a></li><li class="chapter-item expanded "><a href="../adr/0008-streaming-oci-container-image-inspection.html"><strong aria-hidden="true">22.</strong> ADR 0008: Streaming OCI Container Image Inspection</a></li><li class="chapter-item expanded "><a href="../adr/0009-zero-trust-subprocess-plugin-dispatcher.html"><strong aria-hidden="true">23.</strong> ADR 0009: Zero-Trust Subprocess Plugin Dispatcher</a></li><li class="chapter-item expanded "><a href="../adr/0010-agentic-mcp-triage-and-advisory-telemetry.html"><strong aria-hidden="true">24.</strong> ADR 0010: Agentic MCP Triage & Advisory Telemetry</a></li><li class="chapter-item expanded "><a href="../adr/0011-declarative-yaml-custom-sast-rules.html"><strong aria-hidden="true">25.</strong> ADR 0011: Declarative YAML Custom SAST Rule Packs</a></li><li class="chapter-item expanded "><a href="../adr/0012-live-epss-kev-sync-and-pnpm-yarn-lockfiles.html"><strong aria-hidden="true">26.</strong> ADR 0012: Live EPSS/KEV Sync & pnpm/Yarn Lockfiles</a></li></ol>
+                <ol class="chapter"><li class="chapter-item expanded affix "><a href="../index.html">Documentation Hub</a></li><li class="chapter-item expanded affix "><li class="part-title">Tutorials</li><li class="chapter-item expanded "><a href="../tutorials/quickstart.html"><strong aria-hidden="true">1.</strong> Quickstart: First Scan, Advisory Sync & Suppression</a></li><li class="chapter-item expanded "><a href="../tutorials/reading-and-fixing-findings.html"><strong aria-hidden="true">2.</strong> Reading Findings & Fixing Vulnerabilities</a></li><li class="chapter-item expanded affix "><li class="part-title">How-To Guides</li><li class="chapter-item expanded "><a href="../how-to/ai-agents-and-ci.html"><strong aria-hidden="true">3.</strong> AI Code Agents (MCP, Skills), LSP & CI/CD</a></li><li class="chapter-item expanded "><a href="../how-to/sbom-openvex-and-sca-triage.html" class="active"><strong aria-hidden="true">4.</strong> SBOM (CycloneDX 1.6), OpenVEX & SCA Triage</a></li><li class="chapter-item expanded "><a href="../how-to/containers-git-history-and-iac.html"><strong aria-hidden="true">5.</strong> Containers (OCI), Git History & Cloud IaC</a></li><li class="chapter-item expanded "><a href="../how-to/custom-rules-and-plugins.html"><strong aria-hidden="true">6.</strong> Custom YAML SAST Rules & Zero-Trust Plugins</a></li><li class="chapter-item expanded affix "><li class="part-title">Reference</li><li class="chapter-item expanded "><a href="../reference/cli.html"><strong aria-hidden="true">7.</strong> CLI Subcommands, Flags, uirapia.toml & MCP/LSP</a></li><li class="chapter-item expanded "><a href="../reference/rules.html"><strong aria-hidden="true">8.</strong> Built-in Detection Rules Catalog (58 Rules)</a></li><li class="chapter-item expanded "><a href="../reference/releases.html"><strong aria-hidden="true">9.</strong> Releases, Binaries & Changelog</a></li><li class="chapter-item expanded affix "><li class="part-title">Explanation & Security</li><li class="chapter-item expanded "><a href="../explanation/appsec-concepts-and-glossary.html"><strong aria-hidden="true">10.</strong> Modern AppSec Concepts & Glossary</a></li><li class="chapter-item expanded "><a href="../explanation/motivation-and-architecture.html"><strong aria-hidden="true">11.</strong> Motivation & Single-Pass Architecture</a></li><li class="chapter-item expanded "><a href="../explanation/benchmarks-and-comparison.html"><strong aria-hidden="true">12.</strong> Empirical Benchmarks & Competitor Comparison</a></li><li class="chapter-item expanded "><a href="../explanation/roadmap.html"><strong aria-hidden="true">13.</strong> Project Roadmap & Maintenance Policy</a></li><li class="chapter-item expanded "><a href="../security/assurance-case.html"><strong aria-hidden="true">14.</strong> Security Assurance Case & Requirements</a></li><li class="chapter-item expanded "><a href="../security/threat-model.html"><strong aria-hidden="true">15.</strong> STRIDE Threat Model & Defensive Controls</a></li><li class="chapter-item expanded affix "><li class="part-title">Architecture Decision Records</li><li class="chapter-item expanded "><a href="../adr/0001-architecture-and-agentic-workflow.html"><strong aria-hidden="true">16.</strong> ADR 0001: Single-Binary Rust & Multi-Agent Harness</a></li><li class="chapter-item expanded "><a href="../adr/0002-mvp-v0-1-engine-and-protocols.html"><strong aria-hidden="true">17.</strong> ADR 0002: MVP v0.1 Engines, Protocols & Dependencies</a></li><li class="chapter-item expanded "><a href="../adr/0003-modular-plugins-and-roadmap.html"><strong aria-hidden="true">18.</strong> ADR 0003: Compact Core & Modular Plugin Architecture</a></li><li class="chapter-item expanded "><a href="../adr/0004-static-website-mdbook-and-tech-writer.html"><strong aria-hidden="true">19.</strong> ADR 0004: Static Website, mdBook & Tech Writer Harness</a></li><li class="chapter-item expanded "><a href="../adr/0005-zero-alloc-k8s-helm-terraform-iac.html"><strong aria-hidden="true">20.</strong> ADR 0005: Zero-Allocation Kubernetes, Helm & Terraform IaC</a></li><li class="chapter-item expanded "><a href="../adr/0006-native-cyclonedx-sbom-and-openvex.html"><strong aria-hidden="true">21.</strong> ADR 0006: Native CycloneDX 1.6 SBOM & OpenVEX v0.2.0</a></li><li class="chapter-item expanded "><a href="../adr/0007-streaming-git-history-secret-scanning.html"><strong aria-hidden="true">22.</strong> ADR 0007: Streaming Git History Secret Scanning</a></li><li class="chapter-item expanded "><a href="../adr/0008-streaming-oci-container-image-inspection.html"><strong aria-hidden="true">23.</strong> ADR 0008: Streaming OCI Container Image Inspection</a></li><li class="chapter-item expanded "><a href="../adr/0009-zero-trust-subprocess-plugin-dispatcher.html"><strong aria-hidden="true">24.</strong> ADR 0009: Zero-Trust Subprocess Plugin Dispatcher</a></li><li class="chapter-item expanded "><a href="../adr/0010-agentic-mcp-triage-and-advisory-telemetry.html"><strong aria-hidden="true">25.</strong> ADR 0010: Agentic MCP Triage & Advisory Telemetry</a></li><li class="chapter-item expanded "><a href="../adr/0011-declarative-yaml-custom-sast-rules.html"><strong aria-hidden="true">26.</strong> ADR 0011: Declarative YAML Custom SAST Rule Packs</a></li><li class="chapter-item expanded "><a href="../adr/0012-live-epss-kev-sync-and-pnpm-yarn-lockfiles.html"><strong aria-hidden="true">27.</strong> ADR 0012: Live EPSS/KEV Sync & pnpm/Yarn Lockfiles</a></li><li class="chapter-item expanded "><a href="../adr/0013-sumex-osxcross-macos-release-builds.html"><strong aria-hidden="true">28.</strong> ADR 0013: Sumex osxcross macOS Release Cross-Builds</a></li><li class="chapter-item expanded "><a href="../adr/0014-compact-cisa-vulnrichment-ssvc-index.html"><strong aria-hidden="true">29.</strong> ADR 0014: Compact CISA Vulnrichment SSVC Signal Sync</a></li><li class="chapter-item expanded "><a href="../adr/0015-deterministic-ssvc-v2-1-and-cisa-bod-26-04-engine.html"><strong aria-hidden="true">30.</strong> ADR 0015: Deterministic SSVC v2.1 & CISA BOD 26-04 Engine</a></li><li class="chapter-item expanded "><a href="../adr/0016-multi-source-oasis-csaf-2-0-vex-ingestion-and-precedence.html"><strong aria-hidden="true">31.</strong> ADR 0016: Multi-Source OASIS CSAF 2.0 (csaf_vex) & VEX Precedence</a></li><li class="chapter-item expanded "><a href="../adr/0017-cyclonedx-1-6-aibom-and-omnibor-artifact-hashes.html"><strong aria-hidden="true">32.</strong> ADR 0017: CycloneDX 1.6 AIBOM & OmniBOR (gitoid:blob:sha256) Hashes</a></li><li class="chapter-item expanded "><a href="../adr/0018-deterministic-multi-domain-attack-chain-correlation.html"><strong aria-hidden="true">33.</strong> ADR 0018: Deterministic Multi-Domain Attack-Chain Correlation</a></li></ol>
             </div>
             <div id="sidebar-resize-handle" class="sidebar-resize-handle">
                 <div class="sidebar-resize-indicator"></div>
@@ -132,26 +148,24 @@
                         </button>
                         <ul id="theme-list" class="theme-popup" aria-label="Themes" role="menu">
                             <li role="none"><button role="menuitem" class="theme" id="light">Light</button></li>
-                            <li role="none"><button role="menuitem" class="theme" id="rust">Rust</button></li>
                             <li role="none"><button role="menuitem" class="theme" id="coal">Coal</button></li>
-                            <li role="none"><button role="menuitem" class="theme" id="navy">Navy</button></li>
-                            <li role="none"><button role="menuitem" class="theme" id="ayu">Ayu</button></li>
                         </ul>
                         <button id="search-toggle" class="icon-button" type="button" title="Search. (Shortkey: s)" aria-label="Toggle Searchbar" aria-expanded="false" aria-keyshortcuts="S" aria-controls="searchbar">
                             <i class="fa fa-search"></i>
                         </button>
                     </div>
 
-                    <h1 class="menu-title">Uirapia Documentation</h1>
+                    <div class="menu-title">Uirapia Documentation</div>
 
                     <div class="right-buttons">
+                        <a class="uirapia-home-link" href="../../" aria-label="Uirapia Home"><span aria-hidden="true">&#8592;</span> <span class="uirapia-home-full">Uirapia</span> <span>Home</span></a>
                         <a href="../print.html" title="Print this book" aria-label="Print this book">
                             <i id="print-button" class="fa fa-print"></i>
                         </a>
                         <a href="https://github.com/fike/uirapia" title="Git repository" aria-label="Git repository">
                             <i id="git-repository-button" class="fa fa-github"></i>
                         </a>
-                        <a href="https://github.com/fike/uirapia/edit/main/docs/../../docs/how-to/sbom-openvex-and-sca-triage.md" title="Suggest an edit" aria-label="Suggest an edit">
+                        <a href="https://github.com/fike/uirapia/edit/main/docs/how-to/sbom-openvex-and-sca-triage.md" title="Suggest an edit" aria-label="Suggest an edit">
                             <i id="git-edit-button" class="fa fa-edit"></i>
                         </a>
 
@@ -179,21 +193,24 @@
                 </script>
 
                 <div id="content" class="content">
-                    <main>
+                    <main id="main-content" tabindex="-1">
                         <h1 id="how-to-sbom-generation-cyclonedx-16-openvex-v020--sca-triage"><a class="header" href="#how-to-sbom-generation-cyclonedx-16-openvex-v020--sca-triage">How-To: SBOM Generation (<code>CycloneDX 1.6</code>), <code>OpenVEX v0.2.0</code> &amp; SCA Triage</a></h1>
 <!-- SPDX-License-Identifier: Apache-2.0 -->
-<p>This guide provides goal-oriented recipes for syncing live vulnerability telemetry (<code>OSV.dev</code>, <code>FIRST.org EPSS</code>, <code>CISA KEV</code>), prioritizing alerts using <strong>Workspace Import Reachability</strong>, exporting <code>CycloneDX 1.6</code> SBOMs, and managing <code>.uirapia-baseline.json</code> vs. <code>OpenVEX v0.2.0</code> triage documents.</p>
+<p>This guide provides goal-oriented recipes for syncing live vulnerability telemetry (<code>OSV.dev</code>, <code>FIRST.org EPSS</code>, <code>CISA KEV</code>, <code>CISA Vulnrichment</code>), prioritizing alerts with <code>SSVC v2.1</code> and <strong>Workspace Import Reachability</strong>, exporting <code>CycloneDX 1.6</code> SBOM/AIBOM documents with <code>OmniBOR</code> hashes, and managing <code>.uirapia-baseline.json</code>, <code>OpenVEX v0.2.0</code>, and <code>OASIS CSAF 2.0</code> (<code>--vex</code>) overlays.</p>
 <blockquote>
 <p><strong>New to <code>EPSS</code>, <code>CISA KEV</code>, <code>CycloneDX</code>, or <code>OpenVEX</code>?</strong> Read <a href="../explanation/appsec-concepts-and-glossary.html#2-signal-driven-sca-sboms-and-vex-triage">Signal-Driven SCA, SBOMs, and VEX Triage</a>.</p>
 </blockquote>
 <hr />
-<h2 id="1-sync-live-osvdev-firstorg-epss-and-cisa-kev-telemetry"><a class="header" href="#1-sync-live-osvdev-firstorg-epss-and-cisa-kev-telemetry">1. Sync Live <code>OSV.dev</code>, <code>FIRST.org EPSS</code>, and <code>CISA KEV</code> Telemetry</a></h2>
+<h2 id="1-sync-live-osvdev-epss-cisa-kev-and-cisa-vulnrichment-telemetry"><a class="header" href="#1-sync-live-osvdev-epss-cisa-kev-and-cisa-vulnrichment-telemetry">1. Sync Live <code>OSV.dev</code>, <code>EPSS</code>, <code>CISA KEV</code>, and <code>CISA Vulnrichment</code> Telemetry</a></h2>
 <p><code>uirapia scan</code> runs <strong>100% offline</strong> by default. To enrich your repository's 16 supported lockfile/manifest formats (<code>Cargo.lock</code>, <code>poetry.lock</code>, <code>uv.lock</code>, <code>requirements*.txt</code>, <code>package-lock.json</code>, <code>pnpm-lock.yaml</code>, <code>yarn.lock</code>, <code>bun.lock</code>, <code>go.mod</code>, <code>pom.xml</code>, <code>build.gradle</code>, <code>build.gradle.kts</code>, <code>composer.lock</code>, <code>conanfile.txt</code>, <code>vcpkg.json</code>, <code>Gemfile.lock</code>) with fresh upstream data:</p>
-<pre><code class="language-bash"># Query OSV.dev + FIRST.org EPSS (epss &amp; epss_percentile) + CISA KEV over HTTPS (rustls)
+<pre><code class="language-bash"># Query OSV.dev + FIRST.org EPSS (epss &amp; epss_percentile) + CISA KEV + CISA Vulnrichment SSVC over HTTPS (rustls)
 # Writes .uirapia-advisories.json in the current directory
 uirapia advisories sync .
 
-# Optional: query OSV.dev only (skip EPSS &amp; KEV enrichment)
+# Optional: use a compact pre-indexed SSVC mirror (.json or .json.gz)
+uirapia advisories sync . --vulnrichment-url https://mirror.example.org/vulnrichment-ssvc.json.gz
+
+# Optional: query OSV.dev only (skip EPSS, KEV &amp; Vulnrichment SSVC enrichment)
 uirapia advisories sync . --no-enrich
 
 # Optional: stream synced advisories JSON to stdout instead of writing a file
@@ -207,37 +224,75 @@ uirapia advisories status . --format json
 <h3 id="how-cache-freshness-osv-ranges--cvss-scoring-work"><a class="header" href="#how-cache-freshness-osv-ranges--cvss-scoring-work">How Cache Freshness, OSV Ranges &amp; CVSS Scoring Work</a></h3>
 <ul>
 <li><strong>OSV Ecosystem Coverage:</strong> <code>uirapia advisories sync</code> queries <code>OSV.dev</code> for <code>cargo</code>, <code>npm</code>, <code>pypi</code>, <code>go</code>, <code>maven</code>, <code>packagist</code>, and <code>rubygems</code> lockfiles plus container <code>Alpine</code>/<code>Debian</code> OS packages (<code>--image</code>). Workspace C/C++ files (<code>conanfile.txt</code>, <code>vcpkg.json</code>) use the built-in catalog or a custom <code>--advisory-db</code>.</li>
-<li><strong>Multi-Branch OSV Ranges &amp; CVSS Scoring:</strong> Synced caches filter <code>OSV</code> <code>affected[].package</code>, preserve multi-branch <code>introduced</code>/<code>fixed</code>/<code>last_affected</code>/<code>limit</code> intervals (backward-compatible with legacy <code>fixed_version</code>-only JSON), and score <code>CVSS</code> v3.0/v3.1 via exact FIRST.org formulas (<code>CVSS</code> v4.0 uses a conservative MacroVector upper-bound approximation).</li>
+<li><strong>Compact <code>CISA Vulnrichment</code> SSVC Signals (<code>ADR 0014</code>):</strong> <code>uirapia advisories sync</code> populates compact 1-byte bit-packed <code>ssvc</code> attributes (<code>exploitation</code>, <code>automatable</code>, <code>technical_impact</code>) inside <code>.uirapia-advisories.json</code> using targeted CVE 5.1 ADP lookups (<code>https://raw.githubusercontent.com/cisagov/vulnrichment/develop</code>, capped at <code>500</code> prioritized CVEs) or streaming compact <code>.json</code>/<code>.json.gz</code> index feeds via <code>--vulnrichment-url &lt;URL&gt;</code>. Legacy caches without <code>ssvc</code> continue to load cleanly and report <code>vulnrichment_status: "unenriched"</code> in <code>uirapia advisories status</code> and MCP <code>uirapia_advisories_status</code>, while <code>uirapia scan</code> stays 100% offline.</li>
+<li><strong>Multi-Branch OSV Ranges, CVSS Scoring &amp; Unpatched Advisories:</strong> Synced caches filter <code>OSV</code> <code>affected[].package</code>, preserve multi-branch <code>introduced</code>/<code>fixed</code>/<code>last_affected</code>/<code>limit</code> intervals unioned with out-of-range <code>versions[]</code> entries (backward-compatible with legacy <code>fixed_version</code>-only JSON), retain all <code>aliases</code>, <code>CVSS</code> vectors/scores, and <code>CISA KEV</code> dates/ransomware metadata, and scope <code>GIT</code>-only hits to the exact queried version. Unpatched advisories store <code>fixed_version: null</code> (legacy <code>"999999.0.0"</code> sentinels normalize to <code>None</code>) and render <code>"no upstream fix available"</code>. <code>CVSS</code> v3.0/v3.1 use exact <code>FIRST.org</code> Base Score formulas, and <code>CVSS</code> v4.0 uses exact <code>FIRST.org</code> <code>MacroVector</code> lookup and severity-distance interpolation for Base vectors.</li>
+<li><strong>Ecosystem-Scoped Reachability &amp; Container Images:</strong> Workspace reachability scopes imports to each language ecosystem (avoiding cross-language and scoped-npm collisions across <code>.mts</code>/<code>.cts</code>/<code>.kt</code>/<code>.kts</code>/<code>.scala</code>/<code>.groovy</code>, hyphenated C/C++ headers, dotted Python modules, and PHP group <code>use</code> imports). Container image scans (<code>uirapia image</code>, <code>uirapia sbom --image</code>) record <code>reachability_provenance: "unknown"</code> (<code>reachable: null</code>, <code>medium</code> confidence, CycloneDX <code>in_triage</code>, OpenVEX <code>under_investigation</code>) because source reachability is not analyzed on archives.</li>
 <li><strong>Cache Precedence &amp; CI Freshness Gate:</strong> Synced <code>.uirapia-advisories.json</code> records override built-in entries for matched CVEs during <code>uirapia scan</code>. Missing, stale, or corrupt caches emit a single-line <code>stderr</code> notice by default, or fail closed with exit code <code>2</code> when <code>--require-fresh-advisories</code> / <code>[advisories].require_fresh = true</code> is enforced (<code>--max-advisory-age-hours</code> defaults to <code>168</code> hours / 7 days).</li>
-<li><strong><code>advisories status</code> vs. <code>scan</code> Thresholds:</strong> <code>uirapia advisories status</code> reports raw built-in + cached totals with a <code>24h</code> <code>sync_recommended</code> prompt and exits <code>2</code> on corrupt cache JSON.</li>
+<li><strong><code>advisories status</code> &amp; <code>scan</code> Threshold Parity:</strong> <code>uirapia advisories status</code> shares the same <code>168h</code> default (7 days) and <code>[advisories].max_age_hours</code> configuration from <code>uirapia.toml</code> as <code>uirapia scan</code> for <code>sync_recommended</code>, fails closed on future cache <code>mtime</code> values more than <code>300s</code> ahead of system time, and exits <code>2</code> on corrupt or symlinked cache JSON.</li>
 </ul>
 <hr />
-<h2 id="2-prioritize-sca-alerts-reachability--cisa-kev--epss"><a class="header" href="#2-prioritize-sca-alerts-reachability--cisa-kev--epss">2. Prioritize SCA Alerts (Reachability + <code>CISA KEV</code> + <code>EPSS</code>)</a></h2>
+<h2 id="2-prioritize-sca-alerts-ssvc-v21--bod-26-04--reachability--kev--epss"><a class="header" href="#2-prioritize-sca-alerts-ssvc-v21--bod-26-04--reachability--kev--epss">2. Prioritize SCA Alerts (<code>SSVC v2.1</code> + <code>BOD 26-04</code> + Reachability + <code>KEV</code> + <code>EPSS</code>)</a></h2>
+<p><img src="../assets/ssvc-vex-decision-flow.svg" alt="Multi-Source VEX Precedence and SSVC v2.1 Decision Flow" /></p>
 <p>Run an offline JSON scan once <code>.uirapia-advisories.json</code> is present:</p>
 <pre><code class="language-bash">uirapia scan . --format json
 </code></pre>
-<p>Apply this deterministic AppSec triage ladder:</p>
-<div class="table-wrapper"><table><thead><tr><th style="text-align: left">Priority</th><th style="text-align: left">Condition</th><th style="text-align: left">Recommended Action</th></tr></thead><tbody>
-<tr><td style="text-align: left"><strong>P0 — Immediate</strong></td><td style="text-align: left"><code>reachable: true</code> <strong>AND</strong> (<code>kev: true</code> <strong>OR</strong> <code>epss &gt;= 0.10</code>)</td><td style="text-align: left">Upgrade immediately to <code>fixed_version</code> and verify with <code>uirapia scan .</code>.</td></tr>
-<tr><td style="text-align: left"><strong>P1 — Scheduled Fix</strong></td><td style="text-align: left"><code>reachable: true</code> (standard CVE, <code>kev: false</code>, <code>epss &lt; 0.10</code>)</td><td style="text-align: left">Schedule upgrade in the current sprint; inspect affected call sites.</td></tr>
-<tr><td style="text-align: left"><strong>P2 — Low Noise / VEX</strong></td><td style="text-align: left"><code>reachable: false</code> (transitive dependency never imported in workspace)</td><td style="text-align: left">Downgraded to <code>low</code> confidence; verify no dynamic/reflective load, then record an <code>OpenVEX</code> <code>not_affected</code> statement (<code>vulnerable_code_not_in_execute_path</code>) or upgrade opportunistically.</td></tr>
+<p>Apply this deterministic <strong>SSVC v2.1 &amp; CISA BOD 26-04</strong> triage ladder (configured via optional <code>[context]</code> in <code>uirapia.toml</code> — see <a href="../adr/0015-deterministic-ssvc-v2-1-and-cisa-bod-26-04-engine.html">ADR 0015</a>):</p>
+<pre><code class="language-toml">[context]
+internet_exposed = true   # default: false
+mission_impact = "high"   # "low" | "medium" (default) | "high"
+</code></pre>
+<pre><code class="language-bash"># Gate CI directly on SSVC v2.1 urgency (act | attend | track-star)
+uirapia scan . --fail-on-ssvc act
+</code></pre>
+<div class="table-wrapper"><table><thead><tr><th style="text-align: left">SSVC Decision</th><th style="text-align: left">CISA BOD 26-04 SLA</th><th style="text-align: left">Typical Trigger</th><th style="text-align: left">Recommended Action</th></tr></thead><tbody>
+<tr><td style="text-align: left"><strong><code>Act</code></strong></td><td style="text-align: left"><code>3 days &amp; forensic triage</code></td><td style="text-align: left"><code>reachable: true</code> <code>CISA KEV</code> / <code>Active</code> exploitation with <code>Total</code> impact or <code>Automatable: yes</code> on medium/high mission assets</td><td style="text-align: left">Patch/mitigate immediately, run forensic triage, and verify with <code>uirapia scan .</code>. Suppressing <code>Act</code> as <code>not_affected</code> via <code>uirapia_triage_vex</code> requires an explicit <code>vex_justification</code>.</td></tr>
+<tr><td style="text-align: left"><strong><code>Attend</code></strong></td><td style="text-align: left"><code>14 days</code></td><td style="text-align: left">Lower-impact <code>Active</code>, <code>PoC</code>/high-<code>EPSS</code> with <code>Automatable: yes</code> on exposed/high-mission assets, or high-confidence <code>Secrets</code> on exposed assets</td><td style="text-align: left">Accelerate remediation ahead of normal release cadence; inspect affected call sites.</td></tr>
+<tr><td style="text-align: left"><strong><code>Track*</code></strong></td><td style="text-align: left"><code>60 days</code></td><td style="text-align: left">Unreachable (<code>reachable: false</code>) <code>CISA KEV</code> / <code>Active</code> CVEs (watch-list floor — never silently dropped to bare <code>Track</code>) or elevated <code>PoC</code> findings</td><td style="text-align: left">Verify no dynamic/reflective load, track upstream fix, and document any audited <code>OpenVEX</code> assessment.</td></tr>
+<tr><td style="text-align: left"><strong><code>Track</code></strong></td><td style="text-align: left"><code>fix on scheduled upgrade</code></td><td style="text-align: left">Unreachable non-KEV/non-active transitive dependencies or low-exposure findings</td><td style="text-align: left">Remediate during routine upgrades or record an <code>OpenVEX</code> <code>not_affected</code> statement (<code>vulnerable_code_not_in_execute_path</code>).</td></tr>
 </tbody></table>
 </div>
 <hr />
-<h2 id="3-generate-cyclonedx-16-sboms-fast-inventory-vs---with-vex"><a class="header" href="#3-generate-cyclonedx-16-sboms-fast-inventory-vs---with-vex">3. Generate <code>CycloneDX 1.6</code> SBOMs (Fast Inventory vs. <code>--with-vex</code>)</a></h2>
-<pre><code class="language-bash"># 1. Fast lockfile-only CycloneDX 1.6 SBOM (skips source-tree walk; always exits 0)
+<h2 id="3-generate-cyclonedx-16-sbomaibom--omnibor-hashes"><a class="header" href="#3-generate-cyclonedx-16-sbomaibom--omnibor-hashes">3. Generate <code>CycloneDX 1.6</code> SBOM/AIBOM &amp; <code>OmniBOR</code> Hashes</a></h2>
+<p>By default, <code>uirapia sbom</code> emits a unified <strong><code>CycloneDX 1.6</code> SBOM + AIBOM</strong> with cryptographic <strong><code>SHA-256</code></strong> and <strong><code>OmniBOR</code> (<code>gitoid:blob:sha256</code>)</strong> hashes (<a href="../adr/0017-cyclonedx-1-6-aibom-and-omnibor-artifact-hashes.html">ADR 0017</a>):</p>
+<pre><code class="language-bash"># 1. Fast lockfile + AI manifest CycloneDX 1.6 SBOM/AIBOM (skips full source walk; always exits 0)
 uirapia sbom . --output bom.cdx.json
 
-# 2. Full CycloneDX 1.6 SBOM + embedded reachability-backed VEX assessments
+# 2. Pure software SBOM without AIBOM components, MCP services, or AI SDK tags
+uirapia sbom . --no-aibom --output sbom-only.cdx.json
+
+# 3. Full CycloneDX 1.6 SBOM/AIBOM + embedded reachability-backed VEX assessments
 uirapia sbom . --with-vex --output bom-vex.cdx.json
 
-# 3. Equivalent `uirapia sbom` with embedded VEX + baseline filtering (applies to CycloneDX `--with-vex` too)
+# 4. Include SHA-256 verified external plugins under metadata.tools.components[]
+uirapia sbom . --include-plugins --output bom-with-tools.cdx.json
+
+# 5. Equivalent `uirapia sbom` with embedded VEX + baseline filtering (applies to CycloneDX `--with-vex` too)
 uirapia sbom . --with-vex --baseline .uirapia-baseline.json --output bom-filtered.cdx.json
 
-# 4. Same via `uirapia scan` (filters both findings and CycloneDX vulnerabilities)
+# 6. Combine external OASIS CSAF 2.0 / OpenVEX overlays with local baseline triage
+#    (add --ignore-vendor-vex to validate --vex fail-closed while ignoring vendor/external suppressions)
+uirapia sbom . --with-vex --vex vendor-vex/ --baseline .uirapia-baseline.json --output bom-vex-overlay.cdx.json
+
+# 7. Same via `uirapia scan` (preserves services[], externalReferences, and VEX-annotated vulnerabilities including not_affected/resolved states)
 uirapia scan . --format cyclonedx --baseline .uirapia-baseline.json &gt; bom-filtered.cdx.json
 </code></pre>
-<p><em>(Note: <code>uirapia sbom</code> accepts <code>--advisory-db &lt;FILE&gt;</code> and <code>--baseline &lt;FILE&gt;</code>, applying <code>--baseline</code> across both <code>--format openvex</code> and <code>--format cyclonedx --with-vex</code> to omit suppressed vulnerabilities cleanly.)</em></p>
+<div class="table-wrapper"><table><thead><tr><th style="text-align: left">Artifact Source</th><th style="text-align: left">CycloneDX 1.6 Representation</th><th style="text-align: left">Hashing &amp; Redaction Guarantees</th></tr></thead><tbody>
+<tr><td style="text-align: left"><strong>Lockfiles</strong> (16 formats)</td><td style="text-align: left"><code>metadata.component.externalReferences[]</code> &amp; <code>components[].externalReferences[]</code> (<code>type: "build-meta"</code>)</td><td style="text-align: left"><code>SHA-256</code> + <code>gitoid:blob:sha256</code> over raw lockfile bytes.</td></tr>
+<tr><td style="text-align: left"><strong>AI/ML SDK Packages</strong></td><td style="text-align: left"><code>components[]</code> (<code>uirapia:aibom_kind = "ai-sdk"</code>, <code>uirapia:ai_category</code>)</td><td style="text-align: left">Classifies <code>llm-sdk</code>, <code>ml-framework</code>, <code>inference-runtime</code>, <code>agent-framework</code>, <code>mcp-sdk</code> (omitted with <code>--no-aibom</code>).</td></tr>
+<tr><td style="text-align: left"><strong>AI Models</strong></td><td style="text-align: left"><code>components[]</code> (<code>type: "machine-learning-model"</code>, <code>modelCard</code>)</td><td style="text-align: left">Extracts allowlisted metadata from HuggingFace <code>config.json</code>, Ollama <code>Modelfile</code> (ignoring <code>SYSTEM</code>/<code>MESSAGE</code>), <code>opencode.json*</code> (ignoring <code>options</code>/<code>apiKey</code>), and <code>.safetensors</code>/<code>.gguf</code>/<code>.onnx</code> weights (<code>unhashed</code> above <code>max_file_bytes</code>; symlinks rejected).</td></tr>
+<tr><td style="text-align: left"><strong>MCP Servers</strong></td><td style="text-align: left"><code>services[]</code> (<code>bom-ref</code>, <code>endpoints[]</code>, <code>authenticated</code>, <code>properties[]</code>)</td><td style="text-align: left">Strictly drops <code>env</code>/<code>headers</code> values, raw <code>args</code>, URL credentials/queries/fragments, private hosts, and secret path segments; preserves <code>localhost</code>/<code>127.0.0.1</code>/<code>[::1]</code>.</td></tr>
+<tr><td style="text-align: left"><strong>Agent Skills &amp; Instructions</strong></td><td style="text-align: left"><code>components[]</code> (<code>type: "file"</code>, <code>hashes</code>, <code>omniborId</code>)</td><td style="text-align: left">Hashes <code>SKILL.md</code>, <code>AGENTS.md</code>, <code>CLAUDE.md</code>, <code>.cursorrules</code>, <code>.cursor/rules/*.mdc</code>; reads bounded <code>name</code>/<code>license</code> frontmatter only (never raw Markdown body).</td></tr>
+<tr><td style="text-align: left"><strong>OCI Layers &amp; Verified Plugins</strong></td><td style="text-align: left"><code>components[]</code> (<code>type: "container"</code>) / <code>metadata.tools.components[]</code></td><td style="text-align: left">Streaming RAM layer digests (<code>uirapia sbom --image</code>); opt-in verified plugins (<code>--include-plugins</code> / <code>--plugin-dir</code>).</td></tr>
+</tbody></table>
+</div>
+<h3 id="vex--overlay-options-on-uirapia-sbom"><a class="header" href="#vex--overlay-options-on-uirapia-sbom">VEX &amp; Overlay Options on <code>uirapia sbom</code></a></h3>
+<p>All four flags below require either <code>--with-vex</code> or <code>--format openvex</code>; passing them on a plain inventory run exits with code <code>2</code>:</p>
+<ul>
+<li><strong><code>--advisory-db &lt;FILE&gt;</code>:</strong> Load a custom offline advisory JSON cache for VEX evaluation.</li>
+<li><strong><code>--baseline &lt;FILE&gt;</code>:</strong> Apply <code>.uirapia-baseline.json</code> or <code>OpenVEX v0.2.0</code> suppressions across both <code>--format openvex</code> and <code>--format cyclonedx --with-vex</code>, emitting VEX-annotated vulnerability states (<code>not_affected</code>, <code>resolved</code>, <code>exploitable</code>, <code>in_triage</code>).</li>
+<li><strong><code>--vex &lt;FILE_OR_DIR&gt;</code>:</strong> Repeatable overlay accepting <code>OASIS CSAF 2.0</code> (<code>csaf_vex</code>), <code>OpenVEX v0.2.0</code>, or <code>CycloneDX 1.6 VEX</code> documents with the same precedence rules as <code>uirapia scan</code>.</li>
+<li><strong><code>--ignore-vendor-vex</code>:</strong> Validate every <code>--vex</code> input fail-closed (exiting <code>2</code> on corrupt or hostile files) while ignoring vendor/external suppressions so only local <code>--baseline</code> triage takes effect.</li>
+</ul>
 <hr />
 <h2 id="4-choose-between-uirapia-baselinejson-and-openvex-v020"><a class="header" href="#4-choose-between-uirapia-baselinejson-and-openvex-v020">4. Choose Between <code>.uirapia-baseline.json</code> and <code>OpenVEX v0.2.0</code></a></h2>
 <div class="table-wrapper"><table><thead><tr><th style="text-align: left">Feature</th><th style="text-align: left"><code>.uirapia-baseline.json</code></th><th style="text-align: left"><code>OpenVEX v0.2.0</code> (<code>triage.openvex.json</code>)</th></tr></thead><tbody>
@@ -261,15 +316,53 @@ uirapia scan . --baseline triage.openvex.json --fail-on high
 <ul>
 <li><strong><code>not_affected</code></strong> and <strong><code>fixed</code></strong> suppress matching findings during CI gating (and report the suppressed count explicitly on <code>stderr</code>).</li>
 <li><strong><code>under_investigation</code></strong> and <strong><code>affected</code></strong> remain active, preserve their <code>vex_status</code> annotation in JSON/SARIF/text output, and continue to trigger <code>--fail-on</code>.</li>
-<li>Every entry binds to the finding's canonical <strong>64-character <code>SHA-256</code> hex <code>fingerprint</code></strong>. For <code>SAST</code>, <code>Secrets</code>, and <code>IaC</code>, Uirapia emits line-shift-resilient <strong><code>uirapia/v2</code></strong> fingerprints (<code>partialFingerprints["uirapia/v2"]</code>) with automatic <strong><code>uirapia/v1</code></strong> fallback so existing <code>v0.2.x</code> <code>.uirapia-baseline.json</code> and <code>OpenVEX</code> files continue matching cleanly (see <a href="../explanation/appsec-concepts-and-glossary.html#24-structural-fingerprints-uirapiav2--why-baselines-survive-line-edits">Structural Fingerprints (<code>uirapia/v2</code>)</a>).</li>
-<li>For SCA findings, <code>OpenVEX</code> product rules enforce full <code>(type, namespace, name, version)</code> <code>purl</code> coordinates with deterministic last-wins precedence across statements.</li>
+<li><strong>Canonical Fingerprint Binding (<code>uirapia/v2</code> + <code>v1</code> fallback):</strong> Every entry binds to the finding's canonical <strong>64-character <code>SHA-256</code> hex <code>fingerprint</code></strong>. For <code>SAST</code>, <code>Secrets</code>, and <code>IaC</code>, Uirapia emits line-shift-resilient <strong><code>uirapia/v2</code></strong> fingerprints (<code>partialFingerprints["uirapia/v2"]</code>) with automatic <strong><code>uirapia/v1</code></strong> fallback so existing <code>v0.2.x</code> <code>.uirapia-baseline.json</code> and <code>OpenVEX</code> files continue matching cleanly (see <a href="../explanation/appsec-concepts-and-glossary.html#24-structural-fingerprints-uirapiav2--why-baselines-survive-line-edits">Structural Fingerprints (<code>uirapia/v2</code>)</a>).</li>
+<li><strong>Idempotent OpenVEX Note Serialization:</strong> Prior <code>(uirapia fingerprint: ...)</code> markers are stripped before sanitizing and capping prose (<code>1024</code> chars), then the canonical lowercase marker is appended once. Parsing matches label/hex case-insensitively and scans right-to-left so multi-cycle roundtrips never corrupt suppression.</li>
+<li><strong>Exact SCA <code>PURL</code> Coordinates:</strong> OpenVEX product rules inspect both <code>products[]</code> and <code>subcomponents[].identifiers.purl</code>, enforcing full <code>(type, namespace, name, version, qualifiers)</code> coordinates with PEP 503 consecutive <code>[-_.]+</code> normalization for PyPI.</li>
+<li><strong>Strict Validation &amp; Last-Wins Ordering:</strong> Malformed empty-<code>@</code> versions are rejected (including in <code>uirapia_triage_vex</code>), and deterministic last-wins precedence applies across matching statements.</li>
+</ul>
+<h3 id="multi-source-oasis-csaf-20-csaf_vex--precedence---vex"><a class="header" href="#multi-source-oasis-csaf-20-csaf_vex--precedence---vex">Multi-Source <code>OASIS CSAF 2.0</code> (<code>csaf_vex</code>) &amp; Precedence (<code>--vex</code>)</a></h3>
+<p>Uirapia accepts repeatable <code>--vex &lt;FILE_OR_DIR&gt;</code> inputs on <code>uirapia scan</code>, <code>uirapia image</code>, and <code>uirapia sbom</code> (when <code>--with-vex</code> or <code>--format openvex</code> is set), auto-detecting <code>OASIS CSAF 2.0</code> (<code>csaf_vex</code>), <code>OpenVEX v0.2.0</code>, and <code>CycloneDX 1.6 VEX</code> documents (<a href="../adr/0016-multi-source-oasis-csaf-2-0-vex-ingestion-and-precedence.html">ADR 0016</a>):</p>
+<pre><code class="language-bash"># Combine a mixed vendor VEX directory with local analyst triage and emit SARIF suppressions[]
+uirapia scan . --vex vendor-vex/ --baseline .uirapia-baseline.json --format sarif -o scan.sarif
+
+# Apply upstream Alpine/Debian/Red Hat CSAF 2.0 advisories to an OCI archive
+uirapia image app.tar.zst --vex distro-csaf.json --format sarif -o image.sarif
+
+# Apply the same overlays when emitting CycloneDX 1.6 SBOM/AIBOM with embedded VEX
+uirapia sbom . --with-vex --vex vendor-vex/ --baseline .uirapia-baseline.json --output bom-vex.cdx.json
+
+# Strict mode: validate --vex files fail-closed while ignoring vendor/external suppressions
+uirapia scan . --vex vendor-vex/ --ignore-vendor-vex --baseline .uirapia-baseline.json
+</code></pre>
+<div class="table-wrapper"><table><thead><tr><th style="text-align: left">Precedence (Highest → Lowest)</th><th style="text-align: left">Provenance Label</th><th style="text-align: left">Source</th><th style="text-align: left">Behavior</th></tr></thead><tbody>
+<tr><td style="text-align: left"><code>1</code></td><td style="text-align: left"><code>local_openvex</code></td><td style="text-align: left">Local <code>.uirapia-baseline.json</code> / <code>--baseline</code> (<code>uirapia_triage_vex</code>)</td><td style="text-align: left">Overrides all upstream vendor and external claims.</td></tr>
+<tr><td style="text-align: left"><code>2</code></td><td style="text-align: left"><code>vendor_csaf</code></td><td style="text-align: left"><code>OASIS CSAF 2.0</code> (<code>document.category == "csaf_vex"</code>)</td><td style="text-align: left">Resolves <code>purl</code> and distro-scoped concrete <code>cpe</code> 2.3; intra-document conflicts fail safe (<code>known_affected</code> / <code>under_investigation</code> beat <code>fixed</code> / <code>known_not_affected</code>). Skipped when <code>--ignore-vendor-vex</code> is passed.</td></tr>
+<tr><td style="text-align: left"><code>3</code></td><td style="text-align: left"><code>external_openvex</code></td><td style="text-align: left">External <code>OpenVEX v0.2.0</code> / <code>CycloneDX 1.6 VEX</code> via <code>--vex</code></td><td style="text-align: left">Scoped by <code>PURL</code> / <code>bom-ref</code> / <code>uirapia:fingerprint</code>. Skipped when <code>--ignore-vendor-vex</code> is passed.</td></tr>
+<tr><td style="text-align: left"><code>4</code></td><td style="text-align: left"><code>ast_unreachable</code></td><td style="text-align: left">Uirapia <strong>Workspace Import Reachability</strong> (<code>reachable: false</code>)</td><td style="text-align: left">Annotates active findings with provenance only; never auto-suppresses without an explicit VEX statement.</td></tr>
+</tbody></table>
+</div>
+<p>Suppressed findings appear in <code>SARIF 2.1.0</code> <code>suppressions[]</code> (<code>kind: "external"</code>, <code>status: "accepted"</code>) with <code>properties.vex_status</code>, <code>properties.vex_provenance</code>, and optional <code>properties.vex_justification</code>.</p>
+<h3 id="mcp-triage-safety-guardrails-uirapia_triage_vex"><a class="header" href="#mcp-triage-safety-guardrails-uirapia_triage_vex">MCP Triage Safety Guardrails (<code>uirapia_triage_vex</code>)</a></h3>
+<p>When AI agents persist triage decisions via <code>uirapia_triage_vex</code>, Uirapia enforces fail-closed write confinement:</p>
+<ul>
+<li><strong>Cross-Platform Path Confinement:</strong> <code>baseline_path</code> must end in <code>.json</code>, contain no <code>..</code> traversal, and stay inside the canonical workspace root (<code>ensure_no_symlink_between</code> resolves OS parent aliases such as <code>/tmp -&gt; /private/tmp</code> or Windows <code>\\?\</code> prefixes while rejecting any workspace-interior or dangling symlink).</li>
+<li><strong>Reserved Directories Refused (Case-Insensitive):</strong> Targets inside <code>.git</code>, <code>target</code>, <code>node_modules</code>, <code>.vscode</code>, <code>.claude</code>, <code>.cursor</code>, <code>.github</code>, or <code>.agents</code> (in any ASCII casing) are blocked.</li>
+<li><strong>Strict Schema Validation on Existing Files:</strong> Existing <code>.json</code> targets are read with a <code>32 MiB</code> regular-file cap (<code>O_NOFOLLOW | O_NONBLOCK</code> on Unix) and must validate as either Uirapia's strict baseline schema (<code>entries[]</code>, rejecting unknown fields on both root and entries) or valid <code>OpenVEX v0.2.0</code> (<code>statements[]</code>). Arbitrary workspace JSON files (<code>package.json</code>, <code>tsconfig.json</code>, <code>.mcp.json</code>, <code>{}</code>) are never overwritten.</li>
+<li><strong>Atomic No-Symlink Persistence:</strong> Updates are written via <code>safe_write_file_atomic_no_symlink</code> (unique sibling temp file + <code>fs::rename</code>), preserving existing files if validation fails.</li>
 </ul>
 <hr />
 <h2 id="5-deduplicate-multiple-sarif-reports-uirapia-merge"><a class="header" href="#5-deduplicate-multiple-sarif-reports-uirapia-merge">5. Deduplicate Multiple SARIF Reports (<code>uirapia merge</code>)</a></h2>
 <p>When combining Uirapia with external scanners (e.g., CodeQL or a custom plugin) before uploading to GitHub Code Scanning:</p>
 <pre><code class="language-bash">uirapia merge uirapia.sarif external.sarif &gt; combined.sarif
 </code></pre>
-<p><code>uirapia merge</code> preserves distinct per-driver <code>runs[]</code> (for example, keeping Uirapia and external scanner runs separate) while collapsing same-driver runs and deduplicating overlapping findings by fingerprint deterministically.</p>
+<p><code>uirapia merge</code> safely combines OASIS SARIF 2.1.0 logs with deterministic normalization:</p>
+<ul>
+<li><strong>Spec-Compliant Parsing:</strong> Handles optional SARIF fields (defaulting omitted <code>level</code> per spec, resolving <code>ruleIndex</code>, supporting <code>markdown</code>/<code>id</code> messages, and accepting logical-only locations).</li>
+<li><strong>Multi-Driver Isolation:</strong> Preserves distinct per-driver <code>runs[]</code> (keeping Uirapia and external scanner runs separate) and collapses same-driver runs.</li>
+<li><strong>Metadata &amp; Chain Preservation:</strong> Retains <code>codeFlows</code>, <code>relatedLocations</code>, <code>suppressions</code>, <code>invocations</code>, and unknown extension properties, while deep-merging <code>run.properties</code> and deduplicating <code>attack_chains</code> by <code>attack_chain_id</code>.</li>
+<li><strong>URI Normalization &amp; Deduplication:</strong> Normalizes cross-OS and percent-encoded URIs (<code>\</code>/<code>./</code>/<code>file://</code>), deduplicates fingerprinted findings by fingerprint, and keeps distinct unfingerprinted findings keyed by normalized message text.</li>
+</ul>
 
                     </main>
 
@@ -317,7 +410,7 @@ uirapia scan . --baseline triage.openvex.json --fail-on high
         <script src="../book.js"></script>
 
         <!-- Custom JS scripts -->
-        <script src="../theme/uirapia-book.js?v=74934ce4ecec"></script>
+        <script src="../theme/uirapia-book.js?v=72a2967b5198"></script>
 
 
     </div>

@@ -1,0 +1,274 @@
+<svg class="uirapia-svg-bench" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 500" role="img" aria-labelledby="tb-title tb-desc">
+  <!-- SPDX-License-Identifier: Apache-2.0 -->
+  <title id="tb-title">Uirapia Trust Boundaries and Data Flow</title>
+  <desc id="tb-desc">Editorial blueprint showing Uirapia's five security trust boundaries: B2 untrusted HTTPS advisory feeds (OSV.dev, EPSS, CISA KEV, Vulnrichment) enter uirapia-sca Sync over TLS 1.2/1.3 and write local cache JSON; B1 hostile workspace files, Git history, OCI tarballs, CSAF 2.0 VEX overlays, and AIBOM manifests enter uirapia-core under strict confinement and resource caps; B5 runs only SHA-256-pinned external plugins; B3 untrusted editor or AI agent stdio clients talk to confined offline uirapia-mcp and uirapia-lsp servers; B4 emits scrubbed, XML-escaped SARIF, CycloneDX AIBOM with OmniBOR, OpenVEX, and fenced code snippets.</desc>
+  <style>
+    .uirapia-svg-bench {
+      --s-bg: #f2f3ed;
+      --s-surface: #fafbf7;
+      --s-surface-alt: #e6e8df;
+      --s-ink: #101915;
+      --s-ink-muted: #394841;
+      --s-rule: #c5cbbd;
+      --s-rule-strong: #16231d;
+      --s-dot: #d5dacd;
+      --s-emerald: #086646;
+      --s-emerald-tint: #ddeee7;
+      --s-signal: #b4360a;
+      --s-signal-tint: #f8e6df;
+      --s-amber: #9a5400;
+      --s-amber-tint: #f7ecd6;
+      --s-blue: #1e4e79;
+      --s-blue-tint: #e0ecf5;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root:not(.light) .uirapia-svg-bench,
+      svg.uirapia-svg-bench:root {
+        --s-bg: #0b0f0e;
+        --s-surface: #131a18;
+        --s-surface-alt: #1a2421;
+        --s-ink: #eef1ea;
+        --s-ink-muted: #a2b3aa;
+        --s-rule: #25332e;
+        --s-rule-strong: #cfd6c8;
+        --s-dot: #202d28;
+        --s-emerald: #3cd89f;
+        --s-emerald-tint: #112b21;
+        --s-signal: #ff8f5c;
+        --s-signal-tint: #2b1812;
+        --s-amber: #f5b855;
+        --s-amber-tint: #292111;
+        --s-blue: #7bb8f5;
+        --s-blue-tint: #132230;
+      }
+    }
+    :root.coal .uirapia-svg-bench {
+      --s-bg: #0b0f0e;
+      --s-surface: #131a18;
+      --s-surface-alt: #1a2421;
+      --s-ink: #eef1ea;
+      --s-ink-muted: #a2b3aa;
+      --s-rule: #25332e;
+      --s-rule-strong: #cfd6c8;
+      --s-dot: #202d28;
+      --s-emerald: #3cd89f;
+      --s-emerald-tint: #112b21;
+      --s-signal: #ff8f5c;
+      --s-signal-tint: #2b1812;
+      --s-amber: #f5b855;
+      --s-amber-tint: #292111;
+      --s-blue: #7bb8f5;
+      --s-blue-tint: #132230;
+    }
+    :root.light .uirapia-svg-bench {
+      --s-bg: #f2f3ed;
+      --s-surface: #fafbf7;
+      --s-surface-alt: #e6e8df;
+      --s-ink: #101915;
+      --s-ink-muted: #394841;
+      --s-rule: #c5cbbd;
+      --s-rule-strong: #16231d;
+      --s-dot: #d5dacd;
+      --s-emerald: #086646;
+      --s-emerald-tint: #ddeee7;
+      --s-signal: #b4360a;
+      --s-signal-tint: #f8e6df;
+      --s-amber: #9a5400;
+      --s-amber-tint: #f7ecd6;
+      --s-blue: #1e4e79;
+      --s-blue-tint: #e0ecf5;
+    }
+    .canvas { fill: var(--s-surface); stroke: var(--s-rule-strong); stroke-width: 1; }
+    .band { fill: var(--s-surface-alt); }
+    .rule { stroke: var(--s-rule); stroke-width: 1; }
+    .tick { stroke: var(--s-rule-strong); stroke-width: 1.5; fill: none; }
+    .card { fill: var(--s-surface); stroke: var(--s-rule-strong); stroke-width: 1.2; }
+    .card-core { fill: var(--s-emerald-tint); stroke: var(--s-emerald); stroke-width: 1.5; }
+    .card-sig { fill: var(--s-signal-tint); stroke: var(--s-signal); stroke-width: 1.3; }
+    .card-amb { fill: var(--s-amber-tint); stroke: var(--s-amber); stroke-width: 1.3; }
+    .card-blu { fill: var(--s-blue-tint); stroke: var(--s-blue); stroke-width: 1.3; }
+    .well { fill: var(--s-surface); stroke: var(--s-rule); stroke-width: 1; }
+    .pill-bg { fill: var(--s-surface); stroke: var(--s-rule); stroke-width: 1; }
+    .flow { stroke: var(--s-rule-strong); stroke-width: 1.5; fill: none; }
+    .flow-em { stroke: var(--s-emerald); stroke-width: 1.7; fill: none; }
+    .flow-sig { stroke: var(--s-signal); stroke-width: 1.5; fill: none; }
+    .flow-amb { stroke: var(--s-amber); stroke-width: 1.5; fill: none; }
+    .ico-em { stroke: var(--s-emerald); stroke-width: 1.6; fill: none; stroke-linecap: square; stroke-linejoin: miter; }
+    .ico-sig { stroke: var(--s-signal); stroke-width: 1.6; fill: none; stroke-linecap: square; stroke-linejoin: miter; }
+    .ico-amb { stroke: var(--s-amber); stroke-width: 1.6; fill: none; stroke-linecap: square; stroke-linejoin: miter; }
+    .ico-blu { stroke: var(--s-blue); stroke-width: 1.6; fill: none; stroke-linecap: square; stroke-linejoin: miter; }
+    .head-title { font: 700 13px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-ink); letter-spacing: 0.04em; }
+    .col-head { font: 700 10px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-ink-muted); letter-spacing: 0.08em; }
+    .eyebrow-sig { font: 700 10px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-signal); letter-spacing: 0.06em; }
+    .eyebrow-em { font: 700 10px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-emerald); letter-spacing: 0.06em; }
+    .eyebrow-amb { font: 700 10px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-amber); letter-spacing: 0.06em; }
+    .eyebrow-blu { font: 700 10px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-blue); letter-spacing: 0.06em; }
+    .card-title { font: 700 13px "Bricolage Grotesque", "Work Sans", ui-sans-serif, system-ui, sans-serif; fill: var(--s-ink); }
+    .card-body { font: 400 11px "Work Sans", ui-sans-serif, system-ui, sans-serif; fill: var(--s-ink-muted); }
+    .mono-sm { font: 600 9.5px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-ink); font-variant-numeric: tabular-nums; }
+    .mono-mut { font: 500 10px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-ink-muted); font-variant-numeric: tabular-nums; }
+    .badge-em { font: 700 10px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-emerald); letter-spacing: 0.04em; }
+  </style>
+
+  <defs>
+    <pattern id="tb-dots" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="10" cy="10" r="0.9" fill="var(--s-dot)"/>
+    </pattern>
+    <marker id="tb-arr" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="var(--s-rule-strong)"/>
+    </marker>
+    <marker id="tb-arr-em" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="var(--s-emerald)"/>
+    </marker>
+    <marker id="tb-arr-sig" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="var(--s-signal)"/>
+    </marker>
+    <marker id="tb-arr-amb" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="var(--s-amber)"/>
+    </marker>
+  </defs>
+
+  <rect class="canvas" x="0.5" y="0.5" width="999" height="499"/>
+  <rect fill="url(#tb-dots)" x="1" y="49" width="998" height="414"/>
+
+  <!-- Header & Footer -->
+  <rect class="band" x="1" y="1" width="998" height="48"/>
+  <line class="rule" x1="1" y1="49" x2="999" y2="49"/>
+  <text class="head-title" x="24" y="30">TRUST BOUNDARIES &amp; DATA FLOW · B1 – B5 (v0.4.0)</text>
+  <rect fill="var(--s-emerald-tint)" stroke="var(--s-emerald)" stroke-width="1" x="722" y="13" width="254" height="24"/>
+  <text class="badge-em" x="849" y="29" text-anchor="middle">OFFLINE DEFAULT · #![forbid(unsafe)]</text>
+
+  <rect class="band" x="1" y="463" width="998" height="36"/>
+  <line class="rule" x1="1" y1="463" x2="999" y2="463"/>
+  <text class="mono-mut" x="24" y="485">ALL UNTRUSTED INPUTS FAIL CLOSED (EXIT 2) · ZERO SHELL INTERPOLATION (NO sh -c)</text>
+  <text class="mono-mut" x="976" y="485" text-anchor="end">APACHE-2.0 · STRIDE VERIFIED</text>
+
+  <!-- Corner Registration Ticks -->
+  <path class="tick" d="M 10 59 v -6 h 6 M 990 59 v -6 h -6 M 10 453 v 6 h 6 M 990 453 v 6 h -6"/>
+
+  <!-- Column Eyebrows -->
+  <text class="col-head" x="24" y="72">01 · UNTRUSTED INPUTS &amp; CLIENTS</text>
+  <line stroke="var(--s-signal)" stroke-width="2" x1="24" y1="78" x2="284" y2="78"/>
+  <text class="col-head" x="370" y="72">02 · HARDENED RUST CORE</text>
+  <line stroke="var(--s-emerald)" stroke-width="2" x1="370" y1="78" x2="630" y2="78"/>
+  <text class="col-head" x="716" y="72">03 · CACHE, PLUGINS &amp; ARTIFACTS</text>
+  <line stroke="var(--s-blue)" stroke-width="2" x1="716" y1="78" x2="976" y2="78"/>
+
+  <!-- ROW 1: B2 Network -> Sync Plane -> Local Cache -->
+  <rect class="card-sig" x="24" y="92" width="260" height="94"/>
+  <rect fill="var(--s-signal)" x="24" y="92" width="4" height="94"/>
+  <rect class="well" x="38" y="106" width="26" height="26"/>
+  <circle class="ico-sig" cx="51" cy="119" r="7"/>
+  <path class="ico-sig" d="M 44 119 h 14 M 51 112 v 14"/>
+  <text class="eyebrow-sig" x="74" y="114">B2 · UNTRUSTED NETWORK</text>
+  <text class="card-title" x="74" y="132">Advisory &amp; SSVC Feeds</text>
+  <text class="card-body" x="38" y="154">OSV.dev · FIRST.org EPSS · CISA KEV</text>
+  <text class="card-body" x="38" y="172">+ CISA Vulnrichment SSVC (opt-in only)</text>
+
+  <rect class="card-core" x="370" y="92" width="260" height="94"/>
+  <rect fill="var(--s-emerald)" x="370" y="92" width="4" height="94"/>
+  <rect class="well" x="384" y="106" width="26" height="26"/>
+  <path class="ico-em" d="M 397 112 l 7 4 v 7 c 0 4 -7 7 -7 7 c 0 0 -7 -3 -7 -7 v -7 z"/>
+  <text class="eyebrow-em" x="420" y="114">EXPLICIT SYNC PLANE</text>
+  <text class="card-title" x="420" y="132">uirapia-sca Sync</text>
+  <text class="card-body" x="384" y="154">rustls WebPKI · max_redirects(0)</text>
+  <text class="card-body" x="384" y="172">100:1 gzip cap · CVE/ID allowlists</text>
+
+  <rect class="card-blu" x="716" y="92" width="260" height="94"/>
+  <rect fill="var(--s-blue)" x="716" y="92" width="4" height="94"/>
+  <rect class="well" x="730" y="106" width="26" height="26"/>
+  <rect class="ico-blu" x="737" y="113" width="12" height="12"/>
+  <path class="ico-blu" d="M 737 118 h 12"/>
+  <text class="eyebrow-blu" x="766" y="114">LOCAL OFFLINE CACHE</text>
+  <text class="card-title" x="766" y="132">.uirapia-advisories.json</text>
+  <text class="card-body" x="730" y="154">O_NOFOLLOW · atomic sibling rename</text>
+  <text class="card-body" x="730" y="172">32 MiB cap · 300s future-mtime guard</text>
+
+  <!-- ROW 2: B1 Workspace -> Core Engine -> B5 Plugins -->
+  <rect class="card-sig" x="24" y="224" width="260" height="100"/>
+  <rect fill="var(--s-signal)" x="24" y="224" width="4" height="100"/>
+  <rect class="well" x="38" y="238" width="26" height="26"/>
+  <path class="ico-sig" d="M 45 244 h 8 l 4 4 v 10 h -12 z M 53 244 v 4 h 4"/>
+  <text class="eyebrow-sig" x="74" y="246">B1 · HOSTILE INPUTS</text>
+  <text class="card-title" x="74" y="264">Workspace, Git, OCI &amp; VEX</text>
+  <text class="card-body" x="38" y="286">16 lockfiles · .tar/.gz/.zst · AIBOM</text>
+  <text class="card-body" x="38" y="304">YAML rules · CSAF 2.0 / OpenVEX --vex</text>
+
+  <rect class="card-core" x="370" y="224" width="260" height="100"/>
+  <rect fill="var(--s-emerald)" x="370" y="224" width="4" height="100"/>
+  <rect class="well" x="384" y="238" width="26" height="26"/>
+  <path class="ico-em" d="M 390 251 h 14 M 397 244 v 14 M 392 246 l 10 10 M 402 246 l -10 10"/>
+  <text class="eyebrow-em" x="420" y="246">CORE SINGLE-PASS ENGINE</text>
+  <text class="card-title" x="420" y="264">uirapia-core &amp; 4 Engines</text>
+  <text class="card-body" x="384" y="286">SAST · Secrets · SCA · IaC · AIBOM</text>
+  <text class="card-body" x="384" y="304">SSVC v2.1 · BOD 26-04 · Attack Chains</text>
+
+  <rect class="card-amb" x="716" y="224" width="260" height="100"/>
+  <rect fill="var(--s-amber)" x="716" y="224" width="4" height="100"/>
+  <rect class="well" x="730" y="238" width="26" height="26"/>
+  <path class="ico-amb" d="M 738 245 h 10 v 12 h -10 z M 741 245 v -2 M 745 245 v -2"/>
+  <text class="eyebrow-amb" x="766" y="246">B5 · OPERATOR-TRUSTED</text>
+  <text class="card-title" x="766" y="264">Subprocess Plugins</text>
+  <text class="card-body" x="730" y="286">~/.uirapia/plugins/uirapia-* (0700)</text>
+  <text class="card-body" x="730" y="304">SHA-256 pinned · 32 MiB stdout cap</text>
+
+  <!-- ROW 3: B3 Clients <-> MCP/LSP -> B4 Sanitized Artifacts -->
+  <rect class="card-sig" x="24" y="362" width="260" height="86"/>
+  <rect fill="var(--s-signal)" x="24" y="362" width="4" height="86"/>
+  <rect class="well" x="38" y="376" width="26" height="26"/>
+  <path class="ico-sig" d="M 45 384 l 4 5 l -4 5 M 52 394 h 5"/>
+  <text class="eyebrow-sig" x="74" y="384">B3 · UNTRUSTED CLIENTS</text>
+  <text class="card-title" x="74" y="402">Editor &amp; LLM Stdio</text>
+  <text class="card-body" x="38" y="424">JSON-RPC 2.0 (UTF-16 LSP / MCP)</text>
+
+  <rect class="card-core" x="370" y="362" width="260" height="86"/>
+  <rect fill="var(--s-emerald)" x="370" y="362" width="4" height="86"/>
+  <rect class="well" x="384" y="376" width="26" height="26"/>
+  <rect class="ico-em" x="391" y="383" width="12" height="12"/>
+  <path class="ico-em" d="M 394 389 h 6"/>
+  <text class="eyebrow-em" x="420" y="384">PROTOCOL BOUNDARY</text>
+  <text class="card-title" x="420" y="402">uirapia-mcp / uirapia-lsp</text>
+  <text class="card-body" x="384" y="424">Canonical root · read/triage only</text>
+
+  <rect class="card" x="716" y="362" width="260" height="86"/>
+  <rect fill="var(--s-emerald)" x="716" y="362" width="4" height="86"/>
+  <rect class="well" x="730" y="376" width="26" height="26"/>
+  <path class="ico-em" d="M 737 389 l 4 4 l 8 -8"/>
+  <text class="eyebrow-em" x="766" y="384">B4 · SANITIZED ARTIFACTS</text>
+  <text class="card-title" x="766" y="402">SARIF · AIBOM · OpenVEX</text>
+  <text class="card-body" x="730" y="424">OmniBOR + &lt;untrusted_code_snippet&gt;</text>
+
+  <!-- Horizontal Connectors (smooth cubic-bezier) -->
+  <path class="flow-sig" d="M 284 139 C 312 139, 342 139, 368 139" marker-end="url(#tb-arr-sig)"/>
+  <rect class="pill-bg" x="292" y="128" width="70" height="20"/>
+  <text class="mono-sm" x="327" y="142" text-anchor="middle">TLS 1.2/1.3</text>
+
+  <path class="flow-em" d="M 630 139 C 658 139, 688 139, 714 139" marker-end="url(#tb-arr-em)"/>
+  <rect class="pill-bg" x="639" y="128" width="68" height="20"/>
+  <text class="mono-sm" x="673" y="142" text-anchor="middle">atomic</text>
+
+  <path class="flow-sig" d="M 284 274 C 312 274, 342 274, 368 274" marker-end="url(#tb-arr-sig)"/>
+  <rect class="pill-bg" x="292" y="263" width="70" height="20"/>
+  <text class="mono-sm" x="327" y="277" text-anchor="middle">8 GiB cap</text>
+
+  <path class="flow-amb" d="M 630 274 C 658 274, 688 274, 714 274" marker-end="url(#tb-arr-amb)"/>
+  <rect class="pill-bg" x="639" y="263" width="68" height="20"/>
+  <text class="mono-sm" x="673" y="277" text-anchor="middle">SHA-256</text>
+
+  <path class="flow" d="M 286 405 C 314 405, 342 405, 368 405" marker-start="url(#tb-arr)" marker-end="url(#tb-arr)"/>
+  <rect class="pill-bg" x="292" y="394" width="70" height="20"/>
+  <text class="mono-sm" x="327" y="408" text-anchor="middle">no network</text>
+
+  <path class="flow-em" d="M 630 405 C 658 405, 688 405, 714 405" marker-end="url(#tb-arr-em)"/>
+  <rect class="pill-bg" x="639" y="394" width="68" height="20"/>
+  <text class="mono-sm" x="673" y="408" text-anchor="middle">XML fence</text>
+
+  <!-- Vertical Connectors (Cache -> Core, Core -> Protocol) -->
+  <path class="flow-em" d="M 500 186 L 500 222" marker-end="url(#tb-arr-em)"/>
+  <rect class="pill-bg" x="430" y="195" width="140" height="19"/>
+  <text class="mono-sm" x="500" y="208" text-anchor="middle">offline cache JSON</text>
+
+  <path class="flow-em" d="M 500 324 L 500 360" marker-end="url(#tb-arr-em)"/>
+  <rect class="pill-bg" x="408" y="333" width="184" height="19"/>
+  <text class="mono-sm" x="500" y="346" text-anchor="middle">scrub secrets · strip ANSI/BiDi</text>
+</svg>

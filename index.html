@@ -20,9 +20,13 @@
   <meta property="og:title" content="Uirapia — Single-Binary Rust AppSec Engine">
   <meta property="og:description" content="Zero-Docker Application Security in one static Rust binary: Tree-sitter SAST, SIMD Secrets, Reachable SCA (EPSS/KEV), Cloud IaC, OCI images, and offline MCP/LSP.">
   <meta property="og:type" content="website">
+  <meta property="og:url" content="https://fike.github.io/uirapia/">
   <link rel="icon" type="image/svg+xml" href="./assets/favicon.svg">
-  <link rel="stylesheet" href="./styles/main.css?v=fe74be34e87f">
-  <script type="module" src="./scripts/main.js?v=9f01591b3e29"></script>
+  <link rel="preload" href="./assets/fonts/bricolage-grotesque-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="./assets/fonts/work-sans-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="preload" href="./assets/fonts/jetbrains-mono-latin.woff2" as="font" type="font/woff2" crossorigin>
+  <link rel="stylesheet" href="./styles/main.css?v=7a325b69bab5">
+  <script type="module" src="./scripts/main.js?v=725af196c549"></script>
 </head>
 <body>
   <a class="skip-link" href="#main-content">Skip to main content</a>
@@ -32,7 +36,7 @@
       <a class="site-logo" href="./">
         <img src="./assets/favicon.svg" alt="" width="28" height="28">
         <span>Uirapia</span>
-        <span class="logo-version">v0.3.0</span>
+        <span class="logo-version">v0.4.0</span>
       </a>
 
       <div class="header-controls">
@@ -94,7 +98,7 @@
             <li class="tolerance-pill"><strong>1.29 s</strong> across 37,683 files</li>
             <li class="tolerance-pill"><strong>0</strong> Docker containers</li>
             <li class="tolerance-pill"><strong>-72.5%</strong> SCA alert noise</li>
-            <li class="tolerance-pill"><strong>56</strong> built-in rules</li>
+            <li class="tolerance-pill"><strong>58</strong> built-in rules</li>
           </ul>
 
           <div class="install-console" role="region" aria-label="Quick installation commands">
@@ -155,32 +159,32 @@
           </div>
 
           <div class="plate-schematic">
-            <svg viewBox="0 0 520 160" role="img" aria-label="Diagram of single-pass parallel file reading fanning into SAST, Secrets, Reachable SCA, and IaC/MCP engines, then converging into SARIF, CycloneDX, OpenVEX, MCP, and LSP outputs">
-              <rect x="6" y="42" width="124" height="76" fill="none" stroke="currentColor" stroke-width="1.5"/>
-              <text x="68" y="73" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="12" font-weight="600" fill="currentColor">1× FILE READ</text>
-              <text x="68" y="94" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" fill="var(--ink-muted)">ignore + rayon</text>
+            <svg viewBox="0 0 560 164" role="img" aria-label="Diagram of single-pass parallel file reading fanning into SAST, Secrets, Reachable SCA, and IaC/MCP engines, then converging into SARIF, CycloneDX, OpenVEX, MCP, and LSP outputs">
+              <rect x="6" y="44" width="124" height="76" fill="none" stroke="currentColor" stroke-width="1.5"/>
+              <text x="68" y="75" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="12" font-weight="600" fill="currentColor">1× FILE READ</text>
+              <text x="68" y="96" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" fill="var(--ink-muted)">ignore + rayon</text>
 
-              <path d="M130 80h32M162 24v112M162 24h26M162 61h26M162 99h26M162 136h26" stroke="currentColor" stroke-width="1.4" fill="none"/>
+              <path d="M130 82h28M158 24v116M158 24h24M158 62h24M158 101h24M158 140h24" stroke="currentColor" stroke-width="1.4" fill="none"/>
 
-              <rect x="188" y="9" width="150" height="30" fill="none" stroke="currentColor" stroke-width="1.4"/>
-              <text x="263" y="28" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" fill="currentColor">Tree-sitter SAST (27)</text>
+              <rect x="182" y="9" width="184" height="30" fill="none" stroke="currentColor" stroke-width="1.4"/>
+              <text x="274" y="28" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" fill="currentColor">Tree-sitter SAST (29)</text>
 
-              <rect x="188" y="46" width="150" height="30" fill="none" stroke="currentColor" stroke-width="1.4"/>
-              <text x="263" y="65" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" fill="currentColor">SIMD Secrets (4)</text>
+              <rect x="182" y="47" width="184" height="30" fill="none" stroke="currentColor" stroke-width="1.4"/>
+              <text x="274" y="66" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" fill="currentColor">SIMD Secrets (4)</text>
 
-              <rect x="188" y="84" width="150" height="30" fill="none" stroke="currentColor" stroke-width="1.4"/>
-              <text x="263" y="103" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" fill="currentColor">Reachable SCA (1)</text>
+              <rect x="182" y="86" width="184" height="30" fill="none" stroke="currentColor" stroke-width="1.4"/>
+              <text x="274" y="105" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" fill="currentColor">Reachable SCA (1)</text>
 
-              <rect x="188" y="121" width="150" height="30" fill="none" stroke="currentColor" stroke-width="1.4"/>
-              <text x="263" y="140" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" fill="currentColor">IaC &amp; MCP Audit (24)</text>
+              <rect x="182" y="125" width="184" height="30" fill="none" stroke="currentColor" stroke-width="1.4"/>
+              <text x="274" y="144" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" fill="currentColor">IaC &amp; MCP Audit (24)</text>
 
-              <path d="M338 24h24M338 61h24M338 99h24M338 136h24M362 24v112M362 80h24" stroke="currentColor" stroke-width="1.4" fill="none"/>
+              <path d="M366 24h20M366 62h20M366 101h20M366 140h20M386 24v116M386 82h20" stroke="currentColor" stroke-width="1.4" fill="none"/>
 
-              <rect x="386" y="26" width="128" height="108" fill="none" stroke="var(--emerald)" stroke-width="1.8"/>
-              <text x="450" y="54" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" font-weight="600" fill="var(--emerald)">SARIF · CycloneDX</text>
-              <text x="450" y="76" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" fill="currentColor">MCP · LSP · CLI</text>
-              <text x="450" y="98" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" fill="var(--ink-muted)">OpenVEX v0.2.0</text>
-              <text x="450" y="118" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" fill="var(--signal)">0/1/2/3 exits</text>
+              <rect x="406" y="26" width="148" height="112" fill="none" stroke="var(--emerald)" stroke-width="1.8"/>
+              <text x="480" y="55" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" font-weight="600" fill="var(--emerald)">SARIF · CycloneDX</text>
+              <text x="480" y="78" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" fill="currentColor">MCP · LSP · CLI</text>
+              <text x="480" y="100" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" fill="var(--ink-muted)">OpenVEX v0.2.0</text>
+              <text x="480" y="121" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11" fill="var(--signal)">0/1/2/3 exits</text>
             </svg>
           </div>
 
@@ -188,7 +192,7 @@
             <li class="channel-item">
               <span class="channel-name">Structural AST SAST</span>
               <span class="channel-meta">Python, JS/TS/TSX, Go, Rust, Java, PHP, C/C++, Ruby + YAML packs</span>
-              <span class="channel-badge">27 RULES</span>
+              <span class="channel-badge">29 RULES</span>
             </li>
             <li class="channel-item">
               <span class="channel-name">Contextual SIMD + Entropy Secrets</span>
@@ -197,7 +201,7 @@
             </li>
             <li class="channel-item">
               <span class="channel-name">Import-Reachable OSV.dev SCA</span>
-              <span class="channel-meta">Correlates lockfiles with workspace imports, FIRST.org EPSS, and CISA KEV</span>
+              <span class="channel-meta">Correlates lockfiles with workspace imports, FIRST.org EPSS, CISA KEV &amp; Vulnrichment SSVC v2.1</span>
               <span class="channel-badge">1 RULE · 16 FMT</span>
             </li>
             <li class="channel-item">
@@ -208,7 +212,7 @@
           </ul>
 
           <div class="plate-footer">
-            <span>CORPUS PRECISION: <strong>100.0% (76/76 hits, 0 FP)</strong></span>
+            <span>CORPUS PRECISION: <strong>100.0% (121/121 hits, 0 FP)</strong></span>
             <span>TIME: <strong>4.4 ms / 14.8 MiB RSS</strong></span>
           </div>
         </aside>
@@ -234,7 +238,7 @@
             <div class="panel-inner">
               <div class="panel-copy">
                 <h3>Zero-network scans fast enough for pre-commit hooks</h3>
-                <p>By default, <code>uirapia scan</code> makes zero outbound network requests. Target only changed files on pull requests with <code>--diff</code> and enforce deterministic CI exit gates.</p>
+                <p>By default, <code>uirapia scan</code> makes zero outbound network requests. Target only changed files on pull requests with <code>--diff</code>, enforce deterministic severity or <code>--fail-on-ssvc act</code> urgency gates, and inspect correlated attack chains (<code>UIRAPIA-CHAIN-001..005</code>).</p>
                 <ul class="panel-facts">
                   <li><span><code>stdout</code> vs <code>stderr</code></span><strong>SARIF/JSON data vs diagnostics</strong></li>
                   <li><span>Exit code <code>0</code> / <code>1</code></span><strong>Clean vs findings &ge; threshold</strong></li>
@@ -265,7 +269,7 @@ uirapia scan .
 
 <span class="code-comment"># Incremental PR gate on files modified relative to main + history commits</span>
 uirapia scan . --diff origin/main --git-history --fail-on high</code></pre>
-                <pre class="panel-code-output" role="group" aria-label="Sample terminal output"><code><span class="code-ok">uirapia: scanned 4,149 file(s) -&gt; 0 finding(s) (0 &gt;= high, 0 suppressed) [73 ms]</span></code></pre>
+                <pre class="panel-code-output" role="group" aria-label="Sample terminal output"><code><span class="code-ok">uirapia: scanned 4149 file(s) -&gt; 0 finding(s) (0 &gt;= high, 0 suppressed)</span></code></pre>
               </div>
             </div>
           </div>
@@ -314,7 +318,7 @@ uirapia scan . --fail-on high</code></pre>
             <div class="panel-inner">
               <div class="panel-copy">
                 <h3>Cut 72.5% of transitive SCA noise using import reachability</h3>
-                <p>Sync live vulnerability batches from <code>OSV.dev</code> enriched with <code>FIRST.org</code> EPSS (probability &amp; percentile) and <code>CISA KEV</code> over <code>rustls</code> into <code>.uirapia-advisories.json</code>, then scan offline across 9 ecosystems.</p>
+                <p>Sync live vulnerability batches from <code>OSV.dev</code> enriched with <code>FIRST.org</code> EPSS (probability &amp; percentile), <code>CISA KEV</code>, and <code>CISA Vulnrichment</code> SSVC signals over <code>rustls</code> into <code>.uirapia-advisories.json</code>, prioritize via deterministic <code>SSVC v2.1</code> + <code>BOD 26-04</code> SLAs, and overlay multi-source <code>OASIS CSAF 2.0</code> (<code>--vex</code>) offline across 9 ecosystems.</p>
                 <ul class="panel-facts">
                   <li><span>5-repo synced OSV test</span><strong>1,610 alerts triaged</strong></li>
                   <li><span><code>reachable: true</code></span><strong>443 high-confidence hits</strong></li>
@@ -353,8 +357,8 @@ uirapia scan . --format json</code></pre>
           <div role="tabpanel" id="panel-sarif" aria-labelledby="tab-sarif" hidden="until-found">
             <div class="panel-inner">
               <div class="panel-copy">
-                <h3>SARIF 2.1.0, CycloneDX 1.6 SBOM, OpenVEX v0.2.0 &amp; OCI images</h3>
-                <p>Emit standards-compliant SARIF 2.1.0, native <code>CycloneDX 1.6</code> SBOMs, and bidirectional <code>OpenVEX v0.2.0</code> triage documents—plus stream <code>docker save</code> container tarballs in RAM with zero Docker daemon.</p>
+                <h3>SARIF 2.1.0, CycloneDX 1.6 SBOM/AIBOM, OmniBOR, OpenVEX &amp; OCI</h3>
+                <p>Emit standards-compliant SARIF 2.1.0, native <code>CycloneDX 1.6</code> SBOM/<strong>AIBOM</strong> documents with <code>OmniBOR</code> (<code>gitoid:blob:sha256</code>) hashes, multi-source <code>OASIS CSAF 2.0</code> (<code>--vex</code>), and bidirectional <code>OpenVEX v0.2.0</code> triage—plus stream <code>docker save</code> container tarballs in RAM with zero Docker daemon.</p>
                 <ul class="panel-facts">
                   <li><span><code>CycloneDX 1.6</code></span><strong><code>uirapia sbom . --with-vex</code></strong></li>
                   <li><span><code>OpenVEX v0.2.0</code></span><strong>Bidirectional <code>--format openvex</code> &amp; <code>--baseline</code></strong></li>
@@ -857,13 +861,13 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
     <section id="coverage" class="dossier-section" aria-labelledby="coverage-heading">
       <div class="container">
         <div class="section-header">
-          <h2 id="coverage-heading">Language, lockfile, cloud IaC, and agentic coverage (56 rules)</h2>
+          <h2 id="coverage-heading">Language, lockfile, cloud IaC, and agentic coverage (58 rules)</h2>
           <p>Every built-in rule maps to CWE and OWASP categories and ships under Apache-2.0. Inspect the full catalog in <a href="./docs/reference/rules.html">Rules Reference</a> or add org checks via <a href="./docs/how-to/custom-rules-and-plugins.html">Custom YAML Rules &amp; Zero-Trust Plugins</a>.</p>
         </div>
 
         <div role="region" aria-labelledby="coverage-caption" class="table-wrapper">
           <table class="data-table">
-            <caption id="coverage-caption" class="table-caption">Uirapia ecosystem coverage across Tree-sitter SAST, SCA lockfiles, import reachability, Secrets, and Cloud IaC / Container / MCP (56 built-in rules)</caption>
+            <caption id="coverage-caption" class="table-caption">Uirapia ecosystem coverage across Tree-sitter SAST, SCA lockfiles, import reachability, Secrets, and Cloud IaC / Container / MCP (58 built-in rules)</caption>
             <thead>
               <tr>
                 <th scope="col">Ecosystem</th>
@@ -893,7 +897,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
               </tr>
               <tr>
                 <th scope="row">Rust</th>
-                <td data-label="AST / Rule Coverage">Dynamic shell <code>Command::new("sh" | "bash")</code> (<code>RS-001</code>)</td>
+                <td data-label="AST / Rule Coverage">Dynamic shell <code>Command::new("sh" | "bash")</code>, TLS bypass, hardcoded keys/nonces (<code>RS-001..003</code>)</td>
                 <td data-label="SCA Lockfiles &amp; Manifests"><code>Cargo.lock</code></td>
                 <td data-label="Import Reachability"><code>use</code>, <code>extern crate</code>, <code>crate_name::</code></td>
               </tr>
@@ -949,7 +953,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
         <div class="crate-grid">
           <article class="crate-cell">
             <h3>uirapia-core</h3>
-            <p>Single-pass parallel walker, UTF-8/UTF-16 <code>LineIndex</code>, BiDi/ANSI sanitizer, and OpenVEX baseline matching.</p>
+            <p>Single-pass parallel walker, UTF-8/UTF-16 <code>LineIndex</code>, BiDi/ANSI sanitizer, <code>SSVC v2.1</code> / <code>BOD 26-04</code> scoring, unified VEX precedence, and attack-chain correlation.</p>
           </article>
           <article class="crate-cell">
             <h3>uirapia-sast</h3>
@@ -961,15 +965,15 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
           </article>
           <article class="crate-cell">
             <h3>uirapia-sca</h3>
-            <p>16 lockfile/manifest parsers, batch <code>OSV.dev</code> + <code>FIRST.org</code> EPSS/KEV sync over <code>rustls</code>, streaming OCI tarballs, and import reachability.</p>
+            <p>16 lockfile/manifest parsers, batch <code>OSV.dev</code> + <code>FIRST.org</code> EPSS/KEV + <code>CISA Vulnrichment</code> SSVC sync over <code>rustls</code>, streaming OCI tarballs, and import reachability.</p>
           </article>
           <article class="crate-cell">
             <h3>uirapia-iac</h3>
-            <p>Kubernetes &amp; Helm YAML, Terraform/OpenTofu, OCI image posture, <code>mcp.json</code>, <code>*.mcp.jsonc</code>, <code>opencode.json*</code>, <code>claude_desktop_config.json</code>, <code>SKILL.md</code>, GitHub Actions, Sumex CI (<code>SUMEX-001..004</code>), and <code>Dockerfile</code> checks.</p>
+            <p>Kubernetes &amp; Helm YAML, Terraform/OpenTofu, OCI image posture, <code>AIBOM</code> extraction, <code>mcp.json</code>, <code>*.mcp.jsonc</code>, <code>opencode.json*</code>, <code>claude_desktop_config.json</code>, <code>SKILL.md</code>, GitHub Actions, Sumex CI (<code>SUMEX-001..004</code>), and <code>Dockerfile</code> checks.</p>
           </article>
           <article class="crate-cell">
             <h3>uirapia-sarif</h3>
-            <p>OASIS SARIF 2.1.0, native <code>CycloneDX 1.6</code> SBOM, <code>OpenVEX v0.2.0</code> JSON-LD, and <code>uirapia merge</code> deduplication.</p>
+            <p>OASIS SARIF 2.1.0, native <code>CycloneDX 1.6</code> SBOM/AIBOM + <code>OmniBOR</code>, <code>OASIS CSAF 2.0</code> VEX ingestion, <code>OpenVEX v0.2.0</code> JSON-LD, and <code>uirapia merge</code> deduplication.</p>
           </article>
           <article class="crate-cell">
             <h3>uirapia-mcp</h3>
@@ -991,48 +995,48 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
       <div class="container">
         <div class="section-header">
           <h2 id="releases-heading">Published releases and release notes</h2>
-          <p>Pre-built cross-platform binaries include reproducible <code>SHA256SUMS.txt</code> verification via <a href="https://github.com/fike/uirapia/releases">GitHub Releases</a> and source crates on <a href="https://crates.io/crates/uirapia">crates.io</a>. Browse the full history in <a href="./docs/reference/releases.html">Releases &amp; Changelog</a>.</p>
+          <p>Pre-built cross-platform binaries include reproducible <code>SHA256SUMS.txt</code> (and <code>SHA256SUMS.macos.txt</code> for Sumex <code>osxcross</code> macOS builds per <a href="./docs/adr/0013-sumex-osxcross-macos-release-builds.html">ADR 0013</a>) verification via <a href="https://github.com/fike/uirapia/releases">GitHub Releases</a> and source crates on <a href="https://crates.io/crates/uirapia">crates.io</a>. Browse the full history in <a href="./docs/reference/releases.html">Releases &amp; Changelog</a>.</p>
         </div>
 
         <div class="release-grid">
-          <article class="calibration-plate" aria-label="v0.3.0 release notes summary">
+          <article class="calibration-plate" aria-label="v0.4.0 release notes summary">
             <div class="plate-header">
-              <span class="plate-title">RELEASE v0.3.0 · 2026-12-17</span>
+              <span class="plate-title">RELEASE v0.4.0 · 2026-12-27</span>
               <span class="plate-status">LATEST STABLE</span>
             </div>
 
             <ul class="channel-list">
               <li class="channel-item">
-                <span class="channel-name">Polyglot SCA, OSV Ranges &amp; Sumex Auditing</span>
-                <span class="channel-meta">Bounded <code>bun.lock</code> JSONC (16 formats), <code>CVSS</code> v3/v4 + multi-branch <code>OSV</code> intervals (incl. <code>limit</code>), anchored JS/TS reachability, and <code>UIRAPIA-SUMEX-001..004</code> rules</span>
-                <span class="channel-badge">56 RULES</span>
+                <span class="channel-name">CISA Vulnrichment, SSVC v2.1 &amp; BOD 26-04</span>
+                <span class="channel-meta">Compact 1-byte SSVC signals (<code>--vulnrichment-url</code>), 36-row CISA SSVC v2.1 table with <code>[context]</code> SLAs, <code>--fail-on-ssvc</code> CI gating, and 2 new Rust SAST rules (<code>RS-002</code>, <code>RS-003</code>)</span>
+                <span class="channel-badge">58 RULES</span>
               </li>
               <li class="channel-item">
-                <span class="channel-name">Structural v2 Fingerprints, VEX &amp; SARIF Merge</span>
-                <span class="channel-meta">Line-shift-resilient <code>uirapia/v2</code> AST/secret fingerprints, unquoted <code>.env</code>/YAML secrets, full-PURL <code>OpenVEX</code> &amp; <code>CycloneDX --with-vex</code>, and isolated <code>uirapia merge</code> runs</span>
-                <span class="channel-badge">V2 + VEX</span>
+                <span class="channel-name">Multi-Source OASIS CSAF 2.0 &amp; VEX Precedence</span>
+                <span class="channel-meta">Repeatable <code>--vex</code> and strict <code>--ignore-vendor-vex</code> across <code>scan</code>, <code>image</code>, and <code>sbom --with-vex</code> with concrete <code>CPE 2.3</code> matching and SARIF <code>suppressions[]</code></span>
+                <span class="channel-badge">SSVC + CSAF</span>
               </li>
               <li class="channel-item">
-                <span class="channel-name">Advisory Freshness &amp; Sandbox Ergonomics</span>
-                <span class="channel-meta">Fail-closed <code>--require-fresh-advisories</code> CI gate, shell-free <code>--git-history=auto</code> fallback, JSONC / <code>opencode.json*</code> / <code>claude_desktop_config.json</code> MCP checks, and <code>--</code> / <code>--help</code> CLI parity</span>
-                <span class="channel-badge">CI + SANDBOX</span>
+                <span class="channel-name">CycloneDX 1.6 AIBOM, OmniBOR &amp; Attack Chains</span>
+                <span class="channel-meta">Default SBOM + <strong>AIBOM</strong> with <code>gitoid:blob:sha256</code> hashes (<code>--no-aibom</code> opt-out), redacted MCP <code>services[]</code>, and <code>UIRAPIA-CHAIN-001..005</code> correlation (<code>--no-chains</code>)</span>
+                <span class="channel-badge">AIBOM + CHAINS</span>
               </li>
               <li class="channel-item">
-                <span class="channel-name">LSP Parity, MCP Pagination &amp; Supply Chain</span>
-                <span class="channel-meta">LSP 3.17 <code>didSave</code> + sub-workspace config + rule caching + SCA + UTF-16 <code>didChange</code>, bounded <code>uirapia_scan</code> pagination, keyless Cosign Rekor v2, and SLSA Build Provenance</span>
-                <span class="channel-badge">LSP + SLSA</span>
+                <span class="channel-name">Hardening, 17.73 MiB Binary &amp; Editorial Docs</span>
+                <span class="channel-meta">Pre-<code>v0.4.0</code> audit umbrella (<code>#350</code>), 6th fuzz harness (<code>fuzz_sast_tree_sitter</code>), beginner AppSec 101 guides, and 8 Light/Dark Editorial Blueprint SVG diagrams</span>
+                <span class="channel-badge">DOCS + HARDENING</span>
               </li>
             </ul>
 
             <div class="plate-footer">
               <a href="./docs/reference/releases.html">Full Release Notes &amp; Checksums</a>
-              <a href="https://github.com/fike/uirapia/releases/tag/v0.3.0">Tag v0.3.0</a>
+              <a href="https://github.com/fike/uirapia/releases/tag/v0.4.0">Tag v0.4.0</a>
             </div>
           </article>
 
-          <div role="region" aria-labelledby="releases-table-caption" class="table-wrapper table-wrapper-compact" tabindex="0">
+          <div role="region" aria-labelledby="releases-table-caption" class="table-wrapper table-wrapper-compact">
             <table class="data-table">
-              <caption id="releases-table-caption" class="table-caption">Pre-built v0.3.0 release archives (verified with SHA256SUMS.txt &amp; Sigstore Cosign)</caption>
+              <caption id="releases-table-caption" class="table-caption">Pre-built v0.4.0 release archives (verified with SHA256SUMS.txt / SHA256SUMS.macos.txt &amp; Sigstore Cosign)</caption>
               <thead>
                 <tr>
                   <th scope="col">Platform</th>
@@ -1044,42 +1048,42 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
                 <tr>
                   <th scope="row">Linux <code>x86_64</code></th>
                   <td data-label="Target Triple"><code>x86_64-unknown-linux-gnu</code></td>
-                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.3.0/uirapia-v0.3.0-x86_64-unknown-linux-gnu.tar.gz">.tar.gz</a></td>
+                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.4.0/uirapia-v0.4.0-x86_64-unknown-linux-gnu.tar.gz">.tar.gz</a></td>
                 </tr>
                 <tr>
                   <th scope="row">Linux <code>ARM64</code></th>
                   <td data-label="Target Triple"><code>aarch64-unknown-linux-gnu</code></td>
-                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.3.0/uirapia-v0.3.0-aarch64-unknown-linux-gnu.tar.gz">.tar.gz</a></td>
+                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.4.0/uirapia-v0.4.0-aarch64-unknown-linux-gnu.tar.gz">.tar.gz</a></td>
                 </tr>
                 <tr>
                   <th scope="row">macOS <code>ARM64</code></th>
                   <td data-label="Target Triple"><code>aarch64-apple-darwin</code></td>
-                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.3.0/uirapia-v0.3.0-aarch64-apple-darwin.tar.gz">.tar.gz</a></td>
+                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.4.0/uirapia-v0.4.0-aarch64-apple-darwin.tar.gz">.tar.gz</a></td>
                 </tr>
                 <tr>
                   <th scope="row">macOS <code>x86_64</code></th>
                   <td data-label="Target Triple"><code>x86_64-apple-darwin</code></td>
-                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.3.0/uirapia-v0.3.0-x86_64-apple-darwin.tar.gz">.tar.gz</a></td>
+                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.4.0/uirapia-v0.4.0-x86_64-apple-darwin.tar.gz">.tar.gz</a></td>
                 </tr>
                 <tr>
                   <th scope="row">Windows <code>x86_64</code></th>
                   <td data-label="Target Triple"><code>x86_64-pc-windows-msvc</code></td>
-                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.3.0/uirapia-v0.3.0-x86_64-pc-windows-msvc.zip">.zip</a></td>
+                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.4.0/uirapia-v0.4.0-x86_64-pc-windows-msvc.zip">.zip</a></td>
                 </tr>
                 <tr>
                   <th scope="row">Windows <code>ARM64</code></th>
                   <td data-label="Target Triple"><code>aarch64-pc-windows-msvc</code></td>
-                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.3.0/uirapia-v0.3.0-aarch64-pc-windows-msvc.zip">.zip</a></td>
+                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.4.0/uirapia-v0.4.0-aarch64-pc-windows-msvc.zip">.zip</a></td>
                 </tr>
                 <tr>
                   <th scope="row">Checksums</th>
-                  <td data-label="Target Triple">All 6 release targets</td>
-                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.3.0/SHA256SUMS.txt">SHA256SUMS.txt</a></td>
+                  <td data-label="Target Triple">Linux &amp; Windows (ADR 0013 macOS uses <code>SHA256SUMS.macos.txt</code>)</td>
+                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.4.0/SHA256SUMS.txt">SHA256SUMS.txt</a></td>
                 </tr>
                 <tr>
                   <th scope="row">Sigstore Bundle</th>
                   <td data-label="Target Triple">Keyless Cosign + OIDC</td>
-                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.3.0/SHA256SUMS.txt.sigstore.json">.sigstore.json</a></td>
+                  <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.4.0/SHA256SUMS.txt.sigstore.json">.sigstore.json</a></td>
                 </tr>
               </tbody>
             </table>

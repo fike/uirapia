@@ -932,3 +932,229 @@ fn lsp_stdio_handles_dynamic_didchange_workspace_folders() {
     assert_eq!(diag_len(cleared.as_ref()), Some(0));
     finish_lsp_session(child, stdin, reader);
 }
+
+fn setup_ssvc_chain_workspace(root: &Path) -> Option<(String, String, String)> {
+    assert!(
+        fs::write(
+            root.join("uirapia.toml"),
+            "[scan]\nmax_file_bytes = 512\n[context]\ninternet_exposed = true\nmission_impact = \"high\"\n"
+        )
+        .is_ok()
+    );
+    let adv_json = r#"[{
+        "package": "acme-ssvc-lsp", "ecosystem": "npm", "fixed_version": "2.0.0",
+        "cve": "CVE-2026-9898", "severity": "critical", "epss": 0.92, "epss_percentile": 0.98,
+        "kev": true,
+        "ssvc": { "exploitation": "active", "automatable": "yes", "technical_impact": "total" },
+        "summary": "Custom SSVC advisory"
+    }]"#;
+    assert!(fs::write(root.join(".uirapia-advisories.json"), adv_json).is_ok());
+
+    let app_py = root.join("app.py");
+    let app_text = "eval(user_input)\n".to_string();
+    assert!(fs::write(&app_py, &app_text).is_ok());
+    let scan_res = Command::new(uirapia_bin())
+        .args(["scan", "--format", "json"])
+        .arg(&app_py)
+        .output()
+        .ok()?;
+    assert_eq!(scan_res.status.code(), Some(1));
+    let parsed_scan: Vec<Value> = serde_json::from_slice(&scan_res.stdout).unwrap_or_default();
+    let app_fp = parsed_scan
+        .iter()
+        .find(|f| f.get("rule_id").and_then(Value::as_str) == Some("UIRAPIA-PY-003"))
+        .and_then(|f| f.get("fingerprint"))
+        .and_then(Value::as_str)?;
+    let bl_json = json!({
+        "entries": [{
+            "fingerprint": app_fp,
+            "rule_id": "UIRAPIA-PY-003",
+            "status": "under_investigation",
+            "justification": "Reviewing in LSP parity test"
+        }]
+    });
+    assert!(fs::write(root.join(".uirapia-baseline.json"), bl_json.to_string()).is_ok());
+
+    let pkg_text =
+        "{\n  \"packages\": {\n    \"node_modules/acme-ssvc-lsp\": { \"version\": \"1.0.0\" }\n  }\n}\n"
+            .to_string();
+    let deploy_text = "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  template:\n    spec:\n      hostNetwork: true\n      containers:\n        - name: app\n          image: nginx:1.25\n          securityContext:\n            privileged: true\n".to_string();
+    assert!(
+        fs::write(root.join("package-lock.json"), &pkg_text).is_ok()
+            && fs::write(root.join("deploy.yaml"), &deploy_text).is_ok()
+    );
+    Some((app_text, pkg_text, deploy_text))
+}
+
+#[test]
+fn lsp_stdio_exposes_ssvc_sla_vex_provenance_and_single_file_chains() {
+    let Ok(dir) = TempDir::new() else {
+        return;
+    };
+    let root = dir.path();
+    let Some((app_text, pkg_text, deploy_text)) = setup_ssvc_chain_workspace(root) else {
+        return;
+    };
+    let (app_py, pkg_lock, deploy_yaml) = (
+        root.join("app.py"),
+        root.join("package-lock.json"),
+        root.join("deploy.yaml"),
+    );
+    let Some((child, mut stdin, mut reader)) = start_lsp_session(root) else {
+        return;
+    };
+    let pkg_frame = did_open_and_read(
+        &mut stdin,
+        &mut reader,
+        &path_to_file_uri(&pkg_lock),
+        "json",
+        &pkg_text,
+    );
+    let pkg_diag = pkg_frame
+        .as_ref()
+        .and_then(|v| v.pointer("/params/diagnostics/0"));
+    assert_eq!(
+        pkg_diag.and_then(|d| d.pointer("/data/ssvc_decision")),
+        Some(&json!("track*")),
+        "pkg_frame={pkg_frame:?}"
+    );
+    assert_eq!(
+        pkg_diag.and_then(|d| d.pointer("/data/bod_26_04_sla")),
+        Some(&json!("60 days"))
+    );
+    assert_eq!(
+        pkg_diag.and_then(|d| d.pointer("/data/vex_provenance")),
+        Some(&json!("ast_unreachable"))
+    );
+    assert_eq!(
+        pkg_diag.and_then(|d| d.pointer("/data/ssvc/exploitation")),
+        Some(&json!("active"))
+    );
+    assert_eq!(
+        pkg_diag.and_then(|d| d.pointer("/data/epss_percentile")),
+        Some(&json!(0.98))
+    );
+    assert_eq!(
+        pkg_diag.and_then(|d| d.pointer("/data/vuln_id")),
+        Some(&json!("CVE-2026-9898"))
+    );
+    assert!(
+        pkg_diag
+            .and_then(|d| d.get("message"))
+            .and_then(Value::as_str)
+            .is_some_and(|m| m.contains("[ssvc: Track* | SLA: 60 days]"))
+    );
+    let app_frame = did_open_and_read(
+        &mut stdin,
+        &mut reader,
+        &path_to_file_uri(&app_py),
+        "python",
+        &app_text,
+    );
+    assert!(
+        app_frame
+            .as_ref()
+            .and_then(|v| v.pointer("/params/diagnostics/0"))
+            .is_some_and(|d| {
+                d.pointer("/data/vex_status").and_then(Value::as_str) == Some("under_investigation")
+                    && d.pointer("/data/vex_provenance")
+                        .and_then(Value::as_str)
+                        .is_some_and(|p| !p.is_empty())
+                    && d.pointer("/data/ssvc_decision").and_then(Value::as_str) == Some("attend")
+                    && d.pointer("/data/bod_26_04_sla").and_then(Value::as_str) == Some("14 days")
+            })
+    );
+    let dep_frame = did_open_and_read(
+        &mut stdin,
+        &mut reader,
+        &path_to_file_uri(&deploy_yaml),
+        "yaml",
+        &deploy_text,
+    );
+    assert!(
+        dep_frame
+            .as_ref()
+            .and_then(|v| v.pointer("/params/diagnostics/0"))
+            .is_some_and(|d| {
+                d.get("message")
+                    .and_then(Value::as_str)
+                    .is_some_and(|m| m.contains("[chain: UIRAPIA-CHAIN-005 -> critical]"))
+                    && d.pointer("/data/attack_chains/0/pattern_id")
+                        .and_then(Value::as_str)
+                        == Some("UIRAPIA-CHAIN-005")
+            })
+    );
+    finish_lsp_session(child, stdin, reader);
+}
+
+#[test]
+fn lsp_stdio_logs_max_file_bytes_warnings_on_didopen_and_didsave() {
+    let Ok(dir) = TempDir::new() else {
+        return;
+    };
+    let root = dir.path();
+    assert!(fs::write(root.join("uirapia.toml"), "[scan]\nmax_file_bytes = 512\n").is_ok());
+    let big_code = format!("{}eval(user_input)\n", "x = 1\n".repeat(100));
+    let big_open = root.join("big_open.py");
+    let big_save = root.join("big_save.py");
+    assert!(fs::write(&big_open, &big_code).is_ok() && fs::write(&big_save, &big_code).is_ok());
+
+    let Some((child, mut stdin, mut reader)) = start_lsp_session(root) else {
+        return;
+    };
+    assert!(send_lsp_frame(
+        &mut stdin,
+        &json!({
+            "jsonrpc": "2.0",
+            "method": "textDocument/didOpen",
+            "params": { "textDocument": { "uri": path_to_file_uri(&big_open), "languageId": "python", "version": 1, "text": big_code } }
+        })
+    ));
+    assert_eq!(diag_len(read_lsp_frame(&mut reader).as_ref()), Some(0));
+    let open_log = read_lsp_frame(&mut reader);
+    assert_eq!(
+        open_log.as_ref().and_then(|v| v.get("method")),
+        Some(&json!("window/logMessage"))
+    );
+    assert_eq!(
+        open_log.as_ref().and_then(|v| v.pointer("/params/type")),
+        Some(&json!(2))
+    );
+    assert!(
+        open_log
+            .as_ref()
+            .and_then(|v| v.pointer("/params/message"))
+            .and_then(Value::as_str)
+            .is_some_and(|m| {
+                m.contains("uirapia lsp: skipped `big_open.py`")
+                    && m.contains("[scan].max_file_bytes = 512")
+            })
+    );
+
+    assert!(send_lsp_frame(
+        &mut stdin,
+        &json!({ "jsonrpc": "2.0", "method": "textDocument/didSave", "params": { "textDocument": { "uri": path_to_file_uri(&big_save) } } })
+    ));
+    assert_eq!(diag_len(read_lsp_frame(&mut reader).as_ref()), Some(0));
+    let save_log = read_lsp_frame(&mut reader);
+    assert_eq!(
+        save_log.as_ref().and_then(|v| v.get("method")),
+        Some(&json!("window/logMessage"))
+    );
+    assert_eq!(
+        save_log.as_ref().and_then(|v| v.pointer("/params/type")),
+        Some(&json!(2))
+    );
+    assert!(
+        save_log
+            .as_ref()
+            .and_then(|v| v.pointer("/params/message"))
+            .and_then(Value::as_str)
+            .is_some_and(|m| {
+                m.contains("uirapia lsp: skipped `big_save.py`")
+                    && m.contains("[scan].max_file_bytes = 512")
+            })
+    );
+
+    finish_lsp_session(child, stdin, reader);
+}

@@ -483,13 +483,26 @@ impl LspDocumentScanner {
         let rel_path = resolve_lsp_rel_path(&config_root, path);
         let snapshot = self.workspace_snapshot(&config_root);
         let warnings = snapshot.warnings.clone();
+        if snapshot
+            .config
+            .as_ref()
+            .is_some_and(|cfg| uirapia_core::is_path_excluded(&rel_path, &cfg.scan.exclude))
+        {
+            return LspScanOutput::with_warnings(Vec::new(), warnings);
+        }
         let max_file_bytes = snapshot
             .config
             .as_ref()
             .and_then(|cfg| cfg.scan.max_file_bytes)
             .unwrap_or(DEFAULT_MAX_FILE_BYTES);
         if (text.len() as u64) > max_file_bytes {
-            return LspScanOutput::with_warnings(Vec::new(), warnings);
+            let mut lsp_warnings = warnings;
+            let clean_path = sanitize_terminal_text(&rel_path.to_string_lossy().replace('\\', "/"));
+            lsp_warnings.push(format!(
+                "uirapia lsp: skipped `{clean_path}` (file size {} bytes exceeds [scan].max_file_bytes = {max_file_bytes})",
+                text.len()
+            ));
+            return LspScanOutput::with_warnings(Vec::new(), lsp_warnings);
         }
         if let Some(max_line_bytes) = snapshot
             .config
@@ -503,13 +516,6 @@ impl LspDocumentScanner {
                 "uirapia lsp: skipped `{clean_path}` (line length {line_bytes} bytes exceeds [scan].max_line_bytes = {max_line_bytes})"
             ));
             return LspScanOutput::with_warnings(Vec::new(), lsp_warnings);
-        }
-        if snapshot
-            .config
-            .as_ref()
-            .is_some_and(|cfg| uirapia_core::is_path_excluded(&rel_path, &cfg.scan.exclude))
-        {
-            return LspScanOutput::with_warnings(Vec::new(), warnings);
         }
         let file = ScannedFile {
             abs_path: path.to_path_buf(),
@@ -526,7 +532,28 @@ impl LspDocumentScanner {
                 &snapshot.advisories,
             ));
         }
-        let finalized = finalize_findings(out, snapshot.baseline.as_ref()).findings;
+        let mut finalized = finalize_findings(out, snapshot.baseline.as_ref()).findings;
+        let context = snapshot
+            .config
+            .as_ref()
+            .map(|cfg| cfg.context)
+            .unwrap_or_default();
+        uirapia_core::apply_ssvc_assessments(&mut finalized, context);
+        let chains_cfg = snapshot
+            .config
+            .as_ref()
+            .map(|cfg| cfg.chains)
+            .unwrap_or_default();
+        let _ = uirapia_core::correlate_attack_chains(
+            &mut finalized,
+            uirapia_core::ChainCorrelationConfig::new(
+                chains_cfg.enabled,
+                chains_cfg
+                    .max_chains
+                    .unwrap_or(uirapia_core::DEFAULT_MAX_ATTACK_CHAINS),
+                context.internet_exposed,
+            ),
+        );
         LspScanOutput::with_warnings(finalized, warnings)
     }
 
@@ -1041,5 +1068,131 @@ query: |
                 .iter()
                 .any(|f| f.rule_id == "UIRAPIA-PY-003")
         );
+    }
+
+    #[test]
+    fn lsp_scanner_applies_ssvc_context_and_single_file_chains() {
+        let Ok(dir) = TempDir::new() else {
+            return;
+        };
+        let root = dir.path();
+        let cfg = root.join("uirapia.toml");
+        assert!(fs::write(&cfg, "[scan]\nmax_file_bytes = 512\n").is_ok());
+        let app_py = root.join("app.py");
+        let app_code = "eval(user_input)\n";
+        assert!(fs::write(&app_py, app_code).is_ok());
+
+        let scanner = LspDocumentScanner::new();
+        let default_res = scanner.scan_document_in_root(root, &app_py, app_code);
+        let default_f = default_res
+            .findings
+            .iter()
+            .find(|f| f.rule_id == "UIRAPIA-PY-003");
+        assert_eq!(
+            default_f.and_then(|f| f.ssvc_decision),
+            Some(uirapia_core::SsvcDecision::Track)
+        );
+        assert_eq!(
+            default_f.and_then(|f| f.bod_26_04_sla),
+            Some(uirapia_core::Bod2604Sla::ScheduledUpgrade)
+        );
+
+        assert!(
+            fs::write(
+                &cfg,
+                "[scan]\nmax_file_bytes = 512\n[context]\ninternet_exposed = true\nmission_impact = \"high\"\n"
+            )
+            .is_ok()
+        );
+        let ctx_res = scanner.scan_document_in_root(root, &app_py, app_code);
+        let ctx_f = ctx_res
+            .findings
+            .iter()
+            .find(|f| f.rule_id == "UIRAPIA-PY-003");
+        assert_eq!(
+            ctx_f.and_then(|f| f.ssvc_decision),
+            Some(uirapia_core::SsvcDecision::Attend)
+        );
+        assert_eq!(
+            ctx_f.and_then(|f| f.bod_26_04_sla),
+            Some(uirapia_core::Bod2604Sla::Days14)
+        );
+
+        let synthetic_tok = concat!("AKIA", "9T7X2Q4M8L5P3R6K");
+        let deploy_yaml = root.join("deploy.yaml");
+        let deploy_text = format!(
+            "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\nspec:\n  template:\n    spec:\n      hostNetwork: true\n      containers:\n        - name: app\n          image: nginx:1.25\n          env:\n            - name: AWS_ACCESS_KEY_ID\n              value: \"{synthetic_tok}\"\n          securityContext:\n            privileged: true\n"
+        );
+        let chained = scanner.scan_document_in_root(root, &deploy_yaml, &deploy_text);
+        let chain_ids: std::collections::BTreeSet<&str> = chained
+            .findings
+            .iter()
+            .flat_map(|f| f.attack_chains.iter().map(|c| c.attack_chain_id.as_str()))
+            .collect();
+        assert_eq!(chain_ids.len(), 2);
+
+        assert!(
+            fs::write(
+                &cfg,
+                "[scan]\nmax_file_bytes = 512\n[chains]\nmax_chains = 1\n"
+            )
+            .is_ok()
+        );
+        let capped = scanner.scan_document_in_root(root, &deploy_yaml, &deploy_text);
+        let capped_ids: std::collections::BTreeSet<&str> = capped
+            .findings
+            .iter()
+            .flat_map(|f| f.attack_chains.iter().map(|c| c.attack_chain_id.as_str()))
+            .collect();
+        assert_eq!(capped_ids.len(), 1);
+
+        assert!(
+            fs::write(
+                &cfg,
+                "[scan]\nmax_file_bytes = 512\n[chains]\nenabled = false\n"
+            )
+            .is_ok()
+        );
+        let disabled = scanner.scan_document_in_root(root, &deploy_yaml, &deploy_text);
+        assert!(disabled.findings.iter().all(|f| f.attack_chains.is_empty()));
+    }
+
+    #[test]
+    fn lsp_scanner_warns_on_max_file_bytes_boundary_and_skips_excluded_quietly() {
+        let Ok(dir) = TempDir::new() else {
+            return;
+        };
+        let root = dir.path();
+        assert!(
+            fs::write(
+                root.join("uirapia.toml"),
+                "[scan]\nmax_file_bytes = 512\nexclude = [\"ignored.py\"]\n"
+            )
+            .is_ok()
+        );
+        let scanner = LspDocumentScanner::new();
+        let app_code = "eval(user_input)\n";
+        let exact = format!("{}\n{app_code}", "#".repeat(512 - app_code.len() - 1));
+        assert_eq!(exact.len(), 512);
+        let exact_res = scanner.scan_document_in_root(root, &root.join("exact.py"), &exact);
+        assert_eq!(exact_res.warnings, [] as [String; 0]);
+        assert!(
+            exact_res
+                .findings
+                .iter()
+                .any(|f| f.rule_id == "UIRAPIA-PY-003")
+        );
+
+        let over = format!("x{exact}");
+        let over_res = scanner.scan_document_in_root(root, &root.join("over.py"), &over);
+        assert_eq!(over_res.findings, [] as [uirapia_core::Finding; 0]);
+        assert!(over_res.warnings.iter().any(|w| {
+            w.contains("uirapia lsp: skipped `over.py`")
+                && w.contains("[scan].max_file_bytes = 512")
+        }));
+
+        let excl_res = scanner.scan_document_in_root(root, &root.join("ignored.py"), &over);
+        assert_eq!(excl_res.findings, [] as [uirapia_core::Finding; 0]);
+        assert_eq!(excl_res.warnings, [] as [String; 0]);
     }
 }

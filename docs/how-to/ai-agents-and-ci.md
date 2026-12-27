@@ -137,7 +137,7 @@ In the `--print-logs` output, confirm `message="mcp connected" server=uirapia to
 
 - **Incremental Sync & `didSave`:** Handles `textDocument/didOpen`, incremental ranged `textDocument/didChange`, `textDocument/didSave` (`includeText: true`), and `textDocument/didClose`.
 - **Cached Config & Custom Rules:** Caches resolved `uirapia.toml` settings and compiled YAML `Tree-sitter` rules across edits, reloading automatically when config or rule files change.
-- **Full Workspace Parity:** Honors `[scan].exclude`, `max_file_bytes`, `max_line_bytes` (with `window/logMessage` skip warnings), `.uirapia-baseline.json` / `OpenVEX` suppressions, and single-lockfile SCA diagnostics.
+- **Full Workspace Parity:** Honors `[scan].exclude`, `max_file_bytes` and `max_line_bytes` (clearing diagnostics and emitting `window/logMessage` skip warnings for non-excluded files), `[context]` (`SSVC v2.1` / `CISA BOD 26-04` SLA inline badges and diagnostic `data`), `[chains]` (single-file attack-chain correlation), `.uirapia-baseline.json` / `OpenVEX` suppressions (with `vex_provenance`), and single-lockfile SCA diagnostics.
 
 Example Neovim (`vim.lsp.start`) setup:
 

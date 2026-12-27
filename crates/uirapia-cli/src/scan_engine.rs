@@ -1616,4 +1616,50 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn execute_scan_scans_plaintext_files_starting_with_mz() {
+        let Ok(tmp) = tempfile::TempDir::new() else {
+            return;
+        };
+        let root = tmp.path();
+        let tok = concat!("ghp_", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8");
+        assert!(std::fs::write(root.join(".env"), format!("MZ_API_KEY={tok}\n")).is_ok());
+        assert!(
+            std::fs::write(
+                root.join("mz_app.py"),
+                "MZ = 1\nimport os\ndef run(cmd):\n    os.system(cmd)\n"
+            )
+            .is_ok()
+        );
+        let mut pe = Vec::with_capacity(68);
+        pe.extend_from_slice(b"MZ");
+        pe.resize(60, 0);
+        pe.extend_from_slice(&64u32.to_le_bytes());
+        pe.extend_from_slice(b"PE\0\0");
+        assert!(std::fs::write(root.join("real.exe"), pe).is_ok());
+
+        let report = execute_scan(&ScanInvocation {
+            target: root.to_path_buf(),
+            chains_mode: ChainsMode::Disable,
+            vendor_vex_mode: VendorVexMode::Apply,
+            ..ScanInvocation::default()
+        });
+        assert!(report.is_ok(), "scan failed");
+        if let Ok(scan) = report {
+            assert_eq!(scan.files_scanned, 2, "expected .env and mz_app.py scanned");
+            assert!(
+                scan.findings.iter().any(|f| {
+                    f.engine == uirapia_core::EngineKind::Secrets && f.path == Path::new(".env")
+                }),
+                "expected secret finding in .env starting with MZ"
+            );
+            assert!(
+                scan.findings.iter().any(|f| {
+                    f.engine == uirapia_core::EngineKind::Sast && f.path == Path::new("mz_app.py")
+                }),
+                "expected SAST finding in mz_app.py starting with MZ"
+            );
+        }
+    }
 }

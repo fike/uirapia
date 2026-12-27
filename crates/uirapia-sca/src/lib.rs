@@ -42,7 +42,10 @@ pub use advisories::{
 pub use cvss::parse_cvss_base_score;
 pub use epss_kev_sync::{AdvisorySyncOptions, DEFAULT_EPSS_API_URL, DEFAULT_KEV_FEED_URL};
 pub use lockfiles::is_lockfile_path;
-pub use oci_image::{ImageScanReport, scan_oci_image_archive_with_visitor};
+pub use oci_image::{
+    ImageScanReport, scan_oci_image_archive_with_visitor,
+    scan_oci_image_archive_with_visitor_checked,
+};
 #[doc(hidden)]
 pub use osv_sync::fuzz_osv_vuln_json;
 pub use osv_sync::{

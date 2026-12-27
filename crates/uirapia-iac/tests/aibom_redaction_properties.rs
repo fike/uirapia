@@ -264,6 +264,74 @@ fn extract_aibom_handles_skill_modelfile_hf_config_and_depth_limit() {
     assert!(is_binary_model_weight_path(std::path::Path::new("a.gguf")));
 }
 
+#[test]
+fn extract_aibom_preserves_dated_versioned_model_ids_while_redacting_secrets() {
+    let high_entropy_tok = "K7mP2xQ9vL4nR8wT1yB6jF3h";
+    let prefixed_tok = concat!("sk-proj-", "SecretModelKey999900001111");
+    let opencode = format!(
+        r#"{{
+  "model": "anthropic/claude-3-5-sonnet-20241022",
+  "small_model": "anthropic/claude-sonnet-4-5-20250929",
+  "agent": {{
+    "realtime": {{ "model": "openai/gpt-4o-realtime-preview-2024-12-17" }},
+    "coder": {{ "model": "qwen/qwen2.5-coder-32b-instruct" }}
+  }},
+  "provider": {{
+    "google": {{
+      "models": {{
+        "gemini-2.5-pro-preview-05-06": {{}},
+        "{high_entropy_tok}": {{}},
+        "{prefixed_tok}": {{}}
+      }}
+    }}
+  }},
+  "mcp": {{
+    "servers": {{
+      "remote": {{
+        "url": "https://api.example.org/mcp/{high_entropy_tok}"
+      }}
+    }}
+  }}
+}}"#
+    );
+    let ext = extract_aibom_from_file(&mem_file("opencode.jsonc", &opencode));
+    for expected in [
+        "claude-3-5-sonnet-20241022",
+        "claude-sonnet-4-5-20250929",
+        "gpt-4o-realtime-preview-2024-12-17",
+        "qwen2.5-coder-32b-instruct",
+        "gemini-2.5-pro-preview-05-06",
+    ] {
+        assert!(
+            ext.components.iter().any(|c| c.name == expected),
+            "missing expected dated/versioned model ID"
+        );
+    }
+    assert_eq!(ext.components.len(), 5);
+    let dump = format!("{ext:?}");
+    assert!(
+        !dump.contains(high_entropy_tok),
+        "AIBOM leaked high-entropy synthetic fixture"
+    );
+    assert!(
+        !dump.contains(prefixed_tok),
+        "AIBOM leaked prefixed synthetic fixture"
+    );
+    assert!(ext.services.iter().any(|s| {
+        s.name == "remote" && s.endpoints == vec!["https://api.example.org/mcp/<redacted>"]
+    }));
+
+    let hf_cfg = r#"{"model_type":"qwen2","architectures":["Qwen2ForSequenceClassification"],"vocab_size":151936}"#;
+    let hf_ext = extract_aibom_from_file(&mem_file("models/qwen2-cls/config.json", hf_cfg));
+    assert_eq!(hf_ext.components.len(), 1);
+    assert!(hf_ext.components.first().is_some_and(|c| {
+        c.model_card
+            .as_ref()
+            .and_then(|mc| mc.model_architecture.as_deref())
+            == Some("Qwen2ForSequenceClassification")
+    }));
+}
+
 proptest! {
     #[test]
     fn mcp_config_never_leaks_arbitrary_secret_values(

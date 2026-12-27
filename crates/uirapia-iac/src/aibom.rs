@@ -205,6 +205,9 @@ fn is_private_ipv6(ip: Ipv6Addr) -> bool {
     if ip.is_loopback() {
         return false;
     }
+    if let Some(v4) = ip.to_ipv4_mapped() {
+        return is_private_ipv4(v4);
+    }
     let first = ip.segments()[0];
     ip.is_unspecified() || (first & 0xfe00) == 0xfc00 || (first & 0xffc0) == 0xfe80
 }
@@ -272,6 +275,10 @@ fn split_host_and_port(authority: &str) -> Option<(&str, Option<&str>)> {
 /// assert_eq!(
 ///     sanitize_aibom_endpoint_url("https://user:pass@10.0.0.5:8443/mcp/sk-secret123?key=abc#frag"),
 ///     Some("https://<redacted-private-host>:8443/mcp/<redacted>".to_string())
+/// );
+/// assert_eq!(
+///     sanitize_aibom_endpoint_url("https://[::ffff:169.254.169.254]/mcp"),
+///     Some("https://<redacted-private-host>/mcp".to_string())
 /// );
 /// assert_eq!(
 ///     sanitize_aibom_endpoint_url("http://127.0.0.1:8080/sse"),
@@ -1269,13 +1276,34 @@ mod tests {
             assert!(!is_private_ipv4(ip), "expected non-private: {pub_v4}");
         }
 
-        for priv_v6 in ["::", "fc00::1", "fd12::1", "fe80::1", "febf::1"] {
+        for priv_v6 in [
+            "::",
+            "fc00::1",
+            "fd12::1",
+            "fe80::1",
+            "febf::1",
+            "::ffff:10.0.0.1",
+            "::ffff:169.254.169.254",
+            "::ffff:172.16.0.1",
+            "::ffff:192.168.1.5",
+            "::ffff:100.64.0.1",
+            "::ffff:0.0.0.0",
+            "::ffff:a9fe:a9fe",
+        ] {
             let Ok(ip) = priv_v6.parse::<Ipv6Addr>() else {
                 return;
             };
             assert!(is_private_ipv6(ip), "expected private: {priv_v6}");
         }
-        for pub_v6 in ["::1", "fe00::1", "fec0::1", "2001:4860::8888"] {
+        for pub_v6 in [
+            "::1",
+            "fe00::1",
+            "fec0::1",
+            "2001:4860::8888",
+            "::ffff:127.0.0.1",
+            "::ffff:93.184.216.34",
+            "::ffff:8.8.8.8",
+        ] {
             let Ok(ip) = pub_v6.parse::<Ipv6Addr>() else {
                 return;
             };

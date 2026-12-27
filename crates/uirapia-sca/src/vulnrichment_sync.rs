@@ -564,26 +564,34 @@ fn parse_cve5_ssvc_reader<R: Read>(
     de.end()
         .map_err(|e| format!("trailing data after CISA Vulnrichment CVE 5.1 JSON: {e}"))?;
 
-    if let Some(dt) = record.data_type.as_deref()
-        && dt.trim() != "CVE_RECORD"
-    {
-        return Err(format!(
-            "unexpected CVE 5.1 dataType `{}` (expected `CVE_RECORD`)",
-            uirapia_core::sanitize_snippet(dt)
-        ));
+    match record.data_type.as_deref().map(str::trim) {
+        Some("CVE_RECORD") => {}
+        Some(dt) => {
+            return Err(format!(
+                "unexpected CVE 5.1 dataType `{}` (expected `CVE_RECORD`)",
+                uirapia_core::sanitize_snippet(dt)
+            ));
+        }
+        None => {
+            return Err("missing CVE 5.1 `dataType` field (expected `CVE_RECORD`)".to_string());
+        }
     }
-    if let (Some(exp), Some(raw_id)) = (
-        expected_cve,
-        record
+    if let Some(exp) = expected_cve {
+        let Some(raw_id) = record
             .cve_metadata
             .as_ref()
-            .and_then(|m| m.cve_id.as_deref()),
-    ) && normalize_valid_cve(raw_id).as_deref() != Some(exp)
-    {
-        return Err(format!(
-            "CVE 5.1 cveMetadata.cveId mismatch (expected `{exp}`, got `{}`)",
-            uirapia_core::sanitize_snippet(raw_id)
-        ));
+            .and_then(|m| m.cve_id.as_deref())
+        else {
+            return Err(format!(
+                "missing CVE 5.1 `cveMetadata.cveId` (expected `{exp}`)"
+            ));
+        };
+        if normalize_valid_cve(raw_id).as_deref() != Some(exp) {
+            return Err(format!(
+                "CVE 5.1 cveMetadata.cveId mismatch (expected `{exp}`, got `{}`)",
+                uirapia_core::sanitize_snippet(raw_id)
+            ));
+        }
     }
 
     let mut cisa_signals: Option<SsvcSignals> = None;
@@ -1197,12 +1205,12 @@ mod tests {
             r#"{"foo":"bar"}"#,
             r#"{"dataType":"OTHER","containers":{"adp":[]}}"#,
             r#"{"dataType":"CVE_RECORD","cveMetadata":{"cveId":"CVE-2024-9999"},"containers":{"adp":[]}}"#,
-            r#"{"dataType":"CVE_RECORD","containers":{"adp":[{"metrics":[{"other":{"type":"ssvc"}}]}]}}"#,
-            r#"{"dataType":"CVE_RECORD","containers":{"adp":[{"metrics":[{"other":{"type":"ssvc","content":{"id":"CVE-2024-9999","options":[]}}}]}]}}"#,
-            r#"{"dataType":"CVE_RECORD","containers":{"adp":[{"metrics":[{"other":{"type":"ssvc","content":{}}}]}]}}"#,
-            r#"{"dataType":"CVE_RECORD","containers":{"adp":[{"metrics":[{"other":{"type":"ssvc","content":{"options":[{"Exploitation":"invalid"}]}}}]}]}}"#,
-            r#"{"dataType":"CVE_RECORD","containers":{"adp":[{"metrics":[{"other":{"type":"ssvc","content":{"options":[{"Automatable":"maybe"}]}}}]}]}}"#,
-            r#"{"dataType":"CVE_RECORD","containers":{"adp":[{"metrics":[{"other":{"type":"ssvc","content":{"options":[{"Technical Impact":"full"}]}}}]}]}}"#,
+            r#"{"dataType":"CVE_RECORD","cveMetadata":{"cveId":"CVE-2024-1111"},"containers":{"adp":[{"metrics":[{"other":{"type":"ssvc"}}]}]}}"#,
+            r#"{"dataType":"CVE_RECORD","cveMetadata":{"cveId":"CVE-2024-1111"},"containers":{"adp":[{"metrics":[{"other":{"type":"ssvc","content":{"id":"CVE-2024-9999","options":[]}}}]}]}}"#,
+            r#"{"dataType":"CVE_RECORD","cveMetadata":{"cveId":"CVE-2024-1111"},"containers":{"adp":[{"metrics":[{"other":{"type":"ssvc","content":{}}}]}]}}"#,
+            r#"{"dataType":"CVE_RECORD","cveMetadata":{"cveId":"CVE-2024-1111"},"containers":{"adp":[{"metrics":[{"other":{"type":"ssvc","content":{"options":[{"Exploitation":"invalid"}]}}}]}]}}"#,
+            r#"{"dataType":"CVE_RECORD","cveMetadata":{"cveId":"CVE-2024-1111"},"containers":{"adp":[{"metrics":[{"other":{"type":"ssvc","content":{"options":[{"Automatable":"maybe"}]}}}]}]}}"#,
+            r#"{"dataType":"CVE_RECORD","cveMetadata":{"cveId":"CVE-2024-1111"},"containers":{"adp":[{"metrics":[{"other":{"type":"ssvc","content":{"options":[{"Technical Impact":"full"}]}}}]}]}}"#,
             r#"{"dataType":"CVE_RECORD","containers":{"adp":[]}} trailing"#,
         ] {
             assert!(
@@ -1210,6 +1218,56 @@ mod tests {
                 "expected error for malformed CVE 5.1 payload: {bad}"
             );
         }
+    }
+
+    #[test]
+    fn cve5_parser_requires_cve_record_datatype_and_matching_cve_id() {
+        let missing_dt = r#"{"cveMetadata":{"cveId":"CVE-2024-1111"},"containers":{"adp":[{"providerMetadata":{"shortName":"CISA-ADP"},"metrics":[{"other":{"type":"ssvc","content":{"options":[{"Exploitation":"active"}]}}}]}]}}"#;
+        for expected in [Some("CVE-2024-1111"), None] {
+            let err = parse_cve5_ssvc_reader(missing_dt.as_bytes(), expected);
+            assert!(
+                err.is_err_and(|m| m.contains("missing CVE 5.1") && m.contains("dataType")),
+                "expected missing dataType error"
+            );
+        }
+
+        let wrong_dt = r#"{"dataType":"OTHER","cveMetadata":{"cveId":"CVE-2024-1111"},"containers":{"adp":[]}}"#;
+        assert!(
+            parse_cve5_ssvc_reader(wrong_dt.as_bytes(), Some("CVE-2024-1111"))
+                .is_err_and(|m| m.contains("unexpected CVE 5.1 dataType"))
+        );
+
+        let missing_meta = r#"{"dataType":"CVE_RECORD","containers":{"adp":[]}}"#;
+        assert!(
+            parse_cve5_ssvc_reader(missing_meta.as_bytes(), Some("CVE-2024-1111"))
+                .is_err_and(|m| m.contains("missing CVE 5.1 `cveMetadata.cveId`"))
+        );
+        assert_eq!(
+            parse_cve5_ssvc_reader(missing_meta.as_bytes(), None),
+            Ok(None)
+        );
+
+        let empty_meta = r#"{"dataType":"CVE_RECORD","cveMetadata":{},"containers":{"adp":[]}}"#;
+        assert!(
+            parse_cve5_ssvc_reader(empty_meta.as_bytes(), Some("CVE-2024-1111"))
+                .is_err_and(|m| m.contains("missing CVE 5.1 `cveMetadata.cveId`"))
+        );
+
+        for bad_id in ["CVE-2024-9999", "not-a-cve"] {
+            let payload = format!(
+                r#"{{"dataType":"CVE_RECORD","cveMetadata":{{"cveId":"{bad_id}"}},"containers":{{"adp":[]}}}}"#
+            );
+            assert!(
+                parse_cve5_ssvc_reader(payload.as_bytes(), Some("CVE-2024-1111"))
+                    .is_err_and(|m| m.contains("cveMetadata.cveId mismatch"))
+            );
+        }
+
+        let trimmed_lower = r#"{"dataType":" CVE_RECORD ","cveMetadata":{"cveId":"cve-2024-1111"},"containers":{"adp":[]}}"#;
+        assert_eq!(
+            parse_cve5_ssvc_reader(trimmed_lower.as_bytes(), Some("CVE-2024-1111")),
+            Ok(None)
+        );
     }
 
     #[test]

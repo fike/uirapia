@@ -363,3 +363,96 @@ fn triage_vex_updates_valid_baseline_and_openvex_atomically_and_preserves_on_err
     }
     assert!(!has_temp_artifacts(&ws));
 }
+
+#[test]
+fn triage_vex_fails_closed_on_corrupt_config_and_omitted_or_downgraded_ssvc() {
+    let Ok(dir) = TempDir::new() else {
+        return;
+    };
+    let home = dir.path().join("home");
+    let ws_ok = dir.path().join("ws_ok");
+    let ws_bad = dir.path().join("ws_bad");
+    assert!(fs::create_dir_all(&home).is_ok());
+    assert!(fs::create_dir_all(&ws_ok).is_ok());
+    assert!(fs::create_dir_all(&ws_bad).is_ok());
+
+    assert!(
+        fs::write(
+            ws_ok.join("uirapia.toml"),
+            "[context]\ninternet_exposed = true\nmission_impact = \"high\"\n"
+        )
+        .is_ok()
+    );
+    let fp = "a".repeat(64);
+    let calls_ok = [
+        serde_json::json!({
+            "fingerprint": fp,
+            "rule_id": "UIRAPIA-SCA-001",
+            "status": "not_affected",
+            "justification": "Attempt omit ssvc_decision without vex code"
+        }),
+        serde_json::json!({
+            "fingerprint": fp,
+            "rule_id": "UIRAPIA-SCA-001",
+            "status": "not_affected",
+            "ssvc_decision": "track",
+            "justification": "Attempt downgrade ssvc_decision without vex code"
+        }),
+        serde_json::json!({
+            "fingerprint": fp,
+            "rule_id": "UIRAPIA-SCA-001",
+            "status": "not_affected",
+            "vex_justification": "vulnerable_code_not_in_execute_path",
+            "justification": "Verified unreachable in isolated test fixture"
+        }),
+    ];
+    let Some(resps_ok) = call_mcp_triage(&home, &ws_ok, &calls_ok) else {
+        return;
+    };
+    for idx in [0usize, 1usize] {
+        let Some(resp) = resps_ok.get(idx) else {
+            return;
+        };
+        assert!(is_mcp_tool_error(resp));
+        assert!(tool_text(resp).contains("vex_justification"));
+    }
+    if let Some(resp) = resps_ok.get(2) {
+        assert!(!is_mcp_tool_error(resp), "{}", tool_text(resp));
+    }
+    assert!(ws_ok.join(".uirapia-baseline.json").is_file());
+
+    assert!(
+        fs::write(
+            ws_bad.join("uirapia.toml"),
+            "[context]\nunknown_key = true\n"
+        )
+        .is_ok()
+    );
+    let bad_call = [sample_triage_args(".uirapia-baseline.json")];
+    let Some(resps_bad) = call_mcp_triage(&home, &ws_bad, &bad_call) else {
+        return;
+    };
+    if let Some(resp) = resps_bad.first() {
+        assert!(is_mcp_tool_error(resp));
+    }
+    assert!(!ws_bad.join(".uirapia-baseline.json").exists());
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::symlink;
+        let ws_sym = dir.path().join("ws_sym");
+        assert!(fs::create_dir_all(&ws_sym).is_ok());
+        let outside_cfg = dir.path().join("outside-uirapia.toml");
+        assert!(fs::write(&outside_cfg, "[context]\ninternet_exposed = false\n").is_ok());
+        assert!(symlink(&outside_cfg, ws_sym.join("uirapia.toml")).is_ok());
+
+        let Some(resps_sym) = call_mcp_triage(&home, &ws_sym, &bad_call) else {
+            return;
+        };
+        if let Some(resp) = resps_sym.first() {
+            assert!(is_mcp_tool_error(resp));
+            assert!(tool_text(resp).contains("symlink"));
+        }
+        assert!(!ws_sym.join(".uirapia-baseline.json").exists());
+    }
+}

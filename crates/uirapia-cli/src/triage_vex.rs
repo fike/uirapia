@@ -304,10 +304,9 @@ fn resolve_triage_ssvc_decision(
             _ => SsvcDecision::Attend,
         },
     };
-    if ssvc_decision == SsvcDecision::Act && status == "not_affected" && vex_justification.is_none()
-    {
+    if status == "not_affected" && vex_justification.is_none() {
         return Err(
-            "refusing to suppress an SSVC `Act` finding as `not_affected` without an explicit `vex_justification` code (e.g. `vulnerable_code_not_in_execute_path`)"
+            "refusing to suppress a finding as `not_affected` without an explicit OpenVEX `vex_justification` code (required to prevent bypassing SSVC `Act` triage guards, e.g. `vulnerable_code_not_in_execute_path`)"
                 .to_string(),
         );
     }
@@ -331,8 +330,8 @@ pub(crate) fn record_confined_triage(
     let (canon_root, target) =
         resolve_confined_baseline_target(allowed_root, req.baseline_path.as_deref())?;
     let asset_context = UirapiaConfig::load_from_root(&canon_root)
-        .map(|cfg| cfg.context)
-        .unwrap_or_default();
+        .map_err(|err| err.to_string())?
+        .context;
     let ssvc_decision = resolve_triage_ssvc_decision(
         req.ssvc_decision.as_deref(),
         status,
@@ -856,8 +855,28 @@ mod tests {
         };
         let internal_med = uirapia_core::ContextSectionConfig::default();
 
+        assert!(resolve_triage_ssvc_decision(None, "not_affected", None, exposed_high).is_err());
+        assert!(
+            resolve_triage_ssvc_decision(Some("track"), "not_affected", None, exposed_high)
+                .is_err()
+        );
+        assert!(resolve_triage_ssvc_decision(None, "not_affected", None, internal_med).is_err());
         assert_eq!(
-            resolve_triage_ssvc_decision(None, "not_affected", None, exposed_high),
+            resolve_triage_ssvc_decision(
+                None,
+                "not_affected",
+                Some("vulnerable_code_not_in_execute_path"),
+                exposed_high,
+            ),
+            Ok(SsvcDecision::Track)
+        );
+        assert_eq!(
+            resolve_triage_ssvc_decision(
+                Some("track"),
+                "not_affected",
+                Some("vulnerable_code_not_in_execute_path"),
+                exposed_high,
+            ),
             Ok(SsvcDecision::Track)
         );
         assert_eq!(
@@ -899,5 +918,63 @@ mod tests {
             ),
             Ok(SsvcDecision::Act)
         );
+    }
+
+    #[test]
+    fn record_confined_triage_fails_closed_on_bad_config_and_unjustified_not_affected() {
+        let Ok(tmp) = tempfile::tempdir() else {
+            return;
+        };
+        let Ok(outside) = tempfile::tempdir() else {
+            return;
+        };
+        let root = fs::canonicalize(tmp.path()).unwrap_or_else(|_| tmp.path().to_path_buf());
+        let cfg_path = root.join("uirapia.toml");
+        let baseline_path = root.join(".uirapia-baseline.json");
+
+        assert!(
+            fs::write(
+                &cfg_path,
+                "[context]\ninternet_exposed = true\nmission_impact = \"high\"\n"
+            )
+            .is_ok()
+        );
+        let mut omitted = TriageVexRequest::new(
+            "f".repeat(64),
+            "UIRAPIA-SCA-001".to_string(),
+            "not_affected".to_string(),
+            "Attempt suppression with omitted ssvc_decision".to_string(),
+        );
+        assert!(
+            record_confined_triage(&root, &omitted).is_err_and(|m| m.contains("vex_justification"))
+        );
+        omitted.ssvc_decision = Some("track".to_string());
+        assert!(
+            record_confined_triage(&root, &omitted).is_err_and(|m| m.contains("vex_justification"))
+        );
+        assert!(!baseline_path.exists());
+
+        assert!(fs::write(&cfg_path, "[context\nbroken = ").is_ok());
+        assert!(
+            record_confined_triage(&root, &valid_req()).is_err_and(|m| m.contains("invalid TOML"))
+        );
+        assert!(!baseline_path.exists());
+
+        assert!(fs::write(&cfg_path, "[context]\nunknown_key = true\n").is_ok());
+        assert!(record_confined_triage(&root, &valid_req()).is_err());
+        assert!(!baseline_path.exists());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let outside_cfg = outside.path().join("uirapia.toml");
+            assert!(fs::write(&outside_cfg, "[context]\ninternet_exposed = false\n").is_ok());
+            assert!(fs::remove_file(&cfg_path).is_ok());
+            assert!(symlink(&outside_cfg, &cfg_path).is_ok());
+            assert!(
+                record_confined_triage(&root, &valid_req()).is_err_and(|m| m.contains("symlink"))
+            );
+            assert!(!baseline_path.exists());
+        }
     }
 }

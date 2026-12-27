@@ -163,7 +163,7 @@ fn supply_chain_and_plugin_tools() -> Vec<Value> {
         ),
         tool_def(
             "uirapia_triage_vex",
-            "Record or update an audited OpenVEX v0.2.0 or `.uirapia-baseline.json` triage decision bound to a 64-hex finding fingerprint, returning CISA SSVC v2.1 & BOD 26-04 SLA context (suppressing `act` as `not_affected` requires `vex_justification`).",
+            "Record or update an audited OpenVEX v0.2.0 or `.uirapia-baseline.json` triage decision bound to a 64-hex finding fingerprint, returning CISA SSVC v2.1 & BOD 26-04 SLA context (all `not_affected` suppressions require `vex_justification` to prevent bypassing SSVC `act` guards; `uirapia.toml` loads fail-closed).",
             &json!({
                 "fingerprint": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[0-9a-fA-F]{64}$", "description": "Canonical 64-char SHA-256 hex finding fingerprint." },
                 "rule_id": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Uirapia rule ID or CVE/GHSA identifier associated with the finding." },
@@ -177,7 +177,7 @@ fn supply_chain_and_plugin_tools() -> Vec<Value> {
                         "vulnerable_code_cannot_be_controlled_by_adversary",
                         "inline_mitigations_already_exist"
                     ],
-                    "description": "Optional OpenVEX v0.2.0 `not_affected` justification code (required when suppressing an SSVC `act` finding)."
+                    "description": "OpenVEX v0.2.0 `not_affected` justification code (only valid with `status: \"not_affected\"`, and required whenever suppressing as `not_affected` to prevent bypassing SSVC `act` guards)."
                 },
                 "justification": { "type": "string", "minLength": 8, "description": "Human-auditable technical rationale (>= 8 chars, e.g. unreachable test fixture or mitigation reference)." },
                 "purl": { "type": "string", "minLength": 5, "maxLength": 512, "pattern": "^pkg:", "description": "Optional `pkg:` Package URL identifying an SCA component." },

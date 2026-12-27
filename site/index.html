@@ -201,7 +201,7 @@
             </li>
             <li class="channel-item">
               <span class="channel-name">Import-Reachable OSV.dev SCA</span>
-              <span class="channel-meta">Correlates lockfiles with workspace imports, FIRST.org EPSS, and CISA KEV</span>
+              <span class="channel-meta">Correlates lockfiles with workspace imports, FIRST.org EPSS, CISA KEV &amp; Vulnrichment SSVC v2.1</span>
               <span class="channel-badge">1 RULE · 16 FMT</span>
             </li>
             <li class="channel-item">
@@ -212,7 +212,7 @@
           </ul>
 
           <div class="plate-footer">
-            <span>CORPUS PRECISION: <strong>100.0% (76/76 hits, 0 FP)</strong></span>
+            <span>CORPUS PRECISION: <strong>100.0% (121/121 hits, 0 FP)</strong></span>
             <span>TIME: <strong>4.4 ms / 14.8 MiB RSS</strong></span>
           </div>
         </aside>
@@ -238,7 +238,7 @@
             <div class="panel-inner">
               <div class="panel-copy">
                 <h3>Zero-network scans fast enough for pre-commit hooks</h3>
-                <p>By default, <code>uirapia scan</code> makes zero outbound network requests. Target only changed files on pull requests with <code>--diff</code> and enforce deterministic CI exit gates.</p>
+                <p>By default, <code>uirapia scan</code> makes zero outbound network requests. Target only changed files on pull requests with <code>--diff</code>, enforce deterministic severity or <code>--fail-on-ssvc act</code> urgency gates, and inspect correlated attack chains (<code>UIRAPIA-CHAIN-001..005</code>).</p>
                 <ul class="panel-facts">
                   <li><span><code>stdout</code> vs <code>stderr</code></span><strong>SARIF/JSON data vs diagnostics</strong></li>
                   <li><span>Exit code <code>0</code> / <code>1</code></span><strong>Clean vs findings &ge; threshold</strong></li>
@@ -318,7 +318,7 @@ uirapia scan . --fail-on high</code></pre>
             <div class="panel-inner">
               <div class="panel-copy">
                 <h3>Cut 72.5% of transitive SCA noise using import reachability</h3>
-                <p>Sync live vulnerability batches from <code>OSV.dev</code> enriched with <code>FIRST.org</code> EPSS (probability &amp; percentile) and <code>CISA KEV</code> over <code>rustls</code> into <code>.uirapia-advisories.json</code>, then scan offline across 9 ecosystems.</p>
+                <p>Sync live vulnerability batches from <code>OSV.dev</code> enriched with <code>FIRST.org</code> EPSS (probability &amp; percentile), <code>CISA KEV</code>, and <code>CISA Vulnrichment</code> SSVC signals over <code>rustls</code> into <code>.uirapia-advisories.json</code>, prioritize via deterministic <code>SSVC v2.1</code> + <code>BOD 26-04</code> SLAs, and overlay multi-source <code>OASIS CSAF 2.0</code> (<code>--vex</code>) offline across 9 ecosystems.</p>
                 <ul class="panel-facts">
                   <li><span>5-repo synced OSV test</span><strong>1,610 alerts triaged</strong></li>
                   <li><span><code>reachable: true</code></span><strong>443 high-confidence hits</strong></li>
@@ -357,8 +357,8 @@ uirapia scan . --format json</code></pre>
           <div role="tabpanel" id="panel-sarif" aria-labelledby="tab-sarif" hidden="until-found">
             <div class="panel-inner">
               <div class="panel-copy">
-                <h3>SARIF 2.1.0, CycloneDX 1.6 SBOM, OpenVEX v0.2.0 &amp; OCI images</h3>
-                <p>Emit standards-compliant SARIF 2.1.0, native <code>CycloneDX 1.6</code> SBOMs, and bidirectional <code>OpenVEX v0.2.0</code> triage documents—plus stream <code>docker save</code> container tarballs in RAM with zero Docker daemon.</p>
+                <h3>SARIF 2.1.0, CycloneDX 1.6 SBOM/AIBOM, OmniBOR, OpenVEX &amp; OCI</h3>
+                <p>Emit standards-compliant SARIF 2.1.0, native <code>CycloneDX 1.6</code> SBOM/<strong>AIBOM</strong> documents with <code>OmniBOR</code> (<code>gitoid:blob:sha256</code>) hashes, multi-source <code>OASIS CSAF 2.0</code> (<code>--vex</code>), and bidirectional <code>OpenVEX v0.2.0</code> triage—plus stream <code>docker save</code> container tarballs in RAM with zero Docker daemon.</p>
                 <ul class="panel-facts">
                   <li><span><code>CycloneDX 1.6</code></span><strong><code>uirapia sbom . --with-vex</code></strong></li>
                   <li><span><code>OpenVEX v0.2.0</code></span><strong>Bidirectional <code>--format openvex</code> &amp; <code>--baseline</code></strong></li>
@@ -953,7 +953,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
         <div class="crate-grid">
           <article class="crate-cell">
             <h3>uirapia-core</h3>
-            <p>Single-pass parallel walker, UTF-8/UTF-16 <code>LineIndex</code>, BiDi/ANSI sanitizer, and OpenVEX baseline matching.</p>
+            <p>Single-pass parallel walker, UTF-8/UTF-16 <code>LineIndex</code>, BiDi/ANSI sanitizer, <code>SSVC v2.1</code> / <code>BOD 26-04</code> scoring, unified VEX precedence, and attack-chain correlation.</p>
           </article>
           <article class="crate-cell">
             <h3>uirapia-sast</h3>
@@ -965,15 +965,15 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
           </article>
           <article class="crate-cell">
             <h3>uirapia-sca</h3>
-            <p>16 lockfile/manifest parsers, batch <code>OSV.dev</code> + <code>FIRST.org</code> EPSS/KEV sync over <code>rustls</code>, streaming OCI tarballs, and import reachability.</p>
+            <p>16 lockfile/manifest parsers, batch <code>OSV.dev</code> + <code>FIRST.org</code> EPSS/KEV + <code>CISA Vulnrichment</code> SSVC sync over <code>rustls</code>, streaming OCI tarballs, and import reachability.</p>
           </article>
           <article class="crate-cell">
             <h3>uirapia-iac</h3>
-            <p>Kubernetes &amp; Helm YAML, Terraform/OpenTofu, OCI image posture, <code>mcp.json</code>, <code>*.mcp.jsonc</code>, <code>opencode.json*</code>, <code>claude_desktop_config.json</code>, <code>SKILL.md</code>, GitHub Actions, Sumex CI (<code>SUMEX-001..004</code>), and <code>Dockerfile</code> checks.</p>
+            <p>Kubernetes &amp; Helm YAML, Terraform/OpenTofu, OCI image posture, <code>AIBOM</code> extraction, <code>mcp.json</code>, <code>*.mcp.jsonc</code>, <code>opencode.json*</code>, <code>claude_desktop_config.json</code>, <code>SKILL.md</code>, GitHub Actions, Sumex CI (<code>SUMEX-001..004</code>), and <code>Dockerfile</code> checks.</p>
           </article>
           <article class="crate-cell">
             <h3>uirapia-sarif</h3>
-            <p>OASIS SARIF 2.1.0, native <code>CycloneDX 1.6</code> SBOM, <code>OpenVEX v0.2.0</code> JSON-LD, and <code>uirapia merge</code> deduplication.</p>
+            <p>OASIS SARIF 2.1.0, native <code>CycloneDX 1.6</code> SBOM/AIBOM + <code>OmniBOR</code>, <code>OASIS CSAF 2.0</code> VEX ingestion, <code>OpenVEX v0.2.0</code> JSON-LD, and <code>uirapia merge</code> deduplication.</p>
           </article>
           <article class="crate-cell">
             <h3>uirapia-mcp</h3>
@@ -995,7 +995,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
       <div class="container">
         <div class="section-header">
           <h2 id="releases-heading">Published releases and release notes</h2>
-          <p>Pre-built cross-platform binaries include reproducible <code>SHA256SUMS.txt</code> verification via <a href="https://github.com/fike/uirapia/releases">GitHub Releases</a> and source crates on <a href="https://crates.io/crates/uirapia">crates.io</a>. Browse the full history in <a href="./docs/reference/releases.html">Releases &amp; Changelog</a>.</p>
+          <p>Pre-built cross-platform binaries include reproducible <code>SHA256SUMS.txt</code> (and <code>SHA256SUMS.macos.txt</code> for Sumex <code>osxcross</code> macOS builds per <a href="./docs/adr/0013-sumex-osxcross-macos-release-builds.html">ADR 0013</a>) verification via <a href="https://github.com/fike/uirapia/releases">GitHub Releases</a> and source crates on <a href="https://crates.io/crates/uirapia">crates.io</a>. Browse the full history in <a href="./docs/reference/releases.html">Releases &amp; Changelog</a>.</p>
         </div>
 
         <div class="release-grid">
@@ -1034,9 +1034,9 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
             </div>
           </article>
 
-          <div role="region" aria-labelledby="releases-table-caption" class="table-wrapper table-wrapper-compact" tabindex="0">
+          <div role="region" aria-labelledby="releases-table-caption" class="table-wrapper table-wrapper-compact">
             <table class="data-table">
-              <caption id="releases-table-caption" class="table-caption">Pre-built v0.3.0 release archives (verified with SHA256SUMS.txt &amp; Sigstore Cosign)</caption>
+              <caption id="releases-table-caption" class="table-caption">Pre-built v0.3.0 release archives (verified with SHA256SUMS.txt / SHA256SUMS.macos.txt &amp; Sigstore Cosign)</caption>
               <thead>
                 <tr>
                   <th scope="col">Platform</th>
@@ -1077,7 +1077,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
                 </tr>
                 <tr>
                   <th scope="row">Checksums</th>
-                  <td data-label="Target Triple">All 6 release targets</td>
+                  <td data-label="Target Triple">Linux &amp; Windows (v0.3.0 incl. macOS; ADR 0013 macOS uses <code>SHA256SUMS.macos.txt</code>)</td>
                   <td data-label="Archive" class="num"><a href="https://github.com/fike/uirapia/releases/download/v0.3.0/SHA256SUMS.txt">SHA256SUMS.txt</a></td>
                 </tr>
                 <tr>

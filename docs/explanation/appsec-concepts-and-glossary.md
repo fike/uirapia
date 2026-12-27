@@ -132,4 +132,4 @@ Modern AI-assisted attackers chain multiple **Medium** and **Low** flaws across 
 
 - **Original findings stay immutable:** `severity`, `fingerprint`, `legacy_fingerprint`, and `ssvc_decision` never change.
 - **High-signal cross-domain paths:** Exposed/privileged IaC + reachable sink (`CHAIN-001`), MCP/agent surface + pivot sink/credential (`CHAIN-002`), cross-engine credential + runtime/sink (`CHAIN-003`), CI/CD drift + untrusted execution/token (`CHAIN-004`), and privileged container/cloud posture + network/data exposure (`CHAIN-005`).
-- **Actionable everywhere:** Emitted as text badges + summary, JSON `attack_chains`, SARIF 2.1.0 `relatedLocations[]` + `properties.attack_chains`, and MCP `uirapia_scan` `attack_chains` (opt out via `--no-chains`, `[chains] enabled = false`, or MCP `include_chains: false`).
+- **Actionable everywhere:** Emitted as text badges + summary, per-finding JSON `attack_chains[]` (within the bare `Finding[]` array), SARIF 2.1.0 `relatedLocations[]` + `properties.attack_chains`, and MCP `uirapia_scan` top-level `attack_chains` (opt out via `--no-chains`, `[chains] enabled = false`, or MCP `include_chains: false`).

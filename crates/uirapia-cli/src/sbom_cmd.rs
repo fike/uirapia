@@ -6,9 +6,10 @@ use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use uirapia_core::Baseline;
+use uirapia_core::{Baseline, VexAuthority, VexPolicy};
 use uirapia_sarif::{
-    build_cyclonedx_bom_with_baseline, build_openvex_document, to_cyclonedx_json_pretty,
+    VexTargetScope, build_cyclonedx_bom_with_policy, build_openvex_document_with_policy,
+    discover_vex_files, load_vex_files_into_policy, to_cyclonedx_json_pretty,
     to_openvex_json_pretty,
 };
 
@@ -28,6 +29,7 @@ const SBOM_VALUE_FLAGS: &[&str] = &[
     "-f",
     "--advisory-db",
     "--baseline",
+    "--vex",
     "--plugin-dir",
     "--output",
     "-o",
@@ -43,6 +45,8 @@ const SBOM_KNOWN_FLAGS: &[&str] = &[
     "--plugin-dir",
     "--advisory-db",
     "--baseline",
+    "--vex",
+    "--ignore-vendor-vex",
     "--output",
     "-o",
     "--help",
@@ -64,6 +68,8 @@ OPTIONS:
     --plugin-dir <DIR>         Override trusted plugin directory (implies --include-plugins)
     --advisory-db <FILE>       Load custom offline advisory JSON database (requires --with-vex or openvex)
     --baseline <FILE>          Suppress findings via baseline/OpenVEX (requires --with-vex or openvex)
+    --vex <FILE_OR_DIR>        Load OASIS CSAF 2.0, OpenVEX v0.2.0, or CycloneDX VEX (repeatable; requires --with-vex or openvex)
+    --ignore-vendor-vex        Validate --vex fail-closed while ignoring vendor/external VEX suppressions
     -o, --output <FILE|->      Write output to <FILE> or `-` for stdout
     -h, --help                 Print this help message
 ";
@@ -78,6 +84,8 @@ struct SbomArgs {
     plugin_dir: Option<PathBuf>,
     advisory_db: Option<PathBuf>,
     baseline: Option<PathBuf>,
+    vex_paths: Vec<PathBuf>,
+    ignore_vendor_vex: bool,
     output: OutputDest,
 }
 
@@ -127,6 +135,14 @@ fn parse_sbom_flag(
             let val = take_value(args, idx, inline, "--baseline", "a file path")?;
             parsed.baseline = Some(PathBuf::from(val));
         }
+        "--vex" => {
+            let val = take_value(args, idx, inline, "--vex", "a file or directory path")?;
+            parsed.vex_paths.push(PathBuf::from(val));
+        }
+        "--ignore-vendor-vex" => {
+            reject_inline_value(flag, inline)?;
+            parsed.ignore_vendor_vex = true;
+        }
         "--output" | "-o" => {
             let val = take_value(args, idx, inline, "--output", "a file path or `-`")?;
             parsed.output = OutputDest::from_option(Some(val))?;
@@ -154,6 +170,8 @@ fn parse_sbom_args(args: &[String]) -> Result<SbomArgs, CliError> {
         plugin_dir: None,
         advisory_db: None,
         baseline: None,
+        vex_paths: Vec::new(),
+        ignore_vendor_vex: false,
         output: OutputDest::Stdout,
     };
     let mut target_set = false;
@@ -193,9 +211,14 @@ fn parse_sbom_args(args: &[String]) -> Result<SbomArgs, CliError> {
     if parsed.fmt == SbomFormat::OpenVex {
         parsed.with_vex = true;
     }
-    if !parsed.with_vex && (parsed.advisory_db.is_some() || parsed.baseline.is_some()) {
+    if !parsed.with_vex
+        && (parsed.advisory_db.is_some()
+            || parsed.baseline.is_some()
+            || !parsed.vex_paths.is_empty()
+            || parsed.ignore_vendor_vex)
+    {
         return Err(CliError::Usage(
-            "`--advisory-db` and `--baseline` require `--with-vex` or `--format openvex`"
+            "`--advisory-db`, `--baseline`, `--vex`, and `--ignore-vendor-vex` require `--with-vex` or `--format openvex`"
                 .to_string(),
         ));
     }
@@ -270,13 +293,38 @@ fn load_sbom_source(
     ))
 }
 
+fn build_sbom_vex_policy(
+    loaded_baseline: Option<&Baseline>,
+    vex_files: &[PathBuf],
+    ignore_vendor_vex: bool,
+    report: &uirapia_core::SbomReport,
+) -> Result<Option<VexPolicy>, CliError> {
+    let mut policy = VexPolicy::empty();
+    if let Some(bl) = loaded_baseline {
+        policy.add_layer(VexAuthority::Local, bl.clone());
+    }
+    if !vex_files.is_empty() {
+        let scope = VexTargetScope::from_findings_and_sbom(&[], report);
+        load_vex_files_into_policy(vex_files, Some(&scope), ignore_vendor_vex, &mut policy)
+            .map_err(CliError::Usage)?;
+    }
+    Ok((!policy.is_empty()).then_some(policy))
+}
+
 pub(crate) fn cmd_sbom(args: &[String], version: &str) -> Result<ExitCode, CliError> {
     if has_help_flag(args, SBOM_VALUE_FLAGS) {
         return crate::write_help(SBOM_USAGE);
     }
     let parsed = parse_sbom_args(args)?;
+    let vex_files = discover_vex_files(&parsed.vex_paths).map_err(CliError::Usage)?;
     let (workspace_name, mut report, loaded_baseline, units_scanned, unit_label) =
         load_sbom_source(&parsed)?;
+    let vex_policy = build_sbom_vex_policy(
+        loaded_baseline.as_ref(),
+        &vex_files,
+        parsed.ignore_vendor_vex,
+        &report,
+    )?;
 
     if parsed.include_plugins {
         let dir = crate::plugin_cmd::resolve_trusted_plugin_dir(parsed.plugin_dir.as_deref())
@@ -291,21 +339,21 @@ pub(crate) fn cmd_sbom(args: &[String], version: &str) -> Result<ExitCode, CliEr
 
     let rendered = match parsed.fmt {
         SbomFormat::CycloneDx => {
-            let bom = build_cyclonedx_bom_with_baseline(
+            let bom = build_cyclonedx_bom_with_policy(
                 &workspace_name,
                 &report,
                 parsed.with_vex,
-                loaded_baseline.as_ref(),
+                vex_policy.as_ref(),
                 version,
                 None,
             );
             to_cyclonedx_json_pretty(&bom).map_err(CliError::Engine)?
         }
         SbomFormat::OpenVex => {
-            let doc = build_openvex_document(
+            let doc = build_openvex_document_with_policy(
                 &workspace_name,
                 &report,
-                loaded_baseline.as_ref(),
+                vex_policy.as_ref(),
                 version,
                 None,
             );
@@ -582,6 +630,175 @@ mod tests {
         assert!(
             !rendered.contains(tok),
             "image CycloneDX output not scrubbed"
+        );
+    }
+
+    #[test]
+    fn parse_sbom_args_validates_vex_and_ignore_vendor_vex() {
+        let ok = parse_sbom_args(&owned(&[
+            "--with-vex",
+            "--vex",
+            "a.json",
+            "--vex=b.json",
+            "--ignore-vendor-vex",
+        ]));
+        assert!(ok.is_ok_and(|p| {
+            p.with_vex
+                && p.ignore_vendor_vex
+                && p.vex_paths == vec![PathBuf::from("a.json"), PathBuf::from("b.json")]
+        }));
+        for bad in [
+            vec!["--vex", "a.json"],
+            vec!["--ignore-vendor-vex"],
+            vec!["--with-vex", "--ignore-vendor-vex=true"],
+        ] {
+            assert!(
+                parse_sbom_args(&owned(&bad)).is_err(),
+                "expected err for {bad:?}"
+            );
+        }
+    }
+
+    fn write_vex_sbom_fixtures(ws: &Path) -> (PathBuf, PathBuf, &'static str) {
+        let cargo_lock = "[[package]]\nname = \"openssl\"\nversion = \"0.10.50\"\n";
+        assert!(fs::write(ws.join("Cargo.lock"), cargo_lock).is_ok());
+        assert!(fs::create_dir_all(ws.join("src")).is_ok());
+        assert!(
+            fs::write(
+                ws.join("src/lib.rs"),
+                "use openssl::ssl::SslConnector;\npub fn f() {}\n"
+            )
+            .is_ok()
+        );
+        let vendor_vex = ws.join("vendor.openvex.json");
+        assert!(
+            fs::write(
+                &vendor_vex,
+                r#"{"@context":"https://openvex.dev/ns/v0.2.0","@id":"https://vendor.example/vex/1","author":"vendor","timestamp":"2026-01-01T00:00:00Z","version":1,"statements":[{"vulnerability":{"name":"CVE-2023-2650"},"products":[{"@id":"pkg:cargo/openssl@0.10.50"}],"status":"not_affected","justification":"vulnerable_code_not_in_execute_path"}]}"#
+            )
+            .is_ok()
+        );
+        let local_bl = ws.join("local-bl.json");
+        assert!(
+            fs::write(
+                &local_bl,
+                r#"{"@context":"https://openvex.dev/ns/v0.2.0","@id":"https://local.example/vex/1","author":"local","timestamp":"2026-01-01T00:00:00Z","version":1,"statements":[{"vulnerability":{"name":"CVE-2023-2650"},"products":[{"@id":"pkg:cargo/openssl@0.10.50"}],"status":"not_affected","justification":"inline_mitigations_already_exist"}]}"#
+            )
+            .is_ok()
+        );
+        (vendor_vex, local_bl, cargo_lock)
+    }
+
+    #[test]
+    fn cmd_sbom_applies_vex_policy_and_ignore_vendor_vex_for_workspace() {
+        let Ok(tmp) = TempDir::new() else { return };
+        let ws = tmp.path();
+        let (vendor_vex, local_bl, _) = write_vex_sbom_fixtures(ws);
+        let (ws_s, vex_s, bl_s) = (
+            ws.to_string_lossy(),
+            vendor_vex.to_string_lossy(),
+            local_bl.to_string_lossy(),
+        );
+        let run_ok = |args: &[&str], out: &Path| {
+            let mut full: Vec<&str> = args.to_vec();
+            let out_s = out.to_string_lossy();
+            full.extend(["-o", out_s.as_ref()]);
+            assert!(cmd_sbom(&owned(&full), "0.4.0").is_ok_and(|c| c == ExitCode::SUCCESS));
+            fs::read_to_string(out).unwrap_or_default()
+        };
+        let cdx_vex = run_ok(
+            &[ws_s.as_ref(), "--with-vex", "--vex", vex_s.as_ref()],
+            &ws.join("cdx-vex.json"),
+        );
+        assert!(cdx_vex.contains("\"state\": \"not_affected\""));
+        let cdx_ign = run_ok(
+            &[
+                ws_s.as_ref(),
+                "--with-vex",
+                "--vex",
+                vex_s.as_ref(),
+                "--ignore-vendor-vex",
+            ],
+            &ws.join("cdx-ign.json"),
+        );
+        assert!(!cdx_ign.contains("\"state\": \"not_affected\""));
+        let cdx_loc = run_ok(
+            &[
+                ws_s.as_ref(),
+                "--with-vex",
+                "--vex",
+                vex_s.as_ref(),
+                "--baseline",
+                bl_s.as_ref(),
+                "--ignore-vendor-vex",
+            ],
+            &ws.join("cdx-loc.json"),
+        );
+        assert!(cdx_loc.contains("\"state\": \"not_affected\""));
+        let ov_raw = run_ok(
+            &[ws_s.as_ref(), "--format=openvex", "--vex", vex_s.as_ref()],
+            &ws.join("out.openvex.json"),
+        );
+        assert!(ov_raw.contains("\"status\": \"not_affected\""));
+        let bad_vex = ws.join("bad.json");
+        assert!(fs::write(&bad_vex, "{bad").is_ok());
+        assert!(matches!(
+            cmd_sbom(
+                &owned(&[
+                    ws_s.as_ref(),
+                    "--with-vex",
+                    "--vex",
+                    bad_vex.to_string_lossy().as_ref(),
+                    "--ignore-vendor-vex"
+                ]),
+                "0.4.0"
+            ),
+            Err(CliError::Usage(_))
+        ));
+    }
+
+    #[test]
+    fn cmd_sbom_applies_vex_policy_for_image() {
+        let Ok(tmp) = TempDir::new() else { return };
+        let ws = tmp.path();
+        let (vendor_vex, _, cargo_lock) = write_vex_sbom_fixtures(ws);
+        let tar_path = ws.join("img.tar");
+        let layer = build_ustar_tar(&[
+            ("etc/os-release", b"ID=alpine\nVERSION_ID=3.18.0\n"),
+            ("app/Cargo.lock", cargo_lock.as_bytes()),
+        ]);
+        let manifest = br#"[{"Config":"cfg.json","RepoTags":["demo:1.0"],"Layers":["l1.tar"]}]"#;
+        assert!(
+            fs::write(
+                &tar_path,
+                build_ustar_tar(&[
+                    ("l1.tar", &layer),
+                    ("cfg.json", br#"{"config":{"User":"65532","Cmd":["/app"]}}"#),
+                    ("manifest.json", manifest)
+                ])
+            )
+            .is_ok()
+        );
+        let img_out = ws.join("img.cdx.json");
+        assert!(
+            cmd_sbom(
+                &owned(&[
+                    "--image",
+                    tar_path.to_string_lossy().as_ref(),
+                    "--with-vex",
+                    "--vex",
+                    vendor_vex.to_string_lossy().as_ref(),
+                    "-o",
+                    img_out.to_string_lossy().as_ref()
+                ]),
+                "0.4.0"
+            )
+            .is_ok_and(|c| c == ExitCode::SUCCESS)
+        );
+        assert!(
+            fs::read_to_string(&img_out)
+                .unwrap_or_default()
+                .contains("\"state\": \"not_affected\"")
         );
     }
 }

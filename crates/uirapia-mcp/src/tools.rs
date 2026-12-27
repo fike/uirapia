@@ -737,8 +737,10 @@ fn handle_explain_rule<B: McpBackend>(
         Ok(list) => list,
         Err(err) => return Ok(tool_error_result("explain_rule error", &err)),
     };
+    let chain_rules = uirapia_core::builtin_attack_chain_rules();
     if let Some(found) = rules
         .iter()
+        .chain(chain_rules.iter())
         .find(|r| r.id.eq_ignore_ascii_case(&rule_id))
         .cloned()
     {
@@ -752,7 +754,11 @@ fn handle_explain_rule<B: McpBackend>(
         }
         Ok(call_result(&text, false))
     } else {
-        let ids: Vec<&str> = rules.iter().map(|r| r.id.as_str()).collect();
+        let ids: Vec<&str> = rules
+            .iter()
+            .chain(chain_rules.iter())
+            .map(|r| r.id.as_str())
+            .collect();
         let clean_id = sanitize_mcp_field(&rule_id);
         let msg = match suggest_closest(&rule_id, &ids) {
             Some(hint) => format!(
@@ -1873,6 +1879,45 @@ mod tests {
                 })),
             )
             .is_err()
+        );
+    }
+
+    #[test]
+    fn mcp_explain_rule_resolves_attack_chain_patterns_and_suggests_typos() {
+        let resp = dispatch_tool_call(
+            &ImageOutcomeStub(false),
+            Some(&json!({
+                "name": "uirapia_explain_rule",
+                "arguments": { "rule_id": "uirapia-chain-001" }
+            })),
+        )
+        .unwrap_or(Value::Null);
+        assert_eq!(resp.get("isError"), Some(&json!(false)));
+        let parsed: Value = serde_json::from_str(
+            resp.pointer("/content/0/text")
+                .and_then(Value::as_str)
+                .unwrap_or("{}"),
+        )
+        .unwrap_or(Value::Null);
+        assert_eq!(
+            parsed.get("id").and_then(Value::as_str),
+            Some("UIRAPIA-CHAIN-001")
+        );
+        assert_eq!(parsed.get("cwe").and_then(Value::as_str), Some("CWE-284"));
+
+        let typo = dispatch_tool_call(
+            &ImageOutcomeStub(false),
+            Some(&json!({
+                "name": "uirapia_explain_rule",
+                "arguments": { "rule_id": "UIRAPIA-CHAIN-009" }
+            })),
+        )
+        .unwrap_or(Value::Null);
+        assert_eq!(typo.get("isError"), Some(&json!(true)));
+        assert!(
+            typo.pointer("/content/0/text")
+                .and_then(Value::as_str)
+                .is_some_and(|m| m.contains("did you mean `UIRAPIA-CHAIN-001`?"))
         );
     }
 }

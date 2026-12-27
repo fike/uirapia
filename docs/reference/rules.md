@@ -81,3 +81,13 @@ Run `uirapia rules` (with optional `--engine <sast|secrets|sca|iac>`, `--severit
 | `UIRAPIA-SUMEX-002` | Sumex Pipeline (`.sumex/*.ts`) | `high` | `CWE-200` | `env_allowlist` exposes sensitive tokens or wildcard `"*"` on untrusted PR stages or shared `isolation: "warm"` workers. |
 | `UIRAPIA-SUMEX-003` | Sumex Pipeline (`.sumex/*.ts`) | `high` | `CWE-22` / `CWE-345` | `workdir`/`outputs` escapes repository root (`..`/absolute/`~/`, `CWE-22`) or `release`/`post_merge` side-effect step omits `cache_policy: "disabled"` (`CWE-345`). |
 | `UIRAPIA-SUMEX-004` | Sumex Pipeline (`.sumex/*.ts`) | `medium` | `CWE-400` / `CWE-74` | `step(...)` omits bounded `resources` (`timeout_ms`/`memory_mb`, `CWE-400`) or `evalStep(...)` `rubric`/`prompt` contains prompt-injection overrides or invisible Unicode/BiDi characters (`CWE-74`). |
+
+## 5. Multi-Domain Attack-Chain Correlation Patterns (5 Patterns)
+
+Post-VEX correlation patterns ([ADR 0018](../adr/0018-deterministic-multi-domain-attack-chain-correlation.md)) are **not** counted in the `58` single-engine detection rules table above, because they synthesize cross-domain chains over already-detected active findings without mutating severities or fingerprints. Inspect any pattern via `uirapia rules explain <PATTERN_ID>` or MCP `uirapia_explain_rule`:
+
+- **`UIRAPIA-CHAIN-001`** (`iac`, `high`/`critical`, `CWE-284`, `A05:2021`): Exposed/Privileged Infrastructure -> Application/Dependency Exploitation.
+- **`UIRAPIA-CHAIN-002`** (`iac`, `high`/`critical`, `CWE-74`, `LLM01:2025`): Agent / MCP Surface -> Application Sink or Credential Pivot.
+- **`UIRAPIA-CHAIN-003`** (`secrets`, `critical`/`high`, `CWE-798`, `A07:2021`): Credential Exposure -> Exposed Runtime or Exploitable Sink (cross-engine).
+- **`UIRAPIA-CHAIN-004`** (`iac`, `high`/`critical`, `CWE-829`, `A08:2021`): CI/CD Supply-Chain Drift -> Untrusted Execution or Token Exposure.
+- **`UIRAPIA-CHAIN-005`** (`iac`, `high`/`critical`, `CWE-250`, `A05:2021`): Privileged Container/Cloud Posture -> Network or Data Exposure (distinct rule IDs).

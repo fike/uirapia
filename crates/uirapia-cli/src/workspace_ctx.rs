@@ -31,6 +31,13 @@ pub(crate) fn all_builtin_rules() -> Vec<RuleMetadata> {
     rules
 }
 
+/// Extends active detection rules with descriptive `UIRAPIA-CHAIN-001..005` correlation pattern
+/// metadata for `uirapia rules explain`.
+pub(crate) fn all_explainable_rules(mut active_rules: Vec<RuleMetadata>) -> Vec<RuleMetadata> {
+    active_rules.extend(uirapia_core::builtin_attack_chain_rules());
+    active_rules
+}
+
 /// Resolves declarative YAML custom SAST rules from workspace `uirapia.toml` (`[rules].dirs`,
 /// strictly confined to `ws_root`) and explicit `--rules` operator paths.
 pub(crate) fn resolve_custom_rules(

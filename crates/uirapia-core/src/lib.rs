@@ -35,7 +35,7 @@ pub use chains::{
     AttackChain, AttackChainRole, AttackChainStep, ChainCorrelationConfig, ChainScopeMode,
     DEFAULT_MAX_ATTACK_CHAINS, FindingChainSummary, MAX_ATTACK_CHAINS_CAP, MAX_BUCKETS,
     MAX_CHAIN_STEPS, MAX_CORRELATION_INPUT_FINDINGS, MAX_RELATED_LOCATIONS_PER_RESULT,
-    correlate_attack_chains, derive_workload_scope,
+    builtin_attack_chain_rules, correlate_attack_chains, derive_workload_scope,
 };
 pub use config::{
     AdvisoriesSectionConfig, ChainsSectionConfig, ContextSectionConfig, GitHistoryMode,

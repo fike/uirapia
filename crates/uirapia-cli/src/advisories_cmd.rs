@@ -21,8 +21,8 @@ use uirapia_sca::{
 
 use crate::CliError;
 use crate::cli_args::{
-    TextOrJsonFormat, format_unknown_option, has_help_flag, reject_inline_value, split_option_arg,
-    take_value,
+    TextOrJsonFormat, format_sync_hint_target, format_unknown_option, has_help_flag,
+    reject_inline_value, split_option_arg, take_value,
 };
 use crate::workspace_ctx::{
     DEFAULT_ADVISORY_CACHE_FILENAME, ScanError, classify_oci_image_error, rebase_exclude_prefixes,
@@ -274,12 +274,10 @@ fn parse_status_args(args: &[String]) -> Result<StatusArgs, CliError> {
     })
 }
 
-/// Computes offline SCA advisory catalog and lockfile freshness telemetry for `target` without
-/// performing any network I/O.
-pub(crate) fn compute_workspace_advisory_status(
+fn compute_workspace_advisory_status_with_limit(
     target: &std::path::Path,
     advisory_db_override: Option<&std::path::Path>,
-) -> Result<AdvisoryDbStatus, ScanError> {
+) -> Result<(AdvisoryDbStatus, u64), ScanError> {
     if !target.exists() {
         return Err(ScanError::ConfigOrInput(format!(
             "advisories status path does not exist: {}",
@@ -339,12 +337,74 @@ pub(crate) fn compute_workspace_advisory_status(
         .advisories
         .max_age_hours
         .unwrap_or(DEFAULT_MAX_ADVISORY_AGE_HOURS);
-    Ok(inspect_advisory_cache_with_max_age(
-        &cache_path,
-        display_path,
-        lockfiles,
-        max_age_hours,
-    ))
+    let status =
+        inspect_advisory_cache_with_max_age(&cache_path, display_path, lockfiles, max_age_hours);
+    Ok((status, max_age_hours))
+}
+
+/// Computes offline SCA advisory catalog and lockfile freshness telemetry for `target` without
+/// performing any network I/O.
+pub(crate) fn compute_workspace_advisory_status(
+    target: &std::path::Path,
+    advisory_db_override: Option<&std::path::Path>,
+) -> Result<AdvisoryDbStatus, ScanError> {
+    compute_workspace_advisory_status_with_limit(target, advisory_db_override).map(|(st, _)| st)
+}
+
+fn format_advisory_status_text(
+    status: &AdvisoryDbStatus,
+    max_age_hours: u64,
+    target: &std::path::Path,
+) -> String {
+    let max_age_secs = max_age_hours.saturating_mul(3600);
+    let cache_state = if !status.cache_present {
+        format!("missing (offline built-in catalog only; limit {max_age_hours}h)")
+    } else if let Some(age_secs) = status.cache_age_seconds {
+        let age_hours = age_secs / 3600;
+        if age_secs <= max_age_secs {
+            format!(
+                "fresh ({} cached record(s), {age_hours}h old, limit {max_age_hours}h)",
+                status.cached_advisories_count
+            )
+        } else if age_hours > max_age_hours {
+            format!(
+                "stale ({} cached record(s), {age_hours}h old > {max_age_hours}h limit)",
+                status.cached_advisories_count
+            )
+        } else {
+            format!(
+                "stale ({} cached record(s), >{max_age_hours}h old (limit {max_age_hours}h))",
+                status.cached_advisories_count
+            )
+        }
+    } else {
+        format!(
+            "stale ({} cached record(s), unknown age / future mtime, limit {max_age_hours}h)",
+            status.cached_advisories_count
+        )
+    };
+    let clean_path = uirapia_core::sanitize_terminal_text(&status.cache_path);
+    let clean_vuln_status = uirapia_core::sanitize_terminal_text(&status.vulnrichment_status);
+    let sync_line = if status.sync_recommended {
+        format!(
+            "true (run 'uirapia advisories sync {}')",
+            format_sync_hint_target(target)
+        )
+    } else {
+        "false".to_string()
+    };
+    format!(
+        "Built-in advisories: {}\nCache file ({clean_path}): {cache_state}\nEffective total: {} ({} KEV, {} high-EPSS >= 0.10)\nVulnrichment SSVC: {} ({} complete, {} active exploitation, {} automatable; status: {clean_vuln_status})\nWorkspace lockfiles: {}\nSync recommended: {sync_line}",
+        status.builtin_advisories_count,
+        status.effective_advisories_count,
+        status.kev_advisories_count,
+        status.high_epss_advisories_count,
+        status.ssvc_advisories_count,
+        status.ssvc_complete_count,
+        status.ssvc_active_exploitation_count,
+        status.ssvc_automatable_count,
+        status.workspace_lockfiles_count
+    )
 }
 
 fn cmd_advisories_status(args: &[String]) -> Result<ExitCode, CliError> {
@@ -352,11 +412,12 @@ fn cmd_advisories_status(args: &[String]) -> Result<ExitCode, CliError> {
         return crate::write_help(ADVISORIES_STATUS_USAGE);
     }
     let parsed = parse_status_args(args)?;
-    let status = compute_workspace_advisory_status(&parsed.target, parsed.advisory_db.as_deref())
-        .map_err(|err| match err {
-        ScanError::ConfigOrInput(m) => CliError::Usage(m),
-        ScanError::Engine(m) => CliError::Engine(m),
-    })?;
+    let (status, max_age_hours) =
+        compute_workspace_advisory_status_with_limit(&parsed.target, parsed.advisory_db.as_deref())
+            .map_err(|err| match err {
+                ScanError::ConfigOrInput(m) => CliError::Usage(m),
+                ScanError::Engine(m) => CliError::Engine(m),
+            })?;
 
     if let Some(explicit) = &parsed.advisory_db
         && !status.cache_present
@@ -380,32 +441,9 @@ fn cmd_advisories_status(args: &[String]) -> Result<ExitCode, CliError> {
             .map_err(|e| CliError::Engine(format!("failed serializing advisory status: {e}")))?;
         writeln!(stdout, "{json}").map_err(|e| CliError::Engine(format!("stdout error: {e}")))?;
     } else {
-        let cache_state = if status.cache_present {
-            format!(
-                "valid ({} cached record(s))",
-                status.cached_advisories_count
-            )
-        } else {
-            "missing (offline built-in catalog only)".to_string()
-        };
-        let clean_path = uirapia_core::sanitize_terminal_text(&status.cache_path);
-        let clean_vuln_status = uirapia_core::sanitize_terminal_text(&status.vulnrichment_status);
-        writeln!(
-            stdout,
-            "Built-in advisories: {}\nCache file ({clean_path}): {cache_state}\nEffective total: {} ({} KEV, {} high-EPSS >= 0.10, {} SSVC Vulnrichment)\nVulnrichment SSVC: {} ({} complete, {} active exploitation, {} automatable; status: {clean_vuln_status})\nWorkspace lockfiles: {}\nSync recommended: {}",
-            status.builtin_advisories_count,
-            status.effective_advisories_count,
-            status.kev_advisories_count,
-            status.high_epss_advisories_count,
-            status.ssvc_advisories_count,
-            status.ssvc_advisories_count,
-            status.ssvc_complete_count,
-            status.ssvc_active_exploitation_count,
-            status.ssvc_automatable_count,
-            status.workspace_lockfiles_count,
-            status.sync_recommended
-        )
-        .map_err(|e| CliError::Engine(format!("stdout error: {e}")))?;
+        let rendered = format_advisory_status_text(&status, max_age_hours, &parsed.target);
+        writeln!(stdout, "{rendered}")
+            .map_err(|e| CliError::Engine(format!("stdout error: {e}")))?;
     }
     Ok(ExitCode::SUCCESS)
 }
@@ -690,6 +728,77 @@ mod tests {
         assert!(
             parse_status_args(&status_dd)
                 .is_ok_and(|s| s.json_mode && s.target.as_path() == Path::new("-ws"))
+        );
+    }
+
+    fn base_status(present: bool, age_secs: Option<u64>, sync: bool) -> AdvisoryDbStatus {
+        AdvisoryDbStatus {
+            builtin_advisories_count: 10,
+            cache_path: ".uirapia-advisories.json".to_string(),
+            cache_present: present,
+            cache_valid: present,
+            cache_error: None,
+            cached_advisories_count: usize::from(present) * 3,
+            effective_advisories_count: 10 + usize::from(present) * 3,
+            kev_advisories_count: 2,
+            high_epss_advisories_count: 4,
+            ssvc_advisories_count: 5,
+            ssvc_complete_count: 3,
+            ssvc_active_exploitation_count: 1,
+            ssvc_automatable_count: 2,
+            vulnrichment_status: "fresh".to_string(),
+            cache_size_bytes: present.then_some(128),
+            cache_modified_utc: present.then(|| "2026-01-01T00:00:00Z".to_string()),
+            cache_age_seconds: age_secs,
+            ecosystems: std::collections::BTreeMap::new(),
+            workspace_lockfiles_count: 1,
+            workspace_lockfiles: vec!["Cargo.lock".to_string()],
+            sync_recommended: sync,
+        }
+    }
+
+    #[test]
+    fn format_advisory_status_text_reports_freshness_age_deduped_ssvc_and_sync_hint() {
+        let missing =
+            format_advisory_status_text(&base_status(false, None, true), 168, Path::new("."));
+        assert!(missing.contains("missing (offline built-in catalog only; limit 168h)"));
+        assert!(missing.contains("Effective total: 10 (2 KEV, 4 high-EPSS >= 0.10)\n"));
+        assert!(!missing.contains("SSVC Vulnrichment"));
+        assert!(missing.contains(
+            "Vulnrichment SSVC: 5 (3 complete, 1 active exploitation, 2 automatable; status: fresh)"
+        ));
+        assert!(missing.contains("Sync recommended: true (run 'uirapia advisories sync .')"));
+
+        let fresh = format_advisory_status_text(
+            &base_status(true, Some(168 * 3600), false),
+            168,
+            Path::new("app"),
+        );
+        assert!(fresh.contains("fresh (3 cached record(s), 168h old, limit 168h)"));
+        assert!(fresh.contains("Sync recommended: false"));
+
+        let over_min = format_advisory_status_text(
+            &base_status(true, Some(168 * 3600 + 60), true),
+            168,
+            Path::new("app"),
+        );
+        assert!(over_min.contains("stale (3 cached record(s), >168h old (limit 168h))"));
+        assert!(over_min.contains("Sync recommended: true (run 'uirapia advisories sync app')"));
+
+        let over_hr = format_advisory_status_text(
+            &base_status(true, Some(200 * 3600), true),
+            168,
+            Path::new("my app"),
+        );
+        assert!(over_hr.contains("stale (3 cached record(s), 200h old > 168h limit)"));
+        assert!(
+            over_hr.contains("Sync recommended: true (run 'uirapia advisories sync \"my app\"')")
+        );
+
+        let future =
+            format_advisory_status_text(&base_status(true, None, true), 168, Path::new("."));
+        assert!(
+            future.contains("stale (3 cached record(s), unknown age / future mtime, limit 168h)")
         );
     }
 }

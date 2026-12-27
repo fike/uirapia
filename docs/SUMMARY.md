@@ -7,6 +7,7 @@
 # Tutorials
 
 - [Quickstart: First Scan, Advisory Sync & Suppression](tutorials/quickstart.md)
+- [Reading Findings & Fixing Vulnerabilities](tutorials/reading-and-fixing-findings.md)
 
 # How-To Guides
 

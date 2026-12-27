@@ -139,7 +139,7 @@ In the `--print-logs` output, confirm `message="mcp connected" server=uirapia to
 - **Cached Config & Custom Rules:** Caches resolved `uirapia.toml` settings and compiled YAML `Tree-sitter` rules across edits, reloading automatically when config or rule files change.
 - **Full Workspace Parity:** Honors `[scan].exclude`, `max_file_bytes` and `max_line_bytes` (clearing diagnostics and emitting `window/logMessage` skip warnings for non-excluded files), `[context]` (`SSVC v2.1` / `CISA BOD 26-04` SLA inline badges and diagnostic `data`), `[chains]` (single-file attack-chain correlation), `.uirapia-baseline.json` / `OpenVEX` suppressions (with `vex_provenance`), and single-lockfile SCA diagnostics.
 
-Example Neovim (`vim.lsp.start`) setup:
+#### Neovim (`vim.lsp.start`)
 
 ```lua
 vim.api.nvim_create_autocmd({ "FileType" }, {
@@ -152,6 +152,48 @@ vim.api.nvim_create_autocmd({ "FileType" }, {
     })
   end,
 })
+```
+
+#### Helix (`~/.config/helix/languages.toml`)
+
+```toml
+[language-server.uirapia]
+command = "uirapia"
+args = ["lsp"]
+
+[[language]]
+name = "python" # Repeat for rust, typescript, go, yaml, etc.
+language-servers = ["pyright", "uirapia"]
+```
+
+#### VS Code (Generic LSP Client or Zero-Extension `tasks.json` Fallback)
+
+Any generic VS Code LSP client extension can launch Uirapia directly over `stdio` with command `"uirapia"` and args `["lsp"]`. If you prefer not to install an extension, add a workspace task in `.vscode/tasks.json` to jump straight to findings in the **Problems** panel:
+
+```json
+{
+  "version": "2.0.0",
+  "tasks": [
+    {
+      "label": "Uirapia: Scan Workspace",
+      "type": "process",
+      "command": "uirapia",
+      "args": ["scan", ".", "--format", "text"],
+      "problemMatcher": {
+        "owner": "uirapia",
+        "fileLocation": ["relative", "${workspaceFolder}"],
+        "pattern": {
+          "regexp": "^\\[([A-Z]+)\\] (\\S+) \\([^)]+\\)(?: \\[[^\\]]+\\])* ([^:\\s]+):(\\d+):(\\d+) — (.+)$",
+          "code": 2,
+          "file": 3,
+          "line": 4,
+          "column": 5,
+          "message": 6
+        }
+      }
+    }
+  ]
+}
 ```
 
 ---

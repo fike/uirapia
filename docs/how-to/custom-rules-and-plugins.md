@@ -14,6 +14,25 @@ Uirapia stays under `20 MiB` and 100% offline in core while supporting **two dis
 
 Commit custom `.yaml` / `.yml` rule manifests inside your repository (for example, `.uirapia/rules/org-crypto.yaml`). Multi-document (`---`) files are supported.
 
+### Tree-sitter Queries in 60 Seconds (No Compiler Background Needed)
+
+You do not need compiler expertise to write a custom rule. A `Tree-sitter` query matches the **shape of code** as a nested tree—for example, `hashlib.md5(data)` parses as:
+
+```text
+call
+ └── function: attribute
+      ├── object:    identifier ("hashlib")
+      └── attribute: identifier ("md5")
+```
+
+Only three pieces appear in the YAML rule below:
+
+| Piece | Example | What It Does |
+| :--- | :--- | :--- |
+| **Node & field names** | `(call function: (attribute ...) ...)` | Matches real syntax nodes (ignoring comments and plain text). |
+| **Capture names (`@...`)** | `@mod`, `@fn`, `@finding` | Labels a node so you can inspect it or report its line/column (`@finding` marks the highlighted span). |
+| **Predicates** | `(#eq? @mod "hashlib")` | Checks the captured text equals (or matches via `#match?`) the string you care about. |
+
 ### 1.1. Write a Custom Rule Manifest
 
 ```yaml

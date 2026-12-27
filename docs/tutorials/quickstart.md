@@ -94,6 +94,27 @@ To scan only files changed on your current branch:
 uirapia scan . --diff origin/main --fail-on high
 ```
 
+### Inspect & Fix a Finding (`uirapia rules explain`)
+
+Always try explaining and fixing a finding before reaching for suppression (Step 5):
+
+```bash
+# Works 100% offline for all 58 built-in rules and UIRAPIA-CHAIN-001..005
+uirapia rules explain UIRAPIA-PY-001
+```
+
+Replacing `shell=True` with an explicit argument sequence fixes `UIRAPIA-PY-001` cleanly:
+
+```python
+# Before (unsafe — invokes a shell)
+subprocess.run(f"tar -czf {archive} .", shell=True, check=True)
+
+# After (safe — explicit argument array)
+subprocess.run(["tar", "-czf", archive, "."], check=True)
+```
+
+For *Unsafe → Safe* examples covering SQL injection, secrets, SCA dependencies, Kubernetes, and MCP configs, see **[Reading Findings, Explaining Rules & Fixing Common Vulnerabilities](./reading-and-fixing-findings.md)**.
+
 ---
 
 ## Step 4. Sync Live `OSV.dev`, `FIRST.org EPSS` & `CISA KEV` Telemetry (Optional)
@@ -161,8 +182,9 @@ Uirapia matches the 64-hex fingerprint, suppresses that specific finding, report
 
 ## Next Steps (How-To Guides)
 
-Now that your first scan is running, pick the task guide you need next:
-- **[AI Code Agents (`MCP`, `Skills`), Editors (`LSP`), and CI/CD](../how-to/ai-agents-and-ci.md)** — Connect Claude Code, Cursor, Antigravity, Copilot, OpenCode, Neovim/VS Code, and GitHub Actions SARIF uploads.
+Now that your first scan is running, pick the guide you need next:
+- **[Reading Findings, Explaining Rules & Fixing Common Vulnerabilities](./reading-and-fixing-findings.md)** — Field-by-field finding anatomy, `uirapia rules explain`, 5 *Unsafe → Safe* code fixes, and a Fix vs. Suppress guide.
+- **[AI Code Agents (`MCP`, `Skills`), Editors (`LSP`), and CI/CD](../how-to/ai-agents-and-ci.md)** — Connect Claude Code, Cursor, Antigravity, Copilot, OpenCode, Neovim/VS Code/Helix, and GitHub Actions SARIF uploads.
 - **[SBOM Generation (`CycloneDX 1.6`), `OpenVEX v0.2.0` & SCA Triage](../how-to/sbom-openvex-and-sca-triage.md)** — Export SBOMs, prioritize with Reachability + EPSS + KEV, and manage OpenVEX baselines.
 - **[Containers (`uirapia image`), Git History Secrets & Cloud IaC](../how-to/containers-git-history-and-iac.md)** — Scan `docker save` / `podman save` archives without Docker, audit Kubernetes/Helm & Terraform, and sweep `.git` commit history.
 - **[Custom YAML SAST Rules & Zero-Trust Plugins](../how-to/custom-rules-and-plugins.md)** — Author org-specific `Tree-sitter` YAML rules and run `SHA-256`-pinned external plugins.

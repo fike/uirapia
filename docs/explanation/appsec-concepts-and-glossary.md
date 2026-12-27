@@ -2,9 +2,51 @@
 
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 
-If you come from traditional **Application Security (AppSec)** or **DevSecOps**—familiar with `SAST`, `SCA`, `CVEs`, `CVSS`, `SARIF`, and CI/CD pipelines—Uirapia introduces several modern **agentic security** and **supply-chain triage** concepts that may be new to your team.
+Whether you are a developer encountering **Application Security (AppSec)** and **SAST** for the first time—or an experienced AppSec / DevSecOps engineer already familiar with `CVEs`, `CVSS`, and `SARIF`—this guide explains how Uirapia works in plain terms before you jump into the [Quickstart Tutorial](../tutorials/quickstart.md), the [Reading & Fixing Findings Tutorial](../tutorials/reading-and-fixing-findings.md), or the [CLI Reference](../reference/cli.md).
 
-This guide bridges those concepts in plain AppSec terms before you dive into the [Quickstart Tutorial](../tutorials/quickstart.md), the [How-To Guides](../tutorials/quickstart.md#next-steps-how-to-guides), or the [CLI Reference](../reference/cli.md).
+---
+
+## 0. AppSec and SAST 101 for Developers (No Prior Security Experience Required)
+
+Skip straight to [Section 1](#1-agentic-appsec-101-ai-code-agents-as-a-new-attack-surface--consumer) if you already work with `SAST`, `SCA`, `CWE`, `CVSS`, and `SARIF` every day.
+
+### 0.1. The Four Security Checks Uirapia Runs
+
+Instead of installing four separate scanners, Uirapia checks four areas in a single pass over your files:
+
+| Check | Plain-English Meaning | Concrete Example Uirapia Catches |
+| :--- | :--- | :--- |
+| **`SAST`** *(Static Application Security Testing)* | Reads your **source code** without running it to spot dangerous coding patterns. | Python `subprocess.run(cmd, shell=True)` or SQL built with string concatenation (`f"SELECT * FROM users WHERE email = '{email}'"`). |
+| **Secrets Scanning** | Looks for **passwords, API tokens, and private keys** accidentally committed to code or Git history. | A cloud access key or private PEM block pasted into `.env`, `config.yaml`, or an older Git commit. |
+| **`SCA`** *(Software Composition Analysis)* | Reads your **dependency lockfiles** (`package-lock.json`, `Cargo.lock`, `poetry.lock`, `go.mod`, etc.) to flag vulnerable third-party libraries. | An old `PyYAML==5.3.1` with a known security bug—and whether your code actually imports `yaml`. |
+| **`IaC` & Agentic Auditing** *(Infrastructure as Code)* | Checks **config files** for cloud, containers, CI pipelines, and AI coding assistants. | A Kubernetes pod running `privileged: true`, a GitHub Action pinned to `@main`, or an `mcp.json` running `npx -y pkg@latest`. |
+
+### 0.2. Why Structural AST (`Tree-sitter`) Beats Regex
+
+A naive scanner searches files line by line with **regular expressions (`regex`)**. That creates noisy **false positives**—flagging comments, documentation strings, or completely safe code that merely mentions a risky word.
+
+Uirapia parses code with **`Tree-sitter`** into an **AST / CST** (*Abstract / Concrete Syntax Tree*): the same structured tree a compiler builds to know what is a comment, what is a literal string, and what is a real function call with dynamic user input.
+
+```python
+# Comments mentioning eval(user_input) are IGNORED by the AST engine.
+cursor.execute("SELECT id FROM users WHERE email = %s", (email,))  # Safe: parameterized -> IGNORED
+cursor.execute(f"SELECT id FROM users WHERE email = '{email}'")    # Unsafe: dynamic SQL -> FLAGGED (TP)
+```
+
+- **True Positive (`TP`):** A real vulnerability pattern that genuinely deserves attention.
+- **False Positive (`FP`):** A false alarm on safe code or prose. Uirapia's paired `safe`/`unsafe` corpus tests enforce `0` false positives.
+
+### 0.3. Essential AppSec Terms You Will See in Scan Output
+
+| Term | Plain-English Meaning | How It Appears in Uirapia |
+| :--- | :--- | :--- |
+| **`CWE`** *(Common Weakness Enumeration)* | A numbered catalog of **bug categories** (e.g., `CWE-78` = OS Command Injection, `CWE-89` = SQL Injection, `CWE-798` = Hardcoded Credential). | Shown in parentheses on findings: `(CWE-78)`. |
+| **`CVE`** *(Common Vulnerabilities and Exposures)* | A unique ID for a **specific published bug in a specific library version** (e.g., `CVE-2020-14343` in `PyYAML 5.3.1`). | Shown on `SCA` findings and in `--format json`. |
+| **`CVSS`** *(Common Vulnerability Scoring System)* | A `0.0–10.0` technical score estimating how severe a `CVE` is in the abstract (before checking if your app even imports it or exposes it). | Used alongside reachability, `EPSS`, `KEV`, and `SSVC v2.1`. |
+| **`Severity` vs. `Confidence`** | **`Severity`** (`low`..`critical`) = *how bad if exploited*. **`Confidence`** (`low`..`high`) = *how sure Uirapia is this finding is real*. | An unimported transitive `CVE` stays visible at **`low` confidence** (`reachable: false`). |
+| **`SARIF`** *(Static Analysis Results Interchange Format)* | A standard JSON format that lets CI tools (like GitHub Code Scanning) display inline PR annotations from any scanner. | Produced by `uirapia scan . --format sarif`. |
+| **`PURL`** *(Package URL)* | A standard string identifying an exact package across ecosystems (e.g., `pkg:pypi/pyyaml@5.3.1` or `pkg:cargo/serde@1.0.210`). | Used in `SBOM`, `OpenVEX`, and `CSAF` matching. |
+| **Intraprocedural Taint** | Tracking whether an untrusted value assigned to a variable inside the **same function** flows into a dangerous call (e.g., `cmd = f"ls {user_input}"; os.system(cmd)`). | Reduces noise on safe constant arguments without requiring a slow whole-program build. |
 
 ---
 

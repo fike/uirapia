@@ -2,24 +2,34 @@
 
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 
-Documentation in Uirapia follows the four **Diátaxis** quadrants so contributors, AppSec engineers, and AI Code Agents always find information in a predictable place:
+Documentation in Uirapia follows the four **Diátaxis** quadrants so developers, AppSec engineers, and AI Code Agents always find information in a predictable place:
+
+## Start Here by Goal
+
+| Your Goal | Start With |
+| :--- | :--- |
+| **New to SAST/AppSec or running your first scan** | [AppSec & SAST 101](./explanation/appsec-concepts-and-glossary.md#0-appsec-and-sast-101-for-developers-no-prior-security-experience-required) → [Quickstart Tutorial](./tutorials/quickstart.md) |
+| **Got an alert (`[ssvc: Act]` or `[chain: ...]`) and want to fix it** | [Reading Findings & Fixing Vulnerabilities](./tutorials/reading-and-fixing-findings.md) |
+| **Connecting AI Code Agents (`MCP`, `Skills`) or your IDE (`LSP`)** | [AI Agents (`MCP`, `Skills`), `LSP` & CI/CD](./how-to/ai-agents-and-ci.md) |
+| **Generating SBOM/AIBOM & VEX for compliance (EU CRA / CSAF)** | [SBOM (`CycloneDX 1.6`), `OpenVEX` & SCA Triage](./how-to/sbom-openvex-and-sca-triage.md) |
 
 ## 1. Tutorials (`docs/tutorials/`)
-- **[Quickstart: First Scan, Live Advisory Sync & Suppression](./tutorials/quickstart.md)** — Guided 10-minute hands-on walkthrough from installing `uirapia` to reading scan output, syncing `OSV.dev` + `EPSS` + `CISA KEV`, and suppressing a reviewed finding.
+- **[Quickstart: First Scan, Live Advisory Sync & Suppression](./tutorials/quickstart.md)** — Guided 10-minute hands-on walkthrough from installing `uirapia` to reading `[ssvc: ...]` badges, fixing a finding, syncing `OSV.dev` + `EPSS` + `CISA KEV` + `CISA Vulnrichment`, and suppressing a reviewed exception.
+- **[Reading Findings, Explaining Rules & Fixing Common Vulnerabilities](./tutorials/reading-and-fixing-findings.md)** — Step-by-step developer guide covering finding anatomy, `uirapia rules explain`, 5 *Unsafe → Safe* code fixes, and when to fix vs. suppress.
 
 ## 2. How-To Guides (`docs/how-to/`)
-- **[Integrating AI Code Agents (`MCP`, `Skills`), Editors (`LSP`), and CI/CD](./how-to/ai-agents-and-ci.md)** — Setup recipes and enterprise trust boundaries for Antigravity, Claude Code, Cursor, GitHub Copilot, OpenCode, Neovim/VS Code, SHA-pinned GitHub Actions SARIF pipelines, and Uirapia's Two-Plane Hybrid Sumex + GitHub OIDC CI architecture.
-- **[SBOM Generation (`CycloneDX 1.6`), `OpenVEX v0.2.0` & SCA Triage](./how-to/sbom-openvex-and-sca-triage.md)** — Live `OSV.dev` / `EPSS` / `CISA KEV` sync, reachability triage ladder, fast vs. `--with-vex` SBOMs, and choosing between `.uirapia-baseline.json` and `OpenVEX v0.2.0`.
+- **[Integrating AI Code Agents (`MCP`, `Skills`), Editors (`LSP`), and CI/CD](./how-to/ai-agents-and-ci.md)** — Setup recipes and enterprise trust boundaries for Antigravity, Claude Code, Cursor, GitHub Copilot, OpenCode, Neovim/VS Code/Helix, SHA-pinned GitHub Actions SARIF pipelines, and Uirapia's Two-Plane Hybrid Sumex + GitHub OIDC CI architecture.
+- **[SBOM Generation (`CycloneDX 1.6`), `OpenVEX v0.2.0` & SCA Triage](./how-to/sbom-openvex-and-sca-triage.md)** — Live `OSV.dev` / `EPSS` / `CISA KEV` / `CISA Vulnrichment` sync, `SSVC v2.1` + `BOD 26-04` triage ladder, multi-source `OASIS CSAF 2.0` (`--vex`), `CycloneDX 1.6` SBOM/**AIBOM** + `OmniBOR`, and choosing between `.uirapia-baseline.json` and `OpenVEX v0.2.0`.
 - **[Containers (`uirapia image`), Git History Secrets & Cloud IaC](./how-to/containers-git-history-and-iac.md)** — Zero-Docker OCI tarball scanning, streaming `.git` commit history secret sweeps, and Kubernetes/Helm & Terraform/OpenTofu auditing.
-- **[Custom YAML SAST Rules & Zero-Trust Subprocess Plugins](./how-to/custom-rules-and-plugins.md)** — Authoring declarative `Tree-sitter` YAML rule packs (`--rules`, `[rules].dirs`) and pinning/running `SHA-256`-verified external plugins (`uirapia plugin`).
+- **[Custom YAML SAST Rules & Zero-Trust Subprocess Plugins](./how-to/custom-rules-and-plugins.md)** — 60-second `Tree-sitter` primer, authoring declarative YAML rule packs (`--rules`, `[rules].dirs`), and pinning/running `SHA-256`-verified external plugins (`uirapia plugin`).
 
 ## 3. Reference (`docs/reference/`)
 - **[CLI Subcommands, Flags, `uirapia.toml` & MCP/LSP Reference](./reference/cli.md)** — Exact command specification, exit codes, environment variables, custom YAML rule schema, and all 9 MCP tool input schemas.
-- **[Built-in Detection Rules Catalog (58 Rules)](./reference/rules.md)** — Complete table of SAST (`29`), Secrets (`4`), Reachable SCA (`1`), and Cloud/IaC/Container/Agentic (`24`) rules with `CWE` and severity mappings.
+- **[Built-in Detection Rules Catalog (58 Rules)](./reference/rules.md)** — Complete table of SAST (`29`), Secrets (`4`), Reachable SCA (`1`), and Cloud/IaC/Container/Agentic (`24`) rules plus `UIRAPIA-CHAIN-001..005` attack-chain patterns.
 - **[Releases, Pre-Built Binaries & Changelog](./reference/releases.md)** — Published versions, 6-target binary checksums, SLSA Build Provenance & Sigstore Cosign verification, and release notes history.
 
 ## 4. Explanation, Security & ADRs (`docs/explanation/`, `docs/security/`, `docs/adr/`)
-- **[Modern AppSec Concepts & Glossary in Uirapia](./explanation/appsec-concepts-and-glossary.md)** — Conceptual bridge for traditional AppSec practitioners covering `MCP`, `SKILL.md`, Tool Poisoning & snippet fencing, Workspace Import Reachability + `EPSS` + `CISA KEV`, `CycloneDX`/`OpenVEX`, Zero-Docker OCI, Zero-Trust Plugins, SLSA/Sigstore Rekor v2, and the `v0.4.0` standards glossary.
+- **[Modern AppSec Concepts & Glossary in Uirapia](./explanation/appsec-concepts-and-glossary.md)** — Starts with **AppSec & SAST 101** for developers, then bridges `MCP`, `SKILL.md`, Tool Poisoning & snippet fencing, Workspace Import Reachability + `EPSS` + `CISA KEV` + `Vulnrichment`, `SSVC v2.1` + `BOD 26-04`, `OASIS CSAF 2.0`, `CycloneDX`/`AIBOM`/`OmniBOR`, `Attack Chains`, Zero-Docker OCI, Zero-Trust Plugins, and SLSA/Sigstore Rekor v2.
 - **[Motivation & Single-Pass Engine Architecture](./explanation/motivation-and-architecture.md)** — Why Uirapia was created, lessons from legacy orchestrators, and how single-pass SAST, Secrets, Reachable SCA, IaC/OCI streaming, YAML rules, and `SHA-256` plugins fit together.
 - **[Empirical Benchmarks & Competitor Comparison](./explanation/benchmarks-and-comparison.md)** — Reproducible latency, memory (`RSS`), binary size, and precision benchmarks across `37,683` files of 8 flagship 2025 open-source releases (plus mega-repo stress tests up to `97,111` files) vs. OpenGrep/Semgrep, Trivy, OSV-Scanner, Gitleaks, and Horusec.
 - **[Project Roadmap & Maintenance Policy (`2026–2027`)](./explanation/roadmap.md)** — 12-month+ feature milestones, explicit non-goals, supported versions, and upgrade paths.

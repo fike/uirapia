@@ -152,6 +152,46 @@ impl McpSbomRequest {
     }
 }
 
+/// Extensible request parameters passed to [`McpBackend::scan_image_with_request`].
+///
+/// # Examples
+///
+/// ```
+/// use uirapia_mcp::McpImageScanRequest;
+///
+/// let req = McpImageScanRequest::new("app.tar.zst".to_string());
+/// assert_eq!(req.path, "app.tar.zst");
+/// assert!(req.include_chains);
+/// ```
+#[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct McpImageScanRequest {
+    pub path: String,
+    pub vex_paths: Vec<String>,
+    pub ignore_vendor_vex: bool,
+    pub include_chains: bool,
+}
+
+impl Default for McpImageScanRequest {
+    fn default() -> Self {
+        Self::new(String::new())
+    }
+}
+
+impl McpImageScanRequest {
+    /// Constructs an [`McpImageScanRequest`] targeting `path` with `include_chains` enabled by
+    /// default.
+    #[must_use]
+    pub const fn new(path: String) -> Self {
+        Self {
+            path,
+            vex_paths: Vec::new(),
+            ignore_vendor_vex: false,
+            include_chains: true,
+        }
+    }
+}
+
 /// MCP protocol version implemented by `uirapia-mcp`.
 pub const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 
@@ -188,6 +228,13 @@ pub trait McpBackend {
             return self.scan_image(path);
         }
         Err("VEX overlay ingestion on image scans is not enabled on this backend".to_string())
+    }
+
+    /// Scans an OCI / Docker container image archive with optional `VEX` overlays and
+    /// deterministic attack-chain correlation, returning a full [`McpScanOutcome`].
+    fn scan_image_with_request(&self, req: &McpImageScanRequest) -> Result<McpScanOutcome, String> {
+        self.scan_image_with_vex(&req.path, &req.vex_paths, req.ignore_vendor_vex)
+            .map(McpScanOutcome::new)
     }
 
     /// Lists SHA-256 pinned plugins from the trusted user plugin registry (read-only JSON).
@@ -894,5 +941,17 @@ mod tests {
                 .scan_image_with_vex("a.tar", &["v.json".to_string()], false)
                 .is_err()
         );
+        let default_img_req = McpImageScanRequest::new("a.tar".to_string());
+        assert!(
+            StubBackend
+                .scan_image_with_request(&default_img_req)
+                .is_ok_and(|o| o.findings.len() == 1 && o.attack_chains.is_empty())
+        );
+        let vex_img_req = McpImageScanRequest {
+            path: "a.tar".to_string(),
+            ignore_vendor_vex: true,
+            ..Default::default()
+        };
+        assert!(StubBackend.scan_image_with_request(&vex_img_req).is_err());
     }
 }

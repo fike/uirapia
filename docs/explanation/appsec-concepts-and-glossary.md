@@ -56,6 +56,8 @@ AI coding assistants (**Antigravity / Gemini CLI**, **Claude Code**, **Cursor**,
 
 ### 1.1. The Two Roles of `MCP` (Model Context Protocol)
 
+![The Two Distinct Roles of MCP in Uirapia](../assets/mcp-two-roles.svg)
+
 **Model Context Protocol (`MCP`)** is an open JSON-RPC 2.0 protocol (typically over `stdio`) that lets an AI coding agent invoke structured local tools (like running a scanner or querying rules) instead of crafting ad-hoc shell commands.
 
 Uirapia interacts with `MCP` in **two completely separate roles**—do not confuse them:
@@ -159,6 +161,8 @@ Official Uirapia releases (`v0.2.0+`) publish two independent cryptographic proo
 
 The following `v0.4.0` standards are implemented on `main` (see [ADR 0014](../adr/0014-compact-cisa-vulnrichment-ssvc-index.md), [ADR 0015](../adr/0015-deterministic-ssvc-v2-1-and-cisa-bod-26-04-engine.md), [ADR 0016](../adr/0016-multi-source-oasis-csaf-2-0-vex-ingestion-and-precedence.md), [ADR 0017](../adr/0017-cyclonedx-1-6-aibom-and-omnibor-artifact-hashes.md), [ADR 0018](../adr/0018-deterministic-multi-domain-attack-chain-correlation.md), and the [Project Roadmap](./roadmap.md)):
 
+![Multi-Source VEX Precedence and SSVC v2.1 Decision Flow](../assets/ssvc-vex-decision-flow.svg)
+
 | Term | Full Name | Plain-English AppSec Meaning |
 | :--- | :--- | :--- |
 | **`SSVC v2.1`** | *Stakeholder-Specific Vulnerability Categorization* | CISA / CERT/CC decision-tree framework that outputs concrete remediation actions (`Act`, `Attend`, `Track*`, `Track`) instead of raw CVSS scores. |
@@ -169,6 +173,8 @@ The following `v0.4.0` standards are implemented on `main` (see [ADR 0014](../ad
 | **`OmniBOR`** | *Omni Bill of Requirements* | Content-addressable artifact dependency graph (`gitoid:blob:sha256`) linking compiled binaries to exact source inputs for tamper-evident provenance. |
 
 ### 4.1. Deterministic Multi-Domain Attack-Chain Correlation (`ADR 0018`)
+
+![Deterministic Multi-Domain Attack-Chain Correlation Example](../assets/attack-chain-example.svg)
 
 Modern AI-assisted attackers chain multiple **Medium** and **Low** flaws across infrastructure, dependencies, CI/CD pipelines, secrets, and agent configurations instead of relying on a single `Critical` CVE. Rather than inflating isolated severities (which breaks baselines and creates alert fatigue), Uirapia runs a bounded $O(N)$ post-VEX correlation pass (`UIRAPIA-CHAIN-001..005`) grouped by workload scope:
 

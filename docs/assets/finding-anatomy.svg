@@ -1,0 +1,209 @@
+<svg class="uirapia-svg-bench" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 470" role="img" aria-labelledby="fa-title fa-desc">
+  <!-- SPDX-License-Identifier: Apache-2.0 -->
+  <title id="fa-title">Anatomy of a Uirapia Finding Line</title>
+  <desc id="fa-desc">Visual breakdown of a real Uirapia CLI finding into six tokens: 01 Severity [CRITICAL], 02 Rule ID UIRAPIA-SCA-001, 03 CWE Category (CWE-502), 04 SSVC v2.1 Urgency [ssvc: Act], 05 Attack Chain Badge [chain: UIRAPIA-CHAIN-001], and 06 Location requirements.txt:12:1, plus the scrubbed code snippet underneath.</desc>
+  <style>
+    .uirapia-svg-bench {
+      --s-bg: #f2f3ed;
+      --s-surface: #fafbf7;
+      --s-surface-alt: #e6e8df;
+      --s-ink: #101915;
+      --s-ink-muted: #394841;
+      --s-rule: #c5cbbd;
+      --s-rule-strong: #16231d;
+      --s-dot: #d5dacd;
+      --s-emerald: #086646;
+      --s-emerald-tint: #ddeee7;
+      --s-signal: #b4360a;
+      --s-signal-tint: #f8e6df;
+      --s-amber: #9a5400;
+      --s-amber-tint: #f7ecd6;
+      --s-blue: #1e4e79;
+      --s-blue-tint: #e0ecf5;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root:not(.light) .uirapia-svg-bench,
+      svg.uirapia-svg-bench:root {
+        --s-bg: #0b0f0e;
+        --s-surface: #131a18;
+        --s-surface-alt: #1a2421;
+        --s-ink: #eef1ea;
+        --s-ink-muted: #a2b3aa;
+        --s-rule: #25332e;
+        --s-rule-strong: #cfd6c8;
+        --s-dot: #202d28;
+        --s-emerald: #3cd89f;
+        --s-emerald-tint: #112b21;
+        --s-signal: #ff8f5c;
+        --s-signal-tint: #2b1812;
+        --s-amber: #f5b855;
+        --s-amber-tint: #292111;
+        --s-blue: #7bb8f5;
+        --s-blue-tint: #132230;
+      }
+    }
+    :root.coal .uirapia-svg-bench {
+      --s-bg: #0b0f0e;
+      --s-surface: #131a18;
+      --s-surface-alt: #1a2421;
+      --s-ink: #eef1ea;
+      --s-ink-muted: #a2b3aa;
+      --s-rule: #25332e;
+      --s-rule-strong: #cfd6c8;
+      --s-dot: #202d28;
+      --s-emerald: #3cd89f;
+      --s-emerald-tint: #112b21;
+      --s-signal: #ff8f5c;
+      --s-signal-tint: #2b1812;
+      --s-amber: #f5b855;
+      --s-amber-tint: #292111;
+      --s-blue: #7bb8f5;
+      --s-blue-tint: #132230;
+    }
+    :root.light .uirapia-svg-bench {
+      --s-bg: #f2f3ed;
+      --s-surface: #fafbf7;
+      --s-surface-alt: #e6e8df;
+      --s-ink: #101915;
+      --s-ink-muted: #394841;
+      --s-rule: #c5cbbd;
+      --s-rule-strong: #16231d;
+      --s-dot: #d5dacd;
+      --s-emerald: #086646;
+      --s-emerald-tint: #ddeee7;
+      --s-signal: #b4360a;
+      --s-signal-tint: #f8e6df;
+      --s-amber: #9a5400;
+      --s-amber-tint: #f7ecd6;
+      --s-blue: #1e4e79;
+      --s-blue-tint: #e0ecf5;
+    }
+    .canvas { fill: var(--s-surface); stroke: var(--s-rule-strong); stroke-width: 1; }
+    .band { fill: var(--s-surface-alt); }
+    .term { fill: var(--s-bg); stroke: var(--s-rule-strong); stroke-width: 1.4; }
+    .card { fill: var(--s-surface); stroke: var(--s-rule-strong); stroke-width: 1.1; }
+    .rule { stroke: var(--s-rule); stroke-width: 1; }
+    .tick { stroke: var(--s-rule-strong); stroke-width: 1.5; fill: none; }
+    .leader { stroke-width: 1.3; stroke-dasharray: 3 3; fill: none; }
+    .head-title { font: 700 13px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-ink); letter-spacing: 0.04em; }
+    .badge-em { font: 700 10px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-emerald); letter-spacing: 0.04em; }
+    .tok-sig { font: 700 11px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-signal); }
+    .tok-em { font: 700 11px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-emerald); }
+    .tok-blu { font: 700 11px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-blue); }
+    .tok-amb { font: 700 11px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-amber); }
+    .tok-ink { font: 700 11px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-ink); }
+    .num { font: 700 10px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-surface); }
+    .card-title { font: 700 13px "Bricolage Grotesque", "Work Sans", ui-sans-serif, system-ui, sans-serif; fill: var(--s-ink); }
+    .card-body { font: 400 11px "Work Sans", ui-sans-serif, system-ui, sans-serif; fill: var(--s-ink-muted); }
+    .mono-cmd { font: 600 10px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-ink); }
+    .mono-mut { font: 500 10px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-ink-muted); }
+  </style>
+
+  <defs>
+    <pattern id="fa-dots" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="10" cy="10" r="0.9" fill="var(--s-dot)"/>
+    </pattern>
+  </defs>
+
+  <rect class="canvas" x="0.5" y="0.5" width="999" height="469"/>
+  <rect fill="url(#fa-dots)" x="1" y="49" width="998" height="384"/>
+
+  <rect class="band" x="1" y="1" width="998" height="48"/>
+  <line class="rule" x1="1" y1="49" x2="999" y2="49"/>
+  <text class="head-title" x="24" y="30">ANATOMY OF A FINDING · HOW TO READ EVERY TOKEN</text>
+  <rect fill="var(--s-emerald-tint)" stroke="var(--s-emerald)" stroke-width="1" x="780" y="13" width="196" height="24"/>
+  <text class="badge-em" x="878" y="29" text-anchor="middle">uirapia scan . --format text</text>
+
+  <rect class="band" x="1" y="433" width="998" height="36"/>
+  <line class="rule" x1="1" y1="433" x2="999" y2="433"/>
+  <text class="mono-mut" x="24" y="455">TIP: RUN  uirapia rules explain &lt;RULE_ID&gt;  OFFLINE BEFORE SUPPRESSING ANY FINDING</text>
+  <text class="mono-mut" x="976" y="455" text-anchor="end">PLAIN-ENGLISH GUIDE</text>
+
+  <path class="tick" d="M 10 59 v -6 h 6 M 990 59 v -6 h -6 M 10 423 v 6 h 6 M 990 423 v 6 h -6"/>
+
+  <!-- Top Row Cards (01, 02, 03) -->
+  <rect class="card" x="24" y="66" width="304" height="90"/>
+  <rect fill="var(--s-signal)" x="24" y="66" width="4" height="90"/>
+  <rect fill="var(--s-signal)" x="38" y="78" width="22" height="18"/>
+  <text class="num" x="49" y="91" text-anchor="middle">01</text>
+  <text class="card-title" x="68" y="92">Severity Badge</text>
+  <text class="card-body" x="38" y="116">How bad this bug class is if exploited:</text>
+  <text class="mono-cmd" x="38" y="138">info | low | medium | high | critical</text>
+
+  <rect class="card" x="348" y="66" width="304" height="90"/>
+  <rect fill="var(--s-emerald)" x="348" y="66" width="4" height="90"/>
+  <rect fill="var(--s-emerald)" x="362" y="78" width="22" height="18"/>
+  <text class="num" x="373" y="91" text-anchor="middle">02</text>
+  <text class="card-title" x="392" y="92">Unique Rule ID</text>
+  <text class="card-body" x="362" y="116">Identifies which built-in or YAML rule fired.</text>
+  <text class="mono-cmd" x="362" y="138">uirapia rules explain UIRAPIA-SCA-001</text>
+
+  <rect class="card" x="672" y="66" width="304" height="90"/>
+  <rect fill="var(--s-blue)" x="672" y="66" width="4" height="90"/>
+  <rect fill="var(--s-blue)" x="686" y="78" width="22" height="18"/>
+  <text class="num" x="697" y="91" text-anchor="middle">03</text>
+  <text class="card-title" x="716" y="92">CWE Weakness Class</text>
+  <text class="card-body" x="686" y="116">Standard MITRE bug category across tools.</text>
+  <text class="mono-cmd" x="686" y="138">CWE-502 = Unsafe Deserialization</text>
+
+  <!-- Central Terminal Readout Console -->
+  <rect class="term" x="24" y="192" width="952" height="104"/>
+  <rect class="band" x="25" y="193" width="950" height="24"/>
+  <line class="rule" x1="25" y1="217" x2="975" y2="217"/>
+  <text class="mono-mut" x="38" y="209">TERMINAL OUTPUT · SAMPLE FINDING (SNIPPET AUTOMATICALLY SCRUBBED)</text>
+
+  <!-- 6 Color-Highlighted Token Pills (non-overlapping x coordinates) -->
+  <rect fill="var(--s-signal-tint)" stroke="var(--s-signal)" stroke-width="1.2" x="38" y="229" width="98" height="26"/>
+  <text class="tok-sig" x="87" y="246" text-anchor="middle">[CRITICAL]</text>
+
+  <rect fill="var(--s-emerald-tint)" stroke="var(--s-emerald)" stroke-width="1.2" x="144" y="229" width="136" height="26"/>
+  <text class="tok-em" x="212" y="246" text-anchor="middle">UIRAPIA-SCA-001</text>
+
+  <rect fill="var(--s-blue-tint)" stroke="var(--s-blue)" stroke-width="1.2" x="288" y="229" width="96" height="26"/>
+  <text class="tok-blu" x="336" y="246" text-anchor="middle">(CWE-502)</text>
+
+  <rect fill="var(--s-amber-tint)" stroke="var(--s-amber)" stroke-width="1.2" x="392" y="229" width="106" height="26"/>
+  <text class="tok-amb" x="445" y="246" text-anchor="middle">[ssvc: Act]</text>
+
+  <rect fill="var(--s-signal-tint)" stroke="var(--s-signal)" stroke-width="1.2" x="506" y="229" width="218" height="26"/>
+  <text class="tok-sig" x="615" y="246" text-anchor="middle">[chain: UIRAPIA-CHAIN-001]</text>
+
+  <rect fill="var(--s-surface-alt)" stroke="var(--s-rule-strong)" stroke-width="1.2" x="732" y="229" width="228" height="26"/>
+  <text class="tok-ink" x="846" y="246" text-anchor="middle">requirements.txt:12:1</text>
+
+  <text class="mono-mut" x="38" y="280">|  PyYAML==5.3.1   —   CVE-2020-14343 [CISA KEV]; upgrade &gt;= 5.4; reachable: imported in workspace</text>
+
+  <!-- Leader Lines (top 3 -> pills, pills -> bottom 3) -->
+  <path class="leader" stroke="var(--s-signal)" d="M 176 156 L 176 168 L 87 168 L 87 229"/>
+  <path class="leader" stroke="var(--s-emerald)" d="M 500 156 L 500 175 L 212 175 L 212 229"/>
+  <path class="leader" stroke="var(--s-blue)" d="M 824 156 L 824 182 L 336 182 L 336 229"/>
+
+  <path class="leader" stroke="var(--s-amber)" d="M 445 255 L 445 314 L 176 314 L 176 328"/>
+  <path class="leader" stroke="var(--s-signal)" d="M 615 255 L 615 314 L 500 314 L 500 328"/>
+  <path class="leader" stroke="var(--s-rule-strong)" d="M 846 255 L 846 314 L 824 314 L 824 328"/>
+
+  <!-- Bottom Row Cards (04, 05, 06) -->
+  <rect class="card" x="24" y="328" width="304" height="90"/>
+  <rect fill="var(--s-amber)" x="24" y="328" width="4" height="90"/>
+  <rect fill="var(--s-amber)" x="38" y="340" width="22" height="18"/>
+  <text class="num" x="49" y="353" text-anchor="middle">04</text>
+  <text class="card-title" x="68" y="354">SSVC v2.1 Urgency</text>
+  <text class="card-body" x="38" y="378">Real-world SLA from CISA BOD 26-04:</text>
+  <text class="mono-cmd" x="38" y="400">Act 3d · Attend 14d · Track* 60d · Track</text>
+
+  <rect class="card" x="348" y="328" width="304" height="90"/>
+  <rect fill="var(--s-signal)" x="348" y="328" width="4" height="90"/>
+  <rect fill="var(--s-signal)" x="362" y="340" width="22" height="18"/>
+  <text class="num" x="373" y="353" text-anchor="middle">05</text>
+  <text class="card-title" x="392" y="354">Attack Chain Badge</text>
+  <text class="card-body" x="362" y="378">Signals compounding risk across domains.</text>
+  <text class="mono-cmd" x="362" y="400">Never mutates severity or fingerprint</text>
+
+  <rect class="card" x="672" y="328" width="304" height="90"/>
+  <rect fill="var(--s-rule-strong)" x="672" y="328" width="4" height="90"/>
+  <rect fill="var(--s-rule-strong)" x="686" y="340" width="22" height="18"/>
+  <text class="num" x="697" y="353" text-anchor="middle">06</text>
+  <text class="card-title" x="716" y="354">Exact File Location</text>
+  <text class="card-body" x="686" y="378">Relative path, 1-based line, and column.</text>
+  <text class="mono-cmd" x="686" y="400">Clickable in IDE / LSP / VS Code task</text>
+</svg>

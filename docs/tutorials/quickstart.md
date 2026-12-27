@@ -88,6 +88,8 @@ Notice four built-in AppSec safeguards right away:
 3. **Deterministic `SSVC v2.1` + `CISA BOD 26-04` prioritization & Attack Chains:** Every finding carries an inline `[ssvc: Act|Attend|Track*|Track]` urgency badge driven by `[context]` in `uirapia.toml` (gate CI directly with `--fail-on-ssvc act`), and correlated cross-domain paths annotate participating findings (`UIRAPIA-CHAIN-001..005`; opt out via `--no-chains`).
 4. **Deterministic exit codes:** `0` (clean / below `--fail-on`), `1` (finding met or exceeded `--fail-on`), `2` (invalid CLI flag, config, or rule), `3` (internal I/O/engine error).
 
+![Anatomy of a Uirapia Finding Line](../assets/finding-anatomy.svg)
+
 To scan only files changed on your current branch:
 
 ```bash

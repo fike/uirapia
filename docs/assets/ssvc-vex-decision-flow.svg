@@ -1,0 +1,242 @@
+<svg class="uirapia-svg-bench" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 530" role="img" aria-labelledby="sv-title sv-desc">
+  <!-- SPDX-License-Identifier: Apache-2.0 -->
+  <title id="sv-title">Multi-Source VEX Precedence and SSVC v2.1 Decision Flow</title>
+  <desc id="sv-desc">Two-stage prioritization flow: Stage A resolves multi-source VEX precedence (local_openvex, vendor_csaf, external_openvex, and ast_unreachable annotate-only) separating audited suppressed findings from active findings; Stage B evaluates active findings using CISA KEV, EPSS, CISA Vulnrichment SSVC signals, and [context] in uirapia.toml to produce deterministic SSVC v2.1 decisions and CISA BOD 26-04 SLAs: Act (3 days and forensic triage), Attend (14 days), Track* (60 days, unreachable KEV floor), and Track (scheduled upgrade).</desc>
+  <style>
+    .uirapia-svg-bench {
+      --s-bg: #f2f3ed;
+      --s-surface: #fafbf7;
+      --s-surface-alt: #e6e8df;
+      --s-ink: #101915;
+      --s-ink-muted: #394841;
+      --s-rule: #c5cbbd;
+      --s-rule-strong: #16231d;
+      --s-dot: #d5dacd;
+      --s-emerald: #086646;
+      --s-emerald-tint: #ddeee7;
+      --s-signal: #b4360a;
+      --s-signal-tint: #f8e6df;
+      --s-amber: #9a5400;
+      --s-amber-tint: #f7ecd6;
+      --s-blue: #1e4e79;
+      --s-blue-tint: #e0ecf5;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root:not(.light) .uirapia-svg-bench,
+      svg.uirapia-svg-bench:root {
+        --s-bg: #0b0f0e;
+        --s-surface: #131a18;
+        --s-surface-alt: #1a2421;
+        --s-ink: #eef1ea;
+        --s-ink-muted: #a2b3aa;
+        --s-rule: #25332e;
+        --s-rule-strong: #cfd6c8;
+        --s-dot: #202d28;
+        --s-emerald: #3cd89f;
+        --s-emerald-tint: #112b21;
+        --s-signal: #ff8f5c;
+        --s-signal-tint: #2b1812;
+        --s-amber: #f5b855;
+        --s-amber-tint: #292111;
+        --s-blue: #7bb8f5;
+        --s-blue-tint: #132230;
+      }
+    }
+    :root.coal .uirapia-svg-bench {
+      --s-bg: #0b0f0e;
+      --s-surface: #131a18;
+      --s-surface-alt: #1a2421;
+      --s-ink: #eef1ea;
+      --s-ink-muted: #a2b3aa;
+      --s-rule: #25332e;
+      --s-rule-strong: #cfd6c8;
+      --s-dot: #202d28;
+      --s-emerald: #3cd89f;
+      --s-emerald-tint: #112b21;
+      --s-signal: #ff8f5c;
+      --s-signal-tint: #2b1812;
+      --s-amber: #f5b855;
+      --s-amber-tint: #292111;
+      --s-blue: #7bb8f5;
+      --s-blue-tint: #132230;
+    }
+    :root.light .uirapia-svg-bench {
+      --s-bg: #f2f3ed;
+      --s-surface: #fafbf7;
+      --s-surface-alt: #e6e8df;
+      --s-ink: #101915;
+      --s-ink-muted: #394841;
+      --s-rule: #c5cbbd;
+      --s-rule-strong: #16231d;
+      --s-dot: #d5dacd;
+      --s-emerald: #086646;
+      --s-emerald-tint: #ddeee7;
+      --s-signal: #b4360a;
+      --s-signal-tint: #f8e6df;
+      --s-amber: #9a5400;
+      --s-amber-tint: #f7ecd6;
+      --s-blue: #1e4e79;
+      --s-blue-tint: #e0ecf5;
+    }
+    .canvas { fill: var(--s-surface); stroke: var(--s-rule-strong); stroke-width: 1; }
+    .band { fill: var(--s-surface-alt); }
+    .panel { fill: var(--s-surface); stroke: var(--s-rule-strong); stroke-width: 1.1; }
+    .card { fill: var(--s-surface); stroke: var(--s-rule-strong); stroke-width: 1.1; }
+    .card-em { fill: var(--s-emerald-tint); stroke: var(--s-emerald); stroke-width: 1.3; }
+    .card-sig { fill: var(--s-signal-tint); stroke: var(--s-signal); stroke-width: 1.3; }
+    .card-amb { fill: var(--s-amber-tint); stroke: var(--s-amber); stroke-width: 1.3; }
+    .card-blu { fill: var(--s-blue-tint); stroke: var(--s-blue); stroke-width: 1.3; }
+    .pill-bg { fill: var(--s-surface); stroke: var(--s-rule); stroke-width: 1; }
+    .rule { stroke: var(--s-rule); stroke-width: 1; }
+    .tick { stroke: var(--s-rule-strong); stroke-width: 1.5; fill: none; }
+    .flow-em { stroke: var(--s-emerald); stroke-width: 1.6; fill: none; }
+    .flow-sig { stroke: var(--s-signal); stroke-width: 1.6; fill: none; }
+    .flow-amb { stroke: var(--s-amber); stroke-width: 1.5; fill: none; }
+    .flow-blu { stroke: var(--s-blue); stroke-width: 1.5; fill: none; }
+    .flow-mut { stroke: var(--s-rule-strong); stroke-width: 1.4; fill: none; }
+    .head-title { font: 700 13px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-ink); letter-spacing: 0.04em; }
+    .col-head { font: 700 10.5px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-ink-muted); letter-spacing: 0.06em; }
+    .badge-em { font: 700 10px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-emerald); letter-spacing: 0.04em; }
+    .badge-sig { font: 700 10px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-signal); letter-spacing: 0.04em; }
+    .badge-amb { font: 700 10px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-amber); letter-spacing: 0.04em; }
+    .badge-blu { font: 700 10px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-blue); letter-spacing: 0.04em; }
+    .num { font: 700 10px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-surface); }
+    .card-title { font: 700 13px "Bricolage Grotesque", "Work Sans", ui-sans-serif, system-ui, sans-serif; fill: var(--s-ink); }
+    .card-body { font: 400 10.8px "Work Sans", ui-sans-serif, system-ui, sans-serif; fill: var(--s-ink-muted); }
+    .mono { font: 600 10px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-ink); }
+    .mono-mut { font: 500 10px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-ink-muted); }
+  </style>
+
+  <defs>
+    <pattern id="sv-dots" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="10" cy="10" r="0.9" fill="var(--s-dot)"/>
+    </pattern>
+    <marker id="sv-arr-em" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="var(--s-emerald)"/>
+    </marker>
+    <marker id="sv-arr-sig" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="var(--s-signal)"/>
+    </marker>
+    <marker id="sv-arr-amb" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="var(--s-amber)"/>
+    </marker>
+    <marker id="sv-arr-blu" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="var(--s-blue)"/>
+    </marker>
+  </defs>
+
+  <rect class="canvas" x="0.5" y="0.5" width="999" height="529"/>
+  <rect fill="url(#sv-dots)" x="1" y="49" width="998" height="444"/>
+
+  <rect class="band" x="1" y="1" width="998" height="48"/>
+  <line class="rule" x1="1" y1="49" x2="999" y2="49"/>
+  <text class="head-title" x="24" y="30">VEX PRECEDENCE &amp; SSVC v2.1 DECISION FLOW (CISA BOD 26-04)</text>
+  <rect fill="var(--s-blue-tint)" stroke="var(--s-blue)" stroke-width="1" x="774" y="13" width="202" height="24"/>
+  <text class="badge-blu" x="875" y="29" text-anchor="middle">ADR 0014 · 0015 · 0016</text>
+
+  <rect class="band" x="1" y="493" width="998" height="36"/>
+  <line class="rule" x1="1" y1="493" x2="999" y2="493"/>
+  <text class="mono-mut" x="24" y="515">STRICT MODE:  --ignore-vendor-vex  IGNORES RANKS 2 &amp; 3 · GATE CI WITH  --fail-on-ssvc act|attend|track-star</text>
+  <text class="mono-mut" x="976" y="515" text-anchor="end">FAIL-CLOSED</text>
+
+  <path class="tick" d="M 10 59 v -6 h 6 M 990 59 v -6 h -6 M 10 483 v 6 h 6 M 990 483 v 6 h -6"/>
+
+  <!-- STAGE A: Multi-Source VEX Precedence -->
+  <rect class="panel" x="24" y="68" width="420" height="408"/>
+  <rect class="band" x="25" y="69" width="418" height="36"/>
+  <line class="rule" x1="25" y1="105" x2="443" y2="105"/>
+  <text class="col-head" x="40" y="92">STAGE A · VEX PRECEDENCE (HIGHEST TO LOWEST)</text>
+
+  <!-- 4 Ranked VEX Cards -->
+  <rect class="card-em" x="42" y="122" width="384" height="58"/>
+  <rect fill="var(--s-emerald)" x="42" y="122" width="24" height="58"/>
+  <text class="num" x="54" y="155" text-anchor="middle">1</text>
+  <text class="card-title" x="80" y="145">local_openvex</text>
+  <text class="badge-em" x="412" y="145" text-anchor="end">WINS ALL</text>
+  <text class="card-body" x="80" y="166">.uirapia-baseline.json / --baseline / uirapia_triage_vex</text>
+
+  <rect class="card-blu" x="42" y="192" width="384" height="58"/>
+  <rect fill="var(--s-blue)" x="42" y="192" width="24" height="58"/>
+  <text class="num" x="54" y="225" text-anchor="middle">2</text>
+  <text class="card-title" x="80" y="215">vendor_csaf</text>
+  <text class="badge-blu" x="412" y="215" text-anchor="end">CSAF 2.0</text>
+  <text class="card-body" x="80" y="236">Vendor csaf_vex via --vex (fail-safe intra-doc conflict)</text>
+
+  <rect class="card-amb" x="42" y="262" width="384" height="58"/>
+  <rect fill="var(--s-amber)" x="42" y="262" width="24" height="58"/>
+  <text class="num" x="54" y="295" text-anchor="middle">3</text>
+  <text class="card-title" x="80" y="285">external_openvex</text>
+  <text class="badge-amb" x="412" y="285" text-anchor="end">--vex</text>
+  <text class="card-body" x="80" y="306">External OpenVEX v0.2.0 or CycloneDX 1.6 VEX overlay</text>
+
+  <rect class="card" x="42" y="332" width="384" height="58"/>
+  <rect fill="var(--s-rule-strong)" x="42" y="332" width="24" height="58"/>
+  <text class="num" x="54" y="365" text-anchor="middle">4</text>
+  <text class="card-title" x="80" y="355">ast_unreachable</text>
+  <text class="mono-mut" x="412" y="355" text-anchor="end">ANNOTATE</text>
+  <text class="card-body" x="80" y="376">Workspace Import Reachability (never auto-suppresses)</text>
+
+  <!-- Split Result Inside Stage A -->
+  <rect fill="var(--s-surface-alt)" stroke="var(--s-rule-strong)" stroke-width="1.2" x="42" y="408" width="184" height="52"/>
+  <text class="badge-em" x="56" y="429">SUPPRESSED</text>
+  <text class="card-body" x="56" y="447">not_affected / fixed (audited)</text>
+
+  <rect fill="var(--s-signal-tint)" stroke="var(--s-signal)" stroke-width="1.2" x="242" y="408" width="184" height="52"/>
+  <text class="badge-sig" x="256" y="429">ACTIVE → STAGE B</text>
+  <text class="card-body" x="256" y="447">affected / under_investigation</text>
+
+  <path class="flow-mut" d="M 134 390 L 134 406"/>
+  <path class="flow-sig" d="M 334 390 L 334 406" marker-end="url(#sv-arr-sig)"/>
+
+  <!-- STAGE B: SSVC v2.1 & BOD 26-04 -->
+  <rect class="panel" x="504" y="68" width="472" height="408"/>
+  <rect class="band" x="505" y="69" width="470" height="36"/>
+  <line class="rule" x1="505" y1="105" x2="975" y2="105"/>
+  <text class="col-head" x="520" y="92">STAGE B · SSVC v2.1 DECISION &amp; BOD 26-04 SLA</text>
+
+  <!-- Signal Inputs Box -->
+  <rect class="card" x="524" y="122" width="432" height="56"/>
+  <rect fill="var(--s-blue)" x="524" y="122" width="4" height="56"/>
+  <text class="badge-blu" x="540" y="142">DECISION TREE INPUTS</text>
+  <text class="mono" x="540" y="162">KEV / EPSS / Vulnrichment · Automatable · Impact · [context]</text>
+
+  <!-- 4 Action Cards (2x2? No, stacked 4 crisp rows for max readability!) -->
+  <rect class="card-sig" x="572" y="204" width="384" height="56"/>
+  <rect fill="var(--s-signal)" x="572" y="204" width="6" height="56"/>
+  <text class="card-title" x="590" y="226">Act</text>
+  <rect fill="var(--s-surface)" stroke="var(--s-signal)" stroke-width="1" x="780" y="214" width="162" height="20"/>
+  <text class="badge-sig" x="861" y="228" text-anchor="middle">3 days &amp; forensic triage</text>
+  <text class="card-body" x="590" y="247">Reachable Active/KEV + Total impact or high mission asset</text>
+
+  <rect class="card-amb" x="572" y="272" width="384" height="56"/>
+  <rect fill="var(--s-amber)" x="572" y="272" width="6" height="56"/>
+  <text class="card-title" x="590" y="294">Attend</text>
+  <rect fill="var(--s-surface)" stroke="var(--s-amber)" stroke-width="1" x="842" y="282" width="100" height="20"/>
+  <text class="badge-amb" x="892" y="296" text-anchor="middle">14 days SLA</text>
+  <text class="card-body" x="590" y="315">PoC / high-EPSS automatable, or secret on exposed asset</text>
+
+  <rect class="card-blu" x="572" y="340" width="384" height="56"/>
+  <rect fill="var(--s-blue)" x="572" y="340" width="6" height="56"/>
+  <text class="card-title" x="590" y="362">Track*</text>
+  <rect fill="var(--s-surface)" stroke="var(--s-blue)" stroke-width="1" x="842" y="350" width="100" height="20"/>
+  <text class="badge-blu" x="892" y="364" text-anchor="middle">60 days SLA</text>
+  <text class="card-body" x="590" y="383">Watch-list floor: unreachable KEV/Active (never Track)</text>
+
+  <rect class="card-em" x="572" y="408" width="384" height="52"/>
+  <rect fill="var(--s-emerald)" x="572" y="408" width="6" height="52"/>
+  <text class="card-title" x="590" y="429">Track</text>
+  <rect fill="var(--s-surface)" stroke="var(--s-emerald)" stroke-width="1" x="804" y="418" width="138" height="20"/>
+  <text class="badge-em" x="873" y="432" text-anchor="middle">Scheduled upgrade</text>
+  <text class="card-body" x="590" y="448">Low urgency: unreachable non-KEV or low-exposure flaw</text>
+
+  <!-- Connector Stage A -> Stage B Inputs -->
+  <path class="flow-sig" d="M 426 434 C 468 434, 464 150, 522 150" marker-end="url(#sv-arr-sig)"/>
+  <rect class="pill-bg" x="448" y="276" width="52" height="22"/>
+  <text class="mono" x="474" y="291" text-anchor="middle">active</text>
+
+  <!-- Smooth Decision Branches inside Stage B -->
+  <path class="flow-sig" d="M 548 178 C 548 232, 548 232, 570 232" marker-end="url(#sv-arr-sig)"/>
+  <path class="flow-amb" d="M 548 178 C 548 300, 548 300, 570 300" marker-end="url(#sv-arr-amb)"/>
+  <path class="flow-blu" d="M 548 178 C 548 368, 548 368, 570 368" marker-end="url(#sv-arr-blu)"/>
+  <path class="flow-em" d="M 548 178 C 548 434, 548 434, 570 434" marker-end="url(#sv-arr-em)"/>
+</svg>

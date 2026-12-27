@@ -84,6 +84,8 @@ Run `uirapia rules` (with optional `--engine <sast|secrets|sca|iac>`, `--severit
 
 ## 5. Multi-Domain Attack-Chain Correlation Patterns (5 Patterns)
 
+![Deterministic Multi-Domain Attack-Chain Correlation Example](../assets/attack-chain-example.svg)
+
 Post-VEX correlation patterns ([ADR 0018](../adr/0018-deterministic-multi-domain-attack-chain-correlation.md)) are **not** counted in the `58` single-engine detection rules table above, because they synthesize cross-domain chains over already-detected active findings without mutating severities or fingerprints. Inspect any pattern via `uirapia rules explain <PATTERN_ID>` or MCP `uirapia_explain_rule`:
 
 - **`UIRAPIA-CHAIN-001`** (`iac`, `high`/`critical`, `CWE-284`, `A05:2021`): Exposed/Privileged Infrastructure -> Application/Dependency Exploitation.

@@ -29,6 +29,13 @@ const REFLOW_PAGES: &[&str] = &[
 const INLINE_SVG_PAGES: &[&str] = &[
     "/",
     "/docs/explanation/benchmarks-and-comparison.html",
+    "/docs/explanation/motivation-and-architecture.html",
+    "/docs/explanation/appsec-concepts-and-glossary.html",
+    "/docs/tutorials/quickstart.html",
+    "/docs/tutorials/reading-and-fixing-findings.html",
+    "/docs/how-to/sbom-openvex-and-sca-triage.html",
+    "/docs/how-to/ai-agents-and-ci.html",
+    "/docs/reference/rules.html",
     "/docs/security/assurance-case.html",
 ];
 const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";

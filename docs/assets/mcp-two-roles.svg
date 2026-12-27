@@ -1,0 +1,183 @@
+<svg class="uirapia-svg-bench" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 440" role="img" aria-labelledby="mc-title mc-desc">
+  <!-- SPDX-License-Identifier: Apache-2.0 -->
+  <title id="mc-title">The Two Distinct Roles of MCP in Uirapia</title>
+  <desc id="mc-desc">Comparison separating Role 1 (Defense: uirapia scan audits untrusted mcp.json, opencode.json, SKILL.md, and AGENTS.md files for UIRAPIA-MCP-001, 002, and 003) from Role 2 (Integration: uirapia mcp runs as a local 100% offline workspace-confined JSON-RPC 2.0 stdio server exposing 9 tools with untrusted_code_snippet prompt-injection fencing).</desc>
+  <style>
+    .uirapia-svg-bench {
+      --s-bg: #f2f3ed;
+      --s-surface: #fafbf7;
+      --s-surface-alt: #e6e8df;
+      --s-ink: #101915;
+      --s-ink-muted: #394841;
+      --s-rule: #c5cbbd;
+      --s-rule-strong: #16231d;
+      --s-dot: #d5dacd;
+      --s-emerald: #086646;
+      --s-emerald-tint: #ddeee7;
+      --s-signal: #b4360a;
+      --s-signal-tint: #f8e6df;
+      --s-blue: #1e4e79;
+      --s-blue-tint: #e0ecf5;
+    }
+    @media (prefers-color-scheme: dark) {
+      :root:not(.light) .uirapia-svg-bench,
+      svg.uirapia-svg-bench:root {
+        --s-bg: #0b0f0e;
+        --s-surface: #131a18;
+        --s-surface-alt: #1a2421;
+        --s-ink: #eef1ea;
+        --s-ink-muted: #a2b3aa;
+        --s-rule: #25332e;
+        --s-rule-strong: #cfd6c8;
+        --s-dot: #202d28;
+        --s-emerald: #3cd89f;
+        --s-emerald-tint: #112b21;
+        --s-signal: #ff8f5c;
+        --s-signal-tint: #2b1812;
+        --s-blue: #7bb8f5;
+        --s-blue-tint: #132230;
+      }
+    }
+    :root.coal .uirapia-svg-bench {
+      --s-bg: #0b0f0e;
+      --s-surface: #131a18;
+      --s-surface-alt: #1a2421;
+      --s-ink: #eef1ea;
+      --s-ink-muted: #a2b3aa;
+      --s-rule: #25332e;
+      --s-rule-strong: #cfd6c8;
+      --s-dot: #202d28;
+      --s-emerald: #3cd89f;
+      --s-emerald-tint: #112b21;
+      --s-signal: #ff8f5c;
+      --s-signal-tint: #2b1812;
+      --s-blue: #7bb8f5;
+      --s-blue-tint: #132230;
+    }
+    :root.light .uirapia-svg-bench {
+      --s-bg: #f2f3ed;
+      --s-surface: #fafbf7;
+      --s-surface-alt: #e6e8df;
+      --s-ink: #101915;
+      --s-ink-muted: #394841;
+      --s-rule: #c5cbbd;
+      --s-rule-strong: #16231d;
+      --s-dot: #d5dacd;
+      --s-emerald: #086646;
+      --s-emerald-tint: #ddeee7;
+      --s-signal: #b4360a;
+      --s-signal-tint: #f8e6df;
+      --s-blue: #1e4e79;
+      --s-blue-tint: #e0ecf5;
+    }
+    .canvas { fill: var(--s-surface); stroke: var(--s-rule-strong); stroke-width: 1; }
+    .band { fill: var(--s-surface-alt); }
+    .panel { fill: var(--s-surface); stroke: var(--s-rule-strong); stroke-width: 1.2; }
+    .box-sig { fill: var(--s-signal-tint); stroke: var(--s-signal); stroke-width: 1.2; }
+    .box-em { fill: var(--s-emerald-tint); stroke: var(--s-emerald); stroke-width: 1.3; }
+    .box-blu { fill: var(--s-blue-tint); stroke: var(--s-blue); stroke-width: 1.2; }
+    .box-neu { fill: var(--s-bg); stroke: var(--s-rule-strong); stroke-width: 1.1; }
+    .rule { stroke: var(--s-rule); stroke-width: 1; }
+    .tick { stroke: var(--s-rule-strong); stroke-width: 1.5; fill: none; }
+    .flow-sig { stroke: var(--s-signal); stroke-width: 1.6; fill: none; }
+    .flow-em { stroke: var(--s-emerald); stroke-width: 1.6; fill: none; }
+    .head-title { font: 700 13px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-ink); letter-spacing: 0.04em; }
+    .badge-sig { font: 700 10px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-signal); letter-spacing: 0.05em; }
+    .badge-em { font: 700 10px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-emerald); letter-spacing: 0.05em; }
+    .badge-blu { font: 700 10px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-blue); letter-spacing: 0.05em; }
+    .panel-title { font: 700 15px "Bricolage Grotesque", "Work Sans", ui-sans-serif, system-ui, sans-serif; fill: var(--s-ink); }
+    .card-title { font: 700 12.5px "Bricolage Grotesque", "Work Sans", ui-sans-serif, system-ui, sans-serif; fill: var(--s-ink); }
+    .card-body { font: 400 11px "Work Sans", ui-sans-serif, system-ui, sans-serif; fill: var(--s-ink-muted); }
+    .mono { font: 600 10.5px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-ink); }
+    .mono-mut { font: 500 10px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-ink-muted); }
+  </style>
+
+  <defs>
+    <pattern id="mc-dots" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="10" cy="10" r="0.9" fill="var(--s-dot)"/>
+    </pattern>
+    <marker id="mc-arr-sig" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="var(--s-signal)"/>
+    </marker>
+    <marker id="mc-arr-em" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+      <path d="M 0 1 L 9 5 L 0 9 z" fill="var(--s-emerald)"/>
+    </marker>
+  </defs>
+
+  <rect class="canvas" x="0.5" y="0.5" width="999" height="439"/>
+  <rect fill="url(#mc-dots)" x="1" y="49" width="998" height="354"/>
+
+  <rect class="band" x="1" y="1" width="998" height="48"/>
+  <line class="rule" x1="1" y1="49" x2="999" y2="49"/>
+  <text class="head-title" x="24" y="30">THE TWO DISTINCT ROLES OF MCP IN UIRAPIA</text>
+  <rect fill="var(--s-blue-tint)" stroke="var(--s-blue)" stroke-width="1" x="772" y="13" width="204" height="24"/>
+  <text class="badge-blu" x="874" y="29" text-anchor="middle">DEFENSE VS. INTEGRATION</text>
+
+  <rect class="band" x="1" y="403" width="998" height="36"/>
+  <line class="rule" x1="1" y1="403" x2="999" y2="403"/>
+  <text class="mono-mut" x="24" y="425">ANALOGY:  ROLE 1 ≈ AUDITING .github/workflows/*.yml   ·   ROLE 2 ≈ RUNNING A LOCAL OFFLINE LSP PLUGIN</text>
+  <text class="mono-mut" x="976" y="425" text-anchor="end">APACHE-2.0</text>
+
+  <path class="tick" d="M 10 59 v -6 h 6 M 990 59 v -6 h -6 M 10 393 v 6 h 6 M 990 393 v 6 h -6"/>
+
+  <!-- LEFT PANEL: Role 1 — Defense -->
+  <rect class="panel" x="24" y="68" width="460" height="318"/>
+  <rect fill="var(--s-signal)" x="24" y="68" width="460" height="4"/>
+  <text class="badge-sig" x="42" y="96">ROLE 01 · DEFENSE (SCANNING)</text>
+  <text class="panel-title" x="42" y="118">Auditing Untrusted Agent Configs</text>
+  <line class="rule" x1="42" y1="130" x2="466" y2="130"/>
+
+  <!-- Untrusted files -> uirapia scan -->
+  <rect class="box-neu" x="42" y="148" width="194" height="62"/>
+  <text class="card-title" x="56" y="172">Repo Agent Files</text>
+  <text class="mono-mut" x="56" y="191">mcp.json · opencode.json*</text>
+  <text class="mono-mut" x="56" y="204">SKILL.md · AGENTS.md</text>
+
+  <path class="flow-sig" d="M 236 179 L 272 179" marker-end="url(#mc-arr-sig)"/>
+
+  <rect class="box-sig" x="274" y="148" width="192" height="62"/>
+  <text class="badge-sig" x="288" y="172">uirapia scan .</text>
+  <text class="card-body" x="288" y="192">Static IaC / MCP auditor</text>
+  <text class="card-body" x="288" y="205">in single-pass engine</text>
+
+  <!-- 3 Caught Rules -->
+  <rect class="box-neu" x="42" y="228" width="424" height="140"/>
+  <rect fill="var(--s-signal)" x="42" y="228" width="4" height="140"/>
+  <text class="badge-sig" x="58" y="250">THREATS DETECTED</text>
+  <text class="mono" x="58" y="276">UIRAPIA-MCP-001</text>
+  <text class="card-body" x="190" y="276">Unpinned npx @latest or shell launchers</text>
+  <text class="mono" x="58" y="304">UIRAPIA-MCP-002</text>
+  <text class="card-body" x="190" y="304">Hardcoded secrets in env / headers</text>
+  <text class="mono" x="58" y="332">UIRAPIA-MCP-003</text>
+  <text class="card-body" x="190" y="332">Prompt injection &amp; Trojan-Source BiDi</text>
+  <text class="mono-mut" x="58" y="356">JSONC comments &amp; HTML comment tricks inspected</text>
+
+  <!-- RIGHT PANEL: Role 2 — Integration -->
+  <rect class="panel" x="516" y="68" width="460" height="318"/>
+  <rect fill="var(--s-emerald)" x="516" y="68" width="460" height="4"/>
+  <text class="badge-em" x="534" y="96">ROLE 02 · INTEGRATION (SERVING)</text>
+  <text class="panel-title" x="534" y="118">Confined Offline Tool Server</text>
+  <line class="rule" x1="534" y1="130" x2="958" y2="130"/>
+
+  <!-- AI Agent <-> uirapia mcp -->
+  <rect class="box-neu" x="534" y="148" width="184" height="62"/>
+  <text class="card-title" x="548" y="172">AI Code Agent</text>
+  <text class="mono-mut" x="548" y="191">Claude · Cursor · Copilot</text>
+  <text class="mono-mut" x="548" y="204">Antigravity · OpenCode</text>
+
+  <path class="flow-em" d="M 720 179 L 764 179" marker-start="url(#mc-arr-em)" marker-end="url(#mc-arr-em)"/>
+
+  <rect class="box-em" x="766" y="148" width="192" height="62"/>
+  <text class="badge-em" x="780" y="172">uirapia mcp</text>
+  <text class="card-body" x="780" y="192">JSON-RPC 2.0 over stdio</text>
+  <text class="card-body" x="780" y="205">9 tools · 100% offline</text>
+
+  <!-- Guardrails Box -->
+  <rect class="box-neu" x="534" y="228" width="424" height="140"/>
+  <rect fill="var(--s-emerald)" x="534" y="228" width="4" height="140"/>
+  <text class="badge-em" x="550" y="250">ENFORCED SAFETY BOUNDARIES</text>
+  <text class="card-body" x="550" y="276">• Canonical workspace root only (no symlink escape)</text>
+  <text class="card-body" x="550" y="299">• Zero outbound network calls (sync is CLI-only)</text>
+  <text class="card-body" x="550" y="322">• No plugin trust / remove exposed to the LLM</text>
+  <text class="card-body" x="550" y="345">• Scrubbed secrets wrapped in &lt;untrusted_code_snippet&gt;</text>
+</svg>

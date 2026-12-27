@@ -37,6 +37,8 @@ Core workflows installed into `.agents/skills/` and `.agents/subagents/`:
 
 ## 2. Configure the Model Context Protocol (`MCP`) Server
 
+![The Two Distinct Roles of MCP in Uirapia](../assets/mcp-two-roles.svg)
+
 `uirapia mcp` speaks JSON-RPC 2.0 (`2024-11-05`) over `stdio`. It is **100% offline by design** (`ADR 0010`), enforces strict JSON Schemas (`additionalProperties: false`, MCP `annotations`, `-32602` on invalid args, `-32700` recovery on invalid UTF-8), confines every read/write strictly inside the canonical workspace root (blocking symlinks and traversal), strips ANSI/BiDi escapes without truncating deep paths or remediations (`sanitize_metadata_field`), scrubs secrets, caps responses at `2 MiB` (`max_findings` default `200`, max `1,000`), and wraps repository snippets inside `<untrusted_code_snippet>` boundary tags (with a `SECURITY BOUNDARY` note on `uirapia_sbom`) so hostile code comments cannot hijack the calling LLM.
 
 ### Exposed MCP Tools (`9` Tools)

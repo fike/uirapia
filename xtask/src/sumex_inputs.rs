@@ -789,6 +789,14 @@ fn push_fmt_inputs(inv: &WorkspaceInventory, req: &mut BTreeSet<String>) {
     }
 }
 
+fn push_full_repo_audit_inputs(inv: &WorkspaceInventory, req: &mut BTreeSet<String>) {
+    push_workspace_compile_inputs(inv, req);
+    push_fuzz_inputs(inv, req);
+    push_policy_root_inputs(inv, req);
+    push_first_matching(inv, req, "testdata/corpus/");
+    push_first_matching(inv, req, "fuzz/corpus/");
+}
+
 fn required_inputs_for_step(step: &SumexStep, inv: &WorkspaceInventory) -> BTreeSet<String> {
     let mut req_set = BTreeSet::new();
     let req = &mut req_set;
@@ -864,20 +872,11 @@ fn required_inputs_for_step(step: &SumexStep, inv: &WorkspaceInventory) -> BTree
             push_agent_inputs(inv, req);
         }
         "release-check" => {
-            push_workspace_compile_inputs(inv, req);
-            push_fuzz_inputs(inv, req);
-            push_policy_root_inputs(inv, req);
+            push_full_repo_audit_inputs(inv, req);
             push_agent_inputs(inv, req);
-            push_first_matching(inv, req, "testdata/corpus/");
-            push_first_matching(inv, req, "fuzz/corpus/");
+            push_if_present(inv, req, ".cargo/mutants.toml");
         }
-        "ossf-scorecard" => {
-            push_workspace_compile_inputs(inv, req);
-            push_fuzz_inputs(inv, req);
-            push_policy_root_inputs(inv, req);
-            push_first_matching(inv, req, "testdata/corpus/");
-            push_first_matching(inv, req, "fuzz/corpus/");
-        }
+        "ossf-scorecard" => push_full_repo_audit_inputs(inv, req),
         "cross-build-macos" => {
             push_workspace_compile_inputs(inv, req);
             for path in ["LICENSE", "NOTICE", "README.md"] {
@@ -1010,6 +1009,43 @@ fn validate_mutation_crate_coverage(
     }
 }
 
+fn validate_verify_step_covers_all_step_globs(
+    steps: &[SumexStep],
+    inv: &WorkspaceInventory,
+    declared_outputs: &BTreeSet<&str>,
+    errors: &mut Vec<String>,
+) {
+    for verify_step in steps {
+        let runs_xtask_validation =
+            cmd_starts_with(&verify_step.command, &["cargo", "xtask", "verify"])
+                || cmd_starts_with(&verify_step.command, &["cargo", "xtask", "release-check"]);
+        if !runs_xtask_validation {
+            continue;
+        }
+        let sandbox_files: Vec<&String> = inv
+            .files
+            .iter()
+            .filter(|f| inputs_cover_path(&verify_step.inputs, f))
+            .collect();
+        for other in steps {
+            for pat in &other.inputs {
+                if declared_outputs.contains(pat.as_str()) {
+                    continue;
+                }
+                if !inv.files.iter().any(|f| glob_matches(pat, f)) {
+                    continue;
+                }
+                if !sandbox_files.iter().any(|f| glob_matches(pat, f)) {
+                    errors.push(format!(
+                        "step `{}` runs xtask pipeline validation but its CAS inputs omit files matched by step `{}` input glob `{pat}`",
+                        verify_step.name, other.name
+                    ));
+                }
+            }
+        }
+    }
+}
+
 fn validate_sumex_pipeline(root: &Path, pipeline_src: &str) -> Result<usize, String> {
     let steps = parse_sumex_pipeline_steps(pipeline_src)?;
     let inv = build_workspace_inventory(root)?;
@@ -1021,6 +1057,7 @@ fn validate_sumex_pipeline(root: &Path, pipeline_src: &str) -> Result<usize, Str
     for step in &steps {
         validate_step_rules(step, &inv, &declared_outputs, &mut errors);
     }
+    validate_verify_step_covers_all_step_globs(&steps, &inv, &declared_outputs, &mut errors);
     validate_mutation_crate_coverage(root, &steps, &inv, &mut errors);
     if !errors.is_empty() {
         return Err(format!(
@@ -1384,7 +1421,7 @@ step("coverage", { command: ["cargo", "llvm-cov", "--workspace"], inputs: ["Carg
 step("coverage-xtask", { command: ["cargo", "llvm-cov", "-p", "xtask"], inputs: ["Cargo.toml", "Cargo.lock", ".cargo/config.toml", "xtask/Cargo.toml", "xtask/**/*.rs"] });
 step("verify-site", { command: ["cargo", "xtask", "build-site"], inputs: ["Cargo.toml", "Cargo.lock", ".cargo/config.toml", "xtask/Cargo.toml", "xtask/**/*.rs", "site/**/*", "docs/**/*"] });
 step("sast-uirapia", { command: ["cargo", "run", "--release", "-p", "uirapia", "--", "scan", "."], inputs: ["Cargo.toml", "Cargo.lock", ".cargo/config.toml", "uirapia.toml", "deny.toml", ".gitattributes", "LICENSE", "NOTICE", "README.md", "CHANGELOG.md", "GOVERNANCE.md", "CONTRIBUTING.md", "SECURITY.md", "CODE_OF_CONDUCT.md", "PRODUCT.md", "ROADMAP.md", "DESIGN.md", "install.sh", "changelog.d/**/*", "crates/**/Cargo.toml", "crates/**/*.rs", "crates/**/*.md", "crates/**/assets/**/*", "xtask/Cargo.toml", "xtask/**/*.rs", "fuzz/Cargo.toml", "fuzz/Cargo.lock", "fuzz/fuzz_targets/**/*.rs", "docs/**/*", "site/**/*", "rules/**/*", "integrations/**/*", "AGENTS.md", "crates/AGENTS.md", "rules/AGENTS.md", "CLAUDE.md", ".mcp.json", ".agents/**/*", ".cursor/**/*", ".vscode/**/*", ".github/**/*", ".sumex/**/*"] });
-step("release-check", { stage: "release", command: ["cargo", "xtask", "release-check"], inputs: ["Cargo.toml", "Cargo.lock", ".cargo/config.toml", "uirapia.toml", "deny.toml", ".gitattributes", "LICENSE", "NOTICE", "README.md", "CHANGELOG.md", "GOVERNANCE.md", "CONTRIBUTING.md", "SECURITY.md", "CODE_OF_CONDUCT.md", "PRODUCT.md", "ROADMAP.md", "DESIGN.md", "install.sh", "changelog.d/**/*", "crates/**/Cargo.toml", "crates/**/*.rs", "crates/**/*.md", "crates/**/assets/**/*", "xtask/Cargo.toml", "xtask/**/*.rs", "fuzz/Cargo.toml", "fuzz/Cargo.lock", "fuzz/fuzz_targets/**/*.rs", "docs/**/*", "site/**/*", "rules/**/*", "testdata/**/*", "fuzz/corpus/**/*", "integrations/**/*", "AGENTS.md", "crates/AGENTS.md", "rules/AGENTS.md", "CLAUDE.md", ".mcp.json", ".agents/**/*", ".cursor/**/*", ".vscode/**/*", ".github/**/*", ".sumex/**/*"] });
+step("release-check", { stage: "release", command: ["cargo", "xtask", "release-check"], inputs: ["Cargo.toml", "Cargo.lock", ".cargo/config.toml", ".cargo/mutants.toml", "uirapia.toml", "deny.toml", ".gitattributes", "LICENSE", "NOTICE", "README.md", "CHANGELOG.md", "GOVERNANCE.md", "CONTRIBUTING.md", "SECURITY.md", "CODE_OF_CONDUCT.md", "PRODUCT.md", "ROADMAP.md", "DESIGN.md", "install.sh", "changelog.d/**/*", "crates/**/Cargo.toml", "crates/**/*.rs", "crates/**/*.md", "crates/**/assets/**/*", "xtask/Cargo.toml", "xtask/**/*.rs", "fuzz/Cargo.toml", "fuzz/Cargo.lock", "fuzz/fuzz_targets/**/*.rs", "docs/**/*", "site/**/*", "rules/**/*", "testdata/**/*", "fuzz/corpus/**/*", "integrations/**/*", "AGENTS.md", "crates/AGENTS.md", "rules/AGENTS.md", "CLAUDE.md", ".mcp.json", ".agents/**/*", ".cursor/**/*", ".vscode/**/*", ".github/**/*", ".sumex/**/*"] });
 step("mutation-core", { stage: "scheduled", command: ["cargo", "mutants", "-p", "demo"], inputs: ["Cargo.toml", "Cargo.lock", ".cargo/mutants.toml", "uirapia.toml", "crates/**/Cargo.toml", "crates/**/*.rs", "crates/**/*.md", "crates/**/assets/**/*", "xtask/Cargo.toml", "xtask/**/*.rs"] });
 step("mutation-engines", { stage: "scheduled", command: ["cargo", "mutants", "-p", "demo"], inputs: ["Cargo.toml", "Cargo.lock", ".cargo/mutants.toml", "uirapia.toml", "crates/**/Cargo.toml", "crates/**/*.rs", "crates/**/*.md", "crates/**/assets/**/*", "xtask/Cargo.toml", "xtask/**/*.rs", "rules/**/*", "testdata/**/*"] });
 step("mutation-sast", { stage: "scheduled", command: ["cargo", "mutants", "-p", "demo"], inputs: ["Cargo.toml", "Cargo.lock", ".cargo/mutants.toml", "uirapia.toml", "crates/**/Cargo.toml", "crates/**/*.rs", "crates/**/*.md", "crates/**/assets/**/*", "xtask/Cargo.toml", "xtask/**/*.rs", "rules/**/*", "testdata/**/*"] });
@@ -1417,6 +1454,73 @@ step("check", {
             validate_sumex_pipeline(&root, root_target_leak)
                 .err()
                 .is_some_and(|e| e.contains("leaks `target/` build artifacts"))
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn validate_verify_step_enforces_sandbox_parity_with_other_steps() -> Result<(), String> {
+        let root = temp_dir("uirapia-xtask-sumex-verify-parity")?;
+        let _cleanup = Cleanup(root.clone());
+        seed_full_workspace(&root)?;
+        write_file(&root, "extra.toml", "key = 1\n")?;
+
+        let verify_omits_extra = r#"
+step("produce", { command: ["tool"], inputs: ["Cargo.toml"], outputs: ["dist/out/**/*"] });
+step("custom", { command: ["tool"], inputs: ["extra.toml", "dist/out/**/*", "missing-file.txt"] });
+step("verify-all", { command: ["cargo", "xtask", "verify"], inputs: ["Cargo.toml", "Cargo.lock", ".cargo/config.toml", "xtask/Cargo.toml", "xtask/**/*.rs"] });
+"#;
+        let err = validate_sumex_pipeline(&root, verify_omits_extra)
+            .err()
+            .unwrap_or_default();
+        assert!(
+            err.contains(
+                "step `verify-all` runs xtask pipeline validation but its CAS inputs omit files matched by step `custom` input glob `extra.toml`"
+            ),
+            "unexpected error: {err}"
+        );
+        assert!(
+            !err.contains("omit files matched by step `custom` input glob `dist/out/**/*`"),
+            "declared outputs must not be flagged: {err}"
+        );
+        assert!(
+            !err.contains("omit files matched by step `custom` input glob `missing-file.txt`"),
+            "dead globs must not duplicate in verify parity check: {err}"
+        );
+
+        let verify_covers_extra = r#"
+step("produce", { command: ["tool"], inputs: ["Cargo.toml"], outputs: ["dist/out/**/*"] });
+step("custom", { command: ["tool"], inputs: ["extra.toml", "dist/out/**/*"] });
+step("verify-all", { command: ["cargo", "xtask", "verify"], inputs: ["Cargo.toml", "Cargo.lock", ".cargo/config.toml", "xtask/Cargo.toml", "xtask/**/*.rs", "extra.toml"] });
+"#;
+        validate_sumex_pipeline(&root, verify_covers_extra)?;
+
+        let release_omits_mutants = r#"
+step("mutation-core", { stage: "scheduled", command: ["cargo", "mutants", "-p", "demo"], inputs: ["Cargo.toml", "Cargo.lock", ".cargo/mutants.toml", "uirapia.toml", "crates/**/Cargo.toml", "crates/**/*.rs", "crates/**/*.md", "crates/**/assets/**/*", "xtask/Cargo.toml", "xtask/**/*.rs"] });
+step("release-check", { stage: "release", command: ["cargo", "xtask", "release-check"], inputs: ["Cargo.toml", "Cargo.lock", ".cargo/config.toml", "uirapia.toml", "deny.toml", ".gitattributes", "LICENSE", "NOTICE", "README.md", "CHANGELOG.md", "GOVERNANCE.md", "CONTRIBUTING.md", "SECURITY.md", "CODE_OF_CONDUCT.md", "PRODUCT.md", "ROADMAP.md", "DESIGN.md", "install.sh", "changelog.d/**/*", "crates/**/Cargo.toml", "crates/**/*.rs", "crates/**/*.md", "crates/**/assets/**/*", "xtask/Cargo.toml", "xtask/**/*.rs", "fuzz/Cargo.toml", "fuzz/Cargo.lock", "fuzz/fuzz_targets/**/*.rs", "docs/**/*", "site/**/*", "rules/**/*", "testdata/**/*", "fuzz/corpus/**/*", "integrations/**/*", "AGENTS.md", "crates/AGENTS.md", "rules/AGENTS.md", "CLAUDE.md", ".mcp.json", ".agents/**/*", ".cursor/**/*", ".vscode/**/*", ".github/**/*", ".sumex/**/*"] });
+"#;
+        let rc_err = validate_sumex_pipeline(&root, release_omits_mutants)
+            .err()
+            .unwrap_or_default();
+        assert!(
+            rc_err.contains(
+                "step `release-check` missing required CAS input covering `.cargo/mutants.toml`"
+            ) && rc_err.contains(
+                "omit files matched by step `mutation-core` input glob `.cargo/mutants.toml`"
+            ),
+            "unexpected release-check error: {rc_err}"
+        );
+
+        let scorecard_omits_deny = r#"
+step("ossf-scorecard", { stage: "scheduled", command: ["cargo", "xtask", "scorecard-local"], inputs: ["Cargo.toml", "Cargo.lock", ".cargo/config.toml", "xtask/Cargo.toml", "xtask/**/*.rs"] });
+"#;
+        let sc_err = validate_sumex_pipeline(&root, scorecard_omits_deny)
+            .err()
+            .unwrap_or_default();
+        assert!(
+            sc_err
+                .contains("step `ossf-scorecard` missing required CAS input covering `deny.toml`"),
+            "unexpected ossf-scorecard error: {sc_err}"
         );
         Ok(())
     }

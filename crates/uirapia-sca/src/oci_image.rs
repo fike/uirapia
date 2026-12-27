@@ -2144,6 +2144,90 @@ mod tests {
     }
 
     #[test]
+    fn oci_archive_and_layer_prefixed_with_zstd_skippable_frames_scan_completely() {
+        let layer_tar = build_tar_with_magic(
+            &[
+                (
+                    "etc/os-release",
+                    b'0',
+                    b"ID=alpine\nVERSION_ID=3.20.0\n",
+                    "",
+                ),
+                (
+                    "lib/apk/db/installed",
+                    b'0',
+                    b"P:busybox\nV:1.34.1-r0\n\n",
+                    "",
+                ),
+                ("app/.env", b'0', b"TOKEN=synthetic\n", ""),
+            ],
+            true,
+        );
+        let mut layer_zst = Vec::new();
+        layer_zst.extend_from_slice(&0x184D_2A5Fu32.to_le_bytes());
+        layer_zst.extend_from_slice(&4u32.to_le_bytes());
+        layer_zst.extend_from_slice(b"meta");
+        layer_zst.extend_from_slice(&ruzstd::encoding::compress_to_vec(
+            &layer_tar[..],
+            ruzstd::encoding::CompressionLevel::Fastest,
+        ));
+
+        let manifest =
+            br#"[{"Config":"cfg.json","RepoTags":["zstd-skip:v1"],"Layers":["l1.tar.zst"]}]"#;
+        let outer_tar = build_tar_with_magic(
+            &[
+                ("l1.tar.zst", b'0', &layer_zst, ""),
+                ("cfg.json", b'0', br"{}", ""),
+                ("manifest.json", b'0', manifest, ""),
+            ],
+            true,
+        );
+        let mut outer_zst = Vec::new();
+        outer_zst.extend_from_slice(&0x184D_2A50u32.to_le_bytes());
+        outer_zst.extend_from_slice(&8u32.to_le_bytes());
+        outer_zst.extend_from_slice(b"zstd:toc");
+        outer_zst.extend_from_slice(&ruzstd::encoding::compress_to_vec(
+            &outer_tar[..],
+            ruzstd::encoding::CompressionLevel::Fastest,
+        ));
+
+        let Some(tmp) = write_temp_archive(&outer_zst) else {
+            return;
+        };
+        let res = scan_oci_image_archive_with_visitor(tmp.path(), None, |_, rel, _| {
+            if rel == Path::new("app/.env") {
+                let mut f = Finding::new(
+                    "UIRAPIA-SEC-001".to_string(),
+                    EngineKind::Secrets,
+                    Severity::High,
+                    Confidence::High,
+                    "secret found".to_string(),
+                    rel.to_path_buf(),
+                    SourcePosition::from_1_based(1, 1),
+                    "fp-skip".to_string(),
+                );
+                f.cwe = CweId::new(798);
+                f.end_line = std::num::NonZero::new(1);
+                vec![f]
+            } else {
+                Vec::new()
+            }
+        });
+        assert!(res.is_ok(), "skippable-prefixed oci scan failed: {res:?}");
+        if let Ok(report) = res {
+            assert_eq!(report.os_distro.as_deref(), Some("Alpine:v3.20"));
+            assert!(
+                report
+                    .sbom_report
+                    .components
+                    .iter()
+                    .any(|c| c.purl == "pkg:apk/alpine/busybox@1.34.1-r0")
+            );
+            assert_eq!(report.layer_secret_findings.len(), 1);
+        }
+    }
+
+    #[test]
     fn layer_overwrites_supersede_lower_layers_and_last_entry_wins() {
         let lock_v1 = br#"{"packages":{"node_modules/lodash":{"version":"4.17.20"}}}"#;
         let lock_v2 = br#"{"packages":{"node_modules/lodash":{"version":"4.17.21"}}}"#;

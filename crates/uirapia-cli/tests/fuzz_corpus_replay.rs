@@ -891,3 +891,20 @@ fn replay_synthetic_archive_bombs_and_multi_frame_zstd() {
     let ustar_bomb = build_truncated_ustar_header(b"layer/bomb.bin", b"77777777777\0");
     let _ = fuzz_tar_stream_bytes(&ustar_bomb);
 }
+
+#[test]
+fn replay_zstd_skippable_prefixed_tar_seed() -> Result<(), String> {
+    let seed_path =
+        repo_root()?.join("fuzz/corpus/fuzz_lockfiles_and_tar/zstd_skippable_prefixed_tar");
+    let bytes = fs::read(&seed_path)
+        .map_err(|err| format!("failed reading {}: {err}", seed_path.display()))?;
+    assert_eq!(fuzz_tar_stream_bytes(&bytes), Ok(1));
+
+    let mut prefixed = Vec::new();
+    prefixed.extend_from_slice(&0x184D_2A5Fu32.to_le_bytes());
+    prefixed.extend_from_slice(&4u32.to_le_bytes());
+    prefixed.extend_from_slice(b"meta");
+    push_zstd_raw_frame(&mut prefixed, b"skippable-raw-frame");
+    let _ = fuzz_tar_stream_bytes(&prefixed);
+    Ok(())
+}

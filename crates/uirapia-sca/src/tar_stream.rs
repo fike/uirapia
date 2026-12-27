@@ -291,6 +291,20 @@ impl<R: Read> Read for DecompressedStream<R> {
     }
 }
 
+/// RFC 8878 §3.1.1 standard Zstandard frame magic number (little-endian `28 B5 2F FD`).
+const ZSTD_FRAME_MAGIC: u32 = 0xFD2F_B528;
+/// RFC 8878 §3.1.2 lowest Zstandard skippable frame magic number (little-endian `50 2A 4D 18`).
+const ZSTD_SKIPPABLE_MAGIC_MIN: u32 = 0x184D_2A50;
+/// RFC 8878 §3.1.2 highest Zstandard skippable frame magic number (little-endian `5F 2A 4D 18`).
+const ZSTD_SKIPPABLE_MAGIC_MAX: u32 = 0x184D_2A5F;
+
+fn is_zstd_magic(magic: [u8; 4]) -> bool {
+    matches!(
+        u32::from_le_bytes(magic),
+        ZSTD_FRAME_MAGIC | ZSTD_SKIPPABLE_MAGIC_MIN..=ZSTD_SKIPPABLE_MAGIC_MAX
+    )
+}
+
 pub(crate) fn open_decompressed_stream<R: Read>(
     reader: R,
 ) -> Result<DecompressedStream<R>, String> {
@@ -313,7 +327,7 @@ pub(crate) fn open_decompressed_stream_with_ratio_limits<R: Read>(
             max_ratio,
         });
     }
-    if len == 4 && magic == [0x28, 0xB5, 0x2F, 0xFD] {
+    if len == 4 && is_zstd_magic(magic) {
         let dec = MultiZstdDecoder::new(peek, MAX_ZSTD_WINDOW_BYTES)?;
         return Ok(DecompressedStream {
             kind: DecompressedKind::Zstd(Box::new(dec)),
@@ -1109,6 +1123,125 @@ mod tests {
         assert!(bad_res.is_err());
         if let Err(msg) = bad_res {
             assert!(msg.contains("invalid zstd stream header"));
+        }
+    }
+
+    #[test]
+    fn is_zstd_magic_matches_standard_and_all_rfc8878_skippable_frames() {
+        assert!(is_zstd_magic([0x28, 0xB5, 0x2F, 0xFD]));
+        for nibble in 0x0u8..=0xFu8 {
+            let magic = (ZSTD_SKIPPABLE_MAGIC_MIN | u32::from(nibble)).to_le_bytes();
+            assert!(is_zstd_magic(magic), "expected nibble {nibble:#x} to match");
+        }
+        let non_matches = [
+            0x184D_2A4Fu32.to_le_bytes(),
+            0x184D_2A60u32.to_le_bytes(),
+            [0x50, 0x2B, 0x4D, 0x18],
+            [0x50, 0x2A, 0x4E, 0x18],
+            [0x50, 0x2A, 0x4D, 0x19],
+        ];
+        for magic in non_matches {
+            assert!(!is_zstd_magic(magic), "expected {magic:02x?} not to match");
+        }
+
+        // Neighboring non-skippable magics remain plain streams and read back verbatim.
+        for magic in [0x184D_2A4Fu32.to_le_bytes(), 0x184D_2A60u32.to_le_bytes()] {
+            let mut plain = magic.to_vec();
+            plain.extend_from_slice(b"-plain-payload");
+            let stream_res = open_decompressed_stream(io::Cursor::new(plain.clone()));
+            assert!(stream_res.is_ok());
+            if let Ok(mut stream) = stream_res {
+                assert!(matches!(stream.kind, DecompressedKind::Plain(_)));
+                let mut got = Vec::new();
+                assert!(stream.read_to_end(&mut got).is_ok());
+                assert_eq!(got, plain);
+            }
+        }
+    }
+
+    #[test]
+    fn open_decompressed_stream_recognizes_leading_zstd_skippable_frames() {
+        let tar = make_simple_tar(&[("chunked.txt", b'0', b"skippable-ok", "")]);
+        let frame = ruzstd::encoding::compress_to_vec(
+            &tar[..],
+            ruzstd::encoding::CompressionLevel::Fastest,
+        );
+
+        let cases = [
+            vec![zstd_skippable_frame(0x0, b"zstd:toc")],
+            vec![zstd_skippable_frame(0xF, b"estargz")],
+            vec![
+                zstd_skippable_frame(0x0, b"first"),
+                zstd_skippable_frame(0xF, b"second"),
+            ],
+        ];
+        for prefixes in cases {
+            let mut combined = Vec::new();
+            for prefix in prefixes {
+                combined.extend_from_slice(&prefix);
+            }
+            combined.extend_from_slice(&frame);
+            let stream_res = open_decompressed_stream(io::Cursor::new(combined));
+            assert!(stream_res.is_ok());
+            if let Ok(stream) = stream_res {
+                assert!(matches!(stream.kind, DecompressedKind::Zstd(_)));
+                let mut reader = TarReader::new(stream);
+                let entry = reader.next_entry().ok().flatten();
+                assert_eq!(entry.as_ref().map(|e| e.path.as_str()), Some("chunked.txt"));
+                assert_eq!(
+                    reader.read_current_to_vec(64).ok().flatten().as_deref(),
+                    Some(b"skippable-ok".as_slice())
+                );
+            }
+        }
+
+        // Skippable frame only followed by EOF -> valid empty Zstd stream.
+        let only_skip = zstd_skippable_frame(0x0, b"empty-layer-meta");
+        let empty_res = open_decompressed_stream(io::Cursor::new(only_skip));
+        assert!(empty_res.is_ok());
+        if let Ok(stream) = empty_res {
+            assert!(matches!(stream.kind, DecompressedKind::Zstd(_)));
+            let mut reader = TarReader::new(stream);
+            assert_eq!(reader.next_entry().ok().flatten(), None);
+        }
+
+        // 4-byte truncated skippable magic -> invalid zstd stream header.
+        let trunc_magic = ZSTD_SKIPPABLE_MAGIC_MIN.to_le_bytes().to_vec();
+        let trunc_magic_res = open_decompressed_stream(io::Cursor::new(trunc_magic));
+        assert!(trunc_magic_res.is_err());
+        if let Err(msg) = trunc_magic_res {
+            assert!(msg.contains("invalid zstd stream header"));
+        }
+
+        // Oversized leading skippable frame (> 16 MiB).
+        let mut oversized = ZSTD_SKIPPABLE_MAGIC_MIN.to_le_bytes().to_vec();
+        oversized.extend_from_slice(&(MAX_ZSTD_SKIPPABLE_FRAME_BYTES + 1).to_le_bytes());
+        let oversized_res = open_decompressed_stream(io::Cursor::new(oversized));
+        assert!(oversized_res.is_err());
+        if let Err(msg) = oversized_res {
+            assert!(msg.contains("16 MiB"));
+        }
+
+        // Truncated leading skippable payload.
+        let mut trunc_payload = ZSTD_SKIPPABLE_MAGIC_MIN.to_le_bytes().to_vec();
+        trunc_payload.extend_from_slice(&64u32.to_le_bytes());
+        trunc_payload.extend_from_slice(b"short");
+        let trunc_payload_res = open_decompressed_stream(io::Cursor::new(trunc_payload));
+        assert!(trunc_payload_res.is_err());
+        if let Err(msg) = trunc_payload_res {
+            assert!(msg.contains("truncated zstd skippable frame payload"));
+        }
+
+        // Excessive leading skippable frames (> MAX_ZSTD_SKIPPABLE_FRAMES).
+        let tiny_skip = zstd_skippable_frame(0x0, &[]);
+        let mut too_many = Vec::with_capacity(tiny_skip.len() * (MAX_ZSTD_SKIPPABLE_FRAMES + 1));
+        for _ in 0..=MAX_ZSTD_SKIPPABLE_FRAMES {
+            too_many.extend_from_slice(&tiny_skip);
+        }
+        let too_many_res = open_decompressed_stream(io::Cursor::new(too_many));
+        assert!(too_many_res.is_err());
+        if let Err(msg) = too_many_res {
+            assert!(msg.contains("maximum skippable frame count"));
         }
     }
 

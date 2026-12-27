@@ -19,6 +19,8 @@ That audit surfaced four systemic architectural failure modes that still plague 
 
 ## 2. Core Design Principles & Workspace Architecture
 
+![Uirapia Single-Pass O(F + R) Scanning Pipeline](../assets/single-pass-pipeline.svg)
+
 ```text
 uirapia/
 ├── crates/

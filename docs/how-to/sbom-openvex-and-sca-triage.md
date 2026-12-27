@@ -48,6 +48,8 @@ uirapia advisories status . --format json
 
 ## 2. Prioritize SCA Alerts (Reachability + `CISA KEV` + `EPSS`)
 
+![Multi-Source VEX Precedence and SSVC v2.1 Decision Flow](../assets/ssvc-vex-decision-flow.svg)
+
 Run an offline JSON scan once `.uirapia-advisories.json` is present:
 
 ```bash

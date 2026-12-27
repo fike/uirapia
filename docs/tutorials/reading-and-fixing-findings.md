@@ -10,6 +10,8 @@ You just ran `uirapia scan .` and saw one or more findings—now what? This hand
 
 ## Step 1. Read the Anatomy of a Finding
 
+![Anatomy of a Uirapia Finding Line](../assets/finding-anatomy.svg)
+
 Here is a realistic finding line emitted by `uirapia scan .`:
 
 ```text

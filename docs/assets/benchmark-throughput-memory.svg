@@ -1,7 +1,7 @@
-<svg class="uirapia-svg-bench" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 960 470" role="img" aria-labelledby="bench-tm-title bench-tm-desc">
+<svg class="uirapia-svg-bench" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 540" role="img" aria-labelledby="bm-title bm-desc">
   <!-- SPDX-License-Identifier: Apache-2.0 -->
-  <title id="bench-tm-title">Uirapia Empirical Throughput and Peak Memory Benchmark</title>
-  <desc id="bench-tm-desc">Head-to-head comparison across 8 open-source 2025 repositories (37,683 files). Uirapia v0.1.0 scans all 8 repos in 1.29 seconds offline (1.49 seconds with live OSV DB) using 164.0 MB peak RSS (45.0 MB median across the 8 repos), compared to Gitleaks (9.21 s), Trivy (10.22 s), Horusec (34.02 s), OpenGrep (37.18 s, 1,206.5 MB RSS), and OSV-Scanner (66.32 s).</desc>
+  <title id="bm-title">Uirapia Empirical Throughput and Peak Memory Benchmark</title>
+  <desc id="bm-desc">Head-to-head comparison across 8 open-source 2025 repositories (37,683 files). Uirapia v0.1.0 scans all 8 repos in 1.29 seconds offline (1.49 seconds with live OSV DB) using 164.0 MB peak RSS (45.0 MB median across the 8 repos), compared to Gitleaks (9.21 s, 123.1 MB), Trivy (10.22 s, 261.2 MB), Horusec (34.02 s, 290.8 MB), OpenGrep (37.18 s, 1,206.5 MB RSS), and OSV-Scanner (66.32 s, 114.1 MB).</desc>
   <style>
     .uirapia-svg-bench {
       --s-bg: #f2f3ed;
@@ -11,9 +11,13 @@
       --s-ink-muted: #394841;
       --s-rule: #c5cbbd;
       --s-rule-strong: #16231d;
+      --s-dot: #d5dacd;
       --s-emerald: #086646;
       --s-emerald-tint: #ddeee7;
       --s-signal: #b4360a;
+      --s-signal-tint: #f8e6df;
+      --s-amber: #9a5400;
+      --s-blue: #1e4e79;
       --s-bar-muted: #6c7a72;
     }
     @media (prefers-color-scheme: dark) {
@@ -26,9 +30,13 @@
         --s-ink-muted: #a2b3aa;
         --s-rule: #25332e;
         --s-rule-strong: #cfd6c8;
+        --s-dot: #202d28;
         --s-emerald: #3cd89f;
         --s-emerald-tint: #112b21;
         --s-signal: #ff8f5c;
+        --s-signal-tint: #2b1812;
+        --s-amber: #f5b855;
+        --s-blue: #7bb8f5;
         --s-bar-muted: #697b72;
       }
     }
@@ -40,9 +48,13 @@
       --s-ink-muted: #a2b3aa;
       --s-rule: #25332e;
       --s-rule-strong: #cfd6c8;
+      --s-dot: #202d28;
       --s-emerald: #3cd89f;
       --s-emerald-tint: #112b21;
       --s-signal: #ff8f5c;
+      --s-signal-tint: #2b1812;
+      --s-amber: #f5b855;
+      --s-blue: #7bb8f5;
       --s-bar-muted: #697b72;
     }
     :root.light .uirapia-svg-bench {
@@ -53,155 +65,204 @@
       --s-ink-muted: #394841;
       --s-rule: #c5cbbd;
       --s-rule-strong: #16231d;
+      --s-dot: #d5dacd;
       --s-emerald: #086646;
       --s-emerald-tint: #ddeee7;
       --s-signal: #b4360a;
+      --s-signal-tint: #f8e6df;
+      --s-amber: #9a5400;
+      --s-blue: #1e4e79;
       --s-bar-muted: #6c7a72;
     }
     .canvas { fill: var(--s-surface); stroke: var(--s-rule-strong); stroke-width: 1; }
     .band { fill: var(--s-surface-alt); }
+    .panel { fill: var(--s-surface); stroke: var(--s-rule-strong); stroke-width: 1.1; }
+    .kpi { fill: var(--s-surface); stroke: var(--s-rule-strong); stroke-width: 1.1; }
+    .row-hi { fill: var(--s-emerald-tint); }
     .rule { stroke: var(--s-rule); stroke-width: 1; }
-    .rule-strong { stroke: var(--s-rule-strong); stroke-width: 1; }
+    .gridline { stroke: var(--s-rule); stroke-width: 1; stroke-dasharray: 2 3; }
+    .tick { stroke: var(--s-rule-strong); stroke-width: 1.5; fill: none; }
     .track { fill: var(--s-bg); stroke: var(--s-rule); stroke-width: 1; }
-    .bar-emerald { fill: var(--s-emerald); }
-    .bar-muted { fill: var(--s-bar-muted); }
-    .bar-signal { fill: var(--s-signal); }
-    .badge-bg { fill: var(--s-emerald-tint); stroke: var(--s-emerald); stroke-width: 1; }
-    .heading { font: 700 14px "Work Sans", ui-sans-serif, system-ui, sans-serif; fill: var(--s-ink); }
-    .mono { font: 600 11px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-ink); font-variant-numeric: tabular-nums; }
-    .mono-muted { font: 500 10.5px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-ink-muted); font-variant-numeric: tabular-nums; }
-    .mono-emerald { font: 700 11px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-emerald); font-variant-numeric: tabular-nums; }
-    .mono-signal { font: 700 11px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-signal); font-variant-numeric: tabular-nums; }
-    .label { font: 600 12px "Work Sans", ui-sans-serif, system-ui, sans-serif; fill: var(--s-ink); }
-    .sublabel { font: 400 10.5px "Work Sans", ui-sans-serif, system-ui, sans-serif; fill: var(--s-ink-muted); }
-    .threshold { stroke: var(--s-signal); stroke-width: 1.2; stroke-dasharray: 4 3; }
+    .bar-em { fill: var(--s-emerald); }
+    .bar-mut { fill: var(--s-bar-muted); }
+    .bar-sig { fill: var(--s-signal); }
+    .threshold { stroke: var(--s-signal); stroke-width: 1.3; stroke-dasharray: 4 3; }
+    .head-title { font: 700 13px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-ink); letter-spacing: 0.04em; }
+    .badge-em { font: 700 10px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-emerald); letter-spacing: 0.04em; }
+    .kpi-num { font: 800 22px "Bricolage Grotesque", "Work Sans", ui-sans-serif, system-ui, sans-serif; fill: var(--s-ink); font-variant-numeric: tabular-nums; }
+    .kpi-em { font: 800 22px "Bricolage Grotesque", "Work Sans", ui-sans-serif, system-ui, sans-serif; fill: var(--s-emerald); font-variant-numeric: tabular-nums; }
+    .kpi-blu { font: 800 22px "Bricolage Grotesque", "Work Sans", ui-sans-serif, system-ui, sans-serif; fill: var(--s-blue); font-variant-numeric: tabular-nums; }
+    .kpi-amb { font: 800 22px "Bricolage Grotesque", "Work Sans", ui-sans-serif, system-ui, sans-serif; fill: var(--s-amber); font-variant-numeric: tabular-nums; }
+    .kpi-lbl { font: 600 10px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-ink-muted); letter-spacing: 0.04em; }
+    .heading { font: 700 13.5px "Bricolage Grotesque", "Work Sans", ui-sans-serif, system-ui, sans-serif; fill: var(--s-ink); }
+    .label { font: 600 11.5px "Work Sans", ui-sans-serif, system-ui, sans-serif; fill: var(--s-ink); }
+    .sublabel { font: 400 10px "Work Sans", ui-sans-serif, system-ui, sans-serif; fill: var(--s-ink-muted); }
+    .mono { font: 600 10.5px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-ink); font-variant-numeric: tabular-nums; }
+    .mono-em { font: 700 10.5px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-emerald); font-variant-numeric: tabular-nums; }
+    .mono-sig { font: 700 10.5px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-signal); font-variant-numeric: tabular-nums; }
+    .mono-mut { font: 500 10px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-ink-muted); font-variant-numeric: tabular-nums; }
   </style>
 
-  <rect class="canvas" x="0.5" y="0.5" width="959" height="469"/>
-  <rect class="band" x="1" y="1" width="958" height="39"/>
-  <line class="rule" x1="1" y1="40" x2="959" y2="40"/>
-  <text class="mono" x="20" y="25">EMPIRICAL BENCHMARK · 8 FLAGSHIP 2025 REPOS (37,683 FILES)</text>
-  <rect class="badge-bg" x="748" y="9" width="192" height="22"/>
-  <text class="mono-emerald" x="844" y="24" text-anchor="middle">AMD RYZEN AI MAX+ 395</text>
+  <defs>
+    <pattern id="bm-dots" width="20" height="20" patternUnits="userSpaceOnUse">
+      <circle cx="10" cy="10" r="0.9" fill="var(--s-dot)"/>
+    </pattern>
+  </defs>
 
-  <line class="rule-strong" x1="480" y1="40" x2="480" y2="432"/>
+  <rect class="canvas" x="0.5" y="0.5" width="999" height="539"/>
+  <rect fill="url(#bm-dots)" x="1" y="49" width="998" height="454"/>
 
-  <!-- Left Panel: Total Scan Time -->
-  <text class="heading" x="20" y="66">Total Scan Time (Lower Is Better)</text>
-  <text class="mono-muted" x="460" y="66" text-anchor="end">0 – 70 s</text>
-  <line class="rule" x1="20" y1="78" x2="460" y2="78"/>
+  <!-- Header & Footer -->
+  <rect class="band" x="1" y="1" width="998" height="48"/>
+  <line class="rule" x1="1" y1="49" x2="999" y2="49"/>
+  <text class="head-title" x="24" y="30">EMPIRICAL BENCHMARK · 8 FLAGSHIP 2025 REPOS (37,683 FILES)</text>
+  <rect fill="var(--s-emerald-tint)" stroke="var(--s-emerald)" stroke-width="1" x="760" y="13" width="216" height="24"/>
+  <text class="badge-em" x="868" y="29" text-anchor="middle">AMD RYZEN AI MAX+ 395 · 32T</text>
 
-  <!-- Row 1: Uirapia Offline -->
-  <text class="label" x="20" y="106">Uirapia v0.1 (Offline)</text>
-  <text class="sublabel" x="20" y="120">All 4 engines · 17.5 MiB</text>
-  <rect class="track" x="164" y="95" width="192" height="24"/>
-  <rect class="bar-emerald" x="164" y="95" width="3.5" height="24"/>
-  <text class="mono-emerald" x="364" y="111">1.29 s (1.0x)</text>
+  <rect class="band" x="1" y="503" width="998" height="36"/>
+  <line class="rule" x1="1" y1="503" x2="999" y2="503"/>
+  <text class="mono-mut" x="24" y="525">MEASURED VIA /usr/bin/time -v · MEDIAN 45.0 MB RSS ACROSS 8 REPOS (+OSV PEAK 162.4 MB)</text>
+  <text class="mono-mut" x="976" y="525" text-anchor="end">APACHE-2.0 · v0.1.0 BASELINE</text>
 
-  <!-- Row 2: Uirapia + Live OSV -->
-  <text class="label" x="20" y="152">Uirapia v0.1 (+OSV)</text>
-  <text class="sublabel" x="20" y="166">Synced OSV reachable</text>
-  <rect class="track" x="164" y="141" width="192" height="24"/>
-  <rect class="bar-emerald" x="164" y="141" width="4.1" height="24"/>
-  <text class="mono-emerald" x="364" y="157">1.49 s (+0.20s)</text>
+  <path class="tick" d="M 10 59 v -6 h 6 M 990 59 v -6 h -6 M 10 493 v 6 h 6 M 990 493 v 6 h -6"/>
 
-  <!-- Row 3: Gitleaks -->
-  <text class="label" x="20" y="198">Gitleaks v8.30.1</text>
-  <text class="sublabel" x="20" y="212">Secrets only</text>
-  <rect class="track" x="164" y="187" width="192" height="24"/>
-  <rect class="bar-muted" x="164" y="187" width="25.3" height="24"/>
-  <text class="mono" x="364" y="203">9.21 s (7.1x)</text>
+  <!-- Top KPI Strip (4 cards) -->
+  <rect class="kpi" x="24" y="64" width="228" height="66"/>
+  <rect fill="var(--s-emerald)" x="24" y="64" width="4" height="66"/>
+  <text class="kpi-em" x="40" y="96">1.29 s</text>
+  <text class="kpi-lbl" x="40" y="116">OFFLINE · ALL 4 ENGINES</text>
 
-  <!-- Row 4: Trivy -->
-  <text class="label" x="20" y="244">Trivy v0.77.0</text>
-  <text class="sublabel" x="20" y="258">Warmed DB · no SAST</text>
-  <rect class="track" x="164" y="233" width="192" height="24"/>
-  <rect class="bar-muted" x="164" y="233" width="28.0" height="24"/>
-  <text class="mono" x="364" y="249">10.22 s (7.9x)</text>
+  <rect class="kpi" x="265" y="64" width="228" height="66"/>
+  <rect fill="var(--s-emerald)" x="265" y="64" width="4" height="66"/>
+  <text class="kpi-em" x="281" y="96">7.1x – 51.4x</text>
+  <text class="kpi-lbl" x="281" y="116">FASTER VS. 5 SCANNERS</text>
 
-  <!-- Row 5: Horusec -->
-  <text class="label" x="20" y="290">Horusec v2.8.0</text>
-  <text class="sublabel" x="20" y="304">Standalone regex</text>
-  <rect class="track" x="164" y="279" width="192" height="24"/>
-  <rect class="bar-muted" x="164" y="279" width="93.3" height="24"/>
-  <text class="mono" x="364" y="295">34.02 s (26.4x)</text>
+  <rect class="kpi" x="506" y="64" width="228" height="66"/>
+  <rect fill="var(--s-blue)" x="506" y="64" width="4" height="66"/>
+  <text class="kpi-blu" x="522" y="96">164.0 MB</text>
+  <text class="kpi-lbl" x="522" y="116">PEAK RSS (45.0 MB MEDIAN)</text>
 
-  <!-- Row 6: OpenGrep -->
-  <text class="label" x="20" y="336">OpenGrep v2.1.0</text>
-  <text class="sublabel" x="20" y="350">SAST AST only</text>
-  <rect class="track" x="164" y="325" width="192" height="24"/>
-  <rect class="bar-muted" x="164" y="325" width="102.0" height="24"/>
-  <text class="mono" x="364" y="341">37.18 s (28.8x)</text>
+  <rect class="kpi" x="747" y="64" width="229" height="66"/>
+  <rect fill="var(--s-amber)" x="747" y="64" width="4" height="66"/>
+  <text class="kpi-amb" x="763" y="96">7.4x</text>
+  <text class="kpi-lbl" x="763" y="116">LESS RAM VS. OPENGREP</text>
 
-  <!-- Row 7: OSV-Scanner -->
-  <text class="label" x="20" y="382">OSV-Scanner v2.7.1</text>
-  <text class="sublabel" x="20" y="396">SCA only</text>
-  <rect class="track" x="164" y="371" width="192" height="24"/>
-  <rect class="bar-muted" x="164" y="371" width="181.9" height="24"/>
-  <text class="mono" x="364" y="387">66.32 s (51.4x)</text>
+  <!-- LEFT PANEL: Total Scan Time -->
+  <rect class="panel" x="24" y="146" width="468" height="340"/>
+  <rect class="band" x="25" y="147" width="466" height="38"/>
+  <line class="rule" x1="25" y1="185" x2="491" y2="185"/>
+  <text class="heading" x="40" y="171">Total Scan Time (Lower Is Better)</text>
+  <text class="mono-mut" x="476" y="171" text-anchor="end">0 – 70 s</text>
 
-  <text class="mono-muted" x="164" y="416">0s</text>
-  <text class="mono-muted" x="260" y="416" text-anchor="middle">35s</text>
-  <text class="mono-muted" x="356" y="416" text-anchor="end">70s</text>
+  <!-- Highlight rows for Uirapia -->
+  <rect class="row-hi" x="25" y="191" width="466" height="38"/>
+  <rect class="row-hi" x="25" y="231" width="466" height="38"/>
 
-  <!-- Right Panel: Peak Resident Memory -->
-  <text class="heading" x="500" y="66">Peak Resident Memory — Max RSS</text>
-  <text class="mono-muted" x="940" y="66" text-anchor="end">0 – 1,250 MB</text>
-  <line class="rule" x1="500" y1="78" x2="940" y2="78"/>
+  <!-- Vertical gridlines for Left Panel (x=186..364, w=178) -->
+  <line class="gridline" x1="230.5" y1="191" x2="230.5" y2="462"/>
+  <line class="gridline" x1="275" y1="191" x2="275" y2="462"/>
+  <line class="gridline" x1="319.5" y1="191" x2="319.5" y2="462"/>
 
-  <!-- 1,000 MB threshold line: 644 + 1000 * 0.168 = 812 -->
-  <line class="threshold" x1="812" y1="84" x2="812" y2="398"/>
-  <text class="mono-signal" x="806" y="93" text-anchor="end">1 GB</text>
+  <!-- Left Rows (step 40px) -->
+  <text class="label" x="38" y="207">Uirapia v0.1 (Offline)</text>
+  <text class="sublabel" x="38" y="222">4 engines · 17.5 MiB</text>
+  <rect class="track" x="186" y="199" width="178" height="20"/>
+  <rect class="bar-em" x="186" y="199" width="3.3" height="20"/>
+  <text class="mono-em" x="374" y="213">1.29 s (1.0x)</text>
 
-  <!-- Row 1: OSV-Scanner -->
-  <text class="label" x="500" y="109">OSV-Scanner v2.7.1</text>
-  <text class="sublabel" x="500" y="123">55.5 MiB binary · SCA</text>
-  <rect class="track" x="644" y="98" width="210" height="24"/>
-  <rect class="bar-muted" x="644" y="98" width="19.2" height="24"/>
-  <text class="mono" x="862" y="114">114.1 MB</text>
+  <text class="label" x="38" y="247">Uirapia v0.1 (+OSV)</text>
+  <text class="sublabel" x="38" y="262">Synced OSV reachable</text>
+  <rect class="track" x="186" y="239" width="178" height="20"/>
+  <rect class="bar-em" x="186" y="239" width="3.8" height="20"/>
+  <text class="mono-em" x="374" y="253">1.49 s (+0.20s)</text>
 
-  <!-- Row 2: Gitleaks -->
-  <text class="label" x="500" y="161">Gitleaks v8.30.1</text>
-  <text class="sublabel" x="500" y="175">20.9 MiB · Secrets</text>
-  <rect class="track" x="644" y="150" width="210" height="24"/>
-  <rect class="bar-muted" x="644" y="150" width="20.7" height="24"/>
-  <text class="mono" x="862" y="166">123.1 MB</text>
+  <text class="label" x="38" y="287">Gitleaks v8.30.1</text>
+  <text class="sublabel" x="38" y="302">Secrets only</text>
+  <rect class="track" x="186" y="279" width="178" height="20"/>
+  <rect class="bar-mut" x="186" y="279" width="23.4" height="20"/>
+  <text class="mono" x="374" y="293">9.21 s (7.1x)</text>
 
-  <!-- Row 3: Uirapia -->
-  <text class="label" x="500" y="213">Uirapia v0.1 (Offline)</text>
-  <text class="sublabel" x="500" y="227">17.5 MiB · 4 engines</text>
-  <rect class="track" x="644" y="202" width="210" height="24"/>
-  <rect class="bar-emerald" x="644" y="202" width="27.6" height="24"/>
-  <text class="mono-emerald" x="862" y="218">164.0 MB</text>
+  <text class="label" x="38" y="327">Trivy v0.77.0</text>
+  <text class="sublabel" x="38" y="342">Warmed DB · no SAST</text>
+  <rect class="track" x="186" y="319" width="178" height="20"/>
+  <rect class="bar-mut" x="186" y="319" width="26.0" height="20"/>
+  <text class="mono" x="374" y="333">10.22 s (7.9x)</text>
 
-  <!-- Row 4: Trivy -->
-  <text class="label" x="500" y="265">Trivy v0.77.0</text>
-  <text class="sublabel" x="500" y="279">169.1 MiB + 700 MB DB</text>
-  <rect class="track" x="644" y="254" width="210" height="24"/>
-  <rect class="bar-muted" x="644" y="254" width="43.9" height="24"/>
-  <text class="mono" x="862" y="270">261.2 MB</text>
+  <text class="label" x="38" y="367">Horusec v2.8.0</text>
+  <text class="sublabel" x="38" y="382">Standalone regex</text>
+  <rect class="track" x="186" y="359" width="178" height="20"/>
+  <rect class="bar-mut" x="186" y="359" width="86.5" height="20"/>
+  <text class="mono" x="374" y="373">34.02 s (26.4x)</text>
 
-  <!-- Row 5: Horusec -->
-  <text class="label" x="500" y="317">Horusec v2.8.0</text>
-  <text class="sublabel" x="500" y="331">21.0 MiB · no Docker</text>
-  <rect class="track" x="644" y="306" width="210" height="24"/>
-  <rect class="bar-muted" x="644" y="306" width="48.9" height="24"/>
-  <text class="mono" x="862" y="322">290.8 MB</text>
+  <text class="label" x="38" y="407">OpenGrep v2.1.0</text>
+  <text class="sublabel" x="38" y="422">SAST AST only</text>
+  <rect class="track" x="186" y="399" width="178" height="20"/>
+  <rect class="bar-mut" x="186" y="399" width="94.5" height="20"/>
+  <text class="mono" x="374" y="413">37.18 s (28.8x)</text>
 
-  <!-- Row 6: OpenGrep -->
-  <text class="label" x="500" y="369">OpenGrep v2.1.0</text>
-  <text class="sublabel" x="500" y="383">154.2 MiB + YAML</text>
-  <rect class="track" x="644" y="358" width="210" height="24"/>
-  <rect class="bar-signal" x="644" y="358" width="202.7" height="24"/>
-  <text class="mono-signal" x="862" y="374">1,206.5 MB</text>
+  <text class="label" x="38" y="447">OSV-Scanner v2.7.1</text>
+  <text class="sublabel" x="38" y="462">SCA only</text>
+  <rect class="track" x="186" y="439" width="178" height="20"/>
+  <rect class="bar-mut" x="186" y="439" width="168.6" height="20"/>
+  <text class="mono" x="374" y="453">66.32 s (51.4x)</text>
 
-  <text class="mono-muted" x="644" y="416">0 MB</text>
-  <text class="mono-muted" x="728" y="416" text-anchor="middle">500 MB</text>
-  <text class="mono-muted" x="854" y="416" text-anchor="end">1.25 GB</text>
+  <text class="mono-mut" x="186" y="478">0s</text>
+  <text class="mono-mut" x="275" y="478" text-anchor="middle">35s</text>
+  <text class="mono-mut" x="364" y="478" text-anchor="end">70s</text>
 
-  <!-- Footer -->
-  <rect class="band" x="1" y="432" width="958" height="37"/>
-  <line class="rule" x1="1" y1="432" x2="959" y2="432"/>
-  <text class="mono-muted" x="20" y="455">MEASURED VIA /usr/bin/time -v (32 THREADS) · MEDIAN 45.0 MB RSS ACROSS 8 REPOS (+OSV PEAK 162.4 MB)</text>
-  <text class="mono-muted" x="940" y="455" text-anchor="end">APACHE-2.0 · v0.1.0</text>
+  <!-- RIGHT PANEL: Peak Memory (Max RSS) -->
+  <rect class="panel" x="508" y="146" width="468" height="340"/>
+  <rect class="band" x="509" y="147" width="466" height="38"/>
+  <line class="rule" x1="509" y1="185" x2="975" y2="185"/>
+  <text class="heading" x="524" y="171">Peak Resident Memory (Max RSS)</text>
+  <text class="mono-mut" x="960" y="171" text-anchor="end">0 – 1,250 MB</text>
+
+  <!-- Highlight row for Uirapia -->
+  <rect class="row-hi" x="509" y="283" width="466" height="44"/>
+
+  <!-- Vertical gridlines for Right Panel (x=660..868, w=208) -->
+  <line class="gridline" x1="743.2" y1="191" x2="743.2" y2="462"/>
+  <line class="threshold" x1="826.4" y1="191" x2="826.4" y2="462"/>
+  <text class="mono-sig" x="820" y="201" text-anchor="end">1 GB</text>
+
+  <!-- Right Rows (step 45px) -->
+  <text class="label" x="522" y="213">OSV-Scanner v2.7.1</text>
+  <text class="sublabel" x="522" y="228">55.5 MiB binary · SCA</text>
+  <rect class="track" x="660" y="205" width="208" height="22"/>
+  <rect class="bar-mut" x="660" y="205" width="19.0" height="22"/>
+  <text class="mono" x="878" y="220">114.1 MB</text>
+
+  <text class="label" x="522" y="258">Gitleaks v8.30.1</text>
+  <text class="sublabel" x="522" y="273">20.9 MiB · Secrets</text>
+  <rect class="track" x="660" y="250" width="208" height="22"/>
+  <rect class="bar-mut" x="660" y="250" width="20.5" height="22"/>
+  <text class="mono" x="878" y="265">123.1 MB</text>
+
+  <text class="label" x="522" y="303">Uirapia v0.1 (Offline)</text>
+  <text class="sublabel" x="522" y="318">17.5 MiB · 4 engines</text>
+  <rect class="track" x="660" y="295" width="208" height="22"/>
+  <rect class="bar-em" x="660" y="295" width="27.3" height="22"/>
+  <text class="mono-em" x="878" y="310">164.0 MB</text>
+
+  <text class="label" x="522" y="348">Trivy v0.77.0</text>
+  <text class="sublabel" x="522" y="363">169.1 MiB + 700 MB DB</text>
+  <rect class="track" x="660" y="340" width="208" height="22"/>
+  <rect class="bar-mut" x="660" y="340" width="43.5" height="22"/>
+  <text class="mono" x="878" y="355">261.2 MB</text>
+
+  <text class="label" x="522" y="393">Horusec v2.8.0</text>
+  <text class="sublabel" x="522" y="408">21.0 MiB · no Docker</text>
+  <rect class="track" x="660" y="385" width="208" height="22"/>
+  <rect class="bar-mut" x="660" y="385" width="48.4" height="22"/>
+  <text class="mono" x="878" y="400">290.8 MB</text>
+
+  <text class="label" x="522" y="438">OpenGrep v2.1.0</text>
+  <text class="sublabel" x="522" y="453">154.2 MiB + YAML</text>
+  <rect class="track" x="660" y="430" width="208" height="22"/>
+  <rect class="bar-sig" x="660" y="430" width="200.8" height="22"/>
+  <text class="mono-sig" x="878" y="445">1,206.5 MB</text>
+
+  <text class="mono-mut" x="660" y="478">0 MB</text>
+  <text class="mono-mut" x="743.2" y="478" text-anchor="middle">500 MB</text>
+  <text class="mono-mut" x="868" y="478" text-anchor="end">1.25 GB</text>
 </svg>

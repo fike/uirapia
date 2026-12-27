@@ -809,10 +809,12 @@ impl VexResolver<'_> {
                         .as_deref()
                         .and_then(|legacy| layer.entry_by_fp.get(legacy).copied())
                 });
-            let matched_rule = layer.baseline.vex_rules.iter().rev().find(|rule| {
-                rule.vuln_id.eq_ignore_ascii_case(&vuln.id)
-                    && rule.matches_parsed_purl(parsed_purl.as_ref())
-            });
+            let matched_rule = layer
+                .baseline
+                .vex_rules
+                .iter()
+                .rev()
+                .find(|rule| sbom_vuln_matches_vex_rule(vuln, parsed_purl.as_ref(), rule));
             if let Some(candidate) = resolve_pair(matched_entry, matched_rule, layer.authority)
                 && prefer_candidate_decision(best.as_ref(), &candidate)
             {
@@ -877,25 +879,8 @@ impl Baseline {
     /// Resolves the winning [`VexDecision`] from this baseline for `vuln` at [`VexAuthority::Local`].
     #[must_use]
     pub fn resolve_sbom_vulnerability(&self, vuln: &SbomVulnerability) -> Option<VexDecision> {
-        let mut entry_by_fp: HashMap<&str, &BaselineEntry> =
-            HashMap::with_capacity(self.entries.len());
-        for entry in &self.entries {
-            entry_by_fp.insert(entry.fingerprint.as_str(), entry);
-        }
-        let matched_entry = entry_by_fp
-            .get(vuln.fingerprint.as_str())
-            .copied()
-            .or_else(|| {
-                vuln.legacy_fingerprint
-                    .as_deref()
-                    .and_then(|legacy| entry_by_fp.get(legacy).copied())
-            });
-        let parsed_purl = parse_purl(&vuln.purl);
-        let matched_rule = self.vex_rules.iter().rev().find(|rule| {
-            rule.vuln_id.eq_ignore_ascii_case(&vuln.id)
-                && rule.matches_parsed_purl(parsed_purl.as_ref())
-        });
-        resolve_pair(matched_entry, matched_rule, VexAuthority::Local)
+        let policy = VexPolicy::from_baseline(self.clone(), VexAuthority::Local);
+        policy.resolver().resolve_sbom_vulnerability(vuln)
     }
 
     /// Filters findings using this baseline's entries and `OpenVEX` rules, returning active
@@ -1133,6 +1118,25 @@ fn finding_matches_vuln_id(finding: &Finding, rule_id: &str) -> bool {
                 .any(|alias| alias.eq_ignore_ascii_case(rule_id));
     }
     extract_sca_message_vuln_id(&finding.message).is_some_and(|id| id.eq_ignore_ascii_case(rule_id))
+}
+
+fn sbom_vuln_matches_vuln_id(vuln: &SbomVulnerability, rule_id: &str) -> bool {
+    vuln.id.eq_ignore_ascii_case(rule_id)
+        || vuln
+            .aliases
+            .iter()
+            .any(|alias| alias.eq_ignore_ascii_case(rule_id))
+}
+
+fn sbom_vuln_matches_vex_rule(
+    vuln: &SbomVulnerability,
+    parsed_purl: Option<&ParsedPurl>,
+    rule: &OpenVexRule,
+) -> bool {
+    let rule_id = rule.vuln_id.trim();
+    !rule_id.is_empty()
+        && sbom_vuln_matches_vuln_id(vuln, rule_id)
+        && rule.matches_parsed_purl(parsed_purl)
 }
 
 pub(crate) fn sca_finding_matches_vex_rule(finding: &Finding, rule: &OpenVexRule) -> bool {
@@ -2377,5 +2381,103 @@ mod tests {
 
         let native_val = serde_json::json!({ "entries": [] });
         assert!(Baseline::from_json_value(native_val).is_ok_and(|bl| bl.entries.is_empty()));
+    }
+
+    #[test]
+    fn resolve_sbom_vulnerability_matches_aliases_case_insensitively_with_purl_isolation() {
+        let mut vuln = SbomVulnerability::new(
+            "CVE-2026-8888".to_string(),
+            "pkg:cargo/demo@1.0.0".to_string(),
+            "demo".to_string(),
+            "1.0.0".to_string(),
+            "1.0.1".to_string(),
+            "cargo".to_string(),
+            "Cargo.lock".to_string(),
+            Severity::High,
+            "alias test".to_string(),
+            true,
+            0.2,
+            false,
+            "b".repeat(64),
+        );
+        vuln.aliases = vec!["GHSA-8888-aaaa-bbbb".to_string()];
+
+        let mk_policy = |rule_id: &str, purl: &str| {
+            let parsed = parse_purl(purl);
+            let rule = OpenVexRule::new(
+                rule_id.to_string(),
+                parsed.as_ref().map(|p| p.purl_type.clone()),
+                parsed.as_ref().and_then(|p| p.namespace.clone()),
+                parsed.as_ref().map(|p| p.name.clone()),
+                parsed.as_ref().and_then(|p| p.version.clone()),
+                "not_affected".to_string(),
+                "mitigated".to_string(),
+            );
+            let bl = Baseline::new(Vec::new(), vec![rule]);
+            (
+                bl.clone(),
+                VexPolicy::from_baseline(bl, VexAuthority::ExternalOpenVex),
+            )
+        };
+
+        // 1. Primary ID match without alias hit.
+        let (bl_id, pol_id) = mk_policy("cve-2026-8888", "pkg:cargo/demo@1.0.0");
+        assert_eq!(
+            pol_id
+                .resolver()
+                .resolve_sbom_vulnerability(&vuln)
+                .map(|d| d.status),
+            Some(VexStatus::NotAffected)
+        );
+        assert_eq!(
+            bl_id.resolve_sbom_vulnerability(&vuln).map(|d| d.status),
+            Some(VexStatus::NotAffected)
+        );
+
+        // 2. Alias match (case-insensitive + trimmed rule_id) via both VexPolicy and Baseline.
+        let (bl_alias, pol_alias) = mk_policy("  GHSA-8888-AAAA-BBBB  ", "pkg:cargo/demo@1.0.0");
+        assert_eq!(
+            pol_alias
+                .resolver()
+                .resolve_sbom_vulnerability(&vuln)
+                .map(|d| d.status),
+            Some(VexStatus::NotAffected)
+        );
+        assert_eq!(
+            bl_alias.resolve_sbom_vulnerability(&vuln).map(|d| d.status),
+            Some(VexStatus::NotAffected)
+        );
+
+        // 3. Non-matching ID + non-matching alias -> None.
+        let (_, pol_miss) = mk_policy("GHSA-0000-0000-0000", "pkg:cargo/demo@1.0.0");
+        assert!(
+            pol_miss
+                .resolver()
+                .resolve_sbom_vulnerability(&vuln)
+                .is_none()
+        );
+
+        // 4. Matching alias + non-matching PURL -> None (wrong version and wrong ecosystem).
+        for wrong_purl in ["pkg:cargo/demo@2.0.0", "pkg:npm/demo@1.0.0"] {
+            let (_, pol_wrong_purl) = mk_policy("GHSA-8888-aaaa-bbbb", wrong_purl);
+            assert!(
+                pol_wrong_purl
+                    .resolver()
+                    .resolve_sbom_vulnerability(&vuln)
+                    .is_none()
+            );
+        }
+
+        // 5. Empty/whitespace rule_id against empty vuln.id -> None.
+        let mut empty_id_vuln = vuln;
+        empty_id_vuln.id = String::new();
+        empty_id_vuln.aliases.clear();
+        let (_, pol_empty) = mk_policy("   ", "pkg:cargo/demo@1.0.0");
+        assert!(
+            pol_empty
+                .resolver()
+                .resolve_sbom_vulnerability(&empty_id_vuln)
+                .is_none()
+        );
     }
 }

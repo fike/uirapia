@@ -376,6 +376,11 @@ pub(crate) fn scrub_sbom_report(report: &mut SbomReport) {
         scrub_refs(&mut comp.external_references);
     }
     for vuln in &mut report.vulnerabilities {
+        vuln.aliases = vuln
+            .aliases
+            .drain(..)
+            .map(|s| uirapia_secrets::scrub_secrets(&s))
+            .collect();
         vuln.purl = uirapia_secrets::scrub_secrets(&vuln.purl);
         vuln.package_name = uirapia_secrets::scrub_secrets(&vuln.package_name);
         vuln.installed_version = uirapia_secrets::scrub_secrets(&vuln.installed_version);
@@ -1466,23 +1471,23 @@ mod tests {
         let tok = concat!("ghp_", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8");
         let mut report = SbomReport::default();
 
-        report
-            .vulnerabilities
-            .push(uirapia_core::SbomVulnerability::new(
-                "CVE-2026-0001".to_string(),
-                format!("pkg:cargo/model-pkg@1.0.0-{tok}"),
-                format!("model-{tok}"),
-                format!("1.0.0-{tok}"),
-                format!("1.0.1-{tok}"),
-                "cargo".to_string(),
-                format!("Cargo.lock-{tok}"),
-                uirapia_core::Severity::High,
-                format!("summary leaks {tok}"),
-                false,
-                0.1,
-                false,
-                "0".repeat(64),
-            ));
+        let mut vuln = uirapia_core::SbomVulnerability::new(
+            "CVE-2026-0001".to_string(),
+            format!("pkg:cargo/model-pkg@1.0.0-{tok}"),
+            format!("model-{tok}"),
+            format!("1.0.0-{tok}"),
+            format!("1.0.1-{tok}"),
+            "cargo".to_string(),
+            format!("Cargo.lock-{tok}"),
+            uirapia_core::Severity::High,
+            format!("summary leaks {tok}"),
+            false,
+            0.1,
+            false,
+            "0".repeat(64),
+        );
+        vuln.aliases = vec![format!("GHSA-{tok}")];
+        report.vulnerabilities.push(vuln);
         report
             .dependencies
             .push(uirapia_core::SbomDependencyEdge::new(
@@ -1517,6 +1522,10 @@ mod tests {
             assert!(
                 !v.manifest_path.contains(tok),
                 "vuln.manifest_path not scrubbed"
+            );
+            assert!(
+                !v.aliases.iter().any(|a| a.contains(tok)),
+                "vuln.aliases not scrubbed"
             );
             assert!(!v.summary.contains(tok), "vuln.summary not scrubbed");
         }

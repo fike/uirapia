@@ -96,7 +96,7 @@ uirapia sbom . --include-plugins --output bom-with-tools.cdx.json
 # 5. Equivalent `uirapia sbom` with embedded VEX + baseline filtering (applies to CycloneDX `--with-vex` too)
 uirapia sbom . --with-vex --baseline .uirapia-baseline.json --output bom-filtered.cdx.json
 
-# 6. Same via `uirapia scan` (preserves services[], externalReferences, and filtered vulnerabilities)
+# 6. Same via `uirapia scan` (preserves services[], externalReferences, and VEX-annotated vulnerabilities including not_affected/resolved states)
 uirapia scan . --format cyclonedx --baseline .uirapia-baseline.json > bom-filtered.cdx.json
 ```
 
@@ -109,7 +109,7 @@ uirapia scan . --format cyclonedx --baseline .uirapia-baseline.json > bom-filter
 | **Agent Skills & Instructions** | `components[]` (`type: "file"`, `hashes`, `omniborId`) | Hashes `SKILL.md`, `AGENTS.md`, `CLAUDE.md`, `.cursorrules`, `.cursor/rules/*.mdc`; reads bounded `name`/`license` frontmatter only (never raw Markdown body). |
 | **OCI Layers & Verified Plugins** | `components[]` (`type: "container"`) / `metadata.tools.components[]` | Streaming RAM layer digests (`uirapia sbom --image`); opt-in verified plugins (`--include-plugins` / `--plugin-dir`). |
 
-*(Note: `uirapia sbom` accepts `--advisory-db <FILE>` and `--baseline <FILE>`, applying `--baseline` across both `--format openvex` and `--format cyclonedx --with-vex` to omit suppressed vulnerabilities cleanly.)*
+*(Note: `uirapia sbom` accepts `--advisory-db <FILE>` and `--baseline <FILE>`, applying `--baseline` across both `--format openvex` and `--format cyclonedx --with-vex` to emit VEX-annotated vulnerability states (`not_affected`, `resolved`, `exploitable`, `in_triage`).)*
 
 ---
 

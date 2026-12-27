@@ -8,10 +8,10 @@ use std::path::{Component, Path, PathBuf};
 
 use serde_json::Value;
 use uirapia_core::{
-    ArtifactDigests, Finding, LineIndex, ReachabilityProvenance, SbomComponent, SbomComponentType,
-    SbomExternalReference, SbomHash, SbomProperty, SbomReport, ScannedFile, SourcePosition,
-    StreamingArtifactHasher, build_purl, compute_artifact_digests_bytes, compute_fingerprint,
-    decode_text_bytes,
+    ArtifactDigests, CweId, Finding, LineIndex, ReachabilityProvenance, SbomComponent,
+    SbomComponentType, SbomExternalReference, SbomHash, SbomProperty, SbomReport, ScannedFile,
+    SourcePosition, StreamingArtifactHasher, build_purl, compute_artifact_digests_bytes,
+    compute_fingerprint, decode_text_bytes,
 };
 
 use crate::advisories::{AdvisoryEntry, AdvisoryIndex, is_os_ecosystem, load_advisories};
@@ -1242,7 +1242,8 @@ fn evaluate_image_packages(
                     adv.kev,
                     finding.fingerprint.clone(),
                 );
-                vuln.cwe = adv.cwe;
+                vuln.aliases.clone_from(&adv.aliases);
+                vuln.cwe = adv.cwe.or_else(|| CweId::new(1395));
                 vuln.reachability_provenance = Some(ReachabilityProvenance::Unknown);
                 vuln.epss_percentile = adv.epss_percentile;
                 vulnerabilities.push(vuln);
@@ -2922,6 +2923,93 @@ mod tests {
                 );
                 assert!(fifo_checked.is_err_and(|m| m.contains("not a regular file")));
             }
+        }
+    }
+
+    #[test]
+    fn oci_image_sbom_populates_aliases_and_cwe_1395_fallback() {
+        let custom_json = r#"[
+          {
+            "package": "alpha-pkg",
+            "ecosystem": "apk",
+            "fixed_version": "1.0.1-r0",
+            "cve": "CVE-2026-1111",
+            "aliases": ["GHSA-img-alias-9999"],
+            "severity": "high",
+            "epss": 0.2,
+            "kev": false,
+            "summary": "Missing CWE falls back to CWE-1395"
+          },
+          {
+            "package": "beta-pkg",
+            "ecosystem": "apk",
+            "fixed_version": "1.0.1-r0",
+            "cve": "CVE-2026-2222",
+            "cwe": "CWE-787",
+            "severity": "high",
+            "epss": 0.2,
+            "kev": false,
+            "summary": "Explicit CWE preserved"
+          }
+        ]"#;
+        let Ok(adv_tmp) = tempfile::NamedTempFile::new() else {
+            return;
+        };
+        assert!(std::fs::write(adv_tmp.path(), custom_json).is_ok());
+
+        let layer = build_tar_with_magic(
+            &[
+                (
+                    "etc/os-release",
+                    b'0',
+                    b"ID=alpine\nVERSION_ID=3.20.0\n",
+                    "",
+                ),
+                (
+                    "lib/apk/db/installed",
+                    b'0',
+                    b"P:alpha-pkg\nV:1.0.0-r0\n\nP:beta-pkg\nV:1.0.0-r0\n\n",
+                    "",
+                ),
+            ],
+            true,
+        );
+        let manifest =
+            br#"[{"Config":"cfg.json","RepoTags":["alias-cwe:v1"],"Layers":["l1.tar"]}]"#;
+        let outer = build_tar_with_magic(
+            &[
+                ("l1.tar", b'0', &layer, ""),
+                ("cfg.json", b'0', br"{}", ""),
+                ("manifest.json", b'0', manifest, ""),
+            ],
+            true,
+        );
+        let Some(img_tmp) = write_temp_archive(&outer) else {
+            return;
+        };
+
+        let res =
+            scan_oci_image_archive_with_visitor(img_tmp.path(), Some(adv_tmp.path()), |_, _, _| {
+                Vec::new()
+            });
+        assert!(res.is_ok(), "image scan failed: {res:?}");
+        if let Ok(report) = res {
+            let alpha = report
+                .sbom_report
+                .vulnerabilities
+                .iter()
+                .find(|v| v.id == "CVE-2026-1111");
+            let beta = report
+                .sbom_report
+                .vulnerabilities
+                .iter()
+                .find(|v| v.id == "CVE-2026-2222");
+            assert_eq!(alpha.and_then(|v| v.cwe), CweId::new(1395));
+            assert_eq!(
+                alpha.map(|v| v.aliases.as_slice()),
+                Some(["GHSA-img-alias-9999".to_string()].as_slice())
+            );
+            assert_eq!(beta.and_then(|v| v.cwe), CweId::new(787));
         }
     }
 }

@@ -769,6 +769,7 @@ impl ScaWatchPlan {
                         hit.adv.kev,
                         finding.fingerprint.clone(),
                     );
+                    vuln.aliases.clone_from(&hit.adv.aliases);
                     vuln.cwe = hit.adv.cwe.or_else(|| CweId::new(1395));
                     vuln.reachability_provenance = Some(prov);
                     vuln.epss_percentile = hit.adv.epss_percentile;
@@ -1853,6 +1854,41 @@ end
         let (f2, s2) = b2.build().finish_with_sbom();
         assert_eq!(f1, f2);
         assert_eq!(s1, s2);
+    }
+
+    #[test]
+    fn finish_with_sbom_populates_aliases_from_advisory_entries() {
+        let custom_json = r#"[
+          {
+            "package": "alias-demo",
+            "ecosystem": "cargo",
+            "fixed_version": "2.0.0",
+            "cve": "CVE-2026-5555",
+            "aliases": ["GHSA-ws-alias-1234"],
+            "severity": "high",
+            "epss": 0.2,
+            "kev": false,
+            "summary": "Alias propagation test"
+          }
+        ]"#;
+        let Ok(mut tmp) = NamedTempFile::new() else {
+            return;
+        };
+        assert!(tmp.write_all(custom_json.as_bytes()).is_ok());
+        let lock = mem_file(
+            "Cargo.lock",
+            "[[package]]\nname = \"alias-demo\"\nversion = \"1.0.0\"\n",
+        );
+        let Ok(mut builder) = ScaWatchBuilder::new_with_inventory(Some(tmp.path()), true) else {
+            return;
+        };
+        builder.ingest_lockfile(&lock);
+        let (_findings, sbom) = builder.build().finish_with_sbom();
+        assert_eq!(sbom.vulnerabilities.len(), 1);
+        assert_eq!(
+            sbom.vulnerabilities.first().map(|v| v.aliases.as_slice()),
+            Some(["GHSA-ws-alias-1234".to_string()].as_slice())
+        );
     }
 
     #[test]

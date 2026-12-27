@@ -266,6 +266,37 @@ fn sbom_cyclonedx_with_vex_applies_explicit_openvex_purl_overrides() {
     );
 }
 
+fn assert_four_state_baseline_bom(bom: &CycloneDxBom) {
+    assert_eq!(
+        find_cdx_vuln(bom, "CVE-2023-2650").map(|v| v.analysis.state.as_str()),
+        Some("not_affected")
+    );
+    assert_eq!(
+        find_cdx_vuln(bom, "CVE-2023-2650").and_then(|v| v.analysis.justification.as_deref()),
+        Some("requires_configuration")
+    );
+    assert_eq!(
+        find_cdx_vuln(bom, "CVE-2023-32681").map(|v| v.analysis.state.as_str()),
+        Some("resolved")
+    );
+    assert_eq!(
+        find_cdx_vuln(bom, "CVE-2023-32681").and_then(|v| v.analysis.justification.as_deref()),
+        None
+    );
+    assert_eq!(
+        find_cdx_vuln(bom, "CVE-2021-23337").map(|v| v.analysis.state.as_str()),
+        Some("exploitable")
+    );
+    assert_eq!(
+        find_cdx_vuln(bom, "CVE-2023-45803").map(|v| v.analysis.state.as_str()),
+        Some("in_triage")
+    );
+    assert_eq!(
+        find_cdx_vuln(bom, "CVE-2023-45857").map(|v| v.analysis.state.as_str()),
+        Some("not_affected")
+    );
+}
+
 #[test]
 fn sbom_and_scan_cyclonedx_honor_baseline_overrides_and_openvex_parity() {
     let Some(dir) = create_multi_ecosystem_fixture() else {
@@ -280,30 +311,7 @@ fn sbom_and_scan_cyclonedx_honor_baseline_overrides_and_openvex_parity() {
     let Some(auto_bom) = run_sbom_cyclonedx(root, None) else {
         return;
     };
-    assert_eq!(
-        find_cdx_vuln(&auto_bom, "CVE-2023-2650").map(|v| v.analysis.state.as_str()),
-        Some("not_affected")
-    );
-    assert_eq!(
-        find_cdx_vuln(&auto_bom, "CVE-2023-2650").and_then(|v| v.analysis.justification.as_deref()),
-        Some("requires_configuration")
-    );
-    assert_eq!(
-        find_cdx_vuln(&auto_bom, "CVE-2023-32681").map(|v| v.analysis.state.as_str()),
-        Some("resolved")
-    );
-    assert_eq!(
-        find_cdx_vuln(&auto_bom, "CVE-2021-23337").map(|v| v.analysis.state.as_str()),
-        Some("exploitable")
-    );
-    assert_eq!(
-        find_cdx_vuln(&auto_bom, "CVE-2023-45803").map(|v| v.analysis.state.as_str()),
-        Some("in_triage")
-    );
-    assert_eq!(
-        find_cdx_vuln(&auto_bom, "CVE-2023-45857").map(|v| v.analysis.state.as_str()),
-        Some("not_affected")
-    );
+    assert_four_state_baseline_bom(&auto_bom);
 
     let ov_cmd = Command::new(uirapia_bin())
         .args(["sbom", "--format", "openvex"])
@@ -353,16 +361,7 @@ fn sbom_and_scan_cyclonedx_honor_baseline_overrides_and_openvex_parity() {
         assert!(parsed_scan.is_ok());
         if let Ok(scan_bom) = parsed_scan {
             assert_cyclonedx_schema_valid(&scan_bom);
-            assert!(find_cdx_vuln(&scan_bom, "CVE-2023-2650").is_none());
-            assert!(find_cdx_vuln(&scan_bom, "CVE-2023-32681").is_none());
-            assert_eq!(
-                find_cdx_vuln(&scan_bom, "CVE-2021-23337").map(|v| v.analysis.state.as_str()),
-                Some("exploitable")
-            );
-            assert_eq!(
-                find_cdx_vuln(&scan_bom, "CVE-2023-45803").map(|v| v.analysis.state.as_str()),
-                Some("in_triage")
-            );
+            assert_four_state_baseline_bom(&scan_bom);
         }
     }
 }
@@ -455,4 +454,123 @@ fn mcp_triage_vex_roundtrips_into_mcp_sbom_cyclonedx_with_vex() {
         find_cdx_vuln(&mcp_bom, "CVE-2023-45857").map(|v| v.analysis.state.as_str()),
         Some("not_affected")
     );
+}
+
+fn create_alias_vex_fixture() -> Option<(TempDir, std::path::PathBuf, std::path::PathBuf)> {
+    let dir = TempDir::new().ok()?;
+    let root = dir.path();
+    fs::write(root.join(".git"), "").ok()?;
+    fs::create_dir_all(root.join("src")).ok()?;
+    fs::write(
+        root.join("Cargo.lock"),
+        "version = 3\n\n[[package]]\nname = \"pkg-a\"\nversion = \"1.0.0\"\n\n[[package]]\nname = \"pkg-b\"\nversion = \"1.0.0\"\n",
+    )
+    .ok()?;
+    fs::write(
+        root.join("src/lib.rs"),
+        "use pkg_a::run;\nuse pkg_b::run as run_b;\npub fn f() { run(); run_b(); }\n",
+    )
+    .ok()?;
+    let adv_path = root.join("adv.json");
+    let adv_json = serde_json::json!([
+        {
+            "package": "pkg-a",
+            "ecosystem": "cargo",
+            "fixed_version": "1.0.1",
+            "cve": "CVE-2026-8888",
+            "aliases": ["GHSA-8888-aaaa-bbbb"],
+            "severity": "high",
+            "epss": 0.2,
+            "kev": false,
+            "summary": "Alias suppressed advisory"
+        },
+        {
+            "package": "pkg-b",
+            "ecosystem": "cargo",
+            "fixed_version": "1.0.1",
+            "cve": "CVE-2026-9999",
+            "severity": "high",
+            "epss": 0.2,
+            "kev": false,
+            "summary": "Active advisory"
+        }
+    ]);
+    fs::write(&adv_path, adv_json.to_string()).ok()?;
+    let vex_path = root.join("alias.openvex.json");
+    let vex_json = serde_json::json!({
+        "@context": "https://openvex.dev/ns/v0.2.0",
+        "statements": [{
+            "vulnerability": { "name": "GHSA-8888-aaaa-bbbb" },
+            "products": [{ "@id": "pkg:cargo/pkg-a@1.0.0" }],
+            "status": "not_affected",
+            "justification": "vulnerable_code_not_present",
+            "impact_statement": "Patched by alias-scoped vendor review"
+        }]
+    });
+    fs::write(&vex_path, vex_json.to_string()).ok()?;
+    Some((dir, adv_path, vex_path))
+}
+
+#[test]
+fn scan_cyclonedx_and_openvex_preserve_vex_suppressions_and_match_aliases() {
+    let Some((dir, adv_path, vex_path)) = create_alias_vex_fixture() else {
+        return;
+    };
+    let run_fmt = |fmt: &str| {
+        Command::new(uirapia_bin())
+            .args(["scan", "--format", fmt, "--advisory-db"])
+            .arg(&adv_path)
+            .arg("--vex")
+            .arg(&vex_path)
+            .args(["--fail-on", "high"])
+            .arg(dir.path())
+            .output()
+    };
+
+    let cdx_out = run_fmt("cyclonedx");
+    assert!(cdx_out.is_ok());
+    if let Ok(out) = cdx_out {
+        assert_eq!(out.status.code(), Some(1));
+        let parsed = parse_cyclonedx_json(&String::from_utf8_lossy(&out.stdout));
+        assert!(parsed.is_ok(), "invalid CycloneDX JSON: {parsed:?}");
+        if let Ok(bom) = parsed {
+            assert_cyclonedx_schema_valid(&bom);
+            let a = find_cdx_vuln(&bom, "CVE-2026-8888");
+            assert_eq!(a.map(|v| v.analysis.state.as_str()), Some("not_affected"));
+            assert_eq!(
+                a.and_then(|v| v.analysis.justification.as_deref()),
+                Some("code_not_present")
+            );
+            assert_eq!(
+                find_cdx_vuln(&bom, "CVE-2026-9999").map(|v| v.analysis.state.as_str()),
+                Some("in_triage")
+            );
+        }
+    }
+    let ov_out = run_fmt("openvex");
+    assert!(ov_out.is_ok());
+    if let Ok(out) = ov_out {
+        assert_eq!(out.status.code(), Some(1));
+        let parsed = parse_openvex_json(&String::from_utf8_lossy(&out.stdout));
+        assert!(parsed.is_ok(), "invalid OpenVEX JSON: {parsed:?}");
+        if let Ok(doc) = parsed {
+            let a = doc
+                .statements
+                .iter()
+                .find(|s| s.vulnerability.name == "CVE-2026-8888");
+            assert_eq!(a.map(|s| s.status.as_str()), Some("not_affected"));
+            assert_eq!(
+                a.and_then(|s| s.justification.as_deref()),
+                Some("vulnerable_code_not_present")
+            );
+        }
+    }
+    let json_out = run_fmt("json");
+    assert!(json_out.is_ok());
+    if let Ok(out) = json_out {
+        assert_eq!(out.status.code(), Some(1));
+        let txt = String::from_utf8_lossy(&out.stdout);
+        assert!(!txt.contains("CVE-2026-8888"));
+        assert!(txt.contains("CVE-2026-9999"));
+    }
 }

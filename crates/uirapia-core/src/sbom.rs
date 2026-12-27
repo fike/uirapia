@@ -292,6 +292,8 @@ pub enum ReachabilityProvenance {
 #[non_exhaustive]
 pub struct SbomVulnerability {
     pub id: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub aliases: Vec<String>,
     pub purl: String,
     pub package_name: String,
     pub installed_version: String,
@@ -316,8 +318,8 @@ pub struct SbomVulnerability {
 
 impl SbomVulnerability {
     /// Constructs an [`SbomVulnerability`] with required core triage fields and optional fields
-    /// (`cwe`, `reachability_provenance`, `epss_percentile`, `legacy_fingerprint`) initialized to
-    /// `None`.
+    /// (`aliases`, `cwe`, `reachability_provenance`, `epss_percentile`, `legacy_fingerprint`)
+    /// initialized empty or to `None`.
     #[allow(clippy::too_many_arguments)]
     #[must_use]
     pub const fn new(
@@ -337,6 +339,7 @@ impl SbomVulnerability {
     ) -> Self {
         Self {
             id,
+            aliases: Vec::new(),
             purl,
             package_name,
             installed_version,
@@ -565,5 +568,40 @@ mod tests {
         let mut c7 = SbomModelCard::default();
         c7.datasets.push("corpus-a".to_string());
         assert!(!c7.is_empty());
+    }
+
+    #[test]
+    fn sbom_vulnerability_aliases_roundtrip_and_omit_when_empty() {
+        let mut vuln = SbomVulnerability::new(
+            "CVE-2026-1000".to_string(),
+            "pkg:cargo/demo@1.0.0".to_string(),
+            "demo".to_string(),
+            "1.0.0".to_string(),
+            "1.0.1".to_string(),
+            "cargo".to_string(),
+            "Cargo.lock".to_string(),
+            Severity::High,
+            "summary".to_string(),
+            false,
+            0.1,
+            false,
+            "a".repeat(64),
+        );
+        let empty_json = serde_json::to_value(&vuln);
+        assert!(empty_json.is_ok());
+        if let Ok(val) = empty_json {
+            assert!(val.get("aliases").is_none());
+            let legacy: Result<SbomVulnerability, _> = serde_json::from_value(val);
+            assert!(legacy.is_ok_and(|v| v.aliases.is_empty()));
+        }
+
+        vuln.aliases = vec!["GHSA-demo-1234".to_string()];
+        let populated = serde_json::to_string(&vuln);
+        assert!(populated.is_ok());
+        if let Ok(json) = populated {
+            assert!(json.contains("\"aliases\":[\"GHSA-demo-1234\"]"));
+            let roundtrip: Result<SbomVulnerability, _> = serde_json::from_str(&json);
+            assert_eq!(roundtrip.ok(), Some(vuln));
+        }
     }
 }

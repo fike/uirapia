@@ -19,7 +19,6 @@ mod scan_engine;
 mod triage_vex;
 mod workspace_ctx;
 
-use std::collections::HashSet;
 use std::env;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -35,7 +34,7 @@ use lsp_scanner::scan_in_memory_document_in_root;
 use mcp_backend::UirapiaMcpEngine;
 use scan_engine::{ScanInvocation, ScanReport, SlowFileTiming, execute_scan};
 use uirapia_core::{
-    EngineKind, Finding, GitHistoryMode, MAX_SARIF_INPUT_BYTES, RuleMetadata, SbomReport, Severity,
+    EngineKind, Finding, GitHistoryMode, MAX_SARIF_INPUT_BYTES, RuleMetadata, Severity,
     SsvcDecision, UirapiaConfig, discover_workspace_root, read_bounded_regular_file,
     sanitize_terminal_text,
 };
@@ -681,36 +680,9 @@ pub(crate) fn render_scan_report(
             to_sarif_json_pretty(&sarif).map_err(CliError::Engine)
         }
         OutputFormat::CycloneDx => {
-            let active_fps: HashSet<&str> = report
-                .findings
-                .iter()
-                .map(|f| f.fingerprint.as_str())
-                .collect();
-            let mut filtered_report = SbomReport::new(
-                report.sbom_report.components.clone(),
-                report
-                    .sbom_report
-                    .vulnerabilities
-                    .iter()
-                    .filter(|v| active_fps.contains(v.fingerprint.as_str()))
-                    .cloned()
-                    .collect(),
-            );
-            filtered_report
-                .dependencies
-                .clone_from(&report.sbom_report.dependencies);
-            filtered_report
-                .services
-                .clone_from(&report.sbom_report.services);
-            filtered_report
-                .root_external_references
-                .clone_from(&report.sbom_report.root_external_references);
-            filtered_report
-                .tool_components
-                .clone_from(&report.sbom_report.tool_components);
             let bom = build_cyclonedx_bom_with_policy(
                 &report.workspace_name,
-                &filtered_report,
+                &report.sbom_report,
                 true,
                 report.vex_policy.as_ref(),
                 VERSION,
@@ -1804,7 +1776,7 @@ mod tests {
             effective_fail_on_ssvc: None,
             asset_context: uirapia_core::ContextSectionConfig::default(),
             workspace_name: "ws".to_string(),
-            sbom_report: SbomReport::default(),
+            sbom_report: uirapia_core::SbomReport::default(),
             active_rules: Vec::new(),
             advisories_status: None,
             git_history_ran: false,
@@ -1943,5 +1915,111 @@ mod tests {
             ),
             (1, "high".to_string())
         );
+    }
+
+    #[test]
+    fn render_scan_report_cyclonedx_preserves_vex_suppressed_vulnerabilities() {
+        let mut active_vuln = uirapia_core::SbomVulnerability::new(
+            "CVE-2026-9999".to_string(),
+            "pkg:cargo/pkg-b@1.0.0".to_string(),
+            "pkg-b".to_string(),
+            "1.0.0".to_string(),
+            "1.0.1".to_string(),
+            "cargo".to_string(),
+            "Cargo.lock".to_string(),
+            Severity::High,
+            "active".to_string(),
+            true,
+            0.2,
+            false,
+            "1".repeat(64),
+        );
+        active_vuln.reachability_provenance =
+            Some(uirapia_core::ReachabilityProvenance::DirectImport);
+
+        let mut suppressed_vuln = uirapia_core::SbomVulnerability::new(
+            "CVE-2026-8888".to_string(),
+            "pkg:cargo/pkg-a@1.0.0".to_string(),
+            "pkg-a".to_string(),
+            "1.0.0".to_string(),
+            "1.0.1".to_string(),
+            "cargo".to_string(),
+            "Cargo.lock".to_string(),
+            Severity::High,
+            "suppressed".to_string(),
+            true,
+            0.2,
+            false,
+            "2".repeat(64),
+        );
+        suppressed_vuln.aliases = vec!["GHSA-8888-aaaa-bbbb".to_string()];
+        suppressed_vuln.reachability_provenance =
+            Some(uirapia_core::ReachabilityProvenance::DirectImport);
+
+        let active_finding = Finding::new(
+            "UIRAPIA-SCA-001".to_string(),
+            EngineKind::Sca,
+            Severity::High,
+            uirapia_core::Confidence::High,
+            "active".to_string(),
+            PathBuf::from("Cargo.lock"),
+            uirapia_core::SourcePosition::one(),
+            active_vuln.fingerprint.clone(),
+        );
+        let bl = uirapia_core::Baseline::new(
+            Vec::new(),
+            vec![uirapia_core::OpenVexRule::new(
+                "GHSA-8888-aaaa-bbbb".to_string(),
+                Some("cargo".to_string()),
+                None,
+                Some("pkg-a".to_string()),
+                Some("1.0.0".to_string()),
+                "not_affected".to_string(),
+                "vulnerable_code_not_present".to_string(),
+            )],
+        );
+        let policy = uirapia_core::VexPolicy::from_baseline(bl, uirapia_core::VexAuthority::Local);
+        let report = ScanReport {
+            findings: vec![active_finding],
+            attack_chains: Vec::new(),
+            suppressed_findings: Vec::new(),
+            vex_policy: Some(policy),
+            files_scanned: 1,
+            history_commits_scanned: 0,
+            suppressed_count: 1,
+            effective_fail_on: Severity::High,
+            effective_fail_on_ssvc: None,
+            asset_context: uirapia_core::ContextSectionConfig::default(),
+            workspace_name: "ws".to_string(),
+            sbom_report: uirapia_core::SbomReport::new(
+                Vec::new(),
+                vec![active_vuln, suppressed_vuln],
+            ),
+            active_rules: Vec::new(),
+            advisories_status: None,
+            git_history_ran: false,
+            git_history_skipped_note: None,
+            effective_max_line_bytes: None,
+            skipped_long_line_files: Vec::new(),
+            slow_files: Vec::new(),
+        };
+
+        let rendered = render_scan_report(OutputFormat::CycloneDx, &report, false);
+        assert!(rendered.is_ok());
+        if let Ok(json) = rendered {
+            let parsed = uirapia_sarif::parse_cyclonedx_json(&json);
+            assert!(parsed.is_ok());
+            if let Ok(bom) = parsed {
+                let vulns = bom.vulnerabilities.unwrap_or_default();
+                assert_eq!(vulns.len(), 2);
+                let supp = vulns.iter().find(|v| v.id == "CVE-2026-8888");
+                assert_eq!(
+                    supp.map(|v| v.analysis.state.as_str()),
+                    Some("not_affected")
+                );
+                let act = vulns.iter().find(|v| v.id == "CVE-2026-9999");
+                assert_eq!(act.map(|v| v.analysis.state.as_str()), Some("in_triage"));
+            }
+        }
     }
 }

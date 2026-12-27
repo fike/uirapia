@@ -44,6 +44,30 @@ fn sanitize_aibom_endpoint_url_redacts_secrets_and_private_hosts() {
         Some("http://<redacted-private-host>:8080/mcp".to_string())
     );
     assert_eq!(
+        sanitize_aibom_endpoint_url("https://[::ffff:10.0.0.1]:8443/mcp"),
+        Some("https://<redacted-private-host>:8443/mcp".to_string())
+    );
+    assert_eq!(
+        sanitize_aibom_endpoint_url("https://[::ffff:169.254.169.254]/mcp"),
+        Some("https://<redacted-private-host>/mcp".to_string())
+    );
+    assert_eq!(
+        sanitize_aibom_endpoint_url("https://[::ffff:a9fe:a9fe]/mcp"),
+        Some("https://<redacted-private-host>/mcp".to_string())
+    );
+    assert_eq!(
+        sanitize_aibom_endpoint_url("http://[::ffff:100.64.0.1]:9000/sse"),
+        Some("http://<redacted-private-host>:9000/sse".to_string())
+    );
+    assert_eq!(
+        sanitize_aibom_endpoint_url("http://[::ffff:127.0.0.1]:8080/mcp"),
+        Some("http://[::ffff:127.0.0.1]:8080/mcp".to_string())
+    );
+    assert_eq!(
+        sanitize_aibom_endpoint_url("https://[::ffff:93.184.216.34]/mcp"),
+        Some("https://[::ffff:93.184.216.34]/mcp".to_string())
+    );
+    assert_eq!(
         sanitize_aibom_endpoint_url("http://127.0.0.1:8080/mcp"),
         Some("http://127.0.0.1:8080/mcp".to_string())
     );

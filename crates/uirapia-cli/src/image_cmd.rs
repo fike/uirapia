@@ -138,6 +138,8 @@ pub(crate) fn execute_image_scan(inv: &ImageScanInvocation) -> Result<ImageCmdRe
     )
     .map_err(classify_oci_image_error)?;
     uirapia_sca::annotate_ai_ml_sdk_components(&mut report.sbom_report.components);
+    crate::scan_engine::scrub_sbom_report(&mut report.sbom_report);
+    report.image_name = uirapia_secrets::scrub_secrets(&report.image_name);
 
     let mut all_findings = report.sca_findings;
     all_findings.extend(report.layer_secret_findings);
@@ -638,6 +640,62 @@ mod tests {
         assert!(res.is_ok(), "image scan failed: {res:?}");
         if let Ok(report) = res {
             assert_eq!(report.scan.files_scanned, 1);
+        }
+    }
+
+    #[test]
+    fn execute_image_scan_scrubs_secrets_from_image_name_and_sbom_report() {
+        let Ok(tmp) = TempDir::new() else { return };
+        let tok = concat!("ghp_", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8");
+        let tar_path = tmp.path().join("secret-meta.tar");
+        let apk_db = format!("P:demo-{tok}\nV:1.0.0-{tok}\n\n");
+        let layer = build_ustar_tar(&[
+            ("etc/os-release", b"ID=alpine\nVERSION_ID=3.20.0\n"),
+            ("lib/apk/db/installed", apk_db.as_bytes()),
+        ]);
+        let cfg = br#"{"config":{"User":"65532","Cmd":["/app"]}}"#;
+        let manifest = format!(
+            r#"[{{"Config":"cfg.json","RepoTags":["registry.example/app:{tok}"],"Layers":["l1.tar"]}}]"#
+        );
+        assert!(
+            fs::write(
+                &tar_path,
+                build_ustar_tar(&[
+                    ("l1.tar", &layer),
+                    ("cfg.json", cfg),
+                    ("manifest.json", manifest.as_bytes()),
+                ])
+            )
+            .is_ok()
+        );
+        let res = execute_image_scan(&ImageScanInvocation {
+            archive: tar_path,
+            fail_on_override: None,
+            baseline_path: None,
+            vex_paths: Vec::new(),
+            ignore_vendor_vex: false,
+            advisory_db_path: None,
+        });
+        assert!(res.is_ok(), "image scan failed");
+        if let Ok(report) = res {
+            assert!(
+                !report.scan.workspace_name.contains(tok),
+                "image workspace_name was not scrubbed"
+            );
+            assert!(
+                report
+                    .scan
+                    .sbom_report
+                    .components
+                    .iter()
+                    .any(|c| c.ecosystem == "apk" && c.name.starts_with("demo-")),
+                "expected scrubbed apk component"
+            );
+            let serialized = format!("{:?}", report.scan.sbom_report);
+            assert!(
+                !serialized.contains(tok),
+                "image sbom_report was not scrubbed"
+            );
         }
     }
 }

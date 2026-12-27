@@ -240,6 +240,8 @@ fn load_sbom_source(
         if parsed.aibom_mode.is_included() {
             uirapia_sca::annotate_ai_ml_sdk_components(&mut img.sbom_report.components);
         }
+        scrub_sbom_report(&mut img.sbom_report);
+        img.image_name = uirapia_secrets::scrub_secrets(&img.image_name);
         return Ok((
             img.image_name,
             img.sbom_report,
@@ -533,5 +535,53 @@ mod tests {
             ),
             Err(CliError::Usage(_))
         ));
+    }
+
+    #[test]
+    fn cmd_sbom_image_scrubs_secrets_without_include_plugins() {
+        let Ok(tmp) = TempDir::new() else { return };
+        let tok = concat!("ghp_", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8");
+        let tar_path = tmp.path().join("secret-sbom.tar");
+        let out_path = tmp.path().join("image.cdx.json");
+        let apk_db = format!("P:demo-{tok}\nV:1.0.0-{tok}\n\n");
+        let layer = build_ustar_tar(&[
+            ("etc/os-release", b"ID=alpine\nVERSION_ID=3.20.0\n"),
+            ("lib/apk/db/installed", apk_db.as_bytes()),
+        ]);
+        let cfg = br#"{"config":{"User":"65532","Cmd":["/app"]}}"#;
+        let manifest = format!(
+            r#"[{{"Config":"cfg.json","RepoTags":["registry.example/app:{tok}"],"Layers":["l1.tar"]}}]"#
+        );
+        assert!(
+            fs::write(
+                &tar_path,
+                build_ustar_tar(&[
+                    ("l1.tar", &layer),
+                    ("cfg.json", cfg),
+                    ("manifest.json", manifest.as_bytes()),
+                ])
+            )
+            .is_ok()
+        );
+        let status = cmd_sbom(
+            &owned(&[
+                "--image",
+                tar_path.to_string_lossy().as_ref(),
+                "--format=cyclonedx",
+                "-o",
+                out_path.to_string_lossy().as_ref(),
+            ]),
+            "0.4.0",
+        );
+        assert!(
+            status.is_ok_and(|c| c == ExitCode::SUCCESS),
+            "cmd_sbom --image failed"
+        );
+        let rendered = fs::read_to_string(&out_path).unwrap_or_default();
+        assert!(rendered.contains("CycloneDX"), "expected CycloneDX output");
+        assert!(
+            !rendered.contains(tok),
+            "image CycloneDX output not scrubbed"
+        );
     }
 }

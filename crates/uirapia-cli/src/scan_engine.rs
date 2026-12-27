@@ -326,18 +326,35 @@ fn merge_aibom_into_report(
     report.root_external_references = root_refs.into_values().collect();
 }
 
+fn scrub_opt_string(opt: &mut Option<String>) {
+    if let Some(val) = opt.take() {
+        *opt = Some(uirapia_secrets::scrub_secrets(&val));
+    }
+}
+
+fn scrub_string_vec(values: &mut [String]) {
+    for val in values {
+        *val = uirapia_secrets::scrub_secrets(val);
+    }
+}
+
+fn scrub_model_card(card: &mut uirapia_core::SbomModelCard) {
+    scrub_opt_string(&mut card.architecture_family);
+    scrub_opt_string(&mut card.model_architecture);
+    scrub_opt_string(&mut card.learning_type);
+    scrub_string_vec(&mut card.tasks);
+    scrub_string_vec(&mut card.inputs);
+    scrub_string_vec(&mut card.outputs);
+    scrub_string_vec(&mut card.datasets);
+}
+
 pub(crate) fn scrub_sbom_report(report: &mut SbomReport) {
-    let scrub_opt = |opt: &mut Option<String>| {
-        if let Some(val) = opt.take() {
-            *opt = Some(uirapia_secrets::scrub_secrets(&val));
-        }
-    };
     let scrub_refs = |refs: &mut Vec<SbomExternalReference>| {
         for r in refs {
             if !uirapia_core::is_valid_omnibor_gitoid(&r.url) {
                 r.url = uirapia_secrets::scrub_secrets(&r.url);
             }
-            scrub_opt(&mut r.comment);
+            scrub_opt_string(&mut r.comment);
         }
     };
     let scrub_props = |props: &mut Vec<uirapia_core::SbomProperty>| {
@@ -348,24 +365,42 @@ pub(crate) fn scrub_sbom_report(report: &mut SbomReport) {
     };
     for comp in &mut report.components {
         comp.name = uirapia_secrets::scrub_secrets(&comp.name);
-        scrub_opt(&mut comp.group);
+        scrub_opt_string(&mut comp.group);
+        comp.version = uirapia_secrets::scrub_secrets(&comp.version);
+        comp.purl = uirapia_secrets::scrub_secrets(&comp.purl);
+        scrub_string_vec(&mut comp.manifest_paths);
+        if let Some(card) = &mut comp.model_card {
+            scrub_model_card(card);
+        }
         scrub_props(&mut comp.properties);
         scrub_refs(&mut comp.external_references);
     }
+    for vuln in &mut report.vulnerabilities {
+        vuln.purl = uirapia_secrets::scrub_secrets(&vuln.purl);
+        vuln.package_name = uirapia_secrets::scrub_secrets(&vuln.package_name);
+        vuln.installed_version = uirapia_secrets::scrub_secrets(&vuln.installed_version);
+        vuln.fixed_version = uirapia_secrets::scrub_secrets(&vuln.fixed_version);
+        vuln.manifest_path = uirapia_secrets::scrub_secrets(&vuln.manifest_path);
+        vuln.summary = uirapia_secrets::scrub_secrets(&vuln.summary);
+    }
+    for edge in &mut report.dependencies {
+        edge.parent_ref = uirapia_secrets::scrub_secrets(&edge.parent_ref);
+        scrub_string_vec(&mut edge.depends_on);
+    }
     for svc in &mut report.services {
         svc.name = uirapia_secrets::scrub_secrets(&svc.name);
-        scrub_opt(&mut svc.group);
-        scrub_opt(&mut svc.description);
-        for ep in &mut svc.endpoints {
-            *ep = uirapia_secrets::scrub_secrets(ep);
-        }
+        scrub_opt_string(&mut svc.group);
+        scrub_opt_string(&mut svc.version);
+        scrub_opt_string(&mut svc.description);
+        scrub_string_vec(&mut svc.endpoints);
         scrub_props(&mut svc.properties);
         scrub_refs(&mut svc.external_references);
     }
     scrub_refs(&mut report.root_external_references);
     for tool in &mut report.tool_components {
         tool.name = uirapia_secrets::scrub_secrets(&tool.name);
-        scrub_opt(&mut tool.description);
+        scrub_opt_string(&mut tool.version);
+        scrub_opt_string(&mut tool.description);
         scrub_props(&mut tool.properties);
         scrub_refs(&mut tool.external_references);
     }
@@ -1320,6 +1355,198 @@ mod tests {
                 .first()
                 .is_some_and(|c| c.external_references.iter().any(|r| r.url == valid_gitoid))
         );
+    }
+
+    fn assert_model_card_scrubbed(card: &uirapia_core::SbomModelCard, tok: &str) {
+        assert!(
+            card.architecture_family
+                .as_deref()
+                .is_some_and(|v| !v.contains(tok)),
+            "model_card.architecture_family not scrubbed"
+        );
+        assert!(
+            card.model_architecture
+                .as_deref()
+                .is_some_and(|v| !v.contains(tok)),
+            "model_card.model_architecture not scrubbed"
+        );
+        assert!(
+            card.learning_type
+                .as_deref()
+                .is_some_and(|v| !v.contains(tok)),
+            "model_card.learning_type not scrubbed"
+        );
+        assert!(
+            card.tasks.iter().all(|v| !v.contains(tok)),
+            "model_card.tasks not scrubbed"
+        );
+        assert!(
+            card.inputs.iter().all(|v| !v.contains(tok)),
+            "model_card.inputs not scrubbed"
+        );
+        assert!(
+            card.outputs.iter().all(|v| !v.contains(tok)),
+            "model_card.outputs not scrubbed"
+        );
+        assert!(
+            card.datasets.iter().all(|v| !v.contains(tok)),
+            "model_card.datasets not scrubbed"
+        );
+    }
+
+    #[test]
+    fn scrub_sbom_report_redacts_component_model_card_and_preserves_clean_digests() {
+        let tok = concat!("ghp_", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8");
+        let valid_gitoid = format!("gitoid:blob:sha256:{}", "a".repeat(64));
+        let oci_digest = format!("sha256:{}", "b".repeat(64));
+        let oci_purl = format!("pkg:oci/app@{oci_digest}");
+        let mut report = SbomReport::default();
+
+        let mut comp = SbomComponent::new(
+            "model-pkg".to_string(),
+            format!("1.0.0-{tok}"),
+            "cargo".to_string(),
+            format!("pkg:cargo/model-pkg@1.0.0-{tok}"),
+            vec![format!("models/{tok}/config.json")],
+        );
+        let mut card = uirapia_core::SbomModelCard::default();
+        card.architecture_family = Some(format!("arch-{tok}"));
+        card.model_architecture = Some(format!("model-{tok}"));
+        card.learning_type = Some(format!("supervised-{tok}"));
+        card.tasks = vec![format!("task-{tok}")];
+        card.inputs = vec![format!("input-{tok}")];
+        card.outputs = vec![format!("output-{tok}")];
+        card.datasets = vec![format!("dataset-{tok}")];
+        comp.model_card = Some(card);
+        report.components.push(comp);
+
+        let mut clean = SbomComponent::new(
+            "app".to_string(),
+            oci_digest.clone(),
+            "oci".to_string(),
+            oci_purl.clone(),
+            vec!["manifest.json".to_string()],
+        );
+        clean.omnibor_gitoid = Some(valid_gitoid.clone());
+        clean.external_references.push(SbomExternalReference::new(
+            "build-meta".to_string(),
+            valid_gitoid.clone(),
+        ));
+        report.components.push(clean);
+
+        scrub_sbom_report(&mut report);
+
+        let first = report.components.first();
+        assert!(first.is_some(), "expected first component");
+        if let Some(c) = first {
+            assert!(!c.version.contains(tok), "component version not scrubbed");
+            assert!(!c.purl.contains(tok), "component purl not scrubbed");
+            assert!(
+                c.manifest_paths.iter().all(|p| !p.contains(tok)),
+                "component manifest_paths not scrubbed"
+            );
+            assert!(c.model_card.is_some(), "expected model_card");
+            if let Some(mc) = &c.model_card {
+                assert_model_card_scrubbed(mc, tok);
+            }
+        }
+        let second = report.components.get(1);
+        assert!(second.is_some_and(|c| {
+            c.version == oci_digest
+                && c.purl == oci_purl
+                && c.omnibor_gitoid.as_deref() == Some(valid_gitoid.as_str())
+                && c.external_references.iter().any(|r| r.url == valid_gitoid)
+        }));
+        let serialized = format!("{report:?}");
+        assert!(!serialized.contains(tok), "scrubbed report leaked fixture");
+    }
+
+    #[test]
+    fn scrub_sbom_report_redacts_vulnerability_dependency_and_version_fields() {
+        let tok = concat!("ghp_", "A1b2C3d4E5f6G7h8I9j0K1l2M3n4O5p6Q7r8");
+        let mut report = SbomReport::default();
+
+        report
+            .vulnerabilities
+            .push(uirapia_core::SbomVulnerability::new(
+                "CVE-2026-0001".to_string(),
+                format!("pkg:cargo/model-pkg@1.0.0-{tok}"),
+                format!("model-{tok}"),
+                format!("1.0.0-{tok}"),
+                format!("1.0.1-{tok}"),
+                "cargo".to_string(),
+                format!("Cargo.lock-{tok}"),
+                uirapia_core::Severity::High,
+                format!("summary leaks {tok}"),
+                false,
+                0.1,
+                false,
+                "0".repeat(64),
+            ));
+        report
+            .dependencies
+            .push(uirapia_core::SbomDependencyEdge::new(
+                format!("pkg:cargo/parent@{tok}"),
+                vec![format!("pkg:cargo/child@{tok}")],
+            ));
+        let mut svc = SbomService::new("urn:svc:2".to_string(), "mcp-srv".to_string());
+        svc.version = Some(format!("2.0.0-{tok}"));
+        report.services.push(svc);
+        let mut tool = uirapia_core::SbomToolComponent::new("plugin".to_string());
+        tool.version = Some(format!("3.0.0-{tok}"));
+        report.tool_components.push(tool);
+
+        scrub_sbom_report(&mut report);
+
+        let vuln = report.vulnerabilities.first();
+        assert!(vuln.is_some(), "expected vulnerability");
+        if let Some(v) = vuln {
+            assert!(!v.purl.contains(tok), "vuln.purl not scrubbed");
+            assert!(
+                !v.package_name.contains(tok),
+                "vuln.package_name not scrubbed"
+            );
+            assert!(
+                !v.installed_version.contains(tok),
+                "vuln.installed_version not scrubbed"
+            );
+            assert!(
+                !v.fixed_version.contains(tok),
+                "vuln.fixed_version not scrubbed"
+            );
+            assert!(
+                !v.manifest_path.contains(tok),
+                "vuln.manifest_path not scrubbed"
+            );
+            assert!(!v.summary.contains(tok), "vuln.summary not scrubbed");
+        }
+        let edge = report.dependencies.first();
+        assert!(edge.is_some(), "expected dependency edge");
+        if let Some(e) = edge {
+            assert!(!e.parent_ref.contains(tok), "edge.parent_ref not scrubbed");
+            assert!(
+                e.depends_on.iter().all(|d| !d.contains(tok)),
+                "edge.depends_on not scrubbed"
+            );
+        }
+        assert!(
+            report
+                .services
+                .first()
+                .and_then(|s| s.version.as_deref())
+                .is_some_and(|v| !v.contains(tok)),
+            "service.version not scrubbed"
+        );
+        assert!(
+            report
+                .tool_components
+                .first()
+                .and_then(|t| t.version.as_deref())
+                .is_some_and(|v| !v.contains(tok)),
+            "tool.version not scrubbed"
+        );
+        let serialized = format!("{report:?}");
+        assert!(!serialized.contains(tok), "scrubbed report leaked fixture");
     }
 
     #[test]

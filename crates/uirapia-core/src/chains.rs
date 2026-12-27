@@ -13,7 +13,9 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::fingerprint::compute_fingerprint;
-use crate::model::{EngineKind, Finding, Severity, SourcePosition};
+use crate::model::{
+    Confidence, CweId, EngineKind, Finding, RuleMetadata, Severity, SourcePosition,
+};
 use crate::ssvc::SsvcDecision;
 
 /// Maximum number of active findings inspected by [`correlate_attack_chains`].
@@ -1057,6 +1059,95 @@ pub fn correlate_attack_chains(
     chains
 }
 
+const ADR_0018_URL: &str = "https://fike.github.io/uirapia/docs/adr/0018-deterministic-multi-domain-attack-chain-correlation.html";
+
+/// Returns descriptive [`RuleMetadata`] entries for the five deterministic multi-domain
+/// attack-chain correlation patterns (`UIRAPIA-CHAIN-001..005`, `ADR 0018`).
+///
+/// These metadata records are exposed via `uirapia rules explain` and `MCP`
+/// `uirapia_explain_rule` without expanding the 58 built-in single-engine detection rules list.
+///
+/// # Examples
+///
+/// ```
+/// use uirapia_core::builtin_attack_chain_rules;
+///
+/// let patterns = builtin_attack_chain_rules();
+/// assert_eq!(patterns.len(), 5);
+/// assert_eq!(patterns[0].id, "UIRAPIA-CHAIN-001");
+/// ```
+#[must_use]
+pub fn builtin_attack_chain_rules() -> Vec<RuleMetadata> {
+    let make = |id: &str,
+                engine: EngineKind,
+                severity: Severity,
+                cwe_num: u32,
+                owasp: &str,
+                message: &str,
+                remediation: &str| RuleMetadata {
+        id: id.to_string(),
+        engine,
+        languages: vec!["multi-domain".to_string()],
+        severity,
+        confidence: Confidence::High,
+        cwe: CweId::new(cwe_num),
+        owasp: Some(owasp.to_string()),
+        message: message.to_string(),
+        remediation: remediation.to_string(),
+        references: vec![
+            ADR_0018_URL.to_string(),
+            format!("https://cwe.mitre.org/data/definitions/{cwe_num}.html"),
+        ],
+    };
+    vec![
+        make(
+            "UIRAPIA-CHAIN-001",
+            EngineKind::Iac,
+            Severity::High,
+            284,
+            "A05:2021",
+            "Exposed/Privileged Infrastructure -> Application/Dependency Exploitation: infrastructure exposure or elevated runtime privileges compound an application or non-unreachable dependency weakness in the same workload scope (escalates to Critical/Act for 3-step chains or internet-exposed contexts).",
+            "Remove unnecessary network exposure or privileged runtime settings, patch or isolate the paired application/dependency sink, and verify the chain clears with `uirapia scan`.",
+        ),
+        make(
+            "UIRAPIA-CHAIN-002",
+            EngineKind::Iac,
+            Severity::High,
+            74,
+            "LLM01:2025",
+            "Agent / MCP Surface -> Application Sink or Credential Pivot: an AI agent or MCP configuration risk paired with a reachable pivot sink or credential exposure enables automated agent-assisted pivoting (escalates to Critical/Act for 3-step chains or `UIRAPIA-MCP-003` + credential).",
+            "Pin MCP server dependencies, remove hardcoded credentials from agent configs, sanitize prompt/instruction files, and remediate the paired sink in the same scope.",
+        ),
+        make(
+            "UIRAPIA-CHAIN-003",
+            EngineKind::Secrets,
+            Severity::Critical,
+            798,
+            "A07:2021",
+            "Credential Exposure -> Exposed Runtime or Exploitable Sink: a credential or weak cryptography finding pairs with an exposed runtime, privileged workload, or pivot sink across distinct engines to expand blast radius.",
+            "Rotate and revoke the exposed credential immediately, move secrets to a runtime secret store, upgrade weak cryptographic primitives, and harden the paired exposed or privileged component.",
+        ),
+        make(
+            "UIRAPIA-CHAIN-004",
+            EngineKind::Iac,
+            Severity::High,
+            829,
+            "A08:2021",
+            "CI/CD Supply-Chain Drift -> Untrusted Execution or Token Exposure: unpinned or unbounded CI/CD steps (`UIRAPIA-GHA-001` / `UIRAPIA-SUMEX-004`) paired with untrusted execution or exposed tokens create a software supply-chain compromise path.",
+            "Pin third-party actions to full 40-hex commit SHAs, enforce resource bounds and least-privilege `env_allowlist` / token permissions, and eliminate direct interpolation of untrusted event data in shell steps.",
+        ),
+        make(
+            "UIRAPIA-CHAIN-005",
+            EngineKind::Iac,
+            Severity::High,
+            250,
+            "A05:2021",
+            "Privileged Container/Cloud Posture -> Network or Data Exposure: combining network or unencrypted-data exposure with privileged container or wildcard IAM posture (distinct rule IDs) creates a direct lateral-movement path.",
+            "Disable `privileged: true` / host namespaces and wildcard IAM policies, restrict public ingress, enable encryption at rest and in transit, and verify the chain clears with `uirapia scan`.",
+        ),
+    ]
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1734,5 +1825,31 @@ mod tests {
             correlate_attack_chains(&mut bucket_findings, ChainCorrelationConfig::default());
         assert_eq!(capped.len(), 1);
         assert_eq!(capped.first().map(|c| c.scope.as_str()), Some("s000"));
+    }
+
+    #[test]
+    fn builtin_attack_chain_rules_exposes_all_five_patterns_with_metadata() {
+        let rules = builtin_attack_chain_rules();
+        let ids: Vec<&str> = rules.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "UIRAPIA-CHAIN-001",
+                "UIRAPIA-CHAIN-002",
+                "UIRAPIA-CHAIN-003",
+                "UIRAPIA-CHAIN-004",
+                "UIRAPIA-CHAIN-005",
+            ]
+        );
+        for rule in &rules {
+            assert_eq!(rule.languages, vec!["multi-domain".to_string()]);
+            assert_eq!(rule.confidence, Confidence::High);
+            assert!(rule.cwe.is_some());
+            assert!(rule.owasp.is_some());
+            assert_ne!(rule.message, "");
+            assert_ne!(rule.remediation, "");
+            assert_eq!(rule.references.len(), 2);
+            assert!(rule.references.first().is_some_and(|u| u == ADR_0018_URL));
+        }
     }
 }

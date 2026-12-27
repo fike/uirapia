@@ -214,7 +214,7 @@ OPTIONS:
 ";
 
 const RULES_EXPLAIN_USAGE: &str = "\
-Show detailed metadata and remediation guidance for a single rule.
+Show detailed metadata and remediation guidance for a single detection rule or attack-chain pattern (UIRAPIA-CHAIN-001..005).
 
 USAGE:
     uirapia rules explain <RULE_ID> [OPTIONS]
@@ -998,7 +998,7 @@ fn cmd_rules_explain(args: &[String]) -> Result<ExitCode, CliError> {
     let wanted = rule_id.ok_or_else(|| {
         CliError::Usage("expected `uirapia rules explain <RULE_ID> [OPTIONS]`".to_string())
     })?;
-    let rules = load_active_rules(&custom_rule_paths)?;
+    let rules = workspace_ctx::all_explainable_rules(load_active_rules(&custom_rule_paths)?);
     let Some(rule) = rules.iter().find(|r| r.id.eq_ignore_ascii_case(&wanted)) else {
         let all_ids: Vec<&str> = rules.iter().map(|r| r.id.as_str()).collect();
         let clean = sanitize_terminal_text(&wanted);
@@ -1465,16 +1465,26 @@ fn dispatch() -> Result<ExitCode, CliError> {
     }
 }
 
+fn format_cli_error(err: &CliError) -> (String, ExitCode) {
+    match err {
+        CliError::Usage(msg) => (
+            format!("uirapia error: {}", sanitize_terminal_text(msg)),
+            ExitCode::from(2),
+        ),
+        CliError::Engine(msg) => (
+            format!("uirapia engine error: {}", sanitize_terminal_text(msg)),
+            ExitCode::from(3),
+        ),
+    }
+}
+
 fn main() -> ExitCode {
     match dispatch() {
         Ok(code) => code,
-        Err(CliError::Usage(msg)) => {
-            let _ = writeln!(io::stderr(), "uirapia error: {msg}");
-            ExitCode::from(2)
-        }
-        Err(CliError::Engine(msg)) => {
-            let _ = writeln!(io::stderr(), "uirapia engine error: {msg}");
-            ExitCode::from(3)
+        Err(err) => {
+            let (line, code) = format_cli_error(&err);
+            let _ = writeln!(io::stderr(), "{line}");
+            code
         }
     }
 }
@@ -2021,5 +2031,18 @@ mod tests {
                 assert_eq!(act.map(|v| v.analysis.state.as_str()), Some("in_triage"));
             }
         }
+    }
+
+    #[test]
+    fn format_cli_error_sanitizes_ansi_and_bidi_for_usage_and_engine_errors() {
+        let (usage_line, usage_code) =
+            format_cli_error(&CliError::Usage("bad\x1b[31m\u{202E}flag".to_string()));
+        assert_eq!(usage_code, ExitCode::from(2));
+        assert_eq!(usage_line, "uirapia error: badflag");
+
+        let (eng_line, eng_code) =
+            format_cli_error(&CliError::Engine("boom\x1b[1;31m\u{202D}io".to_string()));
+        assert_eq!(eng_code, ExitCode::from(3));
+        assert_eq!(eng_line, "uirapia engine error: boomio");
     }
 }

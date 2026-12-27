@@ -557,3 +557,149 @@ fn subdir_exclude_rebasing_and_windows_backslashes_match_across_scan_and_advisor
         o.status.code() == Some(1) && stdout.contains("ignored.py")
     }));
 }
+
+#[test]
+fn cli_rules_explain_attack_chains_stale_advisories_text_and_stderr_sanitization() {
+    let Ok(tmp) = TempDir::new() else { return };
+    let root = tmp.path();
+    let home = root.join("home");
+    assert!(fs::create_dir_all(&home).is_ok());
+
+    for id in [
+        "UIRAPIA-CHAIN-001",
+        "UIRAPIA-CHAIN-002",
+        "UIRAPIA-CHAIN-003",
+        "UIRAPIA-CHAIN-004",
+        "UIRAPIA-CHAIN-005",
+    ] {
+        let out = isolated_cmd(&home)
+            .args(["rules", "explain", id, "--format=json"])
+            .output();
+        assert!(out.is_ok_and(|o| {
+            let val: Value = serde_json::from_slice(&o.stdout).unwrap_or(Value::Null);
+            o.status.code() == Some(0) && val.get("id").and_then(Value::as_str) == Some(id)
+        }));
+    }
+    let text_explain = isolated_cmd(&home)
+        .args(["rules", "explain", "UIRAPIA-CHAIN-001"])
+        .output();
+    assert!(text_explain.is_ok_and(|o| {
+        let txt = String::from_utf8_lossy(&o.stdout);
+        o.status.code() == Some(0) && txt.contains("Rule:        UIRAPIA-CHAIN-001")
+    }));
+    let chain_typo = isolated_cmd(&home)
+        .args(["rules", "explain", "UIRAPIA-CHAIN-009"])
+        .output();
+    assert!(chain_typo.is_ok_and(|o| {
+        let err = String::from_utf8_lossy(&o.stderr);
+        o.status.code() == Some(2) && err.contains("did you mean `UIRAPIA-CHAIN-001`?")
+    }));
+
+    assert!(
+        fs::write(
+            root.join("Cargo.lock"),
+            "[[package]]\nname = \"demo\"\nversion = \"0.1.0\"\n"
+        )
+        .is_ok()
+    );
+    let cache = root.join(".uirapia-advisories.json");
+    assert!(fs::write(&cache, "[]").is_ok());
+    if let Ok(file) = fs::OpenOptions::new().write(true).open(&cache) {
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(200 * 3600);
+        let _ = file.set_modified(old);
+    }
+    let stale = isolated_cmd(&home)
+        .args(["advisories", "status"])
+        .arg(root)
+        .output();
+    assert!(stale.is_ok_and(|o| {
+        let txt = String::from_utf8_lossy(&o.stdout);
+        o.status.code() == Some(0)
+            && txt.contains("stale (0 cached record(s), 200h old > 168h limit)")
+            && !txt.contains("SSVC Vulnrichment")
+            && txt.contains("Vulnrichment SSVC:")
+            && txt.contains("Sync recommended: true (run 'uirapia advisories sync ")
+    }));
+
+    let bad_path = "missing-\x1b[31m\u{202E}file";
+    for args in [
+        vec!["scan", bad_path],
+        vec!["advisories", "status", bad_path],
+    ] {
+        let out = isolated_cmd(&home).args(&args).output();
+        assert!(out.is_ok_and(|o| {
+            let err = String::from_utf8_lossy(&o.stderr);
+            o.status.code() == Some(2)
+                && o.stdout.is_empty()
+                && !err.contains('\x1b')
+                && !err.contains('\u{202E}')
+        }));
+    }
+}
+
+#[test]
+fn cli_sbom_supports_vex_and_ignore_vendor_vex_end_to_end() {
+    let Ok(tmp) = TempDir::new() else { return };
+    let root = tmp.path();
+    let home = root.join("home");
+    assert!(fs::create_dir_all(&home).is_ok());
+    assert!(
+        fs::write(
+            root.join("Cargo.lock"),
+            "[[package]]\nname = \"openssl\"\nversion = \"0.10.50\"\n"
+        )
+        .is_ok()
+    );
+    assert!(fs::create_dir_all(root.join("src")).is_ok());
+    assert!(
+        fs::write(
+            root.join("src/lib.rs"),
+            "use openssl::ssl::SslConnector;\npub fn f() {}\n"
+        )
+        .is_ok()
+    );
+    let vendor_vex = root.join("vendor.openvex.json");
+    assert!(
+        fs::write(
+            &vendor_vex,
+            r#"{"@context":"https://openvex.dev/ns/v0.2.0","@id":"https://vendor.example/vex/1","author":"vendor","timestamp":"2026-01-01T00:00:00Z","version":1,"statements":[{"vulnerability":{"name":"CVE-2023-2650"},"products":[{"@id":"pkg:cargo/openssl@0.10.50"}],"status":"not_affected","justification":"vulnerable_code_not_in_execute_path"}]}"#
+        )
+        .is_ok()
+    );
+    let root_s = root.to_string_lossy();
+    let vex_s = vendor_vex.to_string_lossy();
+
+    let reject_bare = isolated_cmd(&home)
+        .args(["sbom", root_s.as_ref(), "--vex", vex_s.as_ref()])
+        .output();
+    assert!(reject_bare.is_ok_and(|o| o.status.code() == Some(2) && o.stdout.is_empty()));
+
+    let with_vex = isolated_cmd(&home)
+        .args([
+            "sbom",
+            root_s.as_ref(),
+            "--with-vex",
+            "--vex",
+            vex_s.as_ref(),
+        ])
+        .output();
+    assert!(with_vex.is_ok_and(|o| {
+        o.status.code() == Some(0)
+            && String::from_utf8_lossy(&o.stdout).contains("\"state\": \"not_affected\"")
+    }));
+
+    let ignored = isolated_cmd(&home)
+        .args([
+            "sbom",
+            root_s.as_ref(),
+            "--with-vex",
+            "--vex",
+            vex_s.as_ref(),
+            "--ignore-vendor-vex",
+        ])
+        .output();
+    assert!(ignored.is_ok_and(|o| {
+        o.status.code() == Some(0)
+            && !String::from_utf8_lossy(&o.stdout).contains("\"state\": \"not_affected\"")
+    }));
+}

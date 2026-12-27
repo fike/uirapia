@@ -388,6 +388,7 @@ export default definePipeline({
         "Cargo.toml",
         "Cargo.lock",
         ".cargo/config.toml",
+        ".cargo/mutants.toml",
         "uirapia.toml",
         "deny.toml",
         ".gitattributes",

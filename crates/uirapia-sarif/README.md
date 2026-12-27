@@ -8,8 +8,8 @@
 
 ```toml
 [dependencies]
-uirapia-sarif = "0.3"
-uirapia-core = "0.3"
+uirapia-sarif = "0.4"
+uirapia-core = "0.4"
 ```
 
 ## Example
@@ -17,7 +17,7 @@ uirapia-core = "0.3"
 ```rust
 use uirapia_sarif::{findings_to_sarif, parse_sarif_json, to_sarif_json_pretty};
 
-let log = findings_to_sarif(&[], &[], "0.3.0");
+let log = findings_to_sarif(&[], &[], "0.4.0");
 let json = to_sarif_json_pretty(&log).expect("serialize SARIF");
 let parsed = parse_sarif_json(&json).expect("parse SARIF");
 assert_eq!(parsed.version, "2.1.0");

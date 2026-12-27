@@ -8,7 +8,7 @@ Built-in offline Model Context Protocol (`MCP`) server loop, JSON-RPC schema val
 
 ```toml
 [dependencies]
-uirapia-mcp = "0.3"
+uirapia-mcp = "0.4"
 ```
 
 ## Example

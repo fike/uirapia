@@ -8,8 +8,8 @@ Infrastructure-as-Code (`Dockerfile`, `Kubernetes`/`Helm`, `Terraform`/`OpenTofu
 
 ```toml
 [dependencies]
-uirapia-iac = "0.3"
-uirapia-core = "0.3"
+uirapia-iac = "0.4"
+uirapia-core = "0.4"
 ```
 
 ## Example

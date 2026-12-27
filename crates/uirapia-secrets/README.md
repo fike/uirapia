@@ -8,7 +8,7 @@ Contextual secret scanner using `AhoCorasick` SIMD prefiltering, bounded `regex`
 
 ```toml
 [dependencies]
-uirapia-secrets = "0.3"
+uirapia-secrets = "0.4"
 ```
 
 ## Example

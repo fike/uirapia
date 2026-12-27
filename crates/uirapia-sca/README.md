@@ -8,8 +8,8 @@ Lockfile and manifest parser (16 ecosystems), `OSV.dev` / `EPSS` / `CISA KEV` ad
 
 ```toml
 [dependencies]
-uirapia-sca = "0.3"
-uirapia-core = "0.3"
+uirapia-sca = "0.4"
+uirapia-core = "0.4"
 ```
 
 ## Example

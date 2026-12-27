@@ -928,7 +928,7 @@ checksum = "b6f5e870be6c3b371b77fe0ee0bafb859fa4964b4404c27de1d380043c4dda20"
 
 [[package]]
 name = "uirapia"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "rayon",
  "serde",
@@ -947,7 +947,7 @@ dependencies = [
 
 [[package]]
 name = "uirapia-core"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "ignore",
  "proptest",
@@ -961,7 +961,7 @@ dependencies = [
 
 [[package]]
 name = "uirapia-iac"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "aho-corasick",
  "proptest",
@@ -973,7 +973,7 @@ dependencies = [
 
 [[package]]
 name = "uirapia-lsp"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "serde_json",
  "uirapia-core",
@@ -981,7 +981,7 @@ dependencies = [
 
 [[package]]
 name = "uirapia-mcp"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "serde_json",
  "uirapia-core",
@@ -989,7 +989,7 @@ dependencies = [
 
 [[package]]
 name = "uirapia-sarif"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "proptest",
  "serde",
@@ -1000,7 +1000,7 @@ dependencies = [
 
 [[package]]
 name = "uirapia-sast"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "aho-corasick",
  "proptest",
@@ -1022,7 +1022,7 @@ dependencies = [
 
 [[package]]
 name = "uirapia-sca"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "flate2",
  "proptest",
@@ -1038,7 +1038,7 @@ dependencies = [
 
 [[package]]
 name = "uirapia-secrets"
-version = "0.3.0"
+version = "0.4.0"
 dependencies = [
  "aho-corasick",
  "proptest",
@@ -1226,7 +1226,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.3.0"
+version = "0.4.0"
 
 [[package]]
 name = "zeroize"

@@ -8,7 +8,7 @@ Core domain model, single-pass workspace walker, UTF-8/UTF-16 `LineIndex`, `uira
 
 ```toml
 [dependencies]
-uirapia-core = "0.3"
+uirapia-core = "0.4"
 ```
 
 ## Example

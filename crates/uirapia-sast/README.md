@@ -8,8 +8,8 @@ Tree-sitter CST/AST static application security testing (SAST) engine, intraproc
 
 ```toml
 [dependencies]
-uirapia-sast = "0.3"
-uirapia-core = "0.3"
+uirapia-sast = "0.4"
+uirapia-core = "0.4"
 ```
 
 ## Example

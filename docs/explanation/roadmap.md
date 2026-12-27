@@ -14,7 +14,7 @@ This document defines Uirapia's 12-month+ engineering roadmap, explicit architec
 - **Extensible SAST & Exploitability Sync ([ADR 0011](../adr/0011-declarative-yaml-custom-sast-rules.md), [ADR 0012](../adr/0012-live-epss-kev-sync-and-pnpm-yarn-lockfiles.md)):** Declarative YAML custom `Tree-sitter` rules (`--rules`, `[rules].dirs`), live `FIRST.org` EPSS (`epss` + `epss_percentile`) + `CISA KEV` sync, and `pnpm-lock.yaml` / `yarn.lock` lockfile parsers.
 - **OpenSSF Best Practices & Scorecard Hardening:** SHA-pinned GitHub Actions + CodeQL, Sigstore Cosign (with Rekor v2 failover) + SLSA release attestations, Private Vulnerability Reporting, formal Assurance Case, and `>= 80%` statement coverage CI enforcement.
 
-### `v0.3.0` (`2026-12-17` — Released Stable)
+### `v0.3.0` (`2026-12-17` — Released)
 Tracked in [Milestone `v0.3.0`](https://github.com/fike/uirapia/milestone/2):
 
 - **Bounded `bun.lock` JSONC Parser ([#70](https://github.com/fike/uirapia/issues/70)):**
@@ -38,7 +38,7 @@ Tracked in [Milestone `v0.3.0`](https://github.com/fike/uirapia/milestone/2):
 - **Built-in Sumex Pipeline Rules (`UIRAPIA-SUMEX-001..004`) ([#58](https://github.com/fike/uirapia/issues/58), [#139](https://github.com/fike/uirapia/issues/139), [#172](https://github.com/fike/uirapia/issues/172)):**
   - Audits `.sumex/pipeline.ts` for shell bypasses, `env_allowlist` secret leaks, `workdir`/`outputs`/cache escapes, and missing `evalStep` resource/prompt-injection guardrails (`52` -> `56` built-in rules).
 
-### `v0.4.0` (Implemented on `main` — Pre-Release Stabilization)
+### `v0.4.0` (`2026-12-27` — Released Stable)
 Tracked in [Milestone `v0.4.0`](https://github.com/fike/uirapia/milestone/4) and specified in ADRs `0014`–`0018` below:
 - **Compact `CISA Vulnrichment` SSVC Signal Index ([#22](https://github.com/fike/uirapia/issues/22), [ADR 0014](../adr/0014-compact-cisa-vulnrichment-ssvc-index.md)):** Sync compact `exploitation`, `automatable`, and `technical_impact` signals from CISA's public CVE enrichment feed while keeping `uirapia scan` offline by default.
 - **Deterministic `SSVC v2.1` & `CISA BOD 26-04` Engine ([#23](https://github.com/fike/uirapia/issues/23), [ADR 0015](../adr/0015-deterministic-ssvc-v2-1-and-cisa-bod-26-04-engine.md)):** Evaluate *Stakeholder-Specific Vulnerability Categorization* (`Act` / `Attend` / `Track*` / `Track`) prioritization trees aligned with CISA Binding Operational Directive 26-04 against `[context]` settings in `uirapia.toml`.
@@ -60,7 +60,7 @@ Tracked in [Milestone `v0.4.0`](https://github.com/fike/uirapia/milestone/4) and
 
 ## 3. Maintenance & Upgrade Path Policy
 
-- **Supported Releases:** The latest minor release series (`0.3.x` / `main`) receives active feature updates, advisory definitions, and rapid security fixes (`<= 14–30` day CVD SLA in [`SECURITY.md`](https://github.com/fike/uirapia/blob/main/SECURITY.md)). Critical security vulnerabilities trigger immediate patch releases.
+- **Supported Releases:** The latest minor release series (`0.4.x` / `main`) receives active feature updates, advisory definitions, and rapid security fixes (`<= 14–30` day CVD SLA in [`SECURITY.md`](https://github.com/fike/uirapia/blob/main/SECURITY.md)). Critical security vulnerabilities trigger immediate patch releases.
 - **Schema Compatibility:** `.uirapia-baseline.json`, `OpenVEX v0.2.0`, `CycloneDX 1.6`, `SARIF 2.1.0`, and `uirapia.toml` preserve backward-compatible field additions (`#[serde(default)]`) across minor versions; any breaking CLI or configuration changes are documented with explicit step-by-step migration notes in [`CHANGELOG.md`](https://github.com/fike/uirapia/blob/main/CHANGELOG.md) and [Releases Reference](../reference/releases.md).
 - **In-Place Upgrade & Clean Removal:**
   - Re-run `install.sh --version <vX.Y.Z>` or `cargo install uirapia --locked` to upgrade cleanly in place.

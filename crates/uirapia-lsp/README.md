@@ -8,7 +8,7 @@ Built-in synchronous Language Server Protocol (`LSP 3.17`) engine for real-time 
 
 ```toml
 [dependencies]
-uirapia-lsp = "0.3"
+uirapia-lsp = "0.4"
 ```
 
 ## Example

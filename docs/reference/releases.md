@@ -8,32 +8,33 @@ This reference tracks every published release of **Uirapia**, pre-built cross-pl
 
 | Version | Release Date | Status | Built-in Rules | Distribution Channels | Checksums & Signatures |
 | :--- | :--- | :--- | ---: | :--- | :--- |
-| **[`v0.3.0`](https://github.com/fike/uirapia/releases/tag/v0.3.0)** | `2026-12-17` | **Latest Stable** | `56` (`27` SAST + YAML packs, `4` Secrets, `1` SCA, `24` IaC/Cloud/OCI/CI/MCP) | [GitHub Releases](https://github.com/fike/uirapia/releases/tag/v0.3.0) · [`crates.io`](https://crates.io/crates/uirapia) · `install.sh` | [`SHA256SUMS.txt`](https://github.com/fike/uirapia/releases/download/v0.3.0/SHA256SUMS.txt) · [`Sigstore`](https://github.com/fike/uirapia/releases/download/v0.3.0/SHA256SUMS.txt.sigstore.json) |
+| **[`v0.4.0`](https://github.com/fike/uirapia/releases/tag/v0.4.0)** | `2026-12-27` | **Latest Stable** | `58` (`29` SAST + YAML packs, `4` Secrets, `1` SCA, `24` IaC/Cloud/OCI/CI/MCP) | [GitHub Releases](https://github.com/fike/uirapia/releases/tag/v0.4.0) · [`crates.io`](https://crates.io/crates/uirapia) · `install.sh` | [`SHA256SUMS.txt`](https://github.com/fike/uirapia/releases/download/v0.4.0/SHA256SUMS.txt) · [`Sigstore`](https://github.com/fike/uirapia/releases/download/v0.4.0/SHA256SUMS.txt.sigstore.json) |
+| **[`v0.3.0`](https://github.com/fike/uirapia/releases/tag/v0.3.0)** | `2026-12-17` | Published | `56` (`27` SAST + YAML packs, `4` Secrets, `1` SCA, `24` IaC/Cloud/OCI/CI/MCP) | [GitHub Releases](https://github.com/fike/uirapia/releases/tag/v0.3.0) · [`crates.io`](https://crates.io/crates/uirapia) · `install.sh` | [`SHA256SUMS.txt`](https://github.com/fike/uirapia/releases/download/v0.3.0/SHA256SUMS.txt) · [`Sigstore`](https://github.com/fike/uirapia/releases/download/v0.3.0/SHA256SUMS.txt.sigstore.json) |
 | **[`v0.2.1`](https://github.com/fike/uirapia/releases/tag/v0.2.1)** | `2026-12-12` | Published | `52` (`27` SAST + YAML packs, `4` Secrets, `1` SCA, `20` IaC/Cloud/OCI/MCP) | [GitHub Releases](https://github.com/fike/uirapia/releases/tag/v0.2.1) · [`crates.io`](https://crates.io/crates/uirapia) · `install.sh` | [`SHA256SUMS.txt`](https://github.com/fike/uirapia/releases/download/v0.2.1/SHA256SUMS.txt) · [`Sigstore`](https://github.com/fike/uirapia/releases/download/v0.2.1/SHA256SUMS.txt.sigstore.json) |
 | **[`v0.2.0`](https://github.com/fike/uirapia/releases/tag/v0.2.0)** | `2026-12-11` | Published | `52` (`27` SAST + YAML packs, `4` Secrets, `1` SCA, `20` IaC/Cloud/OCI/MCP) | [GitHub Releases](https://github.com/fike/uirapia/releases/tag/v0.2.0) · [`crates.io`](https://crates.io/crates/uirapia) · `install.sh` | [`SHA256SUMS.txt`](https://github.com/fike/uirapia/releases/download/v0.2.0/SHA256SUMS.txt) · [`Sigstore`](https://github.com/fike/uirapia/releases/download/v0.2.0/SHA256SUMS.txt.sigstore.json) |
 | **[`v0.1.0`](https://github.com/fike/uirapia/releases/tag/v0.1.0)** | `2026-12-06` | Published | `39` (`27` SAST, `4` Secrets, `1` SCA, `7` IaC/MCP) | [GitHub Releases](https://github.com/fike/uirapia/releases/tag/v0.1.0) · [`crates.io`](https://crates.io/crates/uirapia) · `install.sh` | [`SHA256SUMS.txt`](https://github.com/fike/uirapia/releases/download/v0.1.0/SHA256SUMS.txt) |
 
-## 2. Pre-Built Archives (`v0.3.0`)
+## 2. Pre-Built Archives (`v0.4.0`)
 
 Every tagged release publishes 6 target archives. Per [ADR 0013](../adr/0013-sumex-osxcross-macos-release-builds.md), [`.github/workflows/release.yml`](https://github.com/fike/uirapia/blob/main/.github/workflows/release.yml) builds Linux and Windows binaries on GitHub Actions (`SHA256SUMS.txt` + GitHub SLSA Build Provenance + Sigstore Cosign), while macOS (`aarch64-apple-darwin`, `x86_64-apple-darwin`) archives are cross-built on the private Sumex `osxcross` worker (`cargo xtask release-macos`, indexed in `SHA256SUMS.macos.txt`), with `workflow_dispatch` `include_macos=true` retained as an emergency GitHub `macos-15` fallback (`v0.1.0`–`v0.3.0` include all 6 targets inside `SHA256SUMS.txt`):
 
 | Platform | Architecture | Rust Target Triple | Archive |
 | :--- | :--- | :--- | :--- |
-| **Linux** | `x86_64` (`AMD64`) | `x86_64-unknown-linux-gnu` | [`uirapia-v0.3.0-x86_64-unknown-linux-gnu.tar.gz`](https://github.com/fike/uirapia/releases/download/v0.3.0/uirapia-v0.3.0-x86_64-unknown-linux-gnu.tar.gz) |
-| **Linux** | `ARM64` (`AArch64`) | `aarch64-unknown-linux-gnu` | [`uirapia-v0.3.0-aarch64-unknown-linux-gnu.tar.gz`](https://github.com/fike/uirapia/releases/download/v0.3.0/uirapia-v0.3.0-aarch64-unknown-linux-gnu.tar.gz) |
-| **macOS** | `ARM64` (`Apple Silicon`) | `aarch64-apple-darwin` | [`uirapia-v0.3.0-aarch64-apple-darwin.tar.gz`](https://github.com/fike/uirapia/releases/download/v0.3.0/uirapia-v0.3.0-aarch64-apple-darwin.tar.gz) |
-| **macOS** | `x86_64` (`Intel`) | `x86_64-apple-darwin` | [`uirapia-v0.3.0-x86_64-apple-darwin.tar.gz`](https://github.com/fike/uirapia/releases/download/v0.3.0/uirapia-v0.3.0-x86_64-apple-darwin.tar.gz) |
-| **Windows** | `x86_64` (`AMD64`) | `x86_64-pc-windows-msvc` | [`uirapia-v0.3.0-x86_64-pc-windows-msvc.zip`](https://github.com/fike/uirapia/releases/download/v0.3.0/uirapia-v0.3.0-x86_64-pc-windows-msvc.zip) |
-| **Windows** | `ARM64` (`AArch64`) | `aarch64-pc-windows-msvc` | [`uirapia-v0.3.0-aarch64-pc-windows-msvc.zip`](https://github.com/fike/uirapia/releases/download/v0.3.0/uirapia-v0.3.0-aarch64-pc-windows-msvc.zip) |
+| **Linux** | `x86_64` (`AMD64`) | `x86_64-unknown-linux-gnu` | [`uirapia-v0.4.0-x86_64-unknown-linux-gnu.tar.gz`](https://github.com/fike/uirapia/releases/download/v0.4.0/uirapia-v0.4.0-x86_64-unknown-linux-gnu.tar.gz) |
+| **Linux** | `ARM64` (`AArch64`) | `aarch64-unknown-linux-gnu` | [`uirapia-v0.4.0-aarch64-unknown-linux-gnu.tar.gz`](https://github.com/fike/uirapia/releases/download/v0.4.0/uirapia-v0.4.0-aarch64-unknown-linux-gnu.tar.gz) |
+| **macOS** | `ARM64` (`Apple Silicon`) | `aarch64-apple-darwin` | [`uirapia-v0.4.0-aarch64-apple-darwin.tar.gz`](https://github.com/fike/uirapia/releases/download/v0.4.0/uirapia-v0.4.0-aarch64-apple-darwin.tar.gz) |
+| **macOS** | `x86_64` (`Intel`) | `x86_64-apple-darwin` | [`uirapia-v0.4.0-x86_64-apple-darwin.tar.gz`](https://github.com/fike/uirapia/releases/download/v0.4.0/uirapia-v0.4.0-x86_64-apple-darwin.tar.gz) |
+| **Windows** | `x86_64` (`AMD64`) | `x86_64-pc-windows-msvc` | [`uirapia-v0.4.0-x86_64-pc-windows-msvc.zip`](https://github.com/fike/uirapia/releases/download/v0.4.0/uirapia-v0.4.0-x86_64-pc-windows-msvc.zip) |
+| **Windows** | `ARM64` (`AArch64`) | `aarch64-pc-windows-msvc` | [`uirapia-v0.4.0-aarch64-pc-windows-msvc.zip`](https://github.com/fike/uirapia/releases/download/v0.4.0/uirapia-v0.4.0-aarch64-pc-windows-msvc.zip) |
 
-Verify Linux/Windows archives (and `v0.1.0`–`v0.3.0` macOS archives) against [`SHA256SUMS.txt`](https://github.com/fike/uirapia/releases/download/v0.3.0/SHA256SUMS.txt); on macOS releases built via Sumex `osxcross` ([ADR 0013](../adr/0013-sumex-osxcross-macos-release-builds.md)), `install.sh` checks `SHA256SUMS.txt` first and falls back automatically to `SHA256SUMS.macos.txt`:
+Verify Linux/Windows archives (and `v0.1.0`–`v0.3.0` macOS archives) against [`SHA256SUMS.txt`](https://github.com/fike/uirapia/releases/download/v0.4.0/SHA256SUMS.txt); on macOS releases built via Sumex `osxcross` ([ADR 0013](../adr/0013-sumex-osxcross-macos-release-builds.md)), `install.sh` checks `SHA256SUMS.txt` first and falls back automatically to `SHA256SUMS.macos.txt`:
 
 ```bash
-curl -fsSLO https://github.com/fike/uirapia/releases/download/v0.3.0/uirapia-v0.3.0-x86_64-unknown-linux-gnu.tar.gz
-curl -fsSLO https://github.com/fike/uirapia/releases/download/v0.3.0/SHA256SUMS.txt
+curl -fsSLO https://github.com/fike/uirapia/releases/download/v0.4.0/uirapia-v0.4.0-x86_64-unknown-linux-gnu.tar.gz
+curl -fsSLO https://github.com/fike/uirapia/releases/download/v0.4.0/SHA256SUMS.txt
 sha256sum --check --ignore-missing SHA256SUMS.txt
-tar -xzf uirapia-v0.3.0-x86_64-unknown-linux-gnu.tar.gz
-sudo install -m 755 uirapia-v0.3.0-x86_64-unknown-linux-gnu/uirapia /usr/local/bin/uirapia
+tar -xzf uirapia-v0.4.0-x86_64-unknown-linux-gnu.tar.gz
+sudo install -m 755 uirapia-v0.4.0-x86_64-unknown-linux-gnu/uirapia /usr/local/bin/uirapia
 ```
 
 ### Cryptographic Signature & SLSA Build Provenance Verification (`v0.2.0+`)
@@ -44,11 +45,11 @@ Releases signed by [`.github/workflows/release.yml`](https://github.com/fike/uir
 
 ```bash
 # 1. Verify GitHub SLSA Build Provenance attestation for a downloaded release archive
-gh attestation verify uirapia-v0.3.0-x86_64-unknown-linux-gnu.tar.gz --repo fike/uirapia
+gh attestation verify uirapia-v0.4.0-x86_64-unknown-linux-gnu.tar.gz --repo fike/uirapia
 
 # 2. Verify keyless Sigstore Cosign bundle for SHA256SUMS.txt (pass --use-signed-timestamps for Rekor v2 + TSA bundles)
-curl -fsSLO https://github.com/fike/uirapia/releases/download/v0.3.0/SHA256SUMS.txt
-curl -fsSLO https://github.com/fike/uirapia/releases/download/v0.3.0/SHA256SUMS.txt.sigstore.json
+curl -fsSLO https://github.com/fike/uirapia/releases/download/v0.4.0/SHA256SUMS.txt
+curl -fsSLO https://github.com/fike/uirapia/releases/download/v0.4.0/SHA256SUMS.txt.sigstore.json
 cosign verify-blob \
   --use-signed-timestamps \
   --bundle SHA256SUMS.txt.sigstore.json \
@@ -63,7 +64,7 @@ cosign verify-blob \
 
 ```bash
 # Stage into a package root using standard POSIX variables
-DESTDIR=/tmp/pkgroot PREFIX=/usr/local sh install.sh --version v0.3.0
+DESTDIR=/tmp/pkgroot PREFIX=/usr/local sh install.sh --version v0.4.0
 
 # Remove installed binary cleanly
 sh install.sh --uninstall
@@ -74,6 +75,25 @@ cargo uninstall uirapia
 ```
 
 ## 3. Release Notes
+
+### `v0.4.0` (`2026-12-27`) — `SSVC v2.1`, `OASIS CSAF 2.0`, `AIBOM` + `OmniBOR`, Attack Chains & Editorial Docs
+
+- **Compact `CISA Vulnrichment` SSVC Index & Deterministic `SSVC v2.1` / `BOD 26-04` Engine (`#22`, `#23`, [ADR 0014](../adr/0014-compact-cisa-vulnrichment-ssvc-index.md), [ADR 0015](../adr/0015-deterministic-ssvc-v2-1-and-cisa-bod-26-04-engine.md)):**
+  - Dual-mode `--vulnrichment-url` sync packing `exploitation`, `automatable`, and `technical_impact` into compact 1-byte `SsvcSignals` inside `.uirapia-advisories.json` while keeping `uirapia scan` offline by default.
+  - Pure `O(1)` 36-row CISA SSVC v2.1 evaluation table with `[context]` (`internet_exposed`, `mission_impact`), `CISA BOD 26-04` SLAs (`3 days & forensic triage`, `14 days`, `60 days`, scheduled upgrade), `--fail-on-ssvc <act|attend|track-star>`, and mandatory `vex_justification` when suppressing `Act` findings via `uirapia_triage_vex`.
+- **Multi-Source `OASIS CSAF 2.0` (`csaf_vex`) Ingestion & Precedence (`#24`, [ADR 0016](../adr/0016-multi-source-oasis-csaf-2-0-vex-ingestion-and-precedence.md)):**
+  - Repeatable `--vex <FILE_OR_DIR>` and strict fail-closed `--ignore-vendor-vex` across `uirapia scan`, `uirapia image`, and `uirapia sbom` (`--with-vex` / `--format openvex`), with concrete `CPE 2.3` parsing, distro isolation, and deterministic precedence (`local_openvex` > `vendor_csaf` > `external_openvex` > `ast_unreachable`).
+- **Unified `CycloneDX 1.6` `AIBOM` & `OmniBOR` Identities (`#25`, [ADR 0017](../adr/0017-cyclonedx-1-6-aibom-and-omnibor-artifact-hashes.md)):**
+  - Default SBOM + **AIBOM** output with `SHA-256` and `OmniBOR` (`gitoid:blob:sha256`) hashes across lockfiles, agent skills/instructions, AI model configs/weights, streaming OCI layers, and opt-in verified plugins (`--include-plugins`), with redacted `MCP` `services[]` and `--no-aibom` opt-out.
+- **Deterministic Multi-Domain Attack-Chain Correlation (`#26`, [ADR 0018](../adr/0018-deterministic-multi-domain-attack-chain-correlation.md)):**
+  - Bounded $O(N)$ post-VEX correlation (`UIRAPIA-CHAIN-001..005`) emitted without mutating individual severities, fingerprints, or `SSVC` decisions (opt out via `--no-chains`, `[chains]`, or MCP `include_chains: false`).
+- **Two New Rust SAST Rules, Corpus/Fuzz Expansion & Footprint Reduction (`#257`, `#262`, `#289`, `#290`):**
+  - Added `UIRAPIA-RS-002` (disabled TLS verification) and `UIRAPIA-RS-003` (hardcoded crypto keys/nonces/IVs), bringing the catalog to **`58` built-in rules** and `testdata/corpus` to **`121/121` exact TP / `0` FP** (`58` fixtures / `23` manifests).
+  - Added `fuzz_sast_tree_sitter` (6th fuzz target) with 33 tracked adversarial corpus seeds (`fuzz_corpus_replay`), PR-scoped `cargo mutants --in-diff`, opt-in `--max-line-bytes` / `--slow-files-ms`, and release profile tuning reducing binary size from `19.67 MiB` to **`17.73 MiB`**.
+- **Pre-`v0.4.0` Hardening, Non-Specialist Docs & Editorial Blueprint SVGs (`#350`, `#351`–`#372`, `#374`, `#397`–`#399`):**
+  - Closed security, reliability, protocol, CI/release, and web accessibility audit items (including `--locked` `fuzz` Clippy, headless Chrome/CDP `build-site --require-browser`, and `publish-crates.yml` tag validation).
+  - Added AppSec & SAST 101 primer, persona-based docs routing, *Reading & Fixing Findings* tutorial, `v0.4.0` flag parity across how-to/security guides, and 8 unified Light/Dark Editorial Blueprint SVG diagrams.
+  - *`0.3.x -> 0.4.0` migration:* JSON, `SARIF 2.1.0`, `CycloneDX 1.6`, `OpenVEX v0.2.0`, and `uirapia.toml` changes remain additive and backward-compatible; Rust library crate versions bump `0.3 -> 0.4` (`uirapia-core`, `uirapia-sast`, `uirapia-secrets`, `uirapia-sca`, `uirapia-iac`, `uirapia-sarif`, `uirapia-lsp`, `uirapia-mcp`).
 
 ### `v0.3.0` (`2026-12-17`) — Polyglot SCA (`bun.lock`), Structural `v2` Fingerprints, Sumex Auditing & Engine Hardening
 

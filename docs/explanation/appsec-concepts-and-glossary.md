@@ -163,7 +163,7 @@ Official Uirapia releases (`v0.2.0+`) publish two independent cryptographic proo
 
 ## 4. Operational Risk, VEX, and AI Supply-Chain Standards (`v0.4.0`)
 
-The following `v0.4.0` standards are implemented on `main` (see [ADR 0014](../adr/0014-compact-cisa-vulnrichment-ssvc-index.md), [ADR 0015](../adr/0015-deterministic-ssvc-v2-1-and-cisa-bod-26-04-engine.md), [ADR 0016](../adr/0016-multi-source-oasis-csaf-2-0-vex-ingestion-and-precedence.md), [ADR 0017](../adr/0017-cyclonedx-1-6-aibom-and-omnibor-artifact-hashes.md), [ADR 0018](../adr/0018-deterministic-multi-domain-attack-chain-correlation.md), and the [Project Roadmap](./roadmap.md)):
+The following standards ship in `v0.4.0` (see [ADR 0014](../adr/0014-compact-cisa-vulnrichment-ssvc-index.md), [ADR 0015](../adr/0015-deterministic-ssvc-v2-1-and-cisa-bod-26-04-engine.md), [ADR 0016](../adr/0016-multi-source-oasis-csaf-2-0-vex-ingestion-and-precedence.md), [ADR 0017](../adr/0017-cyclonedx-1-6-aibom-and-omnibor-artifact-hashes.md), [ADR 0018](../adr/0018-deterministic-multi-domain-attack-chain-correlation.md), and the [Project Roadmap](./roadmap.md)):
 
 ![Multi-Source VEX Precedence and SSVC v2.1 Decision Flow](../assets/ssvc-vex-decision-flow.svg)
 

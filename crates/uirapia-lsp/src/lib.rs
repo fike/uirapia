@@ -13,8 +13,8 @@ use std::time::SystemTime;
 use serde_json::{Map, Value, json};
 use uirapia_core::{
     DEFAULT_MAX_FILE_BYTES, Finding, UirapiaConfig, apply_lsp_utf16_change,
-    discover_workspace_root, ensure_no_symlink_between, load_scanned_file, normalize_rel_path,
-    read_bounded_regular_file, sanitize_terminal_text,
+    discover_workspace_root, ensure_no_symlink_between, is_path_excluded, load_scanned_file,
+    normalize_rel_path, read_bounded_regular_file, sanitize_terminal_text,
 };
 
 /// Maximum accepted `Content-Length` frame size (`16 MiB`) to prevent OOM on malformed streams.
@@ -282,6 +282,29 @@ fn build_diagnostic_message(finding: &Finding) -> String {
             let _ = write!(out, " [vex: {clean_vex}]");
         }
     }
+    match (finding.ssvc_decision, finding.bod_26_04_sla) {
+        (Some(decision), Some(sla)) => {
+            let _ = write!(
+                out,
+                " [ssvc: {} | SLA: {}]",
+                decision.as_cli_label(),
+                sla.as_str()
+            );
+        }
+        (Some(decision), None) => {
+            let _ = write!(out, " [ssvc: {}]", decision.as_cli_label());
+        }
+        (None, Some(sla)) => {
+            let _ = write!(out, " [SLA: {}]", sla.as_str());
+        }
+        (None, None) => {}
+    }
+    if let Some(chain) = finding.attack_chains.first() {
+        let clean_pat = sanitize_terminal_text(&chain.pattern_id);
+        if !clean_pat.is_empty() {
+            let _ = write!(out, " [chain: {clean_pat} -> {}]", chain.effective_priority);
+        }
+    }
     if let Some(rem) = finding.remediation.as_deref() {
         let clean_rem = sanitize_terminal_text(rem);
         if !clean_rem.is_empty() {
@@ -312,8 +335,20 @@ fn build_diagnostic_data(finding: &Finding) -> Value {
     if let Some(vex) = &finding.vex_status {
         data.insert("vex_status".to_string(), json!(sanitize_terminal_text(vex)));
     }
+    if let Some(prov) = &finding.vex_provenance {
+        let clean_prov = sanitize_terminal_text(prov);
+        if !clean_prov.is_empty() {
+            data.insert("vex_provenance".to_string(), json!(clean_prov));
+        }
+    }
     if let Some(purl) = &finding.purl {
         data.insert("purl".to_string(), json!(sanitize_terminal_text(purl)));
+    }
+    if let Some(vuln_id) = &finding.vuln_id {
+        let clean_vid = sanitize_terminal_text(vuln_id);
+        if !clean_vid.is_empty() {
+            data.insert("vuln_id".to_string(), json!(clean_vid));
+        }
     }
     if let Some(reachable) = finding.reachable {
         data.insert("reachable".to_string(), json!(reachable));
@@ -323,6 +358,40 @@ fn build_diagnostic_data(finding: &Finding) -> Value {
     }
     if let Some(epss) = finding.epss {
         data.insert("epss".to_string(), json!(epss));
+    }
+    if let Some(epss_pct) = finding.epss_percentile {
+        data.insert("epss_percentile".to_string(), json!(epss_pct));
+    }
+    if let Some(ssvc) = finding.ssvc {
+        data.insert("ssvc".to_string(), json!(ssvc));
+    }
+    if let Some(decision) = finding.ssvc_decision {
+        data.insert("ssvc_decision".to_string(), json!(decision));
+    }
+    if let Some(sla) = finding.bod_26_04_sla {
+        data.insert("bod_26_04_sla".to_string(), json!(sla));
+    }
+    if !finding.attack_chains.is_empty() {
+        let chains: Vec<Value> = finding
+            .attack_chains
+            .iter()
+            .map(|c| {
+                let related: Vec<Value> = c
+                    .related_fingerprints
+                    .iter()
+                    .map(|fp| json!(sanitize_terminal_text(fp)))
+                    .collect();
+                json!({
+                    "attack_chain_id": sanitize_terminal_text(&c.attack_chain_id),
+                    "pattern_id": sanitize_terminal_text(&c.pattern_id),
+                    "effective_priority": c.effective_priority,
+                    "role": c.role,
+                    "chain_steps": c.chain_steps,
+                    "related_fingerprints": related
+                })
+            })
+            .collect();
+        data.insert("attack_chains".to_string(), Value::Array(chains));
     }
     Value::Object(data)
 }
@@ -522,6 +591,7 @@ impl ConfigFileStamp {
 struct CachedLspConfig {
     stamp: ConfigFileStamp,
     max_file_bytes: u64,
+    exclude: Vec<String>,
 }
 
 #[derive(Debug)]
@@ -539,7 +609,13 @@ enum ConfinedDocRead {
         resolved_path: PathBuf,
         text: String,
     },
-    SkippedOversizedOrBinary,
+    SkippedOversized {
+        matching_root: PathBuf,
+        rel_path: PathBuf,
+        file_bytes: u64,
+        max_file_bytes: u64,
+    },
+    SkippedBinaryOrExcluded,
     OutOfScopeOrInvalid,
 }
 
@@ -664,7 +740,7 @@ impl LspSessionState {
         }
     }
 
-    fn cached_max_file_bytes(&mut self, config_root: &Path) -> u64 {
+    fn cached_scan_policy(&mut self, config_root: &Path) -> (u64, Vec<String>) {
         let stamp = ConfigFileStamp::capture(config_root);
         if let Some(entry) = self.config_cache.get(config_root)
             && entry.stamp == stamp
@@ -673,14 +749,21 @@ impl LspSessionState {
             {
                 self.config_hits += 1;
             }
-            return entry.max_file_bytes;
+            return (entry.max_file_bytes, entry.exclude.clone());
         }
-        let max_file_bytes = match stamp {
-            ConfigFileStamp::MissingOrInvalid => DEFAULT_MAX_FILE_BYTES,
-            ConfigFileStamp::File { .. } => UirapiaConfig::load_from_root(config_root)
-                .ok()
-                .and_then(|cfg| cfg.scan.max_file_bytes)
-                .unwrap_or(DEFAULT_MAX_FILE_BYTES),
+        let (max_file_bytes, exclude) = match stamp {
+            ConfigFileStamp::MissingOrInvalid => (DEFAULT_MAX_FILE_BYTES, Vec::new()),
+            ConfigFileStamp::File { .. } => {
+                UirapiaConfig::load_from_root(config_root).ok().map_or_else(
+                    || (DEFAULT_MAX_FILE_BYTES, Vec::new()),
+                    |cfg| {
+                        (
+                            cfg.scan.max_file_bytes.unwrap_or(DEFAULT_MAX_FILE_BYTES),
+                            cfg.scan.exclude,
+                        )
+                    },
+                )
+            }
         };
         if self.config_cache.len() >= MAX_LSP_CONFIG_CACHE_ENTRIES
             && !self.config_cache.contains_key(config_root)
@@ -692,13 +775,19 @@ impl LspSessionState {
             CachedLspConfig {
                 stamp,
                 max_file_bytes,
+                exclude: exclude.clone(),
             },
         );
         #[cfg(test)]
         {
             self.config_reloads += 1;
         }
-        max_file_bytes
+        (max_file_bytes, exclude)
+    }
+
+    #[cfg(test)]
+    fn cached_max_file_bytes(&mut self, config_root: &Path) -> u64 {
+        self.cached_scan_policy(config_root).0
     }
 
     fn push_root_candidate(&mut self, candidate: &Path) {
@@ -866,14 +955,28 @@ impl LspSessionState {
             return ConfinedDocRead::OutOfScopeOrInvalid;
         };
         let config_root = resolve_config_root(&canonical_file, &matching_root);
-        let max_file_bytes = self.cached_max_file_bytes(&config_root);
+        let config_rel_path =
+            normalize_rel_path(&config_root, &canonical_file).unwrap_or_else(|| rel_path.clone());
+        let (max_file_bytes, exclude) = self.cached_scan_policy(&config_root);
+        if is_path_excluded(&config_rel_path, &exclude) {
+            return ConfinedDocRead::SkippedBinaryOrExcluded;
+        }
+        let file_bytes = symlink_meta.len();
+        if file_bytes > max_file_bytes {
+            return ConfinedDocRead::SkippedOversized {
+                matching_root,
+                rel_path: config_rel_path,
+                file_bytes,
+                max_file_bytes,
+            };
+        }
         match load_scanned_file(&matching_root, &canonical_file, rel_path, max_file_bytes) {
             Some(scanned) => ConfinedDocRead::Content {
                 matching_root,
                 resolved_path: canonical_file,
                 text: scanned.content,
             },
-            None => ConfinedDocRead::SkippedOversizedOrBinary,
+            None => ConfinedDocRead::SkippedBinaryOrExcluded,
         }
     }
 }
@@ -1089,6 +1192,60 @@ where
     )
 }
 
+fn handle_did_save_from_disk<W: Write, F>(
+    writer: &mut W,
+    state: &mut LspSessionState,
+    uri: &str,
+    scan_doc: &F,
+) -> Result<Option<PathBuf>, String>
+where
+    F: Fn(&Path, &Path, &str) -> LspScanOutput,
+{
+    match state.read_confined_document(uri) {
+        ConfinedDocRead::Content {
+            matching_root,
+            resolved_path,
+            text,
+        } => {
+            let output = scan_doc(&matching_root, &resolved_path, &text);
+            let diagnostics = findings_to_diagnostics(&output.findings, &text);
+            let is_policy = is_workspace_policy_path(&resolved_path);
+            write_publish_diagnostics(writer, uri, &diagnostics)?;
+            sync_root_warnings(
+                writer,
+                &mut state.emitted_warnings,
+                &matching_root,
+                output.warnings,
+            )?;
+            Ok(is_policy.then_some(matching_root))
+        }
+        ConfinedDocRead::SkippedOversized {
+            matching_root,
+            rel_path,
+            file_bytes,
+            max_file_bytes,
+        } => {
+            write_publish_diagnostics(writer, uri, &[])?;
+            let clean_path = sanitize_terminal_text(&rel_path.to_string_lossy().replace('\\', "/"));
+            let warning = format!(
+                "uirapia lsp: skipped `{clean_path}` (file size {file_bytes} bytes exceeds [scan].max_file_bytes = {max_file_bytes})"
+            );
+            sync_root_warnings(
+                writer,
+                &mut state.emitted_warnings,
+                &matching_root,
+                vec![warning],
+            )?;
+            Ok(None)
+        }
+        ConfinedDocRead::SkippedBinaryOrExcluded => {
+            write_publish_diagnostics(writer, uri, &[])?;
+            Ok(None)
+        }
+        ConfinedDocRead::OutOfScopeOrInvalid => Ok(None),
+    }
+}
+
 fn handle_did_save<W: Write, F>(
     writer: &mut W,
     state: &mut LspSessionState,
@@ -1164,30 +1321,7 @@ where
         )?;
         is_policy.then_some(matching_root)
     } else {
-        match state.read_confined_document(uri) {
-            ConfinedDocRead::Content {
-                matching_root,
-                resolved_path,
-                text,
-            } => {
-                let output = scan_doc(&matching_root, &resolved_path, &text);
-                let diagnostics = findings_to_diagnostics(&output.findings, &text);
-                let is_policy = is_workspace_policy_path(&resolved_path);
-                write_publish_diagnostics(writer, uri, &diagnostics)?;
-                sync_root_warnings(
-                    writer,
-                    &mut state.emitted_warnings,
-                    &matching_root,
-                    output.warnings,
-                )?;
-                is_policy.then_some(matching_root)
-            }
-            ConfinedDocRead::SkippedOversizedOrBinary => {
-                write_publish_diagnostics(writer, uri, &[])?;
-                None
-            }
-            ConfinedDocRead::OutOfScopeOrInvalid => None,
-        }
+        handle_did_save_from_disk(writer, state, uri, scan_doc)?
     };
 
     if let Some(root) = policy_root {
@@ -2055,5 +2189,214 @@ mod tests {
         assert_eq!(decode_all_frames(&out).len(), 2);
 
         assert_eq!(resolve_config_root(&root.join("a.py"), &root), root);
+    }
+
+    #[test]
+    fn finding_to_diagnostic_exposes_ssvc_sla_vex_provenance_vuln_id_epss_pct_and_chains() {
+        use uirapia_core::{
+            AttackChainRole, Bod2604Sla, FindingChainSummary, SsvcAutomatable, SsvcDecision,
+            SsvcExploitation, SsvcSignals, SsvcTechnicalImpact,
+        };
+
+        let mut f = Finding::new(
+            "UIRAPIA-SCA-001".to_string(),
+            EngineKind::Sca,
+            Severity::Critical,
+            Confidence::High,
+            "Vulnerable dependency".to_string(),
+            PathBuf::from("Cargo.lock"),
+            SourcePosition::from_1_based(1, 1),
+            "c".repeat(64),
+        );
+        f.vex_provenance = Some("local_openvex\x1b[31m".to_string());
+        f.epss_percentile = Some(0.97);
+        f.vuln_id = Some("CVE-2026-1234\u{202E}".to_string());
+        f.ssvc = SsvcSignals::new(
+            Some(SsvcExploitation::Active),
+            Some(SsvcAutomatable::Yes),
+            Some(SsvcTechnicalImpact::Total),
+        );
+        f.ssvc_decision = Some(SsvcDecision::Act);
+        f.bod_26_04_sla = Some(Bod2604Sla::Days3ForensicTriage);
+        f.attack_chains.push(FindingChainSummary::new(
+            "UIRAPIA-CHAIN-003:abc\x1b[31m".to_string(),
+            "UIRAPIA-CHAIN-003\u{202E}".to_string(),
+            Severity::Critical,
+            AttackChainRole::Credential,
+            2,
+            vec!["f\x1b[32m".to_string()],
+        ));
+        let diag = finding_to_diagnostic(&f, &["name = \"openssl\""]);
+        let msg = diag.get("message").and_then(Value::as_str).unwrap_or("");
+        assert!(msg.contains("[ssvc: Act | SLA: 3 days & forensic triage]"));
+        assert!(msg.contains("[chain: UIRAPIA-CHAIN-003 -> critical]"));
+        assert!(!msg.contains('\x1b') && !msg.contains('\u{202E}'));
+        assert_eq!(
+            diag.pointer("/data/vex_provenance"),
+            Some(&json!("local_openvex"))
+        );
+        assert_eq!(diag.pointer("/data/epss_percentile"), Some(&json!(0.97)));
+        assert_eq!(diag.pointer("/data/vuln_id"), Some(&json!("CVE-2026-1234")));
+        assert_eq!(diag.pointer("/data/ssvc_decision"), Some(&json!("act")));
+        assert_eq!(
+            diag.pointer("/data/bod_26_04_sla"),
+            Some(&json!("3 days & forensic triage"))
+        );
+        assert_eq!(
+            diag.pointer("/data/ssvc/exploitation"),
+            Some(&json!("active"))
+        );
+        assert_eq!(
+            diag.pointer("/data/attack_chains/0"),
+            Some(&json!({
+                "attack_chain_id": "UIRAPIA-CHAIN-003:abc",
+                "pattern_id": "UIRAPIA-CHAIN-003",
+                "effective_priority": "critical",
+                "role": "credential",
+                "chain_steps": 2,
+                "related_fingerprints": ["f"]
+            }))
+        );
+    }
+
+    #[test]
+    fn finding_to_diagnostic_handles_partial_ssvc_sla_and_control_char_only_fields() {
+        use uirapia_core::{AttackChainRole, Bod2604Sla, FindingChainSummary, SsvcDecision};
+
+        let mut ssvc_only = Finding::new(
+            "UIRAPIA-PY-001".to_string(),
+            EngineKind::Sast,
+            Severity::High,
+            Confidence::High,
+            "Sink".to_string(),
+            PathBuf::from("a.py"),
+            SourcePosition::from_1_based(1, 1),
+            "d".repeat(64),
+        );
+        ssvc_only.ssvc_decision = Some(SsvcDecision::Attend);
+        ssvc_only.vex_provenance = Some("\x1b[31m\u{202E}".to_string());
+        ssvc_only.vuln_id = Some("\x1b[0m".to_string());
+        ssvc_only.attack_chains.push(FindingChainSummary::new(
+            "id".to_string(),
+            "\x1b[31m".to_string(),
+            Severity::High,
+            AttackChainRole::Sink,
+            2,
+            Vec::new(),
+        ));
+        let ssvc_diag = finding_to_diagnostic(&ssvc_only, &["x()"]);
+        let ssvc_msg = ssvc_diag
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        assert!(ssvc_msg.contains("[ssvc: Attend]") && !ssvc_msg.contains("SLA:"));
+        assert!(!ssvc_msg.contains("[chain:"));
+        assert!(ssvc_diag.pointer("/data/vex_provenance").is_none());
+        assert!(ssvc_diag.pointer("/data/vuln_id").is_none());
+
+        let mut sla_only = Finding::new(
+            "UIRAPIA-PY-002".to_string(),
+            EngineKind::Sast,
+            Severity::Medium,
+            Confidence::Medium,
+            "Issue".to_string(),
+            PathBuf::from("b.py"),
+            SourcePosition::from_1_based(1, 1),
+            "e".repeat(64),
+        );
+        sla_only.bod_26_04_sla = Some(Bod2604Sla::Days14);
+        let sla_diag = finding_to_diagnostic(&sla_only, &["y()"]);
+        let sla_msg = sla_diag
+            .get("message")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        assert!(sla_msg.contains("[SLA: 14 days]") && !sla_msg.contains("[ssvc:"));
+        assert!(sla_diag.pointer("/data/attack_chains").is_none());
+    }
+
+    #[test]
+    fn lsp_didsave_from_disk_logs_max_file_bytes_warning_and_respects_boundary_and_exclude() {
+        let Some(ws) = TestTempDir::new("didsave-max-bytes") else {
+            return;
+        };
+        let root = ws.path.canonicalize().unwrap_or_else(|_| ws.path.clone());
+        let cfg = root.join("uirapia.toml");
+        let toml_text = "[scan]\nmax_file_bytes = 64\nexclude = [\"ignored.Dockerfile\"]\n";
+        assert!(fs::write(&cfg, toml_text).is_ok());
+        let base = "ENV NODE_TLS_REJECT_UNAUTHORIZED=0\n";
+        let exact = format!(
+            "{}\n{base}",
+            "#".repeat(64usize.saturating_sub(base.len() + 1))
+        );
+        let over = format!("{exact}x");
+        let ignored = format!("{over}#ignored-padding");
+        let (exact_file, over_file, ignored_file) = (
+            root.join("exact.Dockerfile"),
+            root.join("over.Dockerfile"),
+            root.join("ignored.Dockerfile"),
+        );
+        assert!(fs::write(&exact_file, &exact).is_ok());
+        assert!(fs::write(&over_file, &over).is_ok());
+        assert!(fs::write(&ignored_file, &ignored).is_ok());
+        assert_eq!((exact.len(), over.len()), (64, 65));
+
+        let (exact_uri, over_uri, ignored_uri, cfg_uri) = (
+            path_to_file_uri(&exact_file),
+            path_to_file_uri(&over_file),
+            path_to_file_uri(&ignored_file),
+            path_to_file_uri(&cfg),
+        );
+        let save_msg = |u: &str| json!({ "jsonrpc": "2.0", "method": "textDocument/didSave", "params": { "textDocument": { "uri": u } } });
+        let (status, responses) = run_msgs(&[
+            json!({ "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": { "rootUri": path_to_file_uri(&root) } }),
+            save_msg(&exact_uri),
+            save_msg(&over_uri),
+            save_msg(&ignored_uri),
+            save_msg(&path_to_file_uri(&root.join("missing.Dockerfile"))),
+            json!({ "jsonrpc": "2.0", "method": "textDocument/didOpen", "params": { "textDocument": { "uri": exact_uri, "text": exact } } }),
+            save_msg(&cfg_uri),
+            json!({ "jsonrpc": "2.0", "id": 2, "method": "shutdown" }),
+            json!({ "jsonrpc": "2.0", "method": "exit" }),
+        ]);
+        assert_eq!((status, responses.len()), (LspExitStatus::Clean, 9));
+        let count_diags = |idx: usize| {
+            responses
+                .get(idx)
+                .and_then(|v| v.pointer("/params/diagnostics"))
+                .and_then(Value::as_array)
+                .map(Vec::len)
+        };
+        assert_eq!(
+            (count_diags(1), count_diags(2), count_diags(4)),
+            (Some(1), Some(0), Some(0))
+        );
+        assert_eq!(
+            responses.get(3).and_then(|v| v.get("method")),
+            Some(&json!("window/logMessage"))
+        );
+        assert_eq!(
+            responses.get(3).and_then(|v| v.pointer("/params/type")),
+            Some(&json!(2))
+        );
+        assert!(
+            responses
+                .get(3)
+                .and_then(|v| v.pointer("/params/message"))
+                .and_then(Value::as_str)
+                .is_some_and(|m| m.contains("uirapia lsp: skipped `over.Dockerfile`")
+                    && m.contains("[scan].max_file_bytes = 64"))
+        );
+        assert_eq!(
+            responses.get(4).and_then(|v| v.pointer("/params/uri")),
+            Some(&json!(ignored_uri))
+        );
+        assert_eq!(
+            responses.get(6).and_then(|v| v.pointer("/params/uri")),
+            Some(&json!(cfg_uri))
+        );
+        assert_eq!(
+            responses.get(7).and_then(|v| v.pointer("/params/uri")),
+            Some(&json!(exact_uri))
+        );
     }
 }

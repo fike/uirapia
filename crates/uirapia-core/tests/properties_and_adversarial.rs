@@ -21,6 +21,12 @@ proptest! {
     }
 
     #[test]
+    fn prop_mz_prefixed_ascii_text_is_never_classified_as_binary(suffix in "[ -~\r\n\t]{0,200}") {
+        let text = format!("MZ{suffix}");
+        prop_assert!(!is_probably_binary(text.as_bytes()));
+    }
+
+    #[test]
     fn prop_line_index_never_panics_and_returns_valid_1_based_coords(
         text in ".*",
         extra_offset in 0usize..64usize,
@@ -152,7 +158,9 @@ fn adversarial_tiny_binary_and_utf16_files_scan_safely() {
     assert!(fs::write(ws.path().join("two.js"), b"12").is_ok());
     assert!(fs::write(ws.path().join("three.go"), b"abc").is_ok());
     assert!(fs::write(ws.path().join("tiny.elf"), [0x7F, b'E', b'L', b'F']).is_ok());
-    assert!(fs::write(ws.path().join("tiny.pe"), b"MZ").is_ok());
+    assert!(fs::write(ws.path().join("tiny.pe"), b"MZ\x90\x00").is_ok());
+    assert!(fs::write(ws.path().join("mz.env"), b"MZ_API_KEY=example\n").is_ok());
+    assert!(fs::write(ws.path().join("mz.py"), b"MZ = 1\n").is_ok());
     // UTF-16 LE with BOM: "a = 1"
     assert!(
         fs::write(
@@ -165,7 +173,9 @@ fn adversarial_tiny_binary_and_utf16_files_scan_safely() {
     let scanned = collect_workspace_files(ws.path(), &WalkConfig::default());
     assert!(scanned.is_ok());
     if let Ok(files) = scanned {
-        // 5 text files (empty, 1B, 2B, 3B, utf16); 2 binary files skipped!
-        assert_eq!(files.len(), 5);
+        // 7 text files (empty, 1B, 2B, 3B, mz.env, mz.py, utf16); 2 binary files skipped!
+        assert_eq!(files.len(), 7);
+        assert!(files.iter().any(|f| f.rel_path_str() == "mz.env"));
+        assert!(files.iter().any(|f| f.rel_path_str() == "mz.py"));
     }
 }

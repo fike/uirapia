@@ -224,9 +224,18 @@ const PDF_MAGIC: [u8; 4] = *b"%PDF";
 const ZIP_MAGIC: [u8; 4] = [b'P', b'K', 0x03, 0x04];
 const UTF32_LE_BOM: [u8; 4] = [0xFF, 0xFE, 0x00, 0x00];
 const UTF32_BE_BOM: [u8; 4] = [0x00, 0x00, 0xFE, 0xFF];
-const PE_MZ_MAGIC: [u8; 2] = *b"MZ";
 
 /// Safely inspects up to the first 8 KiB of `bytes` to classify binary blobs without panicking.
+///
+/// # Examples
+///
+/// ```
+/// use uirapia_core::is_probably_binary;
+///
+/// assert!(!is_probably_binary(b"MZ_API_KEY=demo\n"));
+/// assert!(is_probably_binary(b"MZ\x90\x00"));
+/// assert!(is_probably_binary(b"\x7fELF"));
+/// ```
 #[must_use]
 pub fn is_probably_binary(bytes: &[u8]) -> bool {
     if bytes.is_empty() {
@@ -241,9 +250,6 @@ pub fn is_probably_binary(bytes: &[u8]) -> bool {
             || head4 == UTF32_LE_BOM
             || head4 == UTF32_BE_BOM)
     {
-        return true;
-    }
-    if bytes.get(..2) == Some(&PE_MZ_MAGIC) {
         return true;
     }
     if bytes.starts_with(&[0xFF, 0xFE]) || bytes.starts_with(&[0xFE, 0xFF]) {
@@ -307,6 +313,10 @@ mod tests {
     #[test]
     fn binary_detection_identifies_elf_pe_utf32_and_preserves_utf16_bom() {
         assert!(is_probably_binary(&[0x7F, b'E', b'L', b'F', 2, 1, 1, 0]));
+        assert!(is_probably_binary(&MACHO_MAGIC_64));
+        assert!(is_probably_binary(&PDF_MAGIC));
+        assert!(is_probably_binary(&ZIP_MAGIC));
+        assert!(is_probably_binary(&UTF32_BE_BOM));
         assert!(is_probably_binary(b"MZ\x90\x00"));
         assert!(is_probably_binary(&[0xFF, 0xFE, 0x00, 0x00]));
         assert!(is_probably_binary(b"text with embedded \0 nul"));
@@ -316,6 +326,26 @@ mod tests {
             decode_text_bytes(b"\xEF\xBB\xBF{\"ok\":true}").as_deref(),
             Some("{\"ok\":true}")
         );
+    }
+
+    #[test]
+    fn binary_detection_preserves_mz_plaintext_while_detecting_real_pe_binaries() {
+        for plaintext in [
+            b"MZ".as_slice(),
+            b"MZ_API_KEY=demo_value\n",
+            b"MZ = 42\n",
+            b"MZ_CONFIG:\n  enabled: true\n",
+        ] {
+            assert!(!is_probably_binary(plaintext));
+        }
+
+        let mut pe_header = Vec::with_capacity(68);
+        pe_header.extend_from_slice(b"MZ");
+        pe_header.resize(60, 0);
+        pe_header.extend_from_slice(&64u32.to_le_bytes());
+        pe_header.extend_from_slice(b"PE\0\0");
+        assert!(is_probably_binary(b"MZ\x90\x00"));
+        assert!(is_probably_binary(&pe_header));
     }
 
     #[test]

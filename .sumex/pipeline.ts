@@ -109,6 +109,7 @@ export default definePipeline({
         "--manifest-path",
         "fuzz/Cargo.toml",
         "--bins",
+        "--locked",
         "--",
         "-D",
         "warnings",

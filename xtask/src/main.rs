@@ -962,6 +962,7 @@ fn verify(root: &Path) -> Result<(), String> {
             "--manifest-path",
             "fuzz/Cargo.toml",
             "--bins",
+            "--locked",
             "--",
             "-D",
             "warnings",
@@ -985,7 +986,7 @@ fn verify(root: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
+pub(crate) fn copy_dir_recursive(src: &Path, dst: &Path) -> Result<(), String> {
     fs::create_dir_all(dst)
         .map_err(|err| format!("failed creating directory {}: {err}", dst.display()))?;
     let entries =

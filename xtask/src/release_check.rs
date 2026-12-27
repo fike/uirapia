@@ -10,6 +10,7 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 
 pub(crate) const MAX_RELEASE_BINARY_BYTES: u64 = 20 * 1024 * 1024;
 pub(crate) const WARN_RELEASE_BINARY_BYTES: u64 = 18 * 1024 * 1024 + 512 * 1024;
@@ -330,6 +331,48 @@ fn read_text(path: &Path) -> Result<String, String> {
     fs::read_to_string(path).map_err(|err| format!("failed reading {}: {err}", path.display()))
 }
 
+fn check_crate_readme_version_parity(
+    root: &Path,
+    expected_version: &str,
+    internal_crates: &[(String, String)],
+) -> Result<(), String> {
+    let semver = parse_semver(expected_version)?;
+    let minor_series = format!("{}.{}", semver.major, semver.minor);
+    for (crate_name, _) in internal_crates {
+        let rel = format!("crates/{crate_name}/README.md");
+        let content = read_text(&root.join(&rel))?;
+        let expected_self = format!("{crate_name} = \"{minor_series}\"");
+        if !content.contains(&expected_self) {
+            return Err(format!(
+                "{rel} missing expected dependency snippet `{expected_self}`"
+            ));
+        }
+        for raw_line in content.lines() {
+            let line = raw_line.trim();
+            if line.starts_with("uirapia-")
+                && let Some((lhs, rhs)) = line.split_once('=')
+                && let Some((ver, _)) = rhs.trim().strip_prefix('"').and_then(|s| s.split_once('"'))
+                && ver != minor_series
+            {
+                return Err(format!(
+                    "{rel} dependency `{}` pins version `{ver}`, expected `{minor_series}`",
+                    lhs.trim()
+                ));
+            }
+            if let Some((_, after_call)) = line.split_once("findings_to_sarif(")
+                && let Some((_, quoted)) = after_call.split_once('"')
+                && let Some((ver, _)) = quoted.split_once('"')
+                && ver != expected_version
+            {
+                return Err(format!(
+                    "{rel} `findings_to_sarif(...)` snippet uses `{ver}`, expected `{expected_version}`"
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
 fn check_cargo_and_version_parity(
     root: &Path,
     expected_tag: Option<&str>,
@@ -348,8 +391,9 @@ fn check_cargo_and_version_parity(
         ));
     }
 
-    for (crate_name, dep_ver) in extract_workspace_internal_versions(&cargo_toml) {
-        if dep_ver != pkg_version {
+    let internal_crates = extract_workspace_internal_versions(&cargo_toml);
+    for (crate_name, dep_ver) in &internal_crates {
+        if dep_ver != &pkg_version {
             return Err(format!(
                 "Cargo.toml `[workspace.dependencies]` `{crate_name}` has version `{dep_ver}`, expected `{pkg_version}`"
             ));
@@ -376,6 +420,7 @@ fn check_cargo_and_version_parity(
                 "CHANGELOG.md missing `{changelog_heading}` section"
             ));
         }
+        check_crate_readme_version_parity(root, ver, &internal_crates)?;
         let releases_md = read_text(&root.join("docs/reference/releases.md"))?;
         let releases_tag = format!("`{tag}`");
         if !releases_md.contains(&releases_tag) {
@@ -1014,6 +1059,69 @@ fn check_fuzz_manifest_parity(root: &Path, expected_msrv: &str) -> Result<Vec<St
     Ok(targets)
 }
 
+static SCRATCH_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+struct TempDirGuard(PathBuf);
+
+impl TempDirGuard {
+    fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for TempDirGuard {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn create_scratch_dir(prefix: &str) -> Result<TempDirGuard, String> {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    let seq = SCRATCH_COUNTER.fetch_add(1, AtomicOrdering::Relaxed);
+    let dir = env::temp_dir().join(format!("{prefix}-{}-{nanos}-{seq}", std::process::id()));
+    fs::create_dir_all(&dir).map_err(|e| format!("failed creating {}: {e}", dir.display()))?;
+    Ok(TempDirGuard(dir))
+}
+
+fn prepare_scratch_fuzz_target_dir(
+    root: &Path,
+    scratch_base: &Path,
+    target: &str,
+) -> Result<(PathBuf, PathBuf), String> {
+    if target.is_empty() || target.contains('/') || target.contains('\\') || target.contains("..") {
+        return Err(format!("invalid fuzz target name `{target}`"));
+    }
+    let target_dir = scratch_base.join(target);
+    let corpus_dir = target_dir.join("corpus");
+    let artifacts_dir = target_dir.join("artifacts");
+    fs::create_dir_all(&corpus_dir)
+        .map_err(|e| format!("failed creating {}: {e}", corpus_dir.display()))?;
+    fs::create_dir_all(&artifacts_dir)
+        .map_err(|e| format!("failed creating {}: {e}", artifacts_dir.display()))?;
+    let seed_dir = root.join("fuzz/corpus").join(target);
+    if seed_dir.is_dir() {
+        crate::copy_dir_recursive(&seed_dir, &corpus_dir)?;
+    }
+    Ok((corpus_dir, artifacts_dir))
+}
+
+fn build_fuzz_smoke_args(target: &str, corpus_dir: &Path, artifacts_dir: &Path) -> Vec<String> {
+    vec![
+        "+nightly".to_string(),
+        "fuzz".to_string(),
+        "run".to_string(),
+        target.to_string(),
+        corpus_dir.display().to_string(),
+        "--".to_string(),
+        "-runs=1000".to_string(),
+        "-max_total_time=3".to_string(),
+        "-rss_limit_mb=2048".to_string(),
+        format!("-artifact_prefix={}/", artifacts_dir.display()),
+    ]
+}
+
 fn check_fuzz_harness(root: &Path, expected_msrv: &str) -> Result<(), String> {
     let targets = check_fuzz_manifest_parity(root, expected_msrv)?;
 
@@ -1025,6 +1133,7 @@ fn check_fuzz_harness(root: &Path, expected_msrv: &str) -> Result<(), String> {
             "--manifest-path",
             "fuzz/Cargo.toml",
             "--bins",
+            "--locked",
             "--",
             "-D",
             "warnings",
@@ -1034,25 +1143,18 @@ fn check_fuzz_harness(root: &Path, expected_msrv: &str) -> Result<(), String> {
     if command_succeeds(root, "cargo", &["fuzz", "--version"])
         && command_succeeds(root, "rustup", &["run", "nightly", "rustc", "--version"])
     {
+        let scratch = create_scratch_dir("uirapia-fuzz-smoke")?;
         for target in &targets {
-            crate::run_cmd(
-                root,
-                "cargo",
-                &[
-                    "+nightly",
-                    "fuzz",
-                    "run",
-                    target,
-                    "--",
-                    "-runs=1000",
-                    "-max_total_time=3",
-                ],
-            )?;
+            let (corpus_dir, artifacts_dir) =
+                prepare_scratch_fuzz_target_dir(root, scratch.path(), target)?;
+            let args = build_fuzz_smoke_args(target, &corpus_dir, &artifacts_dir);
+            let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
+            crate::run_cmd(root, "cargo", &arg_refs)?;
         }
     } else {
         let _ = writeln!(
             io::stdout(),
-            "xtask release-check: note: cargo-fuzz + nightly toolchain not installed locally; verified all {} fuzz targets pass `cargo clippy --manifest-path fuzz/Cargo.toml --bins -- -D warnings`. For deep libFuzzer runs, execute `cargo +nightly fuzz run <target> -- -max_total_time=30`.",
+            "xtask release-check: note: cargo-fuzz + nightly toolchain not installed locally; verified all {} fuzz targets pass `cargo clippy --manifest-path fuzz/Cargo.toml --bins --locked -- -D warnings`. For deep libFuzzer runs, execute `cargo +nightly fuzz run <target> -- -max_total_time=30`.",
             targets.len()
         );
     }
@@ -1146,13 +1248,15 @@ fn check_semver_compatibility(
 #[cfg(test)]
 mod tests {
     use super::{
-        check_built_docs_html_parity, check_cargo_and_version_parity, check_defensive_js,
-        check_docs_navigation, check_fuzz_manifest_parity, check_single_built_doc_html,
-        check_site_html_hygiene, check_site_source_html_hygiene, check_site_source_hygiene,
+        build_fuzz_smoke_args, check_built_docs_html_parity, check_cargo_and_version_parity,
+        check_crate_readme_version_parity, check_defensive_js, check_docs_navigation,
+        check_fuzz_manifest_parity, check_single_built_doc_html, check_site_html_hygiene,
+        check_site_source_html_hygiene, check_site_source_hygiene, create_scratch_dir,
         extract_fuzz_bin_targets, extract_json_string_fields, extract_markdown_targets,
         extract_released_versions, extract_rules_md_table_ids, extract_section_value,
         extract_workspace_internal_versions, parse_release_tag_arg, parse_semver,
-        resolve_cargo_target_dir, resolve_docs_relative_target, validate_semver_tag,
+        prepare_scratch_fuzz_target_dir, resolve_cargo_target_dir, resolve_docs_relative_target,
+        validate_semver_tag,
     };
     use std::ffi::OsStr;
     use std::path::{Path, PathBuf};
@@ -1438,9 +1542,9 @@ path = "fuzz_targets/fuzz_iac_and_oci.rs"
 
     #[test]
     fn checks_built_docs_edit_links_for_v04_and_v05() -> Result<(), String> {
-        let tmp_docs = mk_tmp("uirapia-rc-edit")?;
-        let _cleanup = TempCleanup(tmp_docs.clone());
-        write_rel(&tmp_docs, "docs/README.md", "# Hub\n")?;
+        let scratch = create_scratch_dir("uirapia-rc-edit")?;
+        let tmp_docs = scratch.path();
+        write_rel(tmp_docs, "docs/README.md", "# Hub\n")?;
         let docs_src = tmp_docs.join("docs");
         let html_path = tmp_docs.join("index.html");
         let v04_valid = "<a class=\"uirapia-skip-link\" href=\"#main-content\">Skip</a><a class=\"uirapia-home-link\" href=\"../\">Home</a><a href=\"https://github.com/fike/uirapia/edit/main/docs/README.md\" title=\"Suggest an edit\" aria-label=\"Suggest an edit\">Edit</a><h1>Hub</h1>";
@@ -1489,22 +1593,6 @@ path = "fuzz_targets/fuzz_iac_and_oci.rs"
         assert!(check_release_binary_budget(bin, MAX_RELEASE_BINARY_BYTES).is_err());
     }
 
-    struct TempCleanup(PathBuf);
-    impl Drop for TempCleanup {
-        fn drop(&mut self) {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
-    }
-
-    fn mk_tmp(prefix: &str) -> Result<PathBuf, String> {
-        let nanos = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos());
-        let dir = std::env::temp_dir().join(format!("{prefix}-{}-{nanos}", std::process::id()));
-        std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-        Ok(dir)
-    }
-
     fn write_rel(root: &Path, rel: &str, body: &str) -> Result<(), String> {
         let full = root.join(rel);
         if let Some(parent) = full.parent() {
@@ -1515,120 +1603,263 @@ path = "fuzz_targets/fuzz_iac_and_oci.rs"
 
     #[test]
     fn check_cargo_and_version_parity_covers_untagged_tagged_and_failures() -> Result<(), String> {
-        let root = mk_tmp("uirapia-rc-cargo")?;
-        let _cleanup = TempCleanup(root.clone());
+        let scratch = create_scratch_dir("uirapia-rc-cargo")?;
+        let root = scratch.path();
         let cargo_ok = "[workspace.package]\nversion = \"0.4.0\"\nrust-version = \"1.90\"\n\n[workspace.dependencies]\nuirapia-core = { path = \"crates/uirapia-core\", version = \"0.4.0\" }\n";
-        write_rel(&root, "Cargo.toml", cargo_ok)?;
-        write_rel(&root, "README.md", "Requires Rust `1.90+`\n")?;
+        write_rel(root, "Cargo.toml", cargo_ok)?;
+        write_rel(root, "README.md", "Requires Rust `1.90+`\n")?;
         write_rel(
-            &root,
+            root,
             "CHANGELOG.md",
             "## [Unreleased]\n\n## [0.4.0] - 2026-12-26\n",
         )?;
         write_rel(
-            &root,
+            root,
             "changelog.d/README.md",
             "<!-- SPDX-License-Identifier: Apache-2.0 -->\n# fragments\n",
         )?;
-        write_rel(&root, "docs/reference/releases.md", "Release `v0.4.0`\n")?;
         write_rel(
-            &root,
+            root,
+            "crates/uirapia-core/README.md",
+            "```toml\n[dependencies]\nuirapia-core = \"0.4\"\n```\n",
+        )?;
+        write_rel(root, "docs/reference/releases.md", "Release `v0.4.0`\n")?;
+        write_rel(
+            root,
             "site/index.html",
             "<span class=\"logo-version\">v0.4.0</span>",
         )?;
         write_rel(
-            &root,
+            root,
             "site/404.html",
             "<span class=\"logo-version\">v0.4.0</span>",
         )?;
 
         assert_eq!(
-            check_cargo_and_version_parity(&root, None)?,
+            check_cargo_and_version_parity(root, None)?,
             ("0.4.0".to_string(), "1.90".to_string())
         );
         assert_eq!(
-            check_cargo_and_version_parity(&root, Some("v0.4.0"))?,
+            check_cargo_and_version_parity(root, Some("v0.4.0"))?,
             ("0.4.0".to_string(), "1.90".to_string())
         );
 
         write_rel(
-            &root,
+            root,
             "changelog.d/1.added.md",
             "<!-- SPDX-License-Identifier: Apache-2.0 -->\n- Added thing (`#1`).\n",
         )?;
-        assert!(check_cargo_and_version_parity(&root, Some("v0.4.0")).is_err());
+        assert!(check_cargo_and_version_parity(root, Some("v0.4.0")).is_err());
         let _ = std::fs::remove_file(root.join("changelog.d/1.added.md"));
 
-        write_rel(&root, "README.md", "Rust `1.88+`\n")?;
-        assert!(check_cargo_and_version_parity(&root, None).is_err());
-        write_rel(&root, "README.md", "Requires Rust `1.90+`\n")?;
+        write_rel(
+            root,
+            "crates/uirapia-core/README.md",
+            "```toml\n[dependencies]\nuirapia-core = \"0.3\"\n```\n",
+        )?;
+        assert!(check_cargo_and_version_parity(root, Some("v0.4.0")).is_err());
+        write_rel(
+            root,
+            "crates/uirapia-core/README.md",
+            "```toml\n[dependencies]\nuirapia-core = \"0.4\"\n```\n",
+        )?;
+
+        write_rel(root, "README.md", "Rust `1.88+`\n")?;
+        assert!(check_cargo_and_version_parity(root, None).is_err());
+        write_rel(root, "README.md", "Requires Rust `1.90+`\n")?;
 
         write_rel(
-            &root,
+            root,
             "Cargo.toml",
             "[workspace.package]\nversion = \"0.4.0\"\nrust-version = \"1.90\"\n\n[workspace.dependencies]\nuirapia-core = { path = \"crates/uirapia-core\", version = \"0.3.0\" }\n",
         )?;
-        assert!(check_cargo_and_version_parity(&root, None).is_err());
-        write_rel(&root, "Cargo.toml", cargo_ok)?;
+        assert!(check_cargo_and_version_parity(root, None).is_err());
+        write_rel(root, "Cargo.toml", cargo_ok)?;
 
-        write_rel(&root, "CHANGELOG.md", "## [0.4.0]\n")?;
-        assert!(check_cargo_and_version_parity(&root, None).is_err());
-        write_rel(&root, "CHANGELOG.md", "## [Unreleased]\n\n## [0.4.0]\n")?;
+        write_rel(root, "CHANGELOG.md", "## [0.4.0]\n")?;
+        assert!(check_cargo_and_version_parity(root, None).is_err());
+        write_rel(root, "CHANGELOG.md", "## [Unreleased]\n\n## [0.4.0]\n")?;
 
-        write_rel(&root, "docs/reference/releases.md", "none\n")?;
-        assert!(check_cargo_and_version_parity(&root, Some("v0.4.0")).is_err());
-        write_rel(&root, "docs/reference/releases.md", "Release `v0.4.0`\n")?;
+        write_rel(root, "docs/reference/releases.md", "none\n")?;
+        assert!(check_cargo_and_version_parity(root, Some("v0.4.0")).is_err());
+        write_rel(root, "docs/reference/releases.md", "Release `v0.4.0`\n")?;
 
         write_rel(
-            &root,
+            root,
             "site/404.html",
             "<span class=\"logo-version\">v0.3.0</span>",
         )?;
-        assert!(check_cargo_and_version_parity(&root, Some("v0.4.0")).is_err());
+        assert!(check_cargo_and_version_parity(root, Some("v0.4.0")).is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn check_crate_readme_version_parity_validates_minor_deps_and_sarif_snippet()
+    -> Result<(), String> {
+        let scratch = create_scratch_dir("uirapia-rc-crate-readmes")?;
+        let root = scratch.path();
+        let crates = vec![
+            ("uirapia-core".to_string(), "0.4.0".to_string()),
+            ("uirapia-sast".to_string(), "0.4.0".to_string()),
+            ("uirapia-sarif".to_string(), "0.4.0".to_string()),
+        ];
+
+        assert!(check_crate_readme_version_parity(root, "not-semver", &crates).is_err());
+        assert!(check_crate_readme_version_parity(root, "0.4.0", &crates).is_err());
+
+        let core_ok = "```toml\n[dependencies]\nuirapia-core = \"0.4\"\n```\n";
+        let sast_ok = "```toml\n[dependencies]\nuirapia-sast = \"0.4\"\nuirapia-core = \"0.4\"\nserde = \"1.0\"\n```\n";
+        let sarif_ok = "```toml\n[dependencies]\nuirapia-sarif = \"0.4\"\nuirapia-core = \"0.4\"\n```\nlet log = findings_to_sarif(&[], &[], \"0.4.0\");\n";
+        write_rel(root, "crates/uirapia-core/README.md", core_ok)?;
+        write_rel(root, "crates/uirapia-sast/README.md", sast_ok)?;
+        write_rel(root, "crates/uirapia-sarif/README.md", sarif_ok)?;
+        check_crate_readme_version_parity(root, "0.4.0", &crates)?;
+
+        write_rel(root, "crates/uirapia-core/README.md", "# missing dep\n")?;
+        assert!(check_crate_readme_version_parity(root, "0.4.0", &crates).is_err());
+        write_rel(root, "crates/uirapia-core/README.md", core_ok)?;
+
+        write_rel(
+            root,
+            "crates/uirapia-sast/README.md",
+            "```toml\n[dependencies]\nuirapia-sast = \"0.4\"\nuirapia-core = \"0.3\"\n```\n",
+        )?;
+        let dep_err = check_crate_readme_version_parity(root, "0.4.0", &crates)
+            .err()
+            .unwrap_or_default();
+        assert!(dep_err.contains("uirapia-core"), "got: {dep_err}");
+        assert!(dep_err.contains("0.3"), "got: {dep_err}");
+        assert!(dep_err.contains("0.4"), "got: {dep_err}");
+        write_rel(root, "crates/uirapia-sast/README.md", sast_ok)?;
+
+        write_rel(
+            root,
+            "crates/uirapia-sarif/README.md",
+            "```toml\n[dependencies]\nuirapia-sarif = \"0.4\"\nuirapia-core = \"0.4\"\n```\nlet log = findings_to_sarif(&[], &[], \"0.3.0\");\n",
+        )?;
+        let sarif_err = check_crate_readme_version_parity(root, "0.4.0", &crates)
+            .err()
+            .unwrap_or_default();
+        assert!(sarif_err.contains("findings_to_sarif"), "got: {sarif_err}");
+        assert!(sarif_err.contains("0.3.0"), "got: {sarif_err}");
+        assert!(sarif_err.contains("0.4.0"), "got: {sarif_err}");
+        Ok(())
+    }
+
+    #[test]
+    fn scratch_fuzz_corpus_copies_seeds_builds_args_and_cleans_up() -> Result<(), String> {
+        let root_guard = create_scratch_dir("uirapia-rc-fuzz-root")?;
+        let scratch_guard = create_scratch_dir("uirapia-rc-fuzz-scratch")?;
+        let root = root_guard.path();
+        let scratch = scratch_guard.path();
+        assert_ne!(root, scratch);
+
+        for bad_target in ["", "../escape", "a/b", "a\\b"] {
+            assert!(
+                prepare_scratch_fuzz_target_dir(root, scratch, bad_target).is_err(),
+                "expected rejection for `{bad_target}`"
+            );
+        }
+
+        write_rel(root, "fuzz/corpus/fuzz_a/seed1", "alpha")?;
+        write_rel(root, "fuzz/corpus/fuzz_a/sub/seed2", "beta")?;
+        let (corpus_a, artifacts_a) = prepare_scratch_fuzz_target_dir(root, scratch, "fuzz_a")?;
+        assert_eq!(
+            std::fs::read_to_string(corpus_a.join("seed1")).map_err(|e| e.to_string())?,
+            "alpha"
+        );
+        assert_eq!(
+            std::fs::read_to_string(corpus_a.join("sub/seed2")).map_err(|e| e.to_string())?,
+            "beta"
+        );
+        assert!(artifacts_a.is_dir());
+        assert!(
+            std::fs::read_dir(&artifacts_a)
+                .map_err(|e| e.to_string())?
+                .next()
+                .is_none()
+        );
+        assert_eq!(
+            std::fs::read_to_string(root.join("fuzz/corpus/fuzz_a/seed1"))
+                .map_err(|e| e.to_string())?,
+            "alpha"
+        );
+
+        let (corpus_b, artifacts_b) = prepare_scratch_fuzz_target_dir(root, scratch, "fuzz_b")?;
+        assert!(corpus_b.is_dir());
+        assert!(artifacts_b.is_dir());
+        assert!(
+            std::fs::read_dir(&corpus_b)
+                .map_err(|e| e.to_string())?
+                .next()
+                .is_none()
+        );
+
+        let args = build_fuzz_smoke_args("fuzz_a", &corpus_a, &artifacts_a);
+        assert_eq!(
+            args,
+            vec![
+                "+nightly".to_string(),
+                "fuzz".to_string(),
+                "run".to_string(),
+                "fuzz_a".to_string(),
+                corpus_a.display().to_string(),
+                "--".to_string(),
+                "-runs=1000".to_string(),
+                "-max_total_time=3".to_string(),
+                "-rss_limit_mb=2048".to_string(),
+                format!("-artifact_prefix={}/", artifacts_a.display()),
+            ]
+        );
+
+        let dropped_path = scratch.to_path_buf();
+        assert!(dropped_path.is_dir());
+        drop(scratch_guard);
+        assert!(!dropped_path.exists());
         Ok(())
     }
 
     #[test]
     fn check_docs_navigation_covers_valid_missing_links_and_readme_guard() -> Result<(), String> {
-        let root = mk_tmp("uirapia-rc-nav")?;
-        let _cleanup = TempCleanup(root.clone());
-        write_rel(&root, "docs/README.md", "- [CLI](reference/cli.md)\n")?;
+        let scratch = create_scratch_dir("uirapia-rc-nav")?;
+        let root = scratch.path();
+        write_rel(root, "docs/README.md", "- [CLI](reference/cli.md)\n")?;
         write_rel(
-            &root,
+            root,
             "docs/SUMMARY.md",
             "- [Hub](README.md)\n- [CLI](reference/cli.md)\n",
         )?;
-        write_rel(&root, "docs/reference/cli.md", "# CLI\n")?;
-        check_docs_navigation(&root)?;
+        write_rel(root, "docs/reference/cli.md", "# CLI\n")?;
+        check_docs_navigation(root)?;
 
-        write_rel(&root, "docs/reference/extra.md", "# Extra\n")?;
-        assert!(check_docs_navigation(&root).is_err());
+        write_rel(root, "docs/reference/extra.md", "# Extra\n")?;
+        assert!(check_docs_navigation(root).is_err());
         let _ = std::fs::remove_file(root.join("docs/reference/extra.md"));
 
-        write_rel(&root, "docs/reference/cli.md", "[Back](../README.md)\n")?;
+        write_rel(root, "docs/reference/cli.md", "[Back](../README.md)\n")?;
         assert!(
-            check_docs_navigation(&root)
+            check_docs_navigation(root)
                 .err()
                 .is_some_and(|e| e.contains("renders README.md as index.html"))
         );
 
-        write_rel(&root, "docs/reference/cli.md", "[Gone](missing.md)\n")?;
+        write_rel(root, "docs/reference/cli.md", "[Gone](missing.md)\n")?;
         assert!(
-            check_docs_navigation(&root)
+            check_docs_navigation(root)
                 .err()
                 .is_some_and(|e| e.contains("missing documentation file"))
         );
 
-        write_rel(&root, "docs/reference/cli.md", "[Abs](/etc/passwd)\n")?;
+        write_rel(root, "docs/reference/cli.md", "[Abs](/etc/passwd)\n")?;
         assert!(
-            check_docs_navigation(&root)
+            check_docs_navigation(root)
                 .err()
                 .is_some_and(|e| e.contains("absolute path"))
         );
 
-        write_rel(&root, "docs/reference/cli.md", "[Out](../../outside.md)\n")?;
+        write_rel(root, "docs/reference/cli.md", "[Out](../../outside.md)\n")?;
         assert!(
-            check_docs_navigation(&root)
+            check_docs_navigation(root)
                 .err()
                 .is_some_and(|e| e.contains("outside `docs/`"))
         );
@@ -1637,10 +1868,10 @@ path = "fuzz_targets/fuzz_iac_and_oci.rs"
 
     #[test]
     fn check_defensive_js_site_source_hygiene_and_fuzz_manifest_parity() -> Result<(), String> {
-        let root = mk_tmp("uirapia-rc-hygiene")?;
-        let _cleanup = TempCleanup(root.clone());
-        write_rel(&root, "site/scripts/main.js", "console.log('ok');\n")?;
-        check_defensive_js(&root)?;
+        let scratch = create_scratch_dir("uirapia-rc-hygiene")?;
+        let root = scratch.path();
+        write_rel(root, "site/scripts/main.js", "console.log('ok');\n")?;
+        check_defensive_js(root)?;
 
         for bad_js in [
             "el.innerHTML = x;",
@@ -1648,56 +1879,56 @@ path = "fuzz_targets/fuzz_iac_and_oci.rs"
             "const u = 'https://cdn.example';",
             "const p = 'pkg@latest';",
         ] {
-            write_rel(&root, "site/scripts/main.js", bad_js)?;
+            write_rel(root, "site/scripts/main.js", bad_js)?;
             assert!(
-                check_defensive_js(&root).is_err(),
+                check_defensive_js(root).is_err(),
                 "expected ban for {bad_js}"
             );
         }
 
         write_rel(
-            &root,
+            root,
             "site/index.html",
             r#"<meta property="og:url" content="https://x/"><table class="data-table"><caption id="c">C</caption></table><dialog><h2>T</h2></dialog><code id="code-1">uirapia scan .</code>"#,
         )?;
         write_rel(
-            &root,
+            root,
             "site/404.html",
             r##"<meta name="robots" content="noindex"><a class="skip-link" href="#main-content">Skip</a><main id="main-content"></main>"##,
         )?;
         write_rel(
-            &root,
+            root,
             "site/mdbook/theme/uirapia-book.css",
             ":root { --mono-font: monospace; }\n",
         )?;
         write_rel(
-            &root,
+            root,
             "site/mdbook/book.toml",
             "description = \"Docs\"\nsite-url = \"/uirapia/docs/\"\nedit-url-template = \"https://github.com/fike/uirapia/edit/main/site/mdbook/{path}\"\n",
         )?;
-        check_site_source_hygiene(&root)?;
+        check_site_source_hygiene(root)?;
 
         write_rel(
-            &root,
+            root,
             "site/index.html",
             r#"<meta property="og:url" content="https://x/"><table class="data-table"></table><dialog><h1>Bad</h1></dialog>"#,
         )?;
-        assert!(check_site_source_hygiene(&root).is_err());
+        assert!(check_site_source_hygiene(root).is_err());
 
         let mut fuzz_toml = String::from("[package]\nrust-version = \"1.90\"\n");
         for i in 0..6 {
             use std::fmt::Write as _;
             let _ = write!(fuzz_toml, "[[bin]]\nname = \"f{i}\"\n");
         }
-        write_rel(&root, "fuzz/Cargo.toml", &fuzz_toml)?;
-        assert_eq!(check_fuzz_manifest_parity(&root, "1.90")?.len(), 6);
-        assert!(check_fuzz_manifest_parity(&root, "1.89").is_err());
+        write_rel(root, "fuzz/Cargo.toml", &fuzz_toml)?;
+        assert_eq!(check_fuzz_manifest_parity(root, "1.90")?.len(), 6);
+        assert!(check_fuzz_manifest_parity(root, "1.89").is_err());
         write_rel(
-            &root,
+            root,
             "fuzz/Cargo.toml",
             "[package]\nrust-version = \"1.90\"\n[[bin]]\nname = \"only_one\"\n",
         )?;
-        assert!(check_fuzz_manifest_parity(&root, "1.90").is_err());
+        assert!(check_fuzz_manifest_parity(root, "1.90").is_err());
         Ok(())
     }
 }

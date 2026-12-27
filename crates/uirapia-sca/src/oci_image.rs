@@ -628,25 +628,6 @@ fn handle_layer_whiteout(
         if summary.opaque_dirs.insert(parent.clone()) {
             summary_budget.add_opaque_dir(&parent)?;
         }
-        let keys_to_remove: Vec<String> = if parent.is_empty() {
-            summary.pkg_batches.keys().cloned().collect()
-        } else {
-            let prefix = format!("{parent}/");
-            summary
-                .pkg_batches
-                .keys()
-                .filter(|k| k.starts_with(&prefix))
-                .cloned()
-                .collect()
-        };
-        for key in keys_to_remove {
-            if let Some(prev) = summary.pkg_batches.remove(&key) {
-                summary_budget.refund_pkg_batch(&key, &prev);
-            }
-            if summary.lockfile_digests.remove(&key).is_some() {
-                summary_budget.refund_lockfile_digest(&key);
-            }
-        }
         return Ok(true);
     }
     if let Some(deleted_name) = file_name.strip_prefix(".wh.")
@@ -657,32 +638,6 @@ fn handle_layer_whiteout(
             .insert((parent.clone(), deleted_name.to_string()))
         {
             summary_budget.add_whiteout(&parent, deleted_name)?;
-        }
-        let target_path = if parent.is_empty() {
-            deleted_name.to_string()
-        } else {
-            format!("{parent}/{deleted_name}")
-        };
-        if let Some(prev) = summary.pkg_batches.remove(&target_path) {
-            summary_budget.refund_pkg_batch(&target_path, &prev);
-        }
-        if summary.lockfile_digests.remove(&target_path).is_some() {
-            summary_budget.refund_lockfile_digest(&target_path);
-        }
-        let dir_prefix = format!("{target_path}/");
-        let sub_keys: Vec<String> = summary
-            .pkg_batches
-            .keys()
-            .filter(|k| k.starts_with(&dir_prefix))
-            .cloned()
-            .collect();
-        for key in sub_keys {
-            if let Some(prev) = summary.pkg_batches.remove(&key) {
-                summary_budget.refund_pkg_batch(&key, &prev);
-            }
-            if summary.lockfile_digests.remove(&key).is_some() {
-                summary_budget.refund_lockfile_digest(&key);
-            }
         }
         return Ok(true);
     }
@@ -2252,7 +2207,7 @@ mod tests {
     }
 
     #[test]
-    fn root_opaque_whiteout_clears_lower_and_earlier_same_layer_entries() {
+    fn root_opaque_whiteout_clears_lower_layers_while_preserving_same_layer_entries() {
         let lock_v1 = br#"{"packages":{"node_modules/lodash":{"version":"4.17.20"}}}"#;
         let lock_v2 = br#"{"packages":{"node_modules/lodash":{"version":"4.17.21"}}}"#;
         let l1 = build_tar_with_magic(&[("opq/package-lock.json", b'0', lock_v1, "")], true);
@@ -2280,12 +2235,14 @@ mod tests {
                 scan_oci_image_archive_with_visitor(opq_tmp.path(), None, |_, _, _| Vec::new());
             assert!(res_opq.is_ok());
             if let Ok(report) = res_opq {
-                assert!(
-                    !report
-                        .sbom_report
-                        .components
-                        .iter()
-                        .any(|c| c.version == "4.17.20")
+                let v1 = report
+                    .sbom_report
+                    .components
+                    .iter()
+                    .find(|c| c.version == "4.17.20");
+                assert_eq!(
+                    v1.map(|c| c.manifest_paths.as_slice()),
+                    Some(&["same_root/package-lock.json".to_string()][..])
                 );
                 let v2 = report
                     .sbom_report
@@ -2298,6 +2255,111 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn same_layer_whiteouts_only_affect_lower_parent_layers_regardless_of_tar_order() {
+        let lodash_old = br#"{"packages":{"node_modules/lodash":{"version":"4.17.20"}}}"#;
+        let lodash_new = br#"{"packages":{"node_modules/lodash":{"version":"4.17.21"}}}"#;
+        let axios_old = br#"{"packages":{"node_modules/axios":{"version":"1.6.0"}}}"#;
+        let axios_new = br#"{"packages":{"node_modules/axios":{"version":"1.7.0"}}}"#;
+        let react_old = br#"{"packages":{"node_modules/react":{"version":"18.2.0"}}}"#;
+        let react_new = br#"{"packages":{"node_modules/react":{"version":"18.3.0"}}}"#;
+        let chalk_old = br#"{"packages":{"node_modules/chalk":{"version":"5.0.0"}}}"#;
+
+        let l1 = build_tar_with_magic(
+            &[
+                ("app/package-lock.json", b'0', lodash_old, ""),
+                ("dir/sub/package-lock.json", b'0', axios_old, ""),
+                ("dir2/package-lock.json", b'0', react_old, ""),
+                ("keep/package-lock.json", b'0', chalk_old, ""),
+            ],
+            true,
+        );
+        let l2 = build_tar_with_magic(
+            &[
+                ("app/package-lock.json", b'0', lodash_new, ""),
+                ("app/.wh.package-lock.json", b'0', b"", ""),
+                ("dir/sub/package-lock.json", b'0', axios_new, ""),
+                ("dir/.wh..wh..opq", b'0', b"", ""),
+                ("dir2/package-lock.json", b'0', react_new, ""),
+                (".wh.dir2", b'0', b"", ""),
+                ("keep/.wh.package-lock.json", b'0', b"", ""),
+            ],
+            true,
+        );
+        let manifest =
+            br#"[{"Config":"cfg.json","RepoTags":["wh-order:v1"],"Layers":["l1.tar","l2.tar"]}]"#;
+        let outer = build_tar_with_magic(
+            &[
+                ("l1.tar", b'0', &l1, ""),
+                ("l2.tar", b'0', &l2, ""),
+                ("cfg.json", b'0', br"{}", ""),
+                ("manifest.json", b'0', manifest, ""),
+            ],
+            true,
+        );
+        let Some(tmp) = write_temp_archive(&outer) else {
+            return;
+        };
+        let res = scan_oci_image_archive_with_visitor(tmp.path(), None, |_, _, _| Vec::new());
+        assert!(res.is_ok(), "whiteout order scan failed: {res:?}");
+        let Ok(report) = res else {
+            return;
+        };
+        let comps = &report.sbom_report.components;
+        for gone in [
+            "pkg:npm/lodash@4.17.20",
+            "pkg:npm/axios@1.6.0",
+            "pkg:npm/react@18.2.0",
+            "pkg:npm/chalk@5.0.0",
+        ] {
+            assert!(
+                !comps.iter().any(|c| c.purl == gone),
+                "lower-layer package {gone} should be hidden by whiteout"
+            );
+        }
+        for (purl, path) in [
+            ("pkg:npm/lodash@4.17.21", "app/package-lock.json"),
+            ("pkg:npm/axios@1.7.0", "dir/sub/package-lock.json"),
+            ("pkg:npm/react@18.3.0", "dir2/package-lock.json"),
+        ] {
+            assert!(
+                comps.iter().any(|c| {
+                    c.purl == purl
+                        && c.manifest_paths == vec![path]
+                        && !c.external_references.is_empty()
+                }),
+                "upper-layer package {purl} at {path} was dropped by same-layer whiteout"
+            );
+        }
+
+        let mut summary = LayerSummary::default();
+        let mut budget = LayerMemoryBudget::default();
+        assert_eq!(
+            handle_layer_whiteout(Path::new("app/.wh."), &mut summary, &mut budget),
+            Ok(false)
+        );
+        assert_eq!(
+            handle_layer_whiteout(Path::new("app/.wh..wh..opq"), &mut summary, &mut budget),
+            Ok(true)
+        );
+        let after_opq = budget.estimated_bytes;
+        assert_eq!(
+            handle_layer_whiteout(Path::new("app/.wh..wh..opq"), &mut summary, &mut budget),
+            Ok(true)
+        );
+        assert_eq!(budget.estimated_bytes, after_opq);
+        assert_eq!(
+            handle_layer_whiteout(Path::new("app/.wh.foo"), &mut summary, &mut budget),
+            Ok(true)
+        );
+        let after_wh = budget.estimated_bytes;
+        assert_eq!(
+            handle_layer_whiteout(Path::new("app/.wh.foo"), &mut summary, &mut budget),
+            Ok(true)
+        );
+        assert_eq!(budget.estimated_bytes, after_wh);
     }
 
     #[test]

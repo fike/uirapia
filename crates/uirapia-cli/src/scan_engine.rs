@@ -271,15 +271,43 @@ fn merge_component_entry(target: &mut SbomComponent, incoming: SbomComponent) {
     }
 }
 
+fn sort_external_references(refs: &mut [SbomExternalReference]) {
+    for ext_ref in refs.iter_mut() {
+        ext_ref
+            .hashes
+            .sort_by(|a, b| a.alg.cmp(&b.alg).then_with(|| a.content.cmp(&b.content)));
+    }
+    refs.sort_by(|a, b| {
+        a.kind
+            .cmp(&b.kind)
+            .then_with(|| a.url.cmp(&b.url))
+            .then_with(|| a.comment.cmp(&b.comment))
+    });
+}
+
+fn sort_component_fields(comp: &mut SbomComponent) {
+    comp.manifest_paths.sort();
+    comp.hashes
+        .sort_by(|a, b| a.alg.cmp(&b.alg).then_with(|| a.content.cmp(&b.content)));
+    sort_external_references(&mut comp.external_references);
+    comp.properties.sort();
+}
+
 fn merge_aibom_into_report(
     report: &mut SbomReport,
-    extractions: Vec<AibomExtraction>,
-    weight_components: Vec<SbomComponent>,
+    mut extractions: Vec<(PathBuf, AibomExtraction)>,
+    mut weight_components: Vec<SbomComponent>,
     aibom_mode: AibomMode,
 ) {
     if !aibom_mode.is_included() {
         return;
     }
+    extractions.sort_by(|a, b| a.0.cmp(&b.0));
+    weight_components.sort_by(|a, b| {
+        a.purl
+            .cmp(&b.purl)
+            .then_with(|| a.manifest_paths.cmp(&b.manifest_paths))
+    });
     let mut comp_map: BTreeMap<String, SbomComponent> = BTreeMap::new();
     for comp in report.components.drain(..) {
         comp_map
@@ -297,7 +325,7 @@ fn merge_aibom_into_report(
         root_refs.entry(key).or_insert(ext);
     }
 
-    for ext in extractions {
+    for (_rel_path, ext) in extractions {
         for comp in ext.components {
             comp_map
                 .entry(comp.purl.clone())
@@ -321,9 +349,14 @@ fn merge_aibom_into_report(
 
     let mut merged_components: Vec<SbomComponent> = comp_map.into_values().collect();
     uirapia_sca::annotate_ai_ml_sdk_components(&mut merged_components);
+    for comp in &mut merged_components {
+        sort_component_fields(comp);
+    }
+    let mut merged_root_refs: Vec<SbomExternalReference> = root_refs.into_values().collect();
+    sort_external_references(&mut merged_root_refs);
     report.components = merged_components;
     report.services = svc_map.into_values().collect();
-    report.root_external_references = root_refs.into_values().collect();
+    report.root_external_references = merged_root_refs;
 }
 
 fn scrub_opt_string(opt: &mut Option<String>) {
@@ -416,7 +449,7 @@ struct StreamAcc {
     files_scanned: usize,
     findings: Vec<Finding>,
     sbom_report: SbomReport,
-    aibom_extractions: Vec<AibomExtraction>,
+    aibom_extractions: Vec<(PathBuf, AibomExtraction)>,
     skipped_long_line_files: Vec<SkippedLongLineFile>,
     slow_files: Vec<SlowFileTiming>,
 }
@@ -491,7 +524,8 @@ fn scan_candidate_into(
     acc.findings
         .extend(scan_non_sca_engines(&file, params.custom_rules));
     if params.collect_sbom {
-        acc.aibom_extractions.push(extract_aibom_from_file(&file));
+        acc.aibom_extractions
+            .push((file.rel_path.clone(), extract_aibom_from_file(&file)));
     }
     on_file(&file);
     record_slow_file(
@@ -541,9 +575,10 @@ fn observe_untouched_workspace_imports(
 
 fn collect_weight_components(
     canonical_root: &Path,
-    weight_paths: Vec<(PathBuf, PathBuf)>,
+    mut weight_paths: Vec<(PathBuf, PathBuf)>,
     max_file_bytes: u64,
 ) -> Vec<SbomComponent> {
+    weight_paths.sort_by(|a, b| a.1.cmp(&b.1));
     weight_paths
         .into_par_iter()
         .filter_map(|(abs_path, rel_path)| {
@@ -554,7 +589,7 @@ fn collect_weight_components(
 
 fn finalize_sbom_aibom(
     sbom_report: &mut SbomReport,
-    extractions: Vec<AibomExtraction>,
+    extractions: Vec<(PathBuf, AibomExtraction)>,
     weight_components: Vec<SbomComponent>,
     aibom_mode: AibomMode,
 ) {
@@ -595,7 +630,7 @@ fn generate_fast_workspace_sbom(inputs: FastSbomInputs<'_>) -> SbomOutput {
             inputs.max_file_bytes,
         ) {
             aibom_count += 1;
-            aibom_extractions.push(extract_aibom_from_file(&f));
+            aibom_extractions.push((f.rel_path.clone(), extract_aibom_from_file(&f)));
         }
     }
     let files_scanned = lockfiles.len() + aibom_count + inputs.weight_components.len();
@@ -658,7 +693,7 @@ fn generate_vex_workspace_sbom(inputs: VexSbomInputs<'_>) -> Result<SbomOutput, 
                 ) {
                     count += 1;
                     if include_aibom {
-                        exts.push(extract_aibom_from_file(&f));
+                        exts.push((f.rel_path.clone(), extract_aibom_from_file(&f)));
                     }
                     plan.observe_source_file(&f);
                 }
@@ -1669,6 +1704,246 @@ mod tests {
                 }),
                 "expected SAST finding in mz_app.py starting with MZ"
             );
+        }
+    }
+
+    fn mk_ext_ref(kind: &str, url: &str, comment: &str) -> SbomExternalReference {
+        let mut r = SbomExternalReference::new(kind.to_string(), url.to_string());
+        r.comment = Some(comment.to_string());
+        r.hashes = vec![
+            uirapia_core::SbomHash::new("SHA-256".to_string(), "ff".to_string()),
+            uirapia_core::SbomHash::new("SHA-1".to_string(), "cc".to_string()),
+            uirapia_core::SbomHash::new("SHA-256".to_string(), "aa".to_string()),
+        ];
+        r
+    }
+
+    fn mk_test_extraction(tag: &str, manifest: &str, arch: &str) -> (PathBuf, AibomExtraction) {
+        let mut comp = SbomComponent::new(
+            "demo-model".to_string(),
+            "1.0".to_string(),
+            "hf".to_string(),
+            "pkg:generic/demo-model@1.0".to_string(),
+            vec![manifest.to_string()],
+        );
+        comp.omnibor_gitoid = Some(format!("gitoid:blob:sha256:{tag}"));
+        let mut card = uirapia_core::SbomModelCard::default();
+        card.architecture_family = Some(arch.to_string());
+        comp.model_card = Some(card);
+        comp.hashes = vec![
+            uirapia_core::SbomHash::new("SHA-256".to_string(), format!("{tag}2")),
+            uirapia_core::SbomHash::new("SHA-1".to_string(), format!("{tag}9")),
+            uirapia_core::SbomHash::new("SHA-256".to_string(), format!("{tag}1")),
+        ];
+        comp.properties = vec![
+            uirapia_core::SbomProperty::new("z:prop".to_string(), tag.to_string()),
+            uirapia_core::SbomProperty::new("a:prop".to_string(), tag.to_string()),
+        ];
+        comp.external_references = vec![
+            mk_ext_ref("evidence", "https://example.test/b", "c2"),
+            mk_ext_ref("build-meta", "https://example.test/b", "c1"),
+            mk_ext_ref("build-meta", "https://example.test/a", "c2"),
+            mk_ext_ref("build-meta", "https://example.test/a", "c1"),
+        ];
+        let svc = SbomService::new("urn:mcp:shared".to_string(), format!("svc-{tag}"));
+        let mut ext = AibomExtraction::default();
+        ext.components.push(comp);
+        ext.services.push(svc);
+        ext.root_external_references = vec![
+            mk_ext_ref("evidence", "https://example.test/r2", "c1"),
+            mk_ext_ref("build-meta", "https://example.test/r1", "c2"),
+            mk_ext_ref("build-meta", "https://example.test/r1", "c1"),
+        ];
+        (PathBuf::from(format!("{tag}/aibom.json")), ext)
+    }
+
+    fn mk_weight(purl: &str, manifest: &str, oid: &str) -> SbomComponent {
+        let mut w = SbomComponent::new(
+            "w".to_string(),
+            "1.0".to_string(),
+            "gguf".to_string(),
+            purl.to_string(),
+            vec![manifest.to_string()],
+        );
+        w.omnibor_gitoid = Some(oid.to_string());
+        w
+    }
+
+    #[test]
+    fn merge_aibom_into_report_is_order_independent_and_sorts_merged_fields() {
+        let ext_a = mk_test_extraction("a", "a/model.json", "llama");
+        let ext_z = mk_test_extraction("z", "z/model.json", "qwen");
+        let weight_first = mk_weight("pkg:generic/w-shared", "a/w.gguf", "oid-a");
+        let weight_last = mk_weight("pkg:generic/w-shared", "z/w.gguf", "oid-z");
+        let weight_other = mk_weight("pkg:generic/w-alpha", "m/alpha.gguf", "oid-alpha");
+
+        let mut report_rev = SbomReport::default();
+        merge_aibom_into_report(
+            &mut report_rev,
+            vec![ext_z.clone(), ext_a.clone()],
+            vec![
+                weight_last.clone(),
+                weight_other.clone(),
+                weight_first.clone(),
+            ],
+            AibomMode::Include,
+        );
+        let mut report_fwd = SbomReport::default();
+        merge_aibom_into_report(
+            &mut report_fwd,
+            vec![ext_a, ext_z],
+            vec![weight_other, weight_first, weight_last],
+            AibomMode::Include,
+        );
+        assert_eq!(report_rev, report_fwd);
+
+        let model = report_rev
+            .components
+            .iter()
+            .find(|c| c.purl == "pkg:generic/demo-model@1.0");
+        assert_eq!(
+            model.and_then(|c| c.omnibor_gitoid.as_deref()),
+            Some("gitoid:blob:sha256:a")
+        );
+        assert_eq!(
+            model
+                .and_then(|c| c.model_card.as_ref())
+                .and_then(|m| m.architecture_family.as_deref()),
+            Some("llama")
+        );
+        assert_eq!(
+            model.map(|c| c.manifest_paths.as_slice()),
+            Some(["a/model.json".to_string(), "z/model.json".to_string()].as_slice())
+        );
+        if let Some(c) = model {
+            assert!(c.hashes.is_sorted_by_key(|h| (&h.alg, &h.content)));
+            assert!(c.properties.is_sorted());
+            assert!(
+                c.external_references
+                    .is_sorted_by_key(|r| (&r.kind, &r.url, &r.comment))
+            );
+            for ext_ref in &c.external_references {
+                assert!(ext_ref.hashes.is_sorted_by_key(|h| (&h.alg, &h.content)));
+            }
+        }
+        assert_eq!(
+            report_rev
+                .components
+                .iter()
+                .find(|c| c.purl == "pkg:generic/w-shared")
+                .and_then(|c| c.omnibor_gitoid.as_deref()),
+            Some("oid-a")
+        );
+        assert_eq!(
+            report_rev.services.first().map(|s| s.name.as_str()),
+            Some("svc-a")
+        );
+        assert!(
+            report_rev
+                .root_external_references
+                .is_sorted_by_key(|r| (&r.kind, &r.url, &r.comment))
+        );
+        for ext_ref in &report_rev.root_external_references {
+            assert!(ext_ref.hashes.is_sorted_by_key(|h| (&h.alg, &h.content)));
+        }
+
+        let ts = Some("2026-12-27T00:00:00Z");
+        let bom_rev = uirapia_sarif::build_cyclonedx_bom("demo", &report_rev, false, "0.3.0", ts);
+        let bom_fwd = uirapia_sarif::build_cyclonedx_bom("demo", &report_fwd, false, "0.3.0", ts);
+        assert_eq!(bom_rev.serial_number, bom_fwd.serial_number);
+        assert_eq!(
+            uirapia_sarif::to_cyclonedx_json_pretty(&bom_rev),
+            uirapia_sarif::to_cyclonedx_json_pretty(&bom_fwd)
+        );
+    }
+
+    #[test]
+    fn parallel_scan_and_vex_sbom_produce_identical_cyclonedx_across_runs() {
+        let Ok(tmp) = tempfile::TempDir::new() else {
+            return;
+        };
+        let root = tmp.path();
+        assert!(
+            std::fs::write(
+                root.join("Cargo.lock"),
+                "version = 3\n\n[[package]]\nname = \"demo\"\nversion = \"1.0.0\"\n",
+            )
+            .is_ok()
+        );
+        for sub in ["a", "b", "c", "m", "z"] {
+            let dir = root.join(sub);
+            assert!(std::fs::create_dir_all(&dir).is_ok());
+            assert!(std::fs::write(dir.join("Modelfile"), "FROM llama3.2:latest\n").is_ok());
+            assert!(
+                std::fs::write(
+                    dir.join(".mcp.json"),
+                    r#"{"mcpServers":{"shared":{"command":"npx","args":["demo-mcp@1.0.0"]}}}"#,
+                )
+                .is_ok()
+            );
+            assert!(
+                std::fs::write(
+                    dir.join("config.json"),
+                    r#"{"model_type":"llama","architectures":["LlamaForCausalLM"]}"#,
+                )
+                .is_ok()
+            );
+            assert!(std::fs::write(dir.join("model.gguf"), vec![0xfeu8; 8]).is_ok());
+            assert!(std::fs::write(dir.join("model.onnx"), vec![0xffu8; 8]).is_ok());
+        }
+        let src_dir = root.join("src");
+        assert!(std::fs::create_dir_all(&src_dir).is_ok());
+        for idx in 0..24 {
+            assert!(
+                std::fs::write(
+                    src_dir.join(format!("mod_{idx:02}.rs")),
+                    format!("pub fn f{idx}() -> usize {{ {idx} }}\n"),
+                )
+                .is_ok()
+            );
+        }
+
+        let ts = Some("2026-12-27T00:00:00Z");
+        let mut vex_ref: Option<(String, String)> = None;
+        let mut scan_ref: Option<(String, String)> = None;
+        for _ in 0..5 {
+            let sbom_out = generate_workspace_sbom(root, true, AibomMode::Include, None, None);
+            assert!(sbom_out.is_ok(), "vex sbom failed: {sbom_out:?}");
+            if let Ok(out) = sbom_out {
+                let bom =
+                    uirapia_sarif::build_cyclonedx_bom("demo", &out.report, true, "0.3.0", ts);
+                let json = uirapia_sarif::to_cyclonedx_json_pretty(&bom).unwrap_or_default();
+                if let Some((ref sn, ref body)) = vex_ref {
+                    assert_eq!(&bom.serial_number, sn);
+                    assert_eq!(&json, body);
+                } else {
+                    vex_ref = Some((bom.serial_number, json));
+                }
+            }
+            let scan_out = execute_scan(&ScanInvocation {
+                target: root.to_path_buf(),
+                collect_sbom: true,
+                chains_mode: ChainsMode::Disable,
+                vendor_vex_mode: VendorVexMode::Apply,
+                ..ScanInvocation::default()
+            });
+            assert!(scan_out.is_ok(), "scan failed: {scan_out:?}");
+            if let Ok(scan) = scan_out {
+                let bom = uirapia_sarif::build_cyclonedx_bom(
+                    "demo",
+                    &scan.sbom_report,
+                    true,
+                    "0.3.0",
+                    ts,
+                );
+                let json = uirapia_sarif::to_cyclonedx_json_pretty(&bom).unwrap_or_default();
+                if let Some((ref sn, ref body)) = scan_ref {
+                    assert_eq!(&bom.serial_number, sn);
+                    assert_eq!(&json, body);
+                } else {
+                    scan_ref = Some((bom.serial_number, json));
+                }
+            }
         }
     }
 }

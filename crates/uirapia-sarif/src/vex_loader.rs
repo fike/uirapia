@@ -14,7 +14,7 @@ use uirapia_core::{
 };
 
 use crate::csaf::{
-    MAX_VEX_JSON_DEPTH, VexTargetScope, check_json_nesting_depth, parse_csaf_vex_json_scoped,
+    MAX_VEX_JSON_DEPTH, VexTargetScope, check_json_nesting_depth, parse_csaf_vex_value_scoped,
 };
 
 /// Maximum directory nesting depth walked for `--vex <DIR>`.
@@ -89,18 +89,14 @@ fn extract_cdx_fingerprint(vuln: &Value) -> Option<String> {
         .filter(|s| s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-/// Parses a `CycloneDX 1.6` document containing `vulnerabilities[]` into a scoped [`Baseline`].
-pub fn parse_cyclonedx_vex_json_scoped(
-    raw: &str,
+fn parse_cyclonedx_vex_value_scoped(
+    root: &Value,
     scope: Option<&VexTargetScope>,
 ) -> Result<Baseline, String> {
-    check_json_nesting_depth(raw, MAX_VEX_JSON_DEPTH)?;
-    let root: Value =
-        serde_json::from_str(raw).map_err(|err| format!("invalid CycloneDX VEX JSON: {err}"))?;
     if root.get("bomFormat").and_then(Value::as_str) != Some("CycloneDX") {
         return Err("invalid CycloneDX VEX: missing `bomFormat: \"CycloneDX\"`".to_string());
     }
-    let ref_to_purl = collect_cdx_bom_refs(&root)?;
+    let ref_to_purl = collect_cdx_bom_refs(root)?;
     let mut entries = Vec::new();
     let mut rules = Vec::new();
     if let Some(vulns) = root.get("vulnerabilities").and_then(Value::as_array) {
@@ -184,6 +180,17 @@ pub fn parse_cyclonedx_vex_json_scoped(
     Ok(Baseline::new(entries, rules))
 }
 
+/// Parses a `CycloneDX 1.6` document containing `vulnerabilities[]` into a scoped [`Baseline`].
+pub fn parse_cyclonedx_vex_json_scoped(
+    raw: &str,
+    scope: Option<&VexTargetScope>,
+) -> Result<Baseline, String> {
+    check_json_nesting_depth(raw, MAX_VEX_JSON_DEPTH)?;
+    let root: Value =
+        serde_json::from_str(raw).map_err(|err| format!("invalid CycloneDX VEX JSON: {err}"))?;
+    parse_cyclonedx_vex_value_scoped(&root, scope)
+}
+
 /// Auto-detects `OASIS CSAF 2.0` (`csaf_vex`), `CycloneDX 1.6 VEX`, or `OpenVEX v0.2.0`,
 /// returning `(format, authority, baseline)`.
 pub fn parse_vex_document_auto(
@@ -197,7 +204,7 @@ pub fn parse_vex_document_auto(
         && (root.pointer("/document/csaf_version").is_some()
             || root.pointer("/document/category").is_some())
     {
-        let csaf = parse_csaf_vex_json_scoped(raw, scope)?;
+        let csaf = parse_csaf_vex_value_scoped(&root, scope)?;
         return Ok((
             DetectedVexFormat::CsafVex,
             VexAuthority::VendorCsaf,
@@ -205,7 +212,7 @@ pub fn parse_vex_document_auto(
         ));
     }
     if root.get("bomFormat").and_then(Value::as_str) == Some("CycloneDX") {
-        let bl = parse_cyclonedx_vex_json_scoped(raw, scope)?;
+        let bl = parse_cyclonedx_vex_value_scoped(&root, scope)?;
         return Ok((
             DetectedVexFormat::CycloneDxVex,
             VexAuthority::ExternalOpenVex,
@@ -213,7 +220,7 @@ pub fn parse_vex_document_auto(
         ));
     }
     if root.get("statements").and_then(Value::as_array).is_some() {
-        let bl = Baseline::from_json_str(raw).map_err(|e| e.to_string())?;
+        let bl = Baseline::from_json_value(root).map_err(|e| e.to_string())?;
         return Ok((
             DetectedVexFormat::OpenVex,
             VexAuthority::ExternalOpenVex,

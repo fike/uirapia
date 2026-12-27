@@ -98,27 +98,31 @@ Traditional Software Composition Analysis (`SCA`) flags every vulnerable package
 - **How `Workspace Import Reachability` works:** During the single-pass file walk, Uirapia extracts real package/module imports (`import`, `from ... import`, `require()`, `use`, `#include`, and framework base classes like `ActiveRecord::`) across your workspace source files and correlates them against locked dependencies. Packages imported by your workspace are marked `reachable: true` (`high` confidence); transitive packages never imported anywhere in the workspace are marked `reachable: false` (`low` confidence).
 - **Scope Honesty:** This is **package/module import reachability**, not whole-program interprocedural call-graph verification of an individual vulnerable function. On real-world flagship repositories, workspace import reachability alone separates **72.5%** of transitive alert noise without requiring slow per-language compilers or build graphs.
 
-### 2.2. Combining `CVSS`, `OSV.dev`, `FIRST.org EPSS`, and `CISA KEV`
+### 2.2. Combining `CVSS`, `OSV.dev`, `FIRST.org EPSS`, `CISA KEV`, and `CISA Vulnrichment`
 
-`CVSS` measures theoretical technical severity, not real-world exploitation likelihood. Uirapia combines four complementary signals so AppSec teams can prioritize real risk:
+`CVSS` measures theoretical technical severity, not real-world exploitation likelihood. Uirapia combines five complementary signals so AppSec teams can prioritize real risk:
 
 | Signal | Source | What It Tells You | How Uirapia Populates It |
 | :--- | :--- | :--- | :--- |
 | **Advisory Match** | [OSV.dev](https://osv.dev/) + Built-in Catalog | Exact affected version ranges (`introduced`, `fixed`, `last_affected`, `limit`) and `fixed_version` across 16 lockfile/manifest formats plus OCI `apk`/`dpkg`. | Offline built-in catalog by default; full live sync via `uirapia advisories sync`. |
 | **Import Reachability** | Local Workspace Source | Whether your codebase actually imports the vulnerable package (`reachable: true` vs. `false`). | Computed offline on every `uirapia scan` and `uirapia sbom --with-vex`. |
 | **`CISA KEV`** | CISA *Known Exploited Vulnerabilities* Catalog | Confirmed **active exploitation in the wild** (`kev: true`). Treat reachable KEV hits as immediate P0. | Enriched via `uirapia advisories sync` (stored offline in `.uirapia-advisories.json`). |
-| **`FIRST.org EPSS`** | *Exploit Prediction Scoring System* | Probability (`epss`: `0.0–1.0`) that a CVE will be exploited in the next 30 days, plus its relative ranking (`epss_percentile`). | Enriched via `uirapia advisories sync` (pass `--no-enrich` to skip EPSS/KEV). |
+| **`FIRST.org EPSS`** | *Exploit Prediction Scoring System* | Probability (`epss`: `0.0–1.0`) that a CVE will be exploited in the next 30 days, plus its relative ranking (`epss_percentile`). | Enriched via `uirapia advisories sync` (pass `--no-enrich` to skip EPSS, KEV, and Vulnrichment SSVC). |
+| **`CISA Vulnrichment`** | CISA *CVE Enrichment Feed* ([ADR 0014](../adr/0014-compact-cisa-vulnrichment-ssvc-index.md)) | Structured SSVC inputs (`exploitation`, `automatable`, `technical_impact`) packed as 1-byte bitfields. | Enriched via `uirapia advisories sync` (or `--vulnrichment-url <URL>`); drives offline `SSVC v2.1` + `BOD 26-04` triage. |
+
+During offline execution, `uirapia scan` and `uirapia image` combine `CISA Vulnrichment`, `CISA KEV`, `EPSS`, workspace import reachability, and optional `[context]` (`internet_exposed`, `mission_impact`) in `uirapia.toml` to compute deterministic **`SSVC v2.1`** decisions (`Act`, `Attend`, `Track*`, `Track`) and **`CISA BOD 26-04`** remediation SLAs (`3 days`, `14 days`, `60 days`, or scheduled upgrade), which CI pipelines can gate directly via `--fail-on-ssvc` (see [Section 4](#4-operational-risk-vex-and-ai-supply-chain-standards-v040)).
 
 > **Multi-Branch OSV Ranges (`introduced`, `fixed`, `last_affected`, `limit`):** Libraries often patch multiple release lines in parallel—for example, `1.x` fixed in `1.2.4` and `2.x` fixed in `2.0.1`. Instead of assuming every version below `2.0.1` is vulnerable, Uirapia evaluates each OSV branch interval independently (`[introduced, fixed)` / `[introduced, limit)` / `[introduced, last_affected]`), so a patched `1.2.5` lockfile entry is **not** falsely flagged as vulnerable.
 
-### 2.3. `CycloneDX 1.6` SBOM vs. `OpenVEX v0.2.0` vs. `.uirapia-baseline.json`
+### 2.3. `CycloneDX 1.6` SBOM/AIBOM vs. `OpenVEX v0.2.0` vs. `OASIS CSAF 2.0` vs. `.uirapia-baseline.json`
 
-These three JSON artifacts solve different problems in the AppSec lifecycle:
+These four JSON artifacts solve different problems in the AppSec lifecycle:
 
-- **`CycloneDX 1.6` SBOM (*Software Bill of Materials*):** A machine-readable inventory of every component (`PURL`) in your repository or container image.
-  - `uirapia sbom .` runs a fast **lockfile-only inventory** (skipping source-tree parsing) and exits `0`.
-  - `uirapia sbom . --with-vex` runs reachability analysis and embeds VEX vulnerability assessments directly inside the CycloneDX document.
+- **`CycloneDX 1.6` SBOM/AIBOM (*Software & AI Bill of Materials*):** A machine-readable inventory of every component (`PURL`) in your repository or container image.
+  - `uirapia sbom .` emits a unified **`CycloneDX 1.6` SBOM + AIBOM** with `SHA-256` and **`OmniBOR`** (`gitoid:blob:sha256`) hashes by default via a fast lockfile and AI-manifest walk (skipping source-tree parsing) and exits `0`. Pass `--no-aibom` to omit AI/ML components, MCP services, and AI SDK tags for a software-only SBOM.
+  - `uirapia sbom . --with-vex` runs reachability analysis and embeds VEX vulnerability assessments directly inside the CycloneDX document (also supporting `--baseline`, repeatable `--vex`, and `--ignore-vendor-vex`).
 - **`OpenVEX v0.2.0` (*Vulnerability Exploitability eXchange*):** A lightweight, standards-based JSON-LD document published by OpenSSF/CISA that communicates whether a vulnerability actually affects a product (`not_affected`, `affected`, `fixed`, `under_investigation`) along with standardized justifications (such as `vulnerable_code_not_in_execute_path`). Use OpenVEX when sharing triage decisions with compliance teams, customers, or external VEX consumers.
+- **`OASIS CSAF 2.0` (`csaf_vex`, via `--vex`):** Machine-readable vendor security advisories and VEX profiles (for example, Alpine, Debian, or Red Hat feeds) ingested via repeatable `--vex <FILE_OR_DIR>` on `uirapia scan`, `uirapia image`, and `uirapia sbom` (`--with-vex` or `--format openvex`). Vendor statements follow deterministic precedence (`local_openvex` > `vendor_csaf` > `external_openvex` > `ast_unreachable`), and `--ignore-vendor-vex` validates `--vex` inputs fail-closed while ignoring vendor/external suppressions.
 - **`.uirapia-baseline.json` (Uirapia Local Baseline):** A concise repository-root JSON file **auto-discovered** by `uirapia scan .` to suppress reviewed findings across *all* engines (SAST, Secrets, IaC, and SCA) by their 64-character `SHA-256` fingerprint.
   - Both `.uirapia-baseline.json` and standard `OpenVEX v0.2.0` documents work with `--baseline <FILE>` and can be updated safely via the `uirapia_triage_vex` MCP tool. See [SBOM, OpenVEX & SCA Triage How-To](../how-to/sbom-openvex-and-sca-triage.md) for exact recipes.
   - **Fail-Closed Suppression Statuses:** Only `not_affected` and `fixed` silence matching findings in CI; `under_investigation` and `affected` stay active and blocking (annotated with `vex_status`) so unfinished triage never passes CI silently.

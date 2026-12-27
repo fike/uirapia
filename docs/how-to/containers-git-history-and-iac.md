@@ -22,18 +22,30 @@ Uirapia inspects container images **100% offline, with zero Docker daemon and ze
 # Export an image to a compressed OCI tarball (works with docker save or podman save)
 docker save alpine:3.20 | zstd -1 -o alpine.tar.zst
 
-# 1. Scan offline (supports --format text|json|sarif|cyclonedx|openvex, --fail-on, --baseline, --advisory-db, --output)
+# 1. Scan offline (supports --format text|json|sarif|cyclonedx|openvex, --fail-on, --fail-on-ssvc, --baseline, --vex, --ignore-vendor-vex, --advisory-db, --no-chains, --no-aibom, --output)
 uirapia image alpine.tar.zst --fail-on high
 
-# 2. Optional: sync live OSV.dev + EPSS + CISA KEV advisories for packages inside the image
+# 2. Gate CI on SSVC v2.1 urgency (act | attend | track-star) and opt out of attack chains if needed
+uirapia image alpine.tar.zst --fail-on-ssvc act --no-chains
+
+# 3. Optional: sync live OSV.dev + EPSS + CISA KEV + CISA Vulnrichment SSVC advisories for packages inside the image
 uirapia advisories sync --image alpine.tar.zst
 uirapia image alpine.tar.zst --advisory-db .uirapia-advisories.json --format sarif -o alpine.sarif
 
-# 3. Emit a combined OS + app CycloneDX 1.6 SBOM (with optional VEX triage)
+# 4. Apply repeatable OASIS CSAF 2.0 / OpenVEX / CycloneDX VEX overlays (or add --ignore-vendor-vex for strict fail-closed validation)
+uirapia image alpine.tar.zst --vex vendor-vex/ --baseline .uirapia-baseline.json --format sarif -o alpine-vex.sarif
+
+# 5. Emit a combined OS + app CycloneDX 1.6 SBOM/AIBOM with OmniBOR (gitoid:blob:sha256) hashes
+#    (pass --no-aibom to omit AI/ML SDK tags; --with-vex accepts --vex, --ignore-vendor-vex, --baseline, and --advisory-db)
 uirapia sbom --image alpine.tar.zst --format cyclonedx --with-vex --output alpine.cdx.json
+uirapia sbom --image alpine.tar.zst --no-aibom --output alpine-sbom-only.cdx.json
 ```
 
-*(Note: when `--fail-on` is omitted, `uirapia image` reads `[scan].fail_on` from the archive directory's or current working directory's `uirapia.toml` if present, defaulting to `high`; an explicit `--fail-on <SEVERITY>` overrides configuration.)*
+### Container Gating, VEX & AIBOM Behavior
+
+- **Severity & SSVC Gating:** When `--fail-on` is omitted, `uirapia image` reads `[scan].fail_on` from the archive directory's or current working directory's `uirapia.toml` if present, defaulting to `high`; an explicit `--fail-on <SEVERITY>` overrides configuration. Passing `--fail-on-ssvc <act|attend|track-star>` gates exit code `1` on deterministic `SSVC v2.1` urgency (alone when `--fail-on` is omitted, or OR-ed when combined with an explicit `--fail-on`).
+- **Multi-Source VEX & Attack Chains:** Repeatable `--vex <FILE_OR_DIR>` overlays follow the same precedence ladder as `uirapia scan` (`local_openvex` > `vendor_csaf` > `external_openvex`), while `--ignore-vendor-vex` validates every feed fail-closed without suppressing vendor claims. Single-workload attack-chain correlation (`UIRAPIA-CHAIN-001..005`) runs by default; pass `--no-chains` to disable it.
+- **`CycloneDX 1.6` SBOM/AIBOM & `OmniBOR`:** Both `uirapia image --format cyclonedx` and `uirapia sbom --image` include `SHA-256` and `OmniBOR` (`gitoid:blob:sha256`) hashes plus AI/ML SDK category tags by default; pass `--no-aibom` to omit AI/ML SDK category tags from CycloneDX output.
 
 ---
 

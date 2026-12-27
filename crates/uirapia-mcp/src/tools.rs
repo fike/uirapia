@@ -14,7 +14,8 @@ use uirapia_core::{
 
 use crate::{
     DEFAULT_MAX_FINDINGS, MAX_FINDINGS_PAGE_LIMIT, MAX_MCP_RESPONSE_BYTES, MAX_PLUGIN_ARG_BYTES,
-    MAX_PLUGIN_ARGS, McpBackend, McpSbomRequest, McpScanRequest,
+    MAX_PLUGIN_ARGS, McpBackend, McpImageScanRequest, McpSbomRequest, McpScanOutcome,
+    McpScanRequest,
 };
 
 const SNIPPET_BOUNDARY_NOTE: &str = "SECURITY BOUNDARY: Content inside \
@@ -646,6 +647,43 @@ fn parse_vex_paths_arg(args: Option<&Map<String, Value>>) -> Result<Vec<String>,
     Ok(out)
 }
 
+fn render_scan_outcome(outcome: McpScanOutcome, pagination: PaginationParams) -> Value {
+    let mut extras = Vec::new();
+    if !outcome.attack_chains.is_empty()
+        && let Ok(mut val) = serde_json::to_value(outcome.attack_chains)
+    {
+        sanitize_json_value(&mut val);
+        extras.push(("attack_chains".to_string(), val));
+    }
+    if let Some(status) = outcome.advisories_status
+        && let Ok(mut val) = serde_json::to_value(status)
+    {
+        sanitize_json_value(&mut val);
+        extras.push(("advisories_status".to_string(), val));
+    }
+    if let Some(ctx) = outcome.asset_context
+        && let Ok(mut val) = serde_json::to_value(ctx)
+    {
+        sanitize_json_value(&mut val);
+        extras.push(("asset_context".to_string(), val));
+    }
+    if !outcome.vex_suppressions.is_empty()
+        && let Ok(val) = serde_json::to_value(outcome.vex_suppressions)
+    {
+        extras.push(("vex_suppressions".to_string(), val));
+    }
+    if outcome.git_history_skipped {
+        extras.push(("git_history_skipped".to_string(), Value::Bool(true)));
+        if let Some(note) = outcome.git_history_note {
+            extras.push((
+                "git_history_note".to_string(),
+                Value::String(sanitize_mcp_field(&note)),
+            ));
+        }
+    }
+    render_paginated_findings(outcome.findings, pagination, &extras)
+}
+
 fn handle_scan<B: McpBackend>(
     backend: &B,
     args: Option<&Map<String, Value>>,
@@ -671,46 +709,7 @@ fn handle_scan<B: McpBackend>(
     req.include_chains = include_chains;
 
     match backend.scan(&req) {
-        Ok(outcome) => {
-            let mut extras = Vec::new();
-            if !outcome.attack_chains.is_empty()
-                && let Ok(mut val) = serde_json::to_value(outcome.attack_chains)
-            {
-                sanitize_json_value(&mut val);
-                extras.push(("attack_chains".to_string(), val));
-            }
-            if let Some(status) = outcome.advisories_status
-                && let Ok(mut val) = serde_json::to_value(status)
-            {
-                sanitize_json_value(&mut val);
-                extras.push(("advisories_status".to_string(), val));
-            }
-            if let Some(ctx) = outcome.asset_context
-                && let Ok(mut val) = serde_json::to_value(ctx)
-            {
-                sanitize_json_value(&mut val);
-                extras.push(("asset_context".to_string(), val));
-            }
-            if !outcome.vex_suppressions.is_empty()
-                && let Ok(val) = serde_json::to_value(outcome.vex_suppressions)
-            {
-                extras.push(("vex_suppressions".to_string(), val));
-            }
-            if outcome.git_history_skipped {
-                extras.push(("git_history_skipped".to_string(), Value::Bool(true)));
-                if let Some(note) = outcome.git_history_note {
-                    extras.push((
-                        "git_history_note".to_string(),
-                        Value::String(sanitize_mcp_field(&note)),
-                    ));
-                }
-            }
-            Ok(render_paginated_findings(
-                outcome.findings,
-                pagination,
-                &extras,
-            ))
-        }
+        Ok(outcome) => Ok(render_scan_outcome(outcome, pagination)),
         Err(err) => Ok(tool_error_result("scan error", &err)),
     }
 }
@@ -886,10 +885,16 @@ fn handle_image_scan<B: McpBackend>(
     let path = required_string_arg(args, "path")?;
     let vex_paths = parse_vex_paths_arg(args)?;
     let ignore_vendor_vex = optional_bool_arg(args, "ignore_vendor_vex")?.unwrap_or(false);
+    let include_chains = optional_bool_arg(args, "include_chains")?.unwrap_or(true);
     let pagination = parse_pagination_args(args)?;
 
-    match backend.scan_image_with_vex(&path, &vex_paths, ignore_vendor_vex) {
-        Ok(findings) => Ok(render_paginated_findings(findings, pagination, &[])),
+    let mut req = McpImageScanRequest::new(path);
+    req.vex_paths = vex_paths;
+    req.ignore_vendor_vex = ignore_vendor_vex;
+    req.include_chains = include_chains;
+
+    match backend.scan_image_with_request(&req) {
+        Ok(outcome) => Ok(render_scan_outcome(outcome, pagination)),
         Err(err) => Ok(tool_error_result("image scan error", &err)),
     }
 }
@@ -1739,6 +1744,132 @@ mod tests {
                 Some(&json!({
                     "name": "uirapia_scan",
                     "arguments": { "include_chains": "yes" }
+                })),
+            )
+            .is_err()
+        );
+    }
+
+    struct ImageOutcomeStub(bool);
+
+    impl McpBackend for ImageOutcomeStub {
+        fn scan(&self, _req: &McpScanRequest) -> Result<McpScanOutcome, String> {
+            Ok(McpScanOutcome::new(Vec::new()))
+        }
+        fn sbom(&self, _req: &McpSbomRequest) -> Result<String, String> {
+            Ok("{}".to_string())
+        }
+        fn scan_image_with_request(
+            &self,
+            req: &McpImageScanRequest,
+        ) -> Result<McpScanOutcome, String> {
+            assert_eq!(req.include_chains, self.0);
+            let mut outcome = McpScanOutcome::new(Vec::new());
+            outcome.asset_context = Some(uirapia_core::ContextSectionConfig::default());
+            outcome
+                .vex_suppressions
+                .insert("external_openvex".to_string(), 1);
+            if req.include_chains {
+                let mut root = Finding::new(
+                    "UIRAPIA-IMG-001".to_string(),
+                    EngineKind::Iac,
+                    Severity::Medium,
+                    uirapia_core::Confidence::High,
+                    "root".to_string(),
+                    std::path::PathBuf::from("config.json"),
+                    uirapia_core::SourcePosition::one(),
+                    "1".repeat(64),
+                );
+                root.cwe = uirapia_core::CweId::new(250);
+                let mut sca = Finding::new(
+                    "UIRAPIA-SCA-001".to_string(),
+                    EngineKind::Sca,
+                    Severity::High,
+                    uirapia_core::Confidence::Medium,
+                    "vuln".to_string(),
+                    std::path::PathBuf::from("lib/apk/db/installed"),
+                    uirapia_core::SourcePosition::one(),
+                    "2".repeat(64),
+                );
+                sca.cwe = uirapia_core::CweId::new(1395);
+                let mut findings = vec![root, sca];
+                let mut chains = uirapia_core::correlate_attack_chains(
+                    &mut findings,
+                    uirapia_core::ChainCorrelationConfig::default()
+                        .with_scope_mode(uirapia_core::ChainScopeMode::SingleWorkload),
+                );
+                if let Some(ch) = chains.first_mut() {
+                    ch.title = "img\x1b[31m<evil>".to_string();
+                }
+                outcome.findings = findings;
+                outcome.attack_chains = chains;
+            }
+            Ok(outcome)
+        }
+        fn rules(&self) -> Vec<RuleMetadata> {
+            Vec::new()
+        }
+    }
+
+    #[test]
+    fn mcp_image_scan_supports_include_chains_validation_and_outcome_telemetry() {
+        let manifest = crate::schema::tools_manifest();
+        let img_schema = manifest
+            .as_array()
+            .and_then(|arr| {
+                arr.iter()
+                    .find(|t| t.get("name").and_then(Value::as_str) == Some("uirapia_image_scan"))
+            })
+            .and_then(|t| t.pointer("/inputSchema/properties/include_chains/type"));
+        assert_eq!(img_schema, Some(&json!("boolean")));
+
+        let resp_on = dispatch_tool_call(
+            &ImageOutcomeStub(true),
+            Some(&json!({ "name": "uirapia_image_scan", "arguments": { "path": "app.tar" } })),
+        )
+        .unwrap_or(Value::Null);
+        let parsed_on: Value = serde_json::from_str(
+            resp_on
+                .pointer("/content/0/text")
+                .and_then(Value::as_str)
+                .unwrap_or("{}"),
+        )
+        .unwrap_or(Value::Null);
+        assert_eq!(
+            parsed_on
+                .pointer("/attack_chains/0/title")
+                .and_then(Value::as_str),
+            Some("img&lt;evil&gt;")
+        );
+        assert!(parsed_on.get("asset_context").is_some());
+        assert_eq!(
+            parsed_on.pointer("/vex_suppressions/external_openvex"),
+            Some(&json!(1))
+        );
+
+        let resp_off = dispatch_tool_call(
+            &ImageOutcomeStub(false),
+            Some(&json!({
+                "name": "uirapia_image_scan",
+                "arguments": { "path": "app.tar", "include_chains": false }
+            })),
+        )
+        .unwrap_or(Value::Null);
+        let parsed_off: Value = serde_json::from_str(
+            resp_off
+                .pointer("/content/0/text")
+                .and_then(Value::as_str)
+                .unwrap_or("{}"),
+        )
+        .unwrap_or(Value::Null);
+        assert!(parsed_off.get("attack_chains").is_none());
+
+        assert!(
+            dispatch_tool_call(
+                &ImageOutcomeStub(true),
+                Some(&json!({
+                    "name": "uirapia_image_scan",
+                    "arguments": { "path": "app.tar", "include_chains": "yes" }
                 })),
             )
             .is_err()

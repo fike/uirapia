@@ -807,7 +807,7 @@ fn write_slow_files_report(
     Ok(())
 }
 
-fn count_blocking_findings(
+pub(crate) fn count_blocking_findings(
     findings: &[Finding],
     fail_on: Severity,
     fail_on_override: Option<Severity>,

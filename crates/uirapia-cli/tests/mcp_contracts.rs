@@ -78,6 +78,13 @@ fn mcp_tools_list_exposes_strict_schemas_and_annotations() {
         .cloned()
         .unwrap_or_default();
     assert_eq!(tools.len(), 9);
+    let image_tool = tools
+        .iter()
+        .find(|t| t.get("name").and_then(Value::as_str) == Some("uirapia_image_scan"));
+    assert_eq!(
+        image_tool.and_then(|t| t.pointer("/inputSchema/properties/include_chains/type")),
+        Some(&json!("boolean"))
+    );
     for tool in &tools {
         let name = tool.get("name").and_then(Value::as_str).unwrap_or("");
         assert_eq!(
@@ -408,4 +415,127 @@ fn mcp_run_plugin_applies_workspace_baseline_and_paginates_severity_first() {
             .and_then(Value::as_str)
             .is_some_and(|text| text.contains("demo"))
     );
+}
+
+fn build_contract_tar(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut out = Vec::new();
+    for &(name, data) in entries {
+        let mut hdr = [0u8; 512];
+        let nb = name.as_bytes();
+        let nlen = nb.len().min(100);
+        if let (Some(d), Some(s)) = (hdr.get_mut(..nlen), nb.get(..nlen)) {
+            d.copy_from_slice(s);
+        }
+        if let Some(slot) = hdr.get_mut(100..108) {
+            slot.copy_from_slice(b"0000644\0");
+        }
+        let sz = format!("{:011o}\0", data.len());
+        if let Some(slot) = hdr.get_mut(124..136) {
+            slot.copy_from_slice(sz.as_bytes());
+        }
+        if let Some(slot) = hdr.get_mut(148..156) {
+            slot.copy_from_slice(b"        ");
+        }
+        if let Some(slot) = hdr.get_mut(156) {
+            *slot = b'0';
+        }
+        if let Some(slot) = hdr.get_mut(257..263) {
+            slot.copy_from_slice(b"ustar\0");
+        }
+        if let Some(slot) = hdr.get_mut(263..265) {
+            slot.copy_from_slice(b"00");
+        }
+        let sum: u32 = hdr.iter().map(|&b| u32::from(b)).sum();
+        let sum_s = format!("{sum:06o}\0 ");
+        if let Some(slot) = hdr.get_mut(148..156) {
+            slot.copy_from_slice(sum_s.as_bytes());
+        }
+        out.extend_from_slice(&hdr);
+        out.extend_from_slice(data);
+        let rem = data.len() % 512;
+        if rem != 0 {
+            out.resize(out.len() + (512 - rem), 0);
+        }
+    }
+    out.resize(out.len() + 1024, 0);
+    out
+}
+
+#[test]
+fn mcp_image_scan_forwards_include_chains_and_returns_attack_chains_and_context() {
+    let Ok(dir) = TempDir::new() else { return };
+    let root = dir.path();
+    let layer = build_contract_tar(&[
+        (
+            "app/Cargo.lock",
+            b"version = 3\n\n[[package]]\nname = \"openssl\"\nversion = \"0.10.50\"\n",
+        ),
+        (
+            "app/package-lock.json",
+            br#"{"lockfileVersion":3,"packages":{"node_modules/lodash":{"version":"4.17.20"}}}"#,
+        ),
+    ]);
+    let cfg = br#"{"config":{"User":"0","Cmd":["/app"]}}"#;
+    let manifest = br#"[{"Config":"cfg.json","RepoTags":["img:1.0"],"Layers":["l1.tar"]}]"#;
+    assert!(
+        fs::write(
+            root.join("app.tar"),
+            build_contract_tar(&[
+                ("l1.tar", &layer),
+                ("cfg.json", cfg),
+                ("manifest.json", manifest),
+            ]),
+        )
+        .is_ok()
+    );
+    let vex = json!({
+        "@context": "https://openvex.dev/ns/v0.2.0",
+        "statements": [{
+            "vulnerability": { "name": "CVE-2021-23337" },
+            "products": [{ "@id": "pkg:npm/lodash@4.17.20" }],
+            "status": "not_affected",
+            "justification": "vulnerable_code_not_present"
+        }]
+    });
+    assert!(fs::write(root.join("vex.json"), vex.to_string()).is_ok());
+
+    let mut payload = String::new();
+    for req in [
+        json!({
+            "jsonrpc": "2.0", "id": 1, "method": "tools/call",
+            "params": { "name": "uirapia_image_scan", "arguments": { "path": "app.tar", "include_chains": "yes" } }
+        }),
+        json!({
+            "jsonrpc": "2.0", "id": 2, "method": "tools/call",
+            "params": { "name": "uirapia_image_scan", "arguments": { "path": "app.tar", "vex_paths": ["vex.json"] } }
+        }),
+        json!({
+            "jsonrpc": "2.0", "id": 3, "method": "tools/call",
+            "params": { "name": "uirapia_image_scan", "arguments": { "path": "app.tar", "vex_paths": ["vex.json"], "include_chains": false } }
+        }),
+    ] {
+        payload.push_str(&req.to_string());
+        payload.push('\n');
+    }
+
+    let resps = run_mcp_raw(root, root, None, payload.as_bytes());
+    assert_eq!(resps.len(), 3);
+    assert_eq!(
+        resps.first().and_then(|v| v.pointer("/error/code")),
+        Some(&json!(-32602))
+    );
+    let on = resps.get(1).map_or(Value::Null, parse_inner_json);
+    assert!(
+        on.get("attack_chains")
+            .and_then(Value::as_array)
+            .is_some_and(|a| !a.is_empty())
+    );
+    assert!(on.get("asset_context").is_some());
+    assert_eq!(
+        on.pointer("/vex_suppressions/external_openvex"),
+        Some(&json!(1))
+    );
+    let off = resps.get(2).map_or(Value::Null, parse_inner_json);
+    assert!(off.get("attack_chains").is_none());
+    assert!(off.get("asset_context").is_some());
 }

@@ -11,7 +11,10 @@ use uirapia_core::{
     Baseline, Finding, GitHistoryMode, RuleMetadata, UirapiaConfig, discover_workspace_root,
     ensure_no_symlink_between,
 };
-use uirapia_mcp::{McpBackend, McpSbomRequest, McpScanOutcome, McpScanRequest, TriageVexRequest};
+use uirapia_mcp::{
+    McpBackend, McpImageScanRequest, McpSbomRequest, McpScanOutcome, McpScanRequest,
+    TriageVexRequest,
+};
 use uirapia_sarif::{
     build_cyclonedx_bom_with_baseline, build_openvex_document, to_cyclonedx_json_pretty,
     to_openvex_json_pretty,
@@ -19,7 +22,8 @@ use uirapia_sarif::{
 
 use crate::lsp_scanner::LspDocumentScanner;
 use crate::scan_engine::{
-    AibomMode, SbomFormat, ScanInvocation, execute_scan, finalize_findings, generate_workspace_sbom,
+    AibomMode, ChainsMode, SbomFormat, ScanInvocation, ScanReport, execute_scan, finalize_findings,
+    generate_workspace_sbom,
 };
 use crate::workspace_ctx::{DEFAULT_BASELINE_FILENAME, ScanError, resolve_custom_rules};
 
@@ -27,16 +31,34 @@ fn build_mcp_image_scan_invocation(
     archive: PathBuf,
     vex_paths: Vec<PathBuf>,
     ignore_vendor_vex: bool,
+    include_chains: bool,
 ) -> crate::image_cmd::ImageScanInvocation {
     crate::image_cmd::ImageScanInvocation {
         archive,
         fail_on_override: None,
+        fail_on_ssvc: None,
         baseline_path: None,
         vex_paths,
         ignore_vendor_vex,
         advisory_db_path: None,
+        chains_mode: ChainsMode::from_include_flag(include_chains),
+        aibom_mode: AibomMode::Include,
         reject_symlink: true,
     }
+}
+
+fn scan_report_to_mcp_outcome(report: ScanReport) -> McpScanOutcome {
+    let mut outcome = McpScanOutcome::new(report.findings);
+    outcome.attack_chains = report.attack_chains;
+    outcome.advisories_status = report.advisories_status;
+    outcome.asset_context = Some(report.asset_context);
+    for supp in &report.suppressed_findings {
+        let key = supp.decision.authority.provenance_label().to_string();
+        *outcome.vex_suppressions.entry(key).or_insert(0) += 1;
+    }
+    outcome.git_history_skipped = report.git_history_skipped_note.is_some();
+    outcome.git_history_note = report.git_history_skipped_note;
+    outcome
 }
 
 /// Concrete [`McpBackend`] implementation confining `MCP` scans strictly within the workspace root.
@@ -146,19 +168,7 @@ impl McpBackend for UirapiaMcpEngine {
             slow_files_ms: None,
         };
         execute_scan(&inv)
-            .map(|report| {
-                let mut outcome = McpScanOutcome::new(report.findings);
-                outcome.attack_chains = report.attack_chains;
-                outcome.advisories_status = report.advisories_status;
-                outcome.asset_context = Some(report.asset_context);
-                for supp in &report.suppressed_findings {
-                    let key = supp.decision.authority.provenance_label().to_string();
-                    *outcome.vex_suppressions.entry(key).or_insert(0) += 1;
-                }
-                outcome.git_history_skipped = report.git_history_skipped_note.is_some();
-                outcome.git_history_note = report.git_history_skipped_note;
-                outcome
-            })
+            .map(scan_report_to_mcp_outcome)
             .map_err(|err| match err {
                 ScanError::ConfigOrInput(m) | ScanError::Engine(m) => m,
             })
@@ -213,14 +223,27 @@ impl McpBackend for UirapiaMcpEngine {
         vex_paths: &[String],
         ignore_vendor_vex: bool,
     ) -> Result<Vec<Finding>, String> {
-        let canonical = self.resolve_confined_path(path)?;
-        let resolved_vex = vex_paths
+        let mut req = McpImageScanRequest::new(path.to_string());
+        req.vex_paths = vex_paths.to_vec();
+        req.ignore_vendor_vex = ignore_vendor_vex;
+        self.scan_image_with_request(&req).map(|out| out.findings)
+    }
+
+    fn scan_image_with_request(&self, req: &McpImageScanRequest) -> Result<McpScanOutcome, String> {
+        let canonical = self.resolve_confined_path(&req.path)?;
+        let resolved_vex = req
+            .vex_paths
             .iter()
             .map(|p| self.resolve_confined_path(p))
             .collect::<Result<Vec<_>, _>>()?;
-        let inv = build_mcp_image_scan_invocation(canonical, resolved_vex, ignore_vendor_vex);
+        let inv = build_mcp_image_scan_invocation(
+            canonical,
+            resolved_vex,
+            req.ignore_vendor_vex,
+            req.include_chains,
+        );
         crate::image_cmd::execute_image_scan(&inv)
-            .map(|out| out.scan.findings)
+            .map(|out| scan_report_to_mcp_outcome(out.scan))
             .map_err(|err| match err {
                 ScanError::ConfigOrInput(m) | ScanError::Engine(m) => m,
             })
@@ -487,7 +510,128 @@ query: |
 
     #[test]
     fn mcp_image_scan_invocation_rejects_symlinks() {
-        let inv = build_mcp_image_scan_invocation(PathBuf::from("a.tar"), Vec::new(), false);
+        let inv = build_mcp_image_scan_invocation(PathBuf::from("a.tar"), Vec::new(), false, false);
         assert!(inv.reject_symlink);
+        assert_eq!(inv.chains_mode, ChainsMode::Disable);
+        let inv_on =
+            build_mcp_image_scan_invocation(PathBuf::from("a.tar"), Vec::new(), false, true);
+        assert_eq!(inv_on.chains_mode, ChainsMode::Auto);
+    }
+
+    #[test]
+    fn mcp_engine_scan_image_with_request_returns_chains_context_and_vex_suppressions() {
+        let Ok(tmp) = TempDir::new() else { return };
+        let root = tmp.path();
+        let make_tar = |entries: &[(&str, &[u8])]| {
+            let mut out = Vec::new();
+            for &(name, data) in entries {
+                let mut hdr = [0u8; 512];
+                let nb = name.as_bytes();
+                let nlen = nb.len().min(100);
+                if let (Some(d), Some(s)) = (hdr.get_mut(..nlen), nb.get(..nlen)) {
+                    d.copy_from_slice(s);
+                }
+                if let Some(slot) = hdr.get_mut(100..108) {
+                    slot.copy_from_slice(b"0000644\0");
+                }
+                let sz = format!("{:011o}\0", data.len());
+                if let Some(slot) = hdr.get_mut(124..136) {
+                    slot.copy_from_slice(sz.as_bytes());
+                }
+                if let Some(slot) = hdr.get_mut(148..156) {
+                    slot.copy_from_slice(b"        ");
+                }
+                if let Some(slot) = hdr.get_mut(156) {
+                    *slot = b'0';
+                }
+                if let Some(slot) = hdr.get_mut(257..263) {
+                    slot.copy_from_slice(b"ustar\0");
+                }
+                if let Some(slot) = hdr.get_mut(263..265) {
+                    slot.copy_from_slice(b"00");
+                }
+                let sum: u32 = hdr.iter().map(|&b| u32::from(b)).sum();
+                let sum_s = format!("{sum:06o}\0 ");
+                if let Some(slot) = hdr.get_mut(148..156) {
+                    slot.copy_from_slice(sum_s.as_bytes());
+                }
+                out.extend_from_slice(&hdr);
+                out.extend_from_slice(data);
+                let rem = data.len() % 512;
+                if rem != 0 {
+                    out.resize(out.len() + (512 - rem), 0);
+                }
+            }
+            out.resize(out.len() + 1024, 0);
+            out
+        };
+        let layer = make_tar(&[
+            (
+                "app/Cargo.lock",
+                b"version = 3\n\n[[package]]\nname = \"openssl\"\nversion = \"0.10.50\"\n",
+            ),
+            (
+                "app/package-lock.json",
+                br#"{"lockfileVersion":3,"packages":{"node_modules/lodash":{"version":"4.17.20"}}}"#,
+            ),
+        ]);
+        let cfg = br#"{"config":{"User":"0","Cmd":["/app"]}}"#;
+        let manifest = br#"[{"Config":"cfg.json","RepoTags":["mcp-img:1.0"],"Layers":["l1.tar"]}]"#;
+        assert!(
+            fs::write(
+                root.join("img.tar"),
+                make_tar(&[
+                    ("l1.tar", &layer),
+                    ("cfg.json", cfg),
+                    ("manifest.json", manifest),
+                ]),
+            )
+            .is_ok()
+        );
+        let vex = serde_json::json!({
+            "@context": "https://openvex.dev/ns/v0.2.0",
+            "statements": [{
+                "vulnerability": { "name": "CVE-2021-23337" },
+                "products": [{ "@id": "pkg:npm/lodash@4.17.20" }],
+                "status": "not_affected",
+                "justification": "vulnerable_code_not_present"
+            }]
+        });
+        assert!(fs::write(root.join("vex.json"), vex.to_string()).is_ok());
+
+        let engine = UirapiaMcpEngine::from_root(root.to_path_buf());
+        let mut req_on = McpImageScanRequest::new("img.tar".to_string());
+        req_on.vex_paths = vec!["vex.json".to_string()];
+        let out_on = engine.scan_image_with_request(&req_on);
+        assert!(out_on.is_ok(), "mcp image scan failed: {out_on:?}");
+        if let Ok(ok) = out_on {
+            assert_ne!(ok.attack_chains, Vec::new());
+            assert!(ok.asset_context.is_some());
+            assert_eq!(ok.vex_suppressions.get("external_openvex"), Some(&1));
+        }
+
+        let mut req_off = req_on;
+        req_off.include_chains = false;
+        let out_off = engine.scan_image_with_request(&req_off);
+        assert!(out_off.is_ok_and(|ok| ok.attack_chains.is_empty()));
+    }
+
+    #[test]
+    fn mcp_engine_scan_returns_findings_and_asset_context() {
+        let Ok(tmp) = TempDir::new() else { return };
+        let root = tmp.path();
+        assert!(
+            fs::write(
+                root.join("Cargo.lock"),
+                "version = 3\n\n[[package]]\nname = \"openssl\"\nversion = \"0.10.50\"\n",
+            )
+            .is_ok()
+        );
+        let engine = UirapiaMcpEngine::from_root(root.to_path_buf());
+        let out = engine.scan(&McpScanRequest::new(".".to_string()));
+        assert!(
+            out.is_ok_and(|ok| !ok.findings.is_empty() && ok.asset_context.is_some()),
+            "expected findings and asset_context from engine.scan"
+        );
     }
 }

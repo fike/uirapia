@@ -450,3 +450,84 @@ fn cli_merge_combines_and_deduplicates_attack_chains_across_multiple_sarif_logs(
         assert_eq!(merged_ids, expected);
     }
 }
+
+#[test]
+fn cli_image_supports_no_chains_no_aibom_fail_on_ssvc_and_sanitized_stderr() {
+    let Ok(dir) = TempDir::new() else { return };
+    let root = dir.path();
+    let layer = build_ustar_tar(&[
+        (
+            "app/Cargo.lock",
+            b"version = 3\n\n[[package]]\nname = \"openssl\"\nversion = \"0.10.50\"\n",
+        ),
+        (
+            "app/package-lock.json",
+            br#"{"lockfileVersion":3,"packages":{"node_modules/openai":{"version":"1.55.0"}}}"#,
+        ),
+    ]);
+    let cfg = br#"{"config":{"User":"0","Cmd":["/app"]}}"#;
+    let manifest =
+        br#"[{"Config":"cfg.json","RepoTags":["\u001b[31m\u202Echain-img:1.0"],"Layers":["l1.tar"]}]"#;
+    let tar_path = root.join("parity.tar");
+    assert!(
+        fs::write(
+            &tar_path,
+            build_ustar_tar(&[
+                ("l1.tar", &layer),
+                ("cfg.json", cfg),
+                ("manifest.json", manifest),
+            ]),
+        )
+        .is_ok()
+    );
+
+    let def_out = Command::new(uirapia_bin())
+        .args(["image", "--format", "sarif"])
+        .arg(&tar_path)
+        .output();
+    assert!(def_out.is_ok());
+    if let Ok(out) = def_out {
+        assert_eq!(out.status.code(), Some(1));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("chain-img:1.0"));
+        assert!(!stderr.contains('\x1b'));
+        assert!(!stderr.contains('\u{202E}'));
+        assert!(stderr.contains("attack chain(s)"));
+        let parsed: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
+        assert!(parsed.pointer("/runs/0/properties/attack_chains").is_some());
+    }
+
+    let no_chains = Command::new(uirapia_bin())
+        .args(["image", "--no-chains", "--format", "sarif"])
+        .arg(&tar_path)
+        .output();
+    assert!(no_chains.is_ok());
+    if let Ok(out) = no_chains {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(!stderr.contains("attack chain"));
+        let parsed: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
+        assert!(parsed.pointer("/runs/0/properties/attack_chains").is_none());
+    }
+
+    let no_aibom = Command::new(uirapia_bin())
+        .args(["image", "--no-aibom", "--format", "cyclonedx"])
+        .arg(&tar_path)
+        .output();
+    assert!(no_aibom.is_ok());
+    if let Ok(out) = no_aibom {
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(!stdout.contains("uirapia:aibom_kind"));
+    }
+
+    let ssvc_ok = Command::new(uirapia_bin())
+        .args(["image", "--fail-on-ssvc", "act", "--format", "json"])
+        .arg(&tar_path)
+        .output();
+    assert!(ssvc_ok.is_ok_and(|o| o.status.code() == Some(0)));
+
+    let ssvc_bad = Command::new(uirapia_bin())
+        .args(["image", "--fail-on-ssvc", "track"])
+        .arg(&tar_path)
+        .output();
+    assert!(ssvc_bad.is_ok_and(|o| o.status.code() == Some(2)));
+}

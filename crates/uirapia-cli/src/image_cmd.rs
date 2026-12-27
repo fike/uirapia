@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use uirapia_core::{
-    Baseline, LineIndex, SbomComponentType, ScannedFile, Severity, UirapiaConfig,
-    discover_workspace_root,
+    Baseline, LineIndex, SbomComponentType, ScannedFile, Severity, SsvcDecision, UirapiaConfig,
+    discover_workspace_root, sanitize_terminal_text,
 };
 use uirapia_sarif::discover_vex_files;
 
@@ -18,7 +18,9 @@ use crate::cli_args::{
     split_option_arg, take_value,
 };
 use crate::io_out::{OutputDest, write_rendered_output};
-use crate::scan_engine::{ScanReport, VendorVexMode, finalize_with_vex_and_ssvc};
+use crate::scan_engine::{
+    AibomMode, ChainsMode, ScanReport, VendorVexMode, finalize_with_vex_and_ssvc,
+};
 use crate::workspace_ctx::{
     ScanError, all_builtin_rules, classify_oci_image_error, resolve_default_advisory_db,
     resolve_default_baseline,
@@ -29,6 +31,7 @@ const IMAGE_VALUE_FLAGS: &[&str] = &[
     "--format",
     "-f",
     "--fail-on",
+    "--fail-on-ssvc",
     "--baseline",
     "--vex",
     "--advisory-db",
@@ -41,10 +44,13 @@ const IMAGE_KNOWN_FLAGS: &[&str] = &[
     "--format",
     "-f",
     "--fail-on",
+    "--fail-on-ssvc",
     "--baseline",
     "--vex",
     "--ignore-vendor-vex",
     "--advisory-db",
+    "--no-chains",
+    "--no-aibom",
     "--output",
     "-o",
     "--color",
@@ -61,10 +67,13 @@ USAGE:
 OPTIONS:
     -f, --format <FORMAT>      Output format: text, json, sarif, cyclonedx|cdx, openvex|vex (default: text)
     --fail-on <SEVERITY>       Exit 1 if findings >= info|low|medium|high|critical (default: uirapia.toml or high)
+    --fail-on-ssvc <DECISION>  Exit 1 if SSVC >= act|attend|track-star
     --baseline <FILE>          Suppress findings via .uirapia-baseline.json or OpenVEX JSON
     --vex <FILE_OR_DIR>        Load external VEX feed(s) (OASIS CSAF 2.0, OpenVEX v0.2.0, CycloneDX VEX; repeatable)
     --ignore-vendor-vex        Validate --vex fail-closed while ignoring vendor/external VEX suppressions
     --advisory-db <FILE>       Load additional SCA advisories from JSON <FILE>
+    --no-chains                Disable deterministic attack-chain correlation
+    --no-aibom                 Omit AI/ML SDK category tags from CycloneDX output
     -o, --output <FILE|->      Write rendered output to <FILE> or `-` for stdout
     --color <MODE>             ANSI color output: auto, always, or never (default: auto)
     -h, --help                 Print this help message
@@ -75,10 +84,13 @@ OPTIONS:
 pub(crate) struct ImageScanInvocation {
     pub(crate) archive: PathBuf,
     pub(crate) fail_on_override: Option<Severity>,
+    pub(crate) fail_on_ssvc: Option<SsvcDecision>,
     pub(crate) baseline_path: Option<PathBuf>,
     pub(crate) vex_paths: Vec<PathBuf>,
     pub(crate) ignore_vendor_vex: bool,
     pub(crate) advisory_db_path: Option<PathBuf>,
+    pub(crate) chains_mode: ChainsMode,
+    pub(crate) aibom_mode: AibomMode,
     pub(crate) reject_symlink: bool,
 }
 
@@ -139,7 +151,9 @@ pub(crate) fn execute_image_scan(inv: &ImageScanInvocation) -> Result<ImageCmdRe
         },
     )
     .map_err(classify_oci_image_error)?;
-    uirapia_sca::annotate_ai_ml_sdk_components(&mut report.sbom_report.components);
+    if inv.aibom_mode.is_included() {
+        uirapia_sca::annotate_ai_ml_sdk_components(&mut report.sbom_report.components);
+    }
     crate::scan_engine::scrub_sbom_report(&mut report.sbom_report);
     report.image_name = uirapia_secrets::scrub_secrets(&report.image_name);
 
@@ -168,7 +182,7 @@ pub(crate) fn execute_image_scan(inv: &ImageScanInvocation) -> Result<ImageCmdRe
     let attack_chains = uirapia_core::correlate_attack_chains(
         &mut finalized.findings,
         uirapia_core::ChainCorrelationConfig::new(
-            repo_cfg.chains.enabled,
+            repo_cfg.chains.enabled && inv.chains_mode.is_enabled(),
             max_chains,
             repo_cfg.context.internet_exposed,
         )
@@ -195,7 +209,7 @@ pub(crate) fn execute_image_scan(inv: &ImageScanInvocation) -> Result<ImageCmdRe
             history_commits_scanned: 0,
             suppressed_count: finalized.suppressed_count,
             effective_fail_on,
-            effective_fail_on_ssvc: None,
+            effective_fail_on_ssvc: inv.fail_on_ssvc,
             asset_context: repo_cfg.context,
             workspace_name: report.image_name,
             sbom_report: report.sbom_report,
@@ -216,33 +230,125 @@ struct ImageCliArgs {
     archive: PathBuf,
     fmt: OutputFormat,
     fail_on_override: Option<Severity>,
+    fail_on_ssvc: Option<SsvcDecision>,
     baseline: Option<PathBuf>,
     vex_paths: Vec<PathBuf>,
     ignore_vendor_vex: bool,
     advisory_db: Option<PathBuf>,
+    chains_mode: ChainsMode,
+    aibom_mode: AibomMode,
     output: OutputDest,
     color: ColorChoice,
 }
 
-fn parse_image_args(args: &[String]) -> Result<ImageCliArgs, CliError> {
-    let mut archive: Option<PathBuf> = None;
-    let mut fmt = OutputFormat::Text;
-    let mut fail_on_override = None;
-    let mut baseline = None;
-    let mut vex_paths = Vec::new();
-    let mut ignore_vendor_vex = false;
-    let mut advisory_db = None;
-    let mut output = OutputDest::Stdout;
-    let mut color = ColorChoice::Auto;
+fn apply_image_flag(
+    flag: &str,
+    inline: Option<&str>,
+    args: &[String],
+    idx: &mut usize,
+    parsed: &mut ImageCliArgs,
+) -> Result<(), CliError> {
+    match flag {
+        "--format" | "-f" => {
+            let val = take_value(args, idx, inline, "--format", "a format value")?;
+            parsed.fmt = OutputFormat::parse(val)?;
+        }
+        "--fail-on" => {
+            let val = take_value(args, idx, inline, "--fail-on", "a severity")?;
+            let sev = Severity::parse(val).ok_or_else(|| {
+                CliError::Usage(format_invalid_value(
+                    "--fail-on",
+                    val,
+                    &["info", "low", "medium", "high", "critical"],
+                ))
+            })?;
+            parsed.fail_on_override = Some(sev);
+        }
+        "--fail-on-ssvc" => {
+            let val = take_value(
+                args,
+                idx,
+                inline,
+                "--fail-on-ssvc",
+                "act, attend, or track-star",
+            )?;
+            let decision = SsvcDecision::parse_fail_on_threshold(val).ok_or_else(|| {
+                CliError::Usage(format_invalid_value(
+                    "--fail-on-ssvc",
+                    val,
+                    &["act", "attend", "track-star"],
+                ))
+            })?;
+            parsed.fail_on_ssvc = Some(decision);
+        }
+        "--baseline" => {
+            let val = take_value(args, idx, inline, "--baseline", "a file path")?;
+            parsed.baseline = Some(PathBuf::from(val));
+        }
+        "--vex" => {
+            let val = take_value(args, idx, inline, "--vex", "a file or directory path")?;
+            parsed.vex_paths.push(PathBuf::from(val));
+        }
+        "--ignore-vendor-vex" => {
+            reject_inline_value(flag, inline)?;
+            parsed.ignore_vendor_vex = true;
+        }
+        "--advisory-db" => {
+            let val = take_value(args, idx, inline, "--advisory-db", "a file path")?;
+            parsed.advisory_db = Some(PathBuf::from(val));
+        }
+        "--no-chains" => {
+            reject_inline_value(flag, inline)?;
+            parsed.chains_mode = ChainsMode::Disable;
+        }
+        "--no-aibom" => {
+            reject_inline_value(flag, inline)?;
+            parsed.aibom_mode = AibomMode::Exclude;
+        }
+        "--output" | "-o" => {
+            let val = take_value(args, idx, inline, "--output", "a file path or `-`")?;
+            parsed.output = OutputDest::from_option(Some(val))?;
+        }
+        "--color" => {
+            let val = take_value(args, idx, inline, "--color", "auto, always, or never")?;
+            parsed.color = ColorChoice::parse(val)?;
+        }
+        other => {
+            return Err(CliError::Usage(format_unknown_option(
+                "image option",
+                other,
+                IMAGE_KNOWN_FLAGS,
+            )));
+        }
+    }
+    Ok(())
+}
 
+fn parse_image_args(args: &[String]) -> Result<ImageCliArgs, CliError> {
+    let mut parsed = ImageCliArgs {
+        archive: PathBuf::new(),
+        fmt: OutputFormat::Text,
+        fail_on_override: None,
+        fail_on_ssvc: None,
+        baseline: None,
+        vex_paths: Vec::new(),
+        ignore_vendor_vex: false,
+        advisory_db: None,
+        chains_mode: ChainsMode::Auto,
+        aibom_mode: AibomMode::Include,
+        output: OutputDest::Stdout,
+        color: ColorChoice::Auto,
+    };
+    let mut archive_set = false;
     let mut after_double_dash = false;
     let mut idx = 0usize;
     while let Some(arg) = args.get(idx) {
         if after_double_dash {
-            if archive.is_some() {
+            if archive_set {
                 return Err(CliError::Usage(format!("unexpected extra archive `{arg}`")));
             }
-            archive = Some(PathBuf::from(arg));
+            parsed.archive = PathBuf::from(arg);
+            archive_set = true;
             idx += 1;
             continue;
         }
@@ -252,78 +358,39 @@ fn parse_image_args(args: &[String]) -> Result<ImageCliArgs, CliError> {
             continue;
         }
         let (flag, inline) = split_option_arg(arg);
-        match flag {
-            "--format" | "-f" => {
-                let val = take_value(args, &mut idx, inline, "--format", "a format value")?;
-                fmt = OutputFormat::parse(val)?;
+        if flag.starts_with('-') && flag != "-" {
+            apply_image_flag(flag, inline, args, &mut idx, &mut parsed)?;
+        } else {
+            if archive_set {
+                return Err(CliError::Usage(format!("unexpected extra archive `{arg}`")));
             }
-            "--fail-on" => {
-                let val = take_value(args, &mut idx, inline, "--fail-on", "a severity")?;
-                let parsed = Severity::parse(val).ok_or_else(|| {
-                    CliError::Usage(format_invalid_value(
-                        "--fail-on",
-                        val,
-                        &["info", "low", "medium", "high", "critical"],
-                    ))
-                })?;
-                fail_on_override = Some(parsed);
-            }
-            "--baseline" => {
-                let val = take_value(args, &mut idx, inline, "--baseline", "a file path")?;
-                baseline = Some(PathBuf::from(val));
-            }
-            "--vex" => {
-                let val = take_value(args, &mut idx, inline, "--vex", "a file or directory path")?;
-                vex_paths.push(PathBuf::from(val));
-            }
-            "--ignore-vendor-vex" => {
-                reject_inline_value(flag, inline)?;
-                ignore_vendor_vex = true;
-            }
-            "--advisory-db" => {
-                let val = take_value(args, &mut idx, inline, "--advisory-db", "a file path")?;
-                advisory_db = Some(PathBuf::from(val));
-            }
-            "--output" | "-o" => {
-                let val = take_value(args, &mut idx, inline, "--output", "a file path or `-`")?;
-                output = OutputDest::from_option(Some(val))?;
-            }
-            "--color" => {
-                let val = take_value(args, &mut idx, inline, "--color", "auto, always, or never")?;
-                color = ColorChoice::parse(val)?;
-            }
-            other if other.starts_with('-') && other != "-" => {
-                return Err(CliError::Usage(format_unknown_option(
-                    "image option",
-                    other,
-                    IMAGE_KNOWN_FLAGS,
-                )));
-            }
-            _ => {
-                if archive.is_some() {
-                    return Err(CliError::Usage(format!("unexpected extra archive `{arg}`")));
-                }
-                archive = Some(PathBuf::from(arg));
-            }
+            parsed.archive = PathBuf::from(arg);
+            archive_set = true;
         }
         idx += 1;
     }
+    if !archive_set {
+        return Err(CliError::Usage(
+            "expected `uirapia image <ARCHIVE.tar[.gz|.zst]> [OPTIONS]`".to_string(),
+        ));
+    }
+    Ok(parsed)
+}
 
-    let archive = archive.ok_or_else(|| {
-        CliError::Usage("expected `uirapia image <ARCHIVE.tar[.gz|.zst]> [OPTIONS]`".to_string())
-    })?;
-
-    Ok(ImageCliArgs {
-        archive,
-        fmt,
-        fail_on_override,
-        baseline,
-        vex_paths,
-        ignore_vendor_vex,
-        advisory_db,
-        output,
-        color,
-    })
+fn format_image_summary_line(out: &ImageCmdReport, blocking: usize, gate_label: &str) -> String {
+    let safe_name = sanitize_terminal_text(&out.scan.workspace_name);
+    let chain_suffix = if out.scan.attack_chains.is_empty() {
+        String::new()
+    } else {
+        format!(", {} attack chain(s)", out.scan.attack_chains.len())
+    };
+    format!(
+        "uirapia: inspected image {safe_name} ({} layer(s), {} package(s)) -> {} finding(s) ({blocking} >= {gate_label}, {} suppressed{chain_suffix})",
+        out.layers_scanned,
+        out.packages_inventoried,
+        out.scan.findings.len(),
+        out.scan.suppressed_count
+    )
 }
 
 pub(crate) fn cmd_image(args: &[String]) -> Result<ExitCode, CliError> {
@@ -334,10 +401,13 @@ pub(crate) fn cmd_image(args: &[String]) -> Result<ExitCode, CliError> {
     let inv = ImageScanInvocation {
         archive: parsed.archive,
         fail_on_override: parsed.fail_on_override,
+        fail_on_ssvc: parsed.fail_on_ssvc,
         baseline_path: parsed.baseline,
         vex_paths: parsed.vex_paths,
         ignore_vendor_vex: parsed.ignore_vendor_vex,
         advisory_db_path: parsed.advisory_db,
+        chains_mode: parsed.chains_mode,
+        aibom_mode: parsed.aibom_mode,
         reject_symlink: false,
     };
     let out = execute_image_scan(&inv).map_err(|err| match err {
@@ -349,21 +419,16 @@ pub(crate) fn cmd_image(args: &[String]) -> Result<ExitCode, CliError> {
     let rendered = render_scan_report(parsed.fmt, &out.scan, color)?;
     write_rendered_output(&parsed.output, &rendered, true)?;
 
-    let fail_on = out.scan.effective_fail_on;
-    let blocking = out
-        .scan
-        .findings
-        .iter()
-        .filter(|f| f.severity >= fail_on)
-        .count();
+    let (blocking, gate_label) = crate::count_blocking_findings(
+        &out.scan.findings,
+        out.scan.effective_fail_on,
+        parsed.fail_on_override,
+        out.scan.effective_fail_on_ssvc,
+    );
     let _ = writeln!(
         io::stderr(),
-        "uirapia: inspected image {} ({} layer(s), {} package(s)) -> {} finding(s) ({blocking} >= {fail_on}, {} suppressed)",
-        out.scan.workspace_name,
-        out.layers_scanned,
-        out.packages_inventoried,
-        out.scan.findings.len(),
-        out.scan.suppressed_count
+        "{}",
+        format_image_summary_line(&out, blocking, &gate_label)
     );
 
     if blocking > 0 {
@@ -504,10 +569,13 @@ mod tests {
         ImageScanInvocation {
             archive,
             fail_on_override: None,
+            fail_on_ssvc: None,
             baseline_path: None,
             vex_paths: Vec::new(),
             ignore_vendor_vex: false,
             advisory_db_path: None,
+            chains_mode: ChainsMode::Auto,
+            aibom_mode: AibomMode::Include,
             reject_symlink,
         }
     }
@@ -621,15 +689,7 @@ mod tests {
             )
             .is_ok()
         );
-        let res = execute_image_scan(&ImageScanInvocation {
-            archive: tar_path,
-            fail_on_override: None,
-            baseline_path: None,
-            vex_paths: Vec::new(),
-            ignore_vendor_vex: false,
-            advisory_db_path: None,
-            reject_symlink: false,
-        });
+        let res = execute_image_scan(&test_image_invocation(tar_path, false));
         assert!(res.is_ok(), "image scan failed: {res:?}");
         if let Ok(report) = res {
             assert_eq!(report.scan.files_scanned, 1);
@@ -661,15 +721,7 @@ mod tests {
             )
             .is_ok()
         );
-        let res = execute_image_scan(&ImageScanInvocation {
-            archive: tar_path,
-            fail_on_override: None,
-            baseline_path: None,
-            vex_paths: Vec::new(),
-            ignore_vendor_vex: false,
-            advisory_db_path: None,
-            reject_symlink: false,
-        });
+        let res = execute_image_scan(&test_image_invocation(tar_path, false));
         assert!(res.is_ok(), "image scan failed");
         if let Ok(report) = res {
             assert!(
@@ -703,29 +755,13 @@ mod tests {
             let link_tar = tmp.path().join("link.tar");
             assert!(std::os::unix::fs::symlink(&real_tar, &link_tar).is_ok());
 
-            let rejected = execute_image_scan(&ImageScanInvocation {
-                archive: link_tar.clone(),
-                fail_on_override: None,
-                baseline_path: None,
-                vex_paths: Vec::new(),
-                ignore_vendor_vex: false,
-                advisory_db_path: None,
-                reject_symlink: true,
-            });
+            let rejected = execute_image_scan(&test_image_invocation(link_tar.clone(), true));
             assert!(matches!(
                 rejected,
                 Err(ScanError::ConfigOrInput(m)) if m.contains("symlink")
             ));
 
-            let allowed = execute_image_scan(&ImageScanInvocation {
-                archive: link_tar.clone(),
-                fail_on_override: None,
-                baseline_path: None,
-                vex_paths: Vec::new(),
-                ignore_vendor_vex: false,
-                advisory_db_path: None,
-                reject_symlink: false,
-            });
+            let allowed = execute_image_scan(&test_image_invocation(link_tar.clone(), false));
             assert!(
                 allowed.is_ok(),
                 "symlink scan with reject_symlink=false failed"
@@ -740,5 +776,113 @@ mod tests {
             ]));
             assert!(cli_res.is_ok_and(|c| c == ExitCode::SUCCESS));
         }
+    }
+
+    #[test]
+    fn parse_image_args_supports_fail_on_ssvc_no_chains_and_no_aibom() {
+        let parsed = parse_image_args(&owned(&[
+            "--fail-on-ssvc=track-star",
+            "--no-chains",
+            "--no-aibom",
+            "img.tar",
+        ]));
+        assert!(parsed.is_ok_and(|p| {
+            p.fail_on_ssvc == Some(SsvcDecision::TrackStar)
+                && p.chains_mode == ChainsMode::Disable
+                && p.aibom_mode == AibomMode::Exclude
+        }));
+        for bad in [
+            vec!["--fail-on-ssvc", "track", "img.tar"],
+            vec!["--fail-on-ssvc=invalid", "img.tar"],
+            vec!["--no-chains=true", "img.tar"],
+            vec!["--no-aibom=true", "img.tar"],
+        ] {
+            assert!(
+                parse_image_args(&owned(&bad)).is_err(),
+                "expected err for {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn execute_image_scan_honors_no_chains_no_aibom_ssvc_gate_and_sanitizes_summary() {
+        let Ok(tmp) = TempDir::new() else { return };
+        let tar_path = tmp.path().join("parity.tar");
+        let layer = build_ustar_tar(&[
+            (
+                "app/Cargo.lock",
+                b"version = 3\n\n[[package]]\nname = \"openssl\"\nversion = \"0.10.50\"\n",
+            ),
+            (
+                "app/package-lock.json",
+                br#"{"lockfileVersion":3,"packages":{"node_modules/openai":{"version":"1.55.0"}}}"#,
+            ),
+        ]);
+        let cfg = br#"{"config":{"User":"0","Cmd":["/app"]}}"#;
+        let manifest = br#"[{"Config":"cfg.json","RepoTags":["\u001b[31m\u202Eapp:1.0"],"Layers":["l1.tar"]}]"#;
+        assert!(
+            fs::write(
+                &tar_path,
+                build_ustar_tar(&[
+                    ("l1.tar", &layer),
+                    ("cfg.json", cfg),
+                    ("manifest.json", manifest),
+                ]),
+            )
+            .is_ok()
+        );
+
+        let def_res = execute_image_scan(&test_image_invocation(tar_path.clone(), false));
+        assert!(def_res.is_ok());
+        if let Ok(def_out) = def_res {
+            assert_ne!(def_out.scan.attack_chains, Vec::new());
+            assert!(
+                def_out
+                    .scan
+                    .sbom_report
+                    .components
+                    .iter()
+                    .any(|c| { c.properties.iter().any(|p| p.name == "uirapia:aibom_kind") })
+            );
+            let line = format_image_summary_line(&def_out, 1, "ssvc:act");
+            assert!(line.contains("app:1.0"));
+            assert!(!line.contains('\x1b'));
+            assert!(!line.contains('\u{202E}'));
+            assert!(line.contains("1 >= ssvc:act"));
+            assert!(line.contains(&format!(
+                ", {} attack chain(s))",
+                def_out.scan.attack_chains.len()
+            )));
+        }
+
+        let mut opt_out = test_image_invocation(tar_path.clone(), false);
+        opt_out.chains_mode = ChainsMode::Disable;
+        opt_out.aibom_mode = AibomMode::Exclude;
+        opt_out.fail_on_ssvc = Some(SsvcDecision::Act);
+        let off_res = execute_image_scan(&opt_out);
+        assert!(off_res.is_ok());
+        if let Ok(off_out) = off_res {
+            assert_eq!(off_out.scan.attack_chains, Vec::new());
+            assert!(
+                !off_out
+                    .scan
+                    .sbom_report
+                    .components
+                    .iter()
+                    .any(|c| { c.properties.iter().any(|p| p.name == "uirapia:aibom_kind") })
+            );
+            let line = format_image_summary_line(&off_out, 0, "ssvc:act");
+            assert!(!line.contains("attack chain"));
+        }
+
+        let out_file = tmp.path().join("ssvc.json");
+        let ssvc_ok = cmd_image(&owned(&[
+            tar_path.to_string_lossy().as_ref(),
+            "--format=json",
+            "--fail-on-ssvc=act",
+            "-o",
+            out_file.to_string_lossy().as_ref(),
+        ]));
+        assert!(ssvc_ok.is_ok_and(|c| c == ExitCode::SUCCESS));
     }
 }

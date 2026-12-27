@@ -115,7 +115,7 @@ fn scan_and_rule_tools() -> Vec<Value> {
         ),
         tool_def(
             "uirapia_image_scan",
-            "Scan a local OCI or Docker container image archive (.tar, .tar.gz, .tar.zst) in streaming mode without Docker, optionally applying multi-source VEX overlays.",
+            "Scan a local OCI or Docker container image archive (.tar, .tar.gz, .tar.zst) in streaming mode without Docker, optionally applying multi-source VEX overlays, evaluating CISA SSVC v2.1 + BOD 26-04 decisions, and correlating deterministic single-workload attack chains.",
             &json!({
                 "path": { "type": "string", "minLength": 1, "description": "Workspace-confined path to the container archive tarball." },
                 "vex_paths": {
@@ -127,6 +127,10 @@ fn scan_and_rule_tools() -> Vec<Value> {
                 "ignore_vendor_vex": {
                     "type": "boolean",
                     "description": "Validate `vex_paths` fail-closed while ignoring upstream vendor/external VEX suppressions."
+                },
+                "include_chains": {
+                    "type": "boolean",
+                    "description": "Correlate deterministic single-workload attack chains across active post-VEX image findings (defaults to true)."
                 },
                 "max_findings": { "type": "integer", "minimum": 0, "maximum": MAX_FINDINGS_PAGE_LIMIT, "description": "Maximum severity-sorted findings to return (default 200, max 1000; 0 returns summary metadata only)." },
                 "offset": { "type": "integer", "minimum": 0, "description": "0-based offset into severity-sorted findings for pagination (defaults to 0)." }

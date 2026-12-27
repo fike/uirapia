@@ -3,7 +3,6 @@
 //! Single-pass streaming OCI / Docker container image archive scanner (`.tar`, `.tar.gz`, `.tar.zst`).
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::fs::File;
 use std::io::{self, BufReader, Read};
 use std::path::{Component, Path, PathBuf};
 
@@ -32,6 +31,7 @@ const MAX_LOCKFILE_BYTES: usize = 4 * 1024 * 1024;
 const MAX_SECRET_FILE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_INDEX_DEPTH: usize = 4;
 const MAX_SCANNED_LAYERS: usize = 256;
+const MAX_BLOB_ALIASES: usize = 4_096;
 const MAX_TOTAL_IMAGE_PACKAGES: usize = 250_000;
 const MAX_TOTAL_IMAGE_WHITEOUTS: usize = 200_000;
 const MAX_TOTAL_IMAGE_SECRET_FINDINGS: usize = 20_000;
@@ -244,6 +244,32 @@ fn ensure_layer_capacity(
     Ok(())
 }
 
+fn alias_entry_bytes(path: &str, target: &str) -> usize {
+    path.len().saturating_add(target.len()).saturating_add(64)
+}
+
+fn record_blob_alias(
+    blob_aliases: &mut HashMap<String, String>,
+    summary_budget: &mut LayerMemoryBudget,
+    clean_path: String,
+    target: String,
+    max_aliases: usize,
+) -> Result<(), String> {
+    if !blob_aliases.contains_key(&clean_path) && blob_aliases.len() >= max_aliases {
+        return Err(format!(
+            "image archive exceeded maximum supported alias limit ({max_aliases})"
+        ));
+    }
+    if let Some(prev) = blob_aliases.get(&clean_path) {
+        summary_budget.estimated_bytes = summary_budget
+            .estimated_bytes
+            .saturating_sub(alias_entry_bytes(&clean_path, prev));
+    }
+    summary_budget.charge_bytes(alias_entry_bytes(&clean_path, &target))?;
+    blob_aliases.insert(clean_path, target);
+    Ok(())
+}
+
 fn finish_layer_digest<R: Read>(
     payload: &mut R,
     layer_hasher: &mut StreamingArtifactHasher,
@@ -303,7 +329,43 @@ pub fn scan_oci_image_archive_with_visitor<F>(
 where
     F: FnMut(&str, &Path, &str) -> Vec<Finding>,
 {
-    let core = scan_oci_image_archive_core(archive_path, on_layer_text_file)?;
+    scan_oci_image_archive_with_visitor_checked(
+        archive_path,
+        custom_advisory_db,
+        false,
+        on_layer_text_file,
+    )
+}
+
+/// Scans an OCI or `docker save` container archive using [`uirapia_core::open_regular_file_for_read`]
+/// (`O_NONBLOCK` and post-open `is_file()`, plus `O_NOFOLLOW` and `(dev, ino)` verification on Unix
+/// when `reject_symlink` is `true`).
+///
+/// # Examples
+///
+/// ```
+/// use std::path::Path;
+/// use uirapia_sca::scan_oci_image_archive_with_visitor_checked;
+///
+/// let err = scan_oci_image_archive_with_visitor_checked(
+///     Path::new("."),
+///     None,
+///     true,
+///     |_, _, _| Vec::new(),
+/// )
+/// .unwrap_err();
+/// assert!(err.contains("not a regular file"));
+/// ```
+pub fn scan_oci_image_archive_with_visitor_checked<F>(
+    archive_path: &Path,
+    custom_advisory_db: Option<&Path>,
+    reject_symlink: bool,
+    on_layer_text_file: F,
+) -> Result<ImageScanReport, String>
+where
+    F: FnMut(&str, &Path, &str) -> Vec<Finding>,
+{
+    let core = scan_oci_image_archive_core(archive_path, reject_symlink, on_layer_text_file)?;
     let purl_distro = core
         .os_distro
         .as_deref()
@@ -333,7 +395,7 @@ where
 pub(crate) fn scan_oci_image_packages_for_sync(
     archive_path: &Path,
 ) -> Result<ImageSyncInventory, String> {
-    let core = scan_oci_image_archive_core(archive_path, |_, _, _| Vec::new())?;
+    let core = scan_oci_image_archive_core(archive_path, false, |_, _, _| Vec::new())?;
     let packages = core
         .final_manifests
         .into_iter()
@@ -410,19 +472,45 @@ fn maybe_store_outer_json_blob<R: Read>(
     Ok(())
 }
 
+fn try_record_outer_link(
+    typeflag: u8,
+    clean_path: &str,
+    linkname: &str,
+    blob_aliases: &mut HashMap<String, String>,
+    summary_budget: &mut LayerMemoryBudget,
+) -> Result<bool, String> {
+    let target = match typeflag {
+        b'2' => resolve_archive_symlink(clean_path, linkname),
+        b'1' => normalize_archive_path(linkname),
+        _ => return Ok(false),
+    };
+    if let Some(resolved) = target {
+        record_blob_alias(
+            blob_aliases,
+            summary_budget,
+            clean_path.to_string(),
+            resolved,
+            MAX_BLOB_ALIASES,
+        )?;
+    }
+    Ok(true)
+}
+
 fn scan_oci_image_archive_core<F>(
     archive_path: &Path,
+    reject_symlink: bool,
     mut on_layer_text_file: F,
 ) -> Result<ScannedArchiveCore, String>
 where
     F: FnMut(&str, &Path, &str) -> Vec<Finding>,
 {
-    let file = File::open(archive_path).map_err(|err| {
-        format!(
-            "failed opening image archive {}: {err}",
-            archive_path.display()
-        )
-    })?;
+    let file =
+        uirapia_core::open_regular_file_for_read(archive_path, reject_symlink).map_err(|err| {
+            format!(
+                "failed opening image archive {}: {err}",
+                archive_path.display()
+            )
+        })?;
     let buffered = BufReader::with_capacity(IO_BUF_BYTES, file);
     let stream = open_decompressed_stream(buffered)?;
     let mut outer_tar = TarReader::new(stream);
@@ -439,16 +527,13 @@ where
             continue;
         };
 
-        if entry.typeflag == b'2' {
-            if let Some(target) = resolve_archive_symlink(&clean_path, &entry.linkname) {
-                blob_aliases.insert(clean_path, target);
-            }
-            continue;
-        }
-        if entry.typeflag == b'1' {
-            if let Some(target) = normalize_archive_path(&entry.linkname) {
-                blob_aliases.insert(clean_path, target);
-            }
+        if try_record_outer_link(
+            entry.typeflag,
+            &clean_path,
+            &entry.linkname,
+            &mut blob_aliases,
+            &mut summary_budget,
+        )? {
             continue;
         }
 
@@ -2568,5 +2653,129 @@ mod tests {
                     .iter()
                     .any(|h| h.alg == "SHA-256" && h.content == expected.sha256)
         }));
+    }
+
+    #[test]
+    fn record_blob_alias_enforces_entry_cap_and_memory_budget() {
+        assert_eq!(alias_entry_bytes("ab", "cde"), 69);
+
+        let mut aliases = HashMap::new();
+        let exact = alias_entry_bytes("a1", "t1") + alias_entry_bytes("a2", "t2");
+        let mut budget = LayerMemoryBudget::with_max_bytes(exact);
+        assert!(record_blob_alias(&mut aliases, &mut budget, "a1".into(), "t1".into(), 2).is_ok());
+        assert!(record_blob_alias(&mut aliases, &mut budget, "a2".into(), "t2".into(), 2).is_ok());
+        assert!(record_blob_alias(&mut aliases, &mut budget, "a1".into(), "t3".into(), 2).is_ok());
+        assert_eq!(budget.estimated_bytes, exact);
+        assert_eq!(aliases.get("a1").map(String::as_str), Some("t3"));
+
+        let over = record_blob_alias(&mut aliases, &mut budget, "a3".into(), "t4".into(), 2);
+        assert!(over.is_err_and(|m| m.contains("maximum supported alias limit (2)")));
+
+        let mut tight_aliases = HashMap::new();
+        let mut tight_budget = LayerMemoryBudget::with_max_bytes(alias_entry_bytes("k1", "v1") - 1);
+        let mem_err = record_blob_alias(
+            &mut tight_aliases,
+            &mut tight_budget,
+            "k1".into(),
+            "v1".into(),
+            10,
+        );
+        assert!(mem_err.is_err_and(|m| m.contains("memory safety limit")));
+    }
+
+    fn run_outer_alias_storm(
+        typeflag: u8,
+        count: usize,
+        overwrite_first: bool,
+    ) -> Result<ImageScanReport, String> {
+        let empty_layer = vec![0u8; 1024];
+        let manifest = br#"[{"Config":"cfg.json","RepoTags":["alias:1.0"],"Layers":["l0.tar"]}]"#;
+        let names: Vec<String> = (0..count).map(|i| format!("aliases/a{i}")).collect();
+        let mut entries: Vec<(&str, u8, &[u8], &str)> = names
+            .iter()
+            .map(|n| (n.as_str(), typeflag, b"".as_slice(), "l0.tar"))
+            .collect();
+        if overwrite_first {
+            entries.push(("aliases/a0", typeflag, b"", "l1.tar"));
+        }
+        entries.push(("l0.tar", b'0', &empty_layer, ""));
+        entries.push(("cfg.json", b'0', br"{}", ""));
+        entries.push(("manifest.json", b'0', manifest, ""));
+        let outer = build_tar_with_magic(&entries, true);
+        let tmp = write_temp_archive(&outer).ok_or_else(|| "temp archive failed".to_string())?;
+        scan_oci_image_archive_with_visitor(tmp.path(), None, |_, _, _| Vec::new())
+    }
+
+    #[test]
+    fn outer_tar_symlink_and_hardlink_storms_hit_alias_cap() {
+        assert!(run_outer_alias_storm(b'2', MAX_BLOB_ALIASES, true).is_ok());
+        assert!(
+            run_outer_alias_storm(b'2', MAX_BLOB_ALIASES + 1, false)
+                .is_err_and(|m| m.contains("maximum supported alias limit"))
+        );
+        assert!(
+            run_outer_alias_storm(b'1', MAX_BLOB_ALIASES + 1, false)
+                .is_err_and(|m| m.contains("maximum supported alias limit"))
+        );
+    }
+
+    #[test]
+    fn scan_oci_image_archive_safe_open_rejects_dir_fifo_and_confined_symlink() {
+        let Ok(dir) = tempfile::TempDir::new() else {
+            return;
+        };
+        let dir_err = scan_oci_image_archive_with_visitor(dir.path(), None, |_, _, _| Vec::new());
+        assert!(dir_err.is_err_and(|m| m.contains("not a regular file")));
+
+        #[cfg(unix)]
+        {
+            let empty_layer = vec![0u8; 1024];
+            let manifest = br#"[{"Config":"cfg.json","RepoTags":["sym:1.0"],"Layers":["l0.tar"]}]"#;
+            let outer = build_tar_with_magic(
+                &[
+                    ("l0.tar", b'0', &empty_layer, ""),
+                    ("cfg.json", b'0', br"{}", ""),
+                    ("manifest.json", b'0', manifest, ""),
+                ],
+                true,
+            );
+            let tar_path = dir.path().join("real.tar");
+            assert!(std::fs::write(&tar_path, outer).is_ok());
+            let link_path = dir.path().join("link.tar");
+            assert!(std::os::unix::fs::symlink(&tar_path, &link_path).is_ok());
+
+            assert!(
+                scan_oci_image_archive_with_visitor(&link_path, None, |_, _, _| Vec::new()).is_ok()
+            );
+            assert!(
+                scan_oci_image_archive_with_visitor_checked(&link_path, None, false, |_, _, _| {
+                    Vec::new()
+                })
+                .is_ok()
+            );
+            let sym_err =
+                scan_oci_image_archive_with_visitor_checked(&link_path, None, true, |_, _, _| {
+                    Vec::new()
+                });
+            assert!(sym_err.is_err_and(|m| m.contains("symlink")));
+
+            let fifo_path = dir.path().join("archive.fifo");
+            if let Ok(out) = std::process::Command::new("mkfifo")
+                .arg(&fifo_path)
+                .output()
+                && out.status.success()
+            {
+                let fifo_err =
+                    scan_oci_image_archive_with_visitor(&fifo_path, None, |_, _, _| Vec::new());
+                assert!(fifo_err.is_err_and(|m| m.contains("not a regular file")));
+                let fifo_checked = scan_oci_image_archive_with_visitor_checked(
+                    &fifo_path,
+                    None,
+                    true,
+                    |_, _, _| Vec::new(),
+                );
+                assert!(fifo_checked.is_err_and(|m| m.contains("not a regular file")));
+            }
+        }
     }
 }

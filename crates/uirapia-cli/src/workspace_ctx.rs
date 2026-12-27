@@ -152,6 +152,7 @@ pub(crate) fn classify_oci_image_error(err: String) -> ScanError {
         || err.contains("advisory cache")
         || err.contains("advisory database")
         || err.contains("symlink")
+        || err.contains("not a regular file")
         || err.contains("does not exist")
     {
         ScanError::ConfigOrInput(err)
@@ -295,6 +296,13 @@ mod tests {
         ));
         assert!(matches!(
             classify_oci_image_error("refusing symlink archive".to_string()),
+            ScanError::ConfigOrInput(_)
+        ));
+        assert!(matches!(
+            classify_oci_image_error(
+                "failed opening image archive /tmp/fifo: path policy: path `/tmp/fifo` is not a regular file"
+                    .to_string()
+            ),
             ScanError::ConfigOrInput(_)
         ));
         assert!(matches!(

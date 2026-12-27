@@ -79,6 +79,7 @@ pub(crate) struct ImageScanInvocation {
     pub(crate) vex_paths: Vec<PathBuf>,
     pub(crate) ignore_vendor_vex: bool,
     pub(crate) advisory_db_path: Option<PathBuf>,
+    pub(crate) reject_symlink: bool,
 }
 
 /// Output produced by [`execute_image_scan`].
@@ -123,9 +124,10 @@ pub(crate) fn execute_image_scan(inv: &ImageScanInvocation) -> Result<ImageCmdRe
     };
     let vex_files = discover_vex_files(&inv.vex_paths).map_err(ScanError::ConfigOrInput)?;
 
-    let mut report = uirapia_sca::scan_oci_image_archive_with_visitor(
+    let mut report = uirapia_sca::scan_oci_image_archive_with_visitor_checked(
         &inv.archive,
         resolved_adv.as_deref(),
+        inv.reject_symlink,
         |_layer_id, rel_path, content| {
             let sf = ScannedFile {
                 abs_path: rel_path.to_path_buf(),
@@ -336,6 +338,7 @@ pub(crate) fn cmd_image(args: &[String]) -> Result<ExitCode, CliError> {
         vex_paths: parsed.vex_paths,
         ignore_vendor_vex: parsed.ignore_vendor_vex,
         advisory_db_path: parsed.advisory_db,
+        reject_symlink: false,
     };
     let out = execute_image_scan(&inv).map_err(|err| match err {
         ScanError::ConfigOrInput(m) => CliError::Usage(m),
@@ -497,6 +500,18 @@ mod tests {
         }
     }
 
+    fn test_image_invocation(archive: PathBuf, reject_symlink: bool) -> ImageScanInvocation {
+        ImageScanInvocation {
+            archive,
+            fail_on_override: None,
+            baseline_path: None,
+            vex_paths: Vec::new(),
+            ignore_vendor_vex: false,
+            advisory_db_path: None,
+            reject_symlink,
+        }
+    }
+
     #[test]
     fn execute_image_scan_and_cmd_image_cover_errors_config_and_nested_output() {
         let Ok(tmp) = TempDir::new() else {
@@ -504,39 +519,20 @@ mod tests {
         };
         let ws = tmp.path();
         assert!(matches!(
-            execute_image_scan(&ImageScanInvocation {
-                archive: ws.join("missing.tar"),
-                fail_on_override: None,
-                baseline_path: None,
-                vex_paths: Vec::new(),
-                ignore_vendor_vex: false,
-                advisory_db_path: None,
-            }),
+            execute_image_scan(&test_image_invocation(ws.join("missing.tar"), false)),
             Err(ScanError::ConfigOrInput(_))
         ));
 
         let invalid_tar = ws.join("invalid.tar");
         assert!(fs::write(&invalid_tar, build_ustar_tar(&[("a.txt", b"hi")])).is_ok());
         assert!(matches!(
-            execute_image_scan(&ImageScanInvocation {
-                archive: invalid_tar.clone(),
-                fail_on_override: None,
-                baseline_path: None,
-                vex_paths: Vec::new(),
-                ignore_vendor_vex: false,
-                advisory_db_path: None,
-            }),
+            execute_image_scan(&test_image_invocation(invalid_tar.clone(), false)),
             Err(ScanError::ConfigOrInput(_))
         ));
+        let mut bl_inv = test_image_invocation(invalid_tar, false);
+        bl_inv.baseline_path = Some(ws.join("missing-bl.json"));
         assert!(matches!(
-            execute_image_scan(&ImageScanInvocation {
-                archive: invalid_tar,
-                fail_on_override: None,
-                baseline_path: Some(ws.join("missing-bl.json")),
-                vex_paths: Vec::new(),
-                ignore_vendor_vex: false,
-                advisory_db_path: None,
-            }),
+            execute_image_scan(&bl_inv),
             Err(ScanError::ConfigOrInput(m)) if m.contains("baseline") || m.contains("missing")
         ));
 
@@ -592,15 +588,11 @@ mod tests {
             )
             .is_ok()
         );
+        let mut vex_inv = test_image_invocation(csaf_tar, false);
+        vex_inv.vex_paths = vec![bad_vex];
+        vex_inv.ignore_vendor_vex = true;
         assert!(matches!(
-            execute_image_scan(&ImageScanInvocation {
-                archive: csaf_tar,
-                fail_on_override: None,
-                baseline_path: None,
-                vex_paths: vec![bad_vex],
-                ignore_vendor_vex: true,
-                advisory_db_path: None,
-            }),
+            execute_image_scan(&vex_inv),
             Err(ScanError::ConfigOrInput(m)) if m.contains("VEX") || m.contains("CSAF")
         ));
     }
@@ -636,6 +628,7 @@ mod tests {
             vex_paths: Vec::new(),
             ignore_vendor_vex: false,
             advisory_db_path: None,
+            reject_symlink: false,
         });
         assert!(res.is_ok(), "image scan failed: {res:?}");
         if let Ok(report) = res {
@@ -675,6 +668,7 @@ mod tests {
             vex_paths: Vec::new(),
             ignore_vendor_vex: false,
             advisory_db_path: None,
+            reject_symlink: false,
         });
         assert!(res.is_ok(), "image scan failed");
         if let Ok(report) = res {
@@ -696,6 +690,55 @@ mod tests {
                 !serialized.contains(tok),
                 "image sbom_report was not scrubbed"
             );
+        }
+    }
+
+    #[test]
+    fn execute_image_scan_and_cmd_image_respect_reject_symlink_mode() {
+        #[cfg(unix)]
+        {
+            let Ok(tmp) = TempDir::new() else { return };
+            let real_tar = tmp.path().join("real.tar");
+            write_sample_image(&real_tar, "65532");
+            let link_tar = tmp.path().join("link.tar");
+            assert!(std::os::unix::fs::symlink(&real_tar, &link_tar).is_ok());
+
+            let rejected = execute_image_scan(&ImageScanInvocation {
+                archive: link_tar.clone(),
+                fail_on_override: None,
+                baseline_path: None,
+                vex_paths: Vec::new(),
+                ignore_vendor_vex: false,
+                advisory_db_path: None,
+                reject_symlink: true,
+            });
+            assert!(matches!(
+                rejected,
+                Err(ScanError::ConfigOrInput(m)) if m.contains("symlink")
+            ));
+
+            let allowed = execute_image_scan(&ImageScanInvocation {
+                archive: link_tar.clone(),
+                fail_on_override: None,
+                baseline_path: None,
+                vex_paths: Vec::new(),
+                ignore_vendor_vex: false,
+                advisory_db_path: None,
+                reject_symlink: false,
+            });
+            assert!(
+                allowed.is_ok(),
+                "symlink scan with reject_symlink=false failed"
+            );
+
+            let out_file = tmp.path().join("out.json");
+            let cli_res = cmd_image(&owned(&[
+                link_tar.to_string_lossy().as_ref(),
+                "--format=json",
+                "-o",
+                out_file.to_string_lossy().as_ref(),
+            ]));
+            assert!(cli_res.is_ok_and(|c| c == ExitCode::SUCCESS));
         }
     }
 }

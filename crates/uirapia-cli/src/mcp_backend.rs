@@ -23,6 +23,22 @@ use crate::scan_engine::{
 };
 use crate::workspace_ctx::{DEFAULT_BASELINE_FILENAME, ScanError, resolve_custom_rules};
 
+fn build_mcp_image_scan_invocation(
+    archive: PathBuf,
+    vex_paths: Vec<PathBuf>,
+    ignore_vendor_vex: bool,
+) -> crate::image_cmd::ImageScanInvocation {
+    crate::image_cmd::ImageScanInvocation {
+        archive,
+        fail_on_override: None,
+        baseline_path: None,
+        vex_paths,
+        ignore_vendor_vex,
+        advisory_db_path: None,
+        reject_symlink: true,
+    }
+}
+
 /// Concrete [`McpBackend`] implementation confining `MCP` scans strictly within the workspace root.
 #[derive(Debug)]
 pub(crate) struct UirapiaMcpEngine {
@@ -202,14 +218,7 @@ impl McpBackend for UirapiaMcpEngine {
             .iter()
             .map(|p| self.resolve_confined_path(p))
             .collect::<Result<Vec<_>, _>>()?;
-        let inv = crate::image_cmd::ImageScanInvocation {
-            archive: canonical,
-            fail_on_override: None,
-            baseline_path: None,
-            vex_paths: resolved_vex,
-            ignore_vendor_vex,
-            advisory_db_path: None,
-        };
+        let inv = build_mcp_image_scan_invocation(canonical, resolved_vex, ignore_vendor_vex);
         crate::image_cmd::execute_image_scan(&inv)
             .map(|out| out.scan.findings)
             .map_err(|err| match err {
@@ -474,5 +483,11 @@ query: |
                     .is_some_and(|arr| !arr.is_empty())
             }));
         }
+    }
+
+    #[test]
+    fn mcp_image_scan_invocation_rejects_symlinks() {
+        let inv = build_mcp_image_scan_invocation(PathBuf::from("a.tar"), Vec::new(), false);
+        assert!(inv.reject_symlink);
     }
 }

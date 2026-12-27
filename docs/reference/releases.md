@@ -163,6 +163,6 @@ Every PR, release build, and `xtask` check enforces Uirapia's compact core binar
 | **Early warning** | `>= 18.50 MiB` (`19,398,656 B`) | `ci.yml`, `release.yml`, `cargo xtask release-check`, `cargo xtask release-macos` |
 | **Hard cap** | `< 20.00 MiB` (`20,971,520 B`) | Fails `ci.yml`, `release.yml`, `cargo xtask release-check`, `cargo xtask release-macos` |
 | **Global release profile** | `opt-level = "z"`, `lto = "fat"`, `panic = "abort"`, `strip = "symbols"`, `codegen-units = 1` | `Cargo.toml` (`[profile.release]`) |
-| **Hot-path overrides (`opt-level = 3`)** | `uirapia-core`, `uirapia-sast`, `uirapia-secrets`, `uirapia-iac`, `uirapia-sca`, `aho-corasick`, `memchr`, `tree-sitter`, `rayon` | `Cargo.toml` (`[profile.release.package.*]`) |
+| **Hot-path overrides (`opt-level = 3`)** | `uirapia-sast`, `uirapia-secrets`, `aho-corasick`, `memchr`, `tree-sitter`, `rayon` | `Cargo.toml` (`[profile.release.package.*]`) |
 
-Keeping hot single-pass scanning crates at `opt-level = 3` preserves scan throughput and startup latency while cold networking, CLI/server, and configuration crates compile for minimal binary size.
+Keeping hot-loop scanning crates at `opt-level = 3` preserves scan throughput and startup latency while `uirapia-core`, `uirapia-iac`, `uirapia-sca`, networking, CLI/server, and configuration crates inherit `opt-level = "z"` for minimal binary size. Unused default features on `sha2` (`oid`) and `toml` (`display` scoped strictly to `uirapia-cli`) are disabled, and `deny.toml` enforces `multiple-versions = "deny"`. Benchmarking `RUSTFLAGS="-C force-unwind-tables=no"` saved `0 B` (`18,583,016 B` identical; remaining `.eh_frame` comes from precompiled `std` and C grammar/crypto objects), so no global `RUSTFLAGS` override is used.

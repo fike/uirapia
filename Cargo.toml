@@ -62,9 +62,9 @@ rustls = { version = "0.23.48", default-features = false, features = ["ring", "s
 ruzstd = "0.9"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
-sha2 = "0.11"
+sha2 = { version = "0.11", default-features = false }
 tempfile = "3.15"
-toml = "1.2"
+toml = { version = "1.2", default-features = false, features = ["std", "serde", "parse"] }
 ureq = { version = "3.6", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
 tree-sitter = "0.27"
 tree-sitter-c = "0.24"
@@ -85,21 +85,13 @@ panic = "abort"
 strip = "symbols"
 codegen-units = 1
 
-# Keep hot single-pass scanning crates at full speed (`opt-level = 3`) while cold networking,
-# config, CLI/server, and generated grammar wrapper crates optimize for size (`opt-level = "z"`).
-[profile.release.package.uirapia-core]
-opt-level = 3
-
+# Keep hot-loop scanning crates at full speed (`opt-level = 3`) while `uirapia-core`,
+# `uirapia-iac`, `uirapia-sca`, networking, config, CLI/server, and grammar wrappers inherit
+# `opt-level = "z"`.
 [profile.release.package.uirapia-sast]
 opt-level = 3
 
 [profile.release.package.uirapia-secrets]
-opt-level = 3
-
-[profile.release.package.uirapia-iac]
-opt-level = 3
-
-[profile.release.package.uirapia-sca]
 opt-level = 3
 
 [profile.release.package.aho-corasick]

@@ -1305,6 +1305,8 @@ fn merge_ranged_advisory(
         }
         _ => {}
     }
+    existing.severity = existing.severity.max(incoming.severity);
+    existing.cwe = existing.cwe.or(incoming.cwe);
     if let Some(new_score) = incoming.cvss_score
         && existing.cvss_score.is_none_or(|old| new_score > old)
     {
@@ -2949,6 +2951,110 @@ mod tests {
                     v.reachability_provenance,
                     Some(uirapia_core::ReachabilityProvenance::Unknown)
                 );
+            }
+        }
+    }
+
+    fn mk_merge_entry(
+        severity: Severity,
+        cwe: Option<CweId>,
+        cvss_score: Option<f64>,
+        cvss_vector: Option<&str>,
+    ) -> AdvisoryEntry {
+        AdvisoryEntry {
+            package: "demo-crate".to_string(),
+            ecosystem: Some("cargo".to_string()),
+            fixed_version: Some("1.5.2".to_string()),
+            ranges: Vec::new(),
+            cve: "CVE-2026-7777".to_string(),
+            aliases: Vec::new(),
+            cwe,
+            severity,
+            cvss_vector: cvss_vector.map(str::to_string),
+            cvss_score,
+            epss: 0.0,
+            epss_percentile: None,
+            kev: false,
+            kev_date_added: None,
+            kev_due_date: None,
+            kev_ransomware_use: None,
+            ssvc: None,
+            summary: "merge test".to_string(),
+        }
+    }
+
+    #[test]
+    fn merge_ranged_advisory_upgrades_severity_and_backfills_missing_cwe() {
+        let vec_98 = "CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H";
+        let mut low_first = mk_merge_entry(Severity::Medium, None, None, None);
+        let mut crit_second =
+            mk_merge_entry(Severity::Critical, CweId::new(787), Some(9.8), Some(vec_98));
+        merge_ranged_advisory(&mut low_first, &mut crit_second, "cargo");
+        assert_eq!(low_first.severity, Severity::Critical);
+        assert_eq!(low_first.cwe, CweId::new(787));
+        assert_eq!(low_first.cvss_score, Some(9.8));
+        assert_eq!(low_first.cvss_vector.as_deref(), Some(vec_98));
+
+        let mut crit_first =
+            mk_merge_entry(Severity::Critical, CweId::new(79), Some(9.8), Some(vec_98));
+        let mut low_second = mk_merge_entry(Severity::Medium, CweId::new(787), None, None);
+        merge_ranged_advisory(&mut crit_first, &mut low_second, "cargo");
+        assert_eq!(crit_first.severity, Severity::Critical);
+        assert_eq!(crit_first.cwe, CweId::new(79));
+        assert_eq!(crit_first.cvss_score, Some(9.8));
+
+        let mut with_cwe = mk_merge_entry(Severity::High, CweId::new(79), None, None);
+        let mut no_cwe = mk_merge_entry(Severity::High, None, None, None);
+        merge_ranged_advisory(&mut with_cwe, &mut no_cwe, "cargo");
+        assert_eq!(with_cwe.cwe, CweId::new(79));
+    }
+
+    #[test]
+    fn sync_osv_upgrades_merged_advisory_severity_and_backfills_cwe() {
+        let Ok(listener) = TcpListener::bind("127.0.0.1:0") else {
+            return;
+        };
+        let Ok(addr) = listener.local_addr() else {
+            return;
+        };
+        let handle = thread::spawn(move || {
+            for _ in 0..3 {
+                let Ok((mut stream, _)) = listener.accept() else {
+                    break;
+                };
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                let req = String::from_utf8_lossy(buf.get(..n).unwrap_or(&[]));
+                let body = if req.starts_with("POST /v1/querybatch") {
+                    r#"{"results":[{"vulns":[{"id":"GHSA-low-first"},{"id":"RUSTSEC-crit-second"}]}]}"#
+                } else if req.starts_with("GET /v1/vulns/GHSA-low-first") {
+                    r#"{"id":"GHSA-low-first","aliases":["CVE-2026-7777"],"summary":"Initial unrated record","affected":[{"ranges":[{"events":[{"fixed":"1.5.2"}]}]}]}"#
+                } else {
+                    r#"{"id":"RUSTSEC-crit-second","aliases":["CVE-2026-7777"],"summary":"Critical CVSS alias","severity":[{"type":"CVSS_V3","score":"CVSS:3.1/AV:N/AC:L/PR:N/UI:N/S:U/C:H/I:H/A:H"}],"database_specific":{"cwe_ids":["CWE-787"]},"affected":[{"ranges":[{"events":[{"fixed":"1.5.2"}]}]}]}"#
+                };
+                let resp = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = stream.write_all(resp.as_bytes());
+            }
+        });
+
+        let cargo_lock = "[[package]]\nname = \"demo-crate\"\nversion = \"1.5.0\"\n";
+        let files = vec![mem_file("Cargo.lock", cargo_lock)];
+        let url = format!("http://{addr}/v1");
+        let res = sync_osv_advisories(&files, Some(&url));
+        let _ = handle.join();
+        assert!(res.is_ok(), "sync failed: {res:?}");
+        if let Ok(report) = res {
+            assert_eq!(report.advisories.len(), 1);
+            if let Some(entry) = report.advisories.first() {
+                assert_eq!(entry.cve, "CVE-2026-7777");
+                assert_eq!(entry.severity, Severity::Critical);
+                assert_eq!(entry.cvss_score, Some(9.8));
+                assert_eq!(entry.cwe, CweId::new(787));
+                assert!(entry.aliases.iter().any(|a| a == "GHSA-low-first"));
+                assert!(entry.aliases.iter().any(|a| a == "RUSTSEC-crit-second"));
             }
         }
     }

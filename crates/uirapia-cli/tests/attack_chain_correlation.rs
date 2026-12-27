@@ -359,3 +359,94 @@ fn image_scan_emits_single_workload_report() {
         );
     }
 }
+
+fn create_chain_service_workspace(tag: &str) -> Option<TempDir> {
+    let dir = TempDir::new().ok()?;
+    let root = dir.path();
+    fs::create_dir_all(root.join("k8s")).ok()?;
+    fs::write(
+        root.join(format!("k8s/deploy-{tag}.yaml")),
+        format!(
+            "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web-{tag}\nspec:\n  template:\n    spec:\n      containers:\n        - name: app-{tag}\n          image: nginx:1.25\n          securityContext:\n            runAsNonRoot: false\n"
+        ),
+    )
+    .ok()?;
+    fs::write(
+        root.join(format!("app_{tag}.rb")),
+        "def render_name(name)\n  name.html_safe\nend\n",
+    )
+    .ok()?;
+    Some(dir)
+}
+
+fn extract_chain_ids(sarif_val: &Value) -> Vec<String> {
+    sarif_val
+        .pointer("/runs/0/properties/attack_chains")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|c| c.get("attack_chain_id").and_then(Value::as_str))
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
+#[test]
+fn cli_merge_combines_and_deduplicates_attack_chains_across_multiple_sarif_logs() {
+    let (Some(svc_a), Some(svc_b), Some(out_dir)) = (
+        create_chain_service_workspace("a"),
+        create_chain_service_workspace("b"),
+        TempDir::new().ok(),
+    ) else {
+        return;
+    };
+    let sarif_a = out_dir.path().join("svc-a.sarif");
+    let sarif_b = out_dir.path().join("svc-b.sarif");
+    assert!(
+        Command::new(uirapia_bin())
+            .args(["scan", "--format", "sarif", "-o"])
+            .arg(&sarif_a)
+            .arg(svc_a.path())
+            .output()
+            .is_ok()
+    );
+    assert!(
+        Command::new(uirapia_bin())
+            .args(["scan", "--format", "sarif", "-o"])
+            .arg(&sarif_b)
+            .arg(svc_b.path())
+            .output()
+            .is_ok()
+    );
+
+    let val_a: Value =
+        serde_json::from_str(&fs::read_to_string(&sarif_a).unwrap_or_default()).unwrap_or_default();
+    let val_b: Value =
+        serde_json::from_str(&fs::read_to_string(&sarif_b).unwrap_or_default()).unwrap_or_default();
+    let ids_a = extract_chain_ids(&val_a);
+    let ids_b = extract_chain_ids(&val_b);
+    assert_ne!(ids_a, Vec::<String>::new());
+    assert_ne!(ids_b, Vec::<String>::new());
+    assert!(ids_a.iter().all(|id| !ids_b.contains(id)));
+
+    let merge_out = Command::new(uirapia_bin())
+        .args(["merge"])
+        .arg(&sarif_a)
+        .arg(&sarif_b)
+        .arg(&sarif_a)
+        .output();
+    assert!(merge_out.is_ok());
+    if let Ok(out) = merge_out {
+        assert_eq!(out.status.code(), Some(0));
+        let merged: Value = serde_json::from_slice(&out.stdout).unwrap_or(Value::Null);
+        assert_eq!(
+            merged.get("runs").and_then(Value::as_array).map(Vec::len),
+            Some(1)
+        );
+        let merged_ids = extract_chain_ids(&merged);
+        let mut expected = ids_a;
+        expected.extend(ids_b);
+        assert_eq!(merged_ids, expected);
+    }
+}

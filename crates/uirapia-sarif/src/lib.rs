@@ -1023,11 +1023,72 @@ pub fn sarif_to_findings(log: &SarifLog) -> Vec<Finding> {
     out
 }
 
+fn append_unique_attack_chains(
+    dst: &mut Vec<serde_json::Value>,
+    incoming: &[serde_json::Value],
+    seen_ids: &mut HashSet<String>,
+) {
+    for chain in incoming {
+        let chain_id = chain
+            .get("attack_chain_id")
+            .and_then(serde_json::Value::as_str)
+            .filter(|id| !id.is_empty());
+        let should_push = match chain_id {
+            Some(id) => seen_ids.insert(id.to_string()),
+            None => !dst.contains(chain),
+        };
+        if should_push {
+            dst.push(chain.clone());
+        }
+    }
+}
+
+fn merge_run_properties(
+    dst_val: &mut serde_json::Value,
+    incoming: &serde_json::Value,
+    seen_chain_ids: &mut HashSet<String>,
+) {
+    let Some(src) = incoming.as_object() else {
+        return;
+    };
+    if !dst_val.is_object() {
+        *dst_val = serde_json::Value::Object(serde_json::Map::new());
+    }
+    let Some(dst) = dst_val.as_object_mut() else {
+        return;
+    };
+    for (prop_key, prop_val) in src {
+        if prop_key == "attack_chains"
+            && let Some(incoming_chains) = prop_val.as_array()
+        {
+            if !dst
+                .get("attack_chains")
+                .is_some_and(serde_json::Value::is_array)
+            {
+                dst.insert(
+                    "attack_chains".to_string(),
+                    serde_json::Value::Array(Vec::new()),
+                );
+            }
+            if let Some(dst_chains) = dst
+                .get_mut("attack_chains")
+                .and_then(serde_json::Value::as_array_mut)
+            {
+                append_unique_attack_chains(dst_chains, incoming_chains, seen_chain_ids);
+            }
+        } else {
+            dst.entry(prop_key.clone())
+                .or_insert_with(|| prop_val.clone());
+        }
+    }
+}
+
 #[derive(Debug)]
 struct MergedDriverRun {
     driver: SarifDriver,
     tool_extra: BTreeMap<String, serde_json::Value>,
     run_extra: BTreeMap<String, serde_json::Value>,
+    seen_attack_chain_ids: HashSet<String>,
     invocations: Vec<serde_json::Value>,
     rule_index_by_id: HashMap<String, usize>,
     seen_results: HashSet<(String, String, String)>,
@@ -1045,7 +1106,8 @@ impl MergedDriverRun {
                 extra: src_run.tool.driver.extra.clone(),
             },
             tool_extra: src_run.tool.extra.clone(),
-            run_extra: src_run.extra.clone(),
+            run_extra: BTreeMap::new(),
+            seen_attack_chain_ids: HashSet::new(),
             invocations: Vec::new(),
             rule_index_by_id: HashMap::new(),
             seen_results: HashSet::new(),
@@ -1074,7 +1136,24 @@ impl MergedDriverRun {
                 .or_insert_with(|| v.clone());
         }
         for (k, v) in &run.extra {
-            self.run_extra.entry(k.clone()).or_insert_with(|| v.clone());
+            if k == "properties" {
+                match self.run_extra.entry(k.clone()) {
+                    std::collections::btree_map::Entry::Vacant(slot) => {
+                        if v.is_object() {
+                            let mut merged = serde_json::Value::Object(serde_json::Map::new());
+                            merge_run_properties(&mut merged, v, &mut self.seen_attack_chain_ids);
+                            slot.insert(merged);
+                        } else {
+                            slot.insert(v.clone());
+                        }
+                    }
+                    std::collections::btree_map::Entry::Occupied(mut slot) => {
+                        merge_run_properties(slot.get_mut(), v, &mut self.seen_attack_chain_ids);
+                    }
+                }
+            } else {
+                self.run_extra.entry(k.clone()).or_insert_with(|| v.clone());
+            }
         }
         self.invocations.extend(run.invocations.iter().cloned());
 
@@ -1175,8 +1254,8 @@ fn normalized_driver_identity(raw_name: &str) -> (String, String) {
     }
 }
 
-/// Deduplicates and merges multiple SARIF 2.1.0 logs while preserving per-driver rule namespaces.
-/// Deduplicates and merges multiple SARIF 2.1.0 logs while preserving per-driver rule namespaces.
+/// Deduplicates and merges multiple SARIF 2.1.0 logs while preserving per-driver rule namespaces
+/// and deep-merging `run.properties` (deduplicating `attack_chains` by `attack_chain_id`).
 ///
 /// # Examples
 ///
@@ -2874,5 +2953,126 @@ mod tests {
         let log = findings_to_sarif_with_chains(&[f], &[], &[], &[], "0.3.0");
         let val: serde_json::Value = serde_json::to_value(&log).unwrap_or_default();
         assert!(val.pointer("/runs/0/properties").is_none());
+    }
+
+    fn mk_log_with_run_extra(extra: &[(&str, serde_json::Value)]) -> SarifLog {
+        let mut log = findings_to_sarif(&[], &[], "0.3.0");
+        if let Some(run) = log.runs.first_mut() {
+            for (k, v) in extra {
+                run.extra.insert((*k).to_string(), v.clone());
+            }
+        }
+        log
+    }
+
+    #[test]
+    fn merge_sarif_logs_merges_and_deduplicates_run_properties_and_attack_chains() {
+        let c1 = serde_json::json!({ "attack_chain_id": "CHAIN-1", "title": "one" });
+        let c_shared = serde_json::json!({ "attack_chain_id": "CHAIN-S", "title": "shared" });
+        let c_shared_dup = serde_json::json!({ "attack_chain_id": "CHAIN-S", "title": "dup" });
+        let c2 = serde_json::json!({ "attack_chain_id": "CHAIN-2", "title": "two" });
+        let c_no_id = serde_json::json!({ "title": "no-id" });
+        let c_empty_id = serde_json::json!({ "attack_chain_id": "", "title": "empty-id" });
+
+        let log_a = mk_log_with_run_extra(&[
+            ("automationDetails", serde_json::json!({ "id": "run-a" })),
+            (
+                "properties",
+                serde_json::json!({
+                    "attack_chains": [c1, c_shared, c_no_id, c_empty_id],
+                    "team": "alpha"
+                }),
+            ),
+        ]);
+        let log_b = mk_log_with_run_extra(&[
+            ("automationDetails", serde_json::json!({ "id": "run-b" })),
+            (
+                "properties",
+                serde_json::json!({
+                    "attack_chains": [c_shared_dup, c2, c_no_id, c_empty_id],
+                    "team": "beta",
+                    "region": "us-east"
+                }),
+            ),
+        ]);
+        let merged = merge_sarif_logs(&[log_a, log_b], "0.3.0");
+        let run0 = merged.runs.first();
+        assert_eq!(
+            run0.and_then(|r| r.extra.get("automationDetails")),
+            Some(&serde_json::json!({ "id": "run-a" }))
+        );
+        let props = run0.and_then(|r| r.extra.get("properties"));
+        assert_eq!(
+            props.and_then(|p| p.get("team")),
+            Some(&serde_json::json!("alpha"))
+        );
+        assert_eq!(
+            props.and_then(|p| p.get("region")),
+            Some(&serde_json::json!("us-east"))
+        );
+        let merged_chains = props
+            .and_then(|p| p.get("attack_chains"))
+            .and_then(serde_json::Value::as_array);
+        assert_eq!(
+            merged_chains.map(Vec::as_slice),
+            Some([c1, c_shared, c_no_id, c_empty_id, c2].as_slice())
+        );
+    }
+
+    #[test]
+    fn merge_sarif_logs_handles_absent_and_non_object_run_properties() {
+        let c1 = serde_json::json!({ "attack_chain_id": "CHAIN-1", "title": "one" });
+        let chain_len = |log: &SarifLog| {
+            log.runs
+                .first()
+                .and_then(|r| r.extra.get("properties"))
+                .and_then(|p| p.get("attack_chains"))
+                .and_then(serde_json::Value::as_array)
+                .map(Vec::len)
+        };
+        let log_no_props = mk_log_with_run_extra(&[]);
+        let log_with_chains =
+            mk_log_with_run_extra(&[("properties", serde_json::json!({ "attack_chains": [c1] }))]);
+        assert_eq!(
+            chain_len(&merge_sarif_logs(
+                &[log_no_props, log_with_chains.clone()],
+                "0.3.0"
+            )),
+            Some(1)
+        );
+
+        let log_team_only =
+            mk_log_with_run_extra(&[("properties", serde_json::json!({ "team": "only" }))]);
+        let merged_team = merge_sarif_logs(&[log_team_only, log_with_chains.clone()], "0.3.0");
+        assert_eq!(
+            merged_team
+                .runs
+                .first()
+                .and_then(|r| r.extra.get("properties"))
+                .and_then(|p| p.get("team")),
+            Some(&serde_json::json!("only"))
+        );
+        assert_eq!(chain_len(&merged_team), Some(1));
+
+        let log_null = mk_log_with_run_extra(&[("properties", serde_json::Value::Null)]);
+        assert_eq!(
+            chain_len(&merge_sarif_logs(
+                &[log_null.clone(), log_with_chains.clone()],
+                "0.3.0"
+            )),
+            Some(1)
+        );
+        assert_eq!(
+            chain_len(&merge_sarif_logs(&[log_with_chains, log_null], "0.3.0")),
+            Some(1)
+        );
+        let log_scalar = mk_log_with_run_extra(&[("properties", serde_json::json!("raw"))]);
+        assert_eq!(
+            merge_sarif_logs(&[log_scalar], "0.3.0")
+                .runs
+                .first()
+                .and_then(|r| r.extra.get("properties")),
+            Some(&serde_json::json!("raw"))
+        );
     }
 }

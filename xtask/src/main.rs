@@ -1142,7 +1142,7 @@ fn postprocess_mdbook_html(html: &str, rel_to_site_root: &str, is_toc: bool) -> 
         {
             let insert_at = pos + "<div class=\"right-buttons\">".len();
             let home_html = format!(
-                "\n                        <a class=\"uirapia-home-link\" href=\"{rel_to_site_root}\"><span aria-hidden=\"true\">&#8592;</span><span class=\"uirapia-home-full\">Uirapia</span><span>Home</span></a>"
+                "\n                        <a class=\"uirapia-home-link\" href=\"{rel_to_site_root}\" aria-label=\"Uirapia Home\"><span aria-hidden=\"true\">&#8592;</span> <span class=\"uirapia-home-full\">Uirapia</span> <span>Home</span></a>"
             );
             out.insert_str(insert_at, &home_html);
         }
@@ -1887,6 +1887,9 @@ mod tests {
         assert!(out_v05.contains("class=\"uirapia-skip-link\" href=\"#main-content\""));
         assert!(out_v05.contains("<main id=\"main-content\" tabindex=\"-1\">"));
         assert!(out_v05.contains("class=\"uirapia-home-link\" href=\"../\""));
+        assert!(out_v05.contains("aria-label=\"Uirapia Home\""));
+        assert!(out_v05.contains(">Uirapia</span> <span>Home<"));
+        assert!(!out_v05.contains("Uirapia</span><span>Home"));
         assert!(out_v05.contains("https://github.com/fike/uirapia/edit/main/docs/README.md"));
 
         let v04 = "\

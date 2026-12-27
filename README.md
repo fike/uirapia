@@ -17,8 +17,8 @@
 ## Why Uirapia
 
 - **Single-Pass, Zero-Docker Core (`< 20 MiB`):** Reads each file once in parallel (`ignore` + `rayon`) and runs **Tree-sitter SAST** (29 built-in AST rules + declarative YAML custom packs), **SIMD + Entropy Secrets** (including streaming `--git-history`), **Reachable SCA**, **Kubernetes/Helm & Terraform IaC**, and **zero-Docker OCI container inspection** (`uirapia image`) without Docker daemons or language VMs.
-- **72.5% Less SCA Noise + Exploitability Signal:** Correlates 16 lockfile/manifest formats (`OSV.dev`, **FIRST.org EPSS** *Exploit Prediction Scoring System*, and **CISA KEV** *Known Exploited Vulnerabilities*) against real **Workspace Import Reachability**—100% offline by default, with opt-in `uirapia advisories sync`.
-- **Built for AI Code Agents & Modern Standards:** Audits untrusted `mcp.json`, `SKILL.md`, and `AGENTS.md` files against tool poisoning and prompt injection (`UIRAPIA-MCP-001..003`), while exposing Uirapia itself as a confined offline **Model Context Protocol (`MCP`)** server (`uirapia mcp`, 9 tools with `<untrusted_code_snippet>` fencing), `LSP` editor server, `SARIF 2.1.0`, `CycloneDX 1.6` SBOM, and `OpenVEX v0.2.0`.
+- **72.5% Less SCA Noise + Operational Risk Prioritization:** Correlates 16 lockfile/manifest formats (`OSV.dev`, **FIRST.org EPSS** *Exploit Prediction Scoring System*, **CISA KEV** *Known Exploited Vulnerabilities*, and **CISA Vulnrichment** SSVC signals) against real **Workspace Import Reachability**, evaluates deterministic **`SSVC v2.1`** + **`CISA BOD 26-04`** SLAs, ingests multi-source **`OASIS CSAF 2.0`** VEX, and correlates deterministic multi-domain **attack chains** (`UIRAPIA-CHAIN-001..005`)—100% offline by default, with opt-in `uirapia advisories sync`.
+- **Built for AI Code Agents & Modern Standards:** Audits untrusted `mcp.json`, `SKILL.md`, and `AGENTS.md` files against tool poisoning and prompt injection (`UIRAPIA-MCP-001..003`), while exposing Uirapia itself as a confined offline **Model Context Protocol (`MCP`)** server (`uirapia mcp`, 9 tools with `<untrusted_code_snippet>` fencing), `LSP` editor server, `SARIF 2.1.0`, `CycloneDX 1.6` SBOM/**AIBOM** with **`OmniBOR`** (`gitoid:blob:sha256`) hashes, and `OpenVEX v0.2.0`.
 
 ---
 
@@ -39,7 +39,7 @@
 
 - **Head-to-Head (`8` flagship 2025 repos, `37,683` files, `v0.1.0` baseline study):** `1.29 s` offline (`1.49 s` with live OSV DB) — **7.1x faster** than Gitleaks, **7.9x** than Trivy, **26.4x** than Horusec, **28.8x** than OpenGrep, and **51.4x** than OSV-Scanner.
 - **Mega-Repository Scaling (`v0.2.0`, `52` rules, `19.20 MiB` binary):** `PostgreSQL` (`7,711` files) in `251.4 ms` (`141.4 MiB` RSS), `Kubernetes` (`25,621` files) in `489.0 ms` (`336.4 MiB` RSS), and the **`Linux Kernel`** (`97,111` files) in `2.17 s` (`333.8 MiB` RSS).
-- **Precision & Noise Reduction (`v0.3.0`, `56` rules, `19.67 MiB` binary):** **`76/76`** true positives and **`0`** false positives (`100.0%` precision) on the `50`-file paired `testdata/corpus` fixtures in `4.4 ms` (`14.8 MiB` Max RSS), plus **72.5%** SCA noise reduction via Workspace Import Reachability. See the [full benchmark study](./docs/explanation/benchmarks-and-comparison.md).
+- **Precision & Noise Reduction (`main`, `58` built-in rules, `17.72 MiB` binary):** **`121/121`** exact true positives and **`0`** false positives (`100.0%` precision) across the `58`-fixture / `23`-manifest `testdata/corpus` suite (up from `76/76` in `v0.3.0`, `56` rules), plus **72.5%** SCA noise reduction via Workspace Import Reachability. See the [full benchmark study](./docs/explanation/benchmarks-and-comparison.md).
 
 ---
 
@@ -48,7 +48,7 @@
 ### 1. Install `uirapia`
 
 ```bash
-# Linux & macOS (x86_64 / ARM64 — verifies SHA256SUMS.txt automatically)
+# Linux & macOS (x86_64 / ARM64 — verifies SHA256SUMS.txt / SHA256SUMS.macos.txt automatically)
 curl -fsSL https://raw.githubusercontent.com/fike/uirapia/main/install.sh | sh
 
 # Or install via Cargo (Rust 1.90+)
@@ -92,7 +92,7 @@ uirapia lsp             # Start real-time LSP editor diagnostics server
 | **Tutorial** | [Quickstart: First Scan, Live Advisory Sync & Suppression](./docs/tutorials/quickstart.md) |
 | **How-To Guides** | [AI Agents (`MCP`, `Skills`), `LSP` & CI/CD](./docs/how-to/ai-agents-and-ci.md) · [SBOM (`CycloneDX 1.6`), `OpenVEX` & SCA Triage](./docs/how-to/sbom-openvex-and-sca-triage.md) · [Containers, Git History & Cloud IaC](./docs/how-to/containers-git-history-and-iac.md) · [Custom YAML Rules & Zero-Trust Plugins](./docs/how-to/custom-rules-and-plugins.md) |
 | **Reference** | [CLI, Flags, `uirapia.toml` & MCP Schemas](./docs/reference/cli.md) · [Built-in Rules Catalog (58 Rules)](./docs/reference/rules.md) · [Releases, Checksums & Signatures](./docs/reference/releases.md) ([`CHANGELOG.md`](./CHANGELOG.md)) |
-| **Explanation** | [Modern AppSec Concepts & Glossary](./docs/explanation/appsec-concepts-and-glossary.md) · [Motivation & Single-Pass Architecture](./docs/explanation/motivation-and-architecture.md) · [Empirical Benchmarks](./docs/explanation/benchmarks-and-comparison.md) · [Roadmap (`2026–2027`)](./docs/explanation/roadmap.md) · [ADRs (`0001–0013`)](./docs/adr/) |
+| **Explanation** | [Modern AppSec Concepts & Glossary](./docs/explanation/appsec-concepts-and-glossary.md) · [Motivation & Single-Pass Architecture](./docs/explanation/motivation-and-architecture.md) · [Empirical Benchmarks](./docs/explanation/benchmarks-and-comparison.md) · [Roadmap (`2026–2027`)](./docs/explanation/roadmap.md) · [ADRs (`0001–0018`)](./docs/adr/) |
 | **Security & Governance** | [Security Policy](./SECURITY.md) · [Assurance Case](./docs/security/assurance-case.md) · [STRIDE Threat Model](./docs/security/threat-model.md) · [Contributing](./CONTRIBUTING.md) · [Governance](./GOVERNANCE.md) · [Roadmap Summary](./ROADMAP.md) · [Agent Harness (`AGENTS.md`)](./AGENTS.md) |
 
 Full index: [`docs/README.md`](./docs/README.md).

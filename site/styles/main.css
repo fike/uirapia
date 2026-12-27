@@ -423,8 +423,10 @@ kbd,
   inset-block-start: 4.5rem;
   inset-block-start: anchor(--menu-button bottom);
   inset-inline-end: 1.25rem;
-  inline-size: min(82dvw, 20rem);
-  max-inline-size: calc(100dvw - 2rem);
+  inset-inline-end: anchor(--menu-button end);
+  position-try-fallbacks: flip-inline;
+  inline-size: min(76dvw, 20rem);
+  max-inline-size: calc(100dvw - 1.5rem);
   max-block-size: calc(100dvh - 6rem);
   margin: 0.45rem 0 0;
   padding: 0.5rem;
@@ -502,6 +504,11 @@ kbd,
 
   .menu-button {
     padding: 0.45rem 0.65rem;
+  }
+
+  .site-menu {
+    inset-inline-end: 0.75rem;
+    inset-inline-end: anchor(--menu-button end);
   }
 }
 
@@ -1688,12 +1695,12 @@ kbd,
   color: var(--emerald);
 }
 
-.chart-plate[data-zoomable-chart]:hover {
+:root.js .chart-plate[data-zoomable-chart]:hover {
   border-color: var(--emerald);
 }
 
-.chart-plate[data-zoomable-chart] .chart-list,
-.chart-plate[data-zoomable-chart] .chart-legend {
+:root.js .chart-plate[data-zoomable-chart] .chart-list,
+:root.js .chart-plate[data-zoomable-chart] .chart-legend {
   cursor: zoom-in;
 }
 

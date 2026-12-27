@@ -43,13 +43,13 @@ For complete copy-paste MCP configs, OpenCode v2.0 setup, LSP setup, and GitHub 
 
 ## 3. Included Skills (`skills/*/SKILL.md`)
 
-1. **`uirapia-scan-guard`:** Pre-commit / pre-PR incremental security gate (`uirapia_scan` MCP tool or `uirapia scan . --diff <GIT_REF> --git-history=auto`), `--require-fresh-advisories` cache gating, and baseline/OpenVEX awareness.
-2. **`uirapia-smart-triage`:** Risk-based triage combining Workspace Import Reachability, `FIRST.org` EPSS (`epss` + `epss_percentile`), and `CISA KEV`, with audited `uirapia_triage_vex` persistence (`.uirapia-baseline.json` or `OpenVEX v0.2.0`).
-3. **`uirapia-safe-remediate`:** Structural remediation loop grounded in `uirapia_explain_rule` across SAST, Secrets (`--git-history` rotation check), SCA (`pnpm`/`yarn`/`bun.lock` lockfiles), Cloud IaC, and Sumex pipelines (`UIRAPIA-SUMEX-001..004`), verified by re-scanning and running tests.
+1. **`uirapia-scan-guard`:** Pre-commit / pre-PR incremental security gate (`uirapia_scan` MCP tool or `uirapia scan . --diff <GIT_REF> --git-history=auto`), `--fail-on-ssvc` urgency gating, `--vex` multi-source overlays, `attack_chains` review, `--require-fresh-advisories` cache gating, and baseline/OpenVEX awareness.
+2. **`uirapia-smart-triage`:** Risk-based triage combining deterministic `SSVC v2.1` + `CISA BOD 26-04` SLAs (`[context]`), `attack_chains`, Workspace Import Reachability, `FIRST.org` EPSS (`epss` + `epss_percentile`), `CISA KEV`, and `CISA Vulnrichment`, with audited `uirapia_triage_vex` persistence (`.uirapia-baseline.json` or `OpenVEX v0.2.0`).
+3. **`uirapia-safe-remediate`:** Structural remediation loop grounded in `uirapia_explain_rule` (including `UIRAPIA-CHAIN-001..005` attack-chain patterns) across SAST, Secrets (`--git-history` rotation check), SCA (`pnpm`/`yarn`/`bun.lock` lockfiles), Cloud IaC, and Sumex pipelines (`UIRAPIA-SUMEX-001..004`), verified by re-scanning and running tests.
 4. **`uirapia-audit-agentic-config`:** Audits `mcp.json`, `*.mcp.jsonc`, `opencode.json*`, `claude_desktop_config.json`, `SKILL.md`/`AGENTS.md` (tool poisoning & Trojan-Source BiDi `UIRAPIA-MCP-001..003`), GitHub Actions, Dockerfiles, Kubernetes/Helm, Terraform/OpenTofu, and `.sumex/pipeline.ts` (`UIRAPIA-SUMEX-001..004`) configs.
-5. **`uirapia-supply-chain-sbom`:** Emits `CycloneDX 1.6` SBOMs (`uirapia_sbom`), exports/applies `OpenVEX v0.2.0`, inspects zero-Docker OCI container archives (`uirapia_image_scan` / `uirapia image`, `UIRAPIA-IMG-001..003`), and verifies K8s/Terraform supply-chain posture.
+5. **`uirapia-supply-chain-sbom`:** Emits `CycloneDX 1.6` SBOM/**AIBOM** + `OmniBOR` (`gitoid:blob:sha256`) documents (`uirapia_sbom`), exports/applies multi-source `OASIS CSAF 2.0` (`--vex`, `--ignore-vendor-vex`) and `OpenVEX v0.2.0`, inspects zero-Docker OCI container archives (`uirapia_image_scan` / `uirapia image`, `UIRAPIA-IMG-001..003` + `attack_chains`), and verifies K8s/Terraform supply-chain posture.
 6. **`uirapia-custom-rule-author`:** Authors and validates organization declarative YAML `Tree-sitter` custom SAST rules (`ORG-*`, `--rules`, `[rules].dirs`, `ADR 0011`) without requiring Uirapia's Rust workspace.
 
 ## 4. Included Subagent (`subagents/`)
 
-- **`uirapia-appsec-reviewer.md`:** Read-only AppSec code-review persona for pull requests, diffs, container archives, IaC manifests, and agentic configs.
+- **`uirapia-appsec-reviewer.md`:** Read-only AppSec code-review persona for pull requests, diffs, container archives, `SSVC v2.1` / `BOD 26-04` triage, multi-source `CSAF 2.0` VEX overlays, `attack_chains`, IaC manifests, and agentic configs.

@@ -10,7 +10,7 @@ In 10 minutes, this hands-on tutorial walks you through installing `uirapia`, ru
 
 ## Step 1. Install `uirapia` and Verify the Binary
 
-Install the pre-built release binary for Linux or macOS (`x86_64` / `ARM64` — verifies `SHA256SUMS.txt` automatically):
+Install the pre-built release binary for Linux or macOS (`x86_64` / `ARM64` — verifies `SHA256SUMS.txt` / `SHA256SUMS.macos.txt` automatically):
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/fike/uirapia/main/install.sh | sh
@@ -47,6 +47,14 @@ max_file_bytes = 4194304
 
 # [rules]
 # dirs = ["rules/custom"]
+
+# [context]
+# internet_exposed = false
+# mission_impact = "medium"
+
+# [chains]
+# enabled = true
+# max_chains = 64
 ```
 
 You can optionally add `exclude = ["testdata/corpus"]` or `max_history_commits = 500` under `[scan]` as your workflow grows (see [CLI & Configuration Reference](../reference/cli.md#configuration-uirapiatoml)).
@@ -64,20 +72,21 @@ uirapia scan .
 Findings write to `stdout`, while the scan summary writes to `stderr` so you can pipe structured output cleanly:
 
 ```text
-[HIGH] UIRAPIA-PY-001 (CWE-78) app/worker.py:42:12 — `subprocess.run` invoked with `shell=True` on dynamic command input.
+[HIGH] UIRAPIA-PY-001 (CWE-78) [ssvc: Attend] app/worker.py:42:12 — `subprocess.run` invoked with `shell=True` on dynamic command input.
     | subprocess.run(f"tar -czf {archive} .", shell=True)
-[CRITICAL] UIRAPIA-SEC-001 (CWE-798) config/dev.env:3:1 — Hardcoded AWS access key detected.
+[CRITICAL] UIRAPIA-SEC-001 (CWE-798) [ssvc: Attend] config/dev.env:3:1 — Hardcoded AWS access key detected.
     | AWS_ACCESS_KEY_ID=AKIA************MPLE
-[CRITICAL] UIRAPIA-SCA-001 (CWE-502) requirements.txt:12:1 — Vulnerable dependency `PyYAML@5.3.1` (CVE-2020-14343 [CISA KEV]; upgrade to >= `5.4`; reachable: imported in workspace sources)
+[CRITICAL] UIRAPIA-SCA-001 (CWE-502) [ssvc: Act] requirements.txt:12:1 — Vulnerable dependency `PyYAML@5.3.1` (CVE-2020-14343 [CISA KEV]; upgrade to >= `5.4`; reachable: imported in workspace sources)
     | PyYAML==5.3.1
 
 uirapia: scanned 128 file(s) -> 3 finding(s) (3 >= high, 0 suppressed)
 ```
 
-Notice three built-in AppSec safeguards right away:
+Notice four built-in AppSec safeguards right away:
 1. **Redacted snippets:** Secrets are masked (`AKIA************MPLE`) before reaching your terminal, CI logs, or AI agent context.
 2. **Workspace Import Reachability:** `PyYAML` is flagged as `reachable: imported in workspace sources` (`high` confidence) because your Python files actually `import yaml`. Transitive packages never imported in your workspace are downgraded to `low` confidence (`reachable: false` in JSON/SARIF).
-3. **Deterministic exit codes:** `0` (clean / below `--fail-on`), `1` (finding met or exceeded `--fail-on`), `2` (invalid CLI flag, config, or rule), `3` (internal I/O/engine error).
+3. **Deterministic `SSVC v2.1` + `CISA BOD 26-04` prioritization & Attack Chains:** Every finding carries an inline `[ssvc: Act|Attend|Track*|Track]` urgency badge driven by `[context]` in `uirapia.toml` (gate CI directly with `--fail-on-ssvc act`), and correlated cross-domain paths annotate participating findings (`UIRAPIA-CHAIN-001..005`; opt out via `--no-chains`).
+4. **Deterministic exit codes:** `0` (clean / below `--fail-on`), `1` (finding met or exceeded `--fail-on`), `2` (invalid CLI flag, config, or rule), `3` (internal I/O/engine error).
 
 To scan only files changed on your current branch:
 
@@ -93,13 +102,15 @@ Because `uirapia scan` is offline by default, you opt in explicitly whenever you
 
 ```bash
 # Queries OSV.dev + FIRST.org EPSS (30-day exploit probability + percentile) + CISA KEV
-# and caches results locally in .uirapia-advisories.json (pass --no-enrich for OSV.dev only)
+# + CISA Vulnrichment SSVC signals and caches results locally in .uirapia-advisories.json
+# (pass --no-enrich for OSV.dev only)
 uirapia advisories sync .
 
 # Inspect cache coverage and freshness offline
 uirapia advisories status .
 
-# Re-run offline scan in JSON format to see fingerprints, reachable flags, epss, and kev
+# Re-run offline scan in JSON format to see fingerprints, reachable flags, epss, kev,
+# ssvc_decision, and bod_26_04_sla
 uirapia scan . --format json
 ```
 

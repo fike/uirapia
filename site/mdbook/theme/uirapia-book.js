@@ -169,7 +169,7 @@
   const link = document.createElement("a");
   link.className = "uirapia-home-link";
   link.href = `${rootPrefix}../`;
-  link.setAttribute("title", "Uirapia Home");
+  link.setAttribute("aria-label", "Uirapia Home");
 
   const arrow = document.createElement("span");
   arrow.setAttribute("aria-hidden", "true");
@@ -179,7 +179,7 @@
   full.textContent = "Uirapia";
   const tail = document.createElement("span");
   tail.textContent = "Home";
-  link.append(arrow, full, tail);
+  link.append(arrow, " ", full, " ", tail);
   rightButtons.prepend(link);
 })();
 
@@ -446,5 +446,74 @@
       }
       pressedOutside = false;
     });
+  }
+})();
+
+(function initDocScrollableTables() {
+  const main = document.querySelector("#mdbook-content main, #content main");
+  if (!main) return;
+
+  for (const table of main.querySelectorAll("table")) {
+    if (table.closest(".table-wrapper")) continue;
+    const wrapper = document.createElement("div");
+    wrapper.className = "table-wrapper";
+    table.before(wrapper);
+    wrapper.append(table);
+  }
+
+  const wrappers = Array.from(main.querySelectorAll(".table-wrapper"));
+  if (wrappers.length === 0) return;
+
+  function labelForWrapper(wrapper) {
+    let cur = wrapper;
+    while (cur && cur !== main) {
+      let prev = cur.previousElementSibling;
+      while (prev) {
+        if (/^H[2-4]$/.test(prev.tagName)) {
+          const text = (prev.textContent || "").trim();
+          if (text) return text;
+        }
+        prev = prev.previousElementSibling;
+      }
+      cur = cur.parentElement;
+    }
+    return "Data table";
+  }
+
+  function syncWrapper(wrapper) {
+    if (wrapper.scrollWidth > wrapper.clientWidth + 1) {
+      wrapper.setAttribute("tabindex", "0");
+    } else {
+      wrapper.removeAttribute("tabindex");
+    }
+  }
+
+  for (const wrapper of wrappers) {
+    if (!wrapper.hasAttribute("role")) wrapper.setAttribute("role", "region");
+    if (!wrapper.hasAttribute("aria-label") && !wrapper.hasAttribute("aria-labelledby")) {
+      wrapper.setAttribute("aria-label", labelForWrapper(wrapper));
+    }
+  }
+
+  if (typeof ResizeObserver === "function") {
+    const ro = new ResizeObserver((entries) => {
+      for (const entry of entries) {
+        if (entry.target instanceof HTMLElement) syncWrapper(entry.target);
+      }
+    });
+    for (const wrapper of wrappers) {
+      ro.observe(wrapper);
+      syncWrapper(wrapper);
+    }
+  } else {
+    for (const wrapper of wrappers) syncWrapper(wrapper);
+  }
+
+  if (document.fonts && typeof document.fonts.ready?.then === "function") {
+    document.fonts.ready
+      .then(() => {
+        for (const wrapper of wrappers) syncWrapper(wrapper);
+      })
+      .catch(() => {});
   }
 })();

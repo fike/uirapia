@@ -22,14 +22,14 @@ That audit surfaced four systemic architectural failure modes that still plague 
 ```text
 uirapia/
 ├── crates/
-│   ├── uirapia-core/      # Single-pass walker, UTF-8/UTF-16 LineIndex, BiDi/ANSI sanitizer, OpenVEX baseline
-│   ├── uirapia-sast/      # Tree-sitter AST engine (11 grammars, 27 built-in rules + YAML custom rule packs)
+│   ├── uirapia-core/      # Single-pass walker, LineIndex, sanitizer, SSVC v2.1 / BOD 26-04, VEX precedence, chains
+│   ├── uirapia-sast/      # Tree-sitter AST engine (11 grammars, 29 built-in rules + YAML custom rule packs)
 │   ├── uirapia-secrets/   # Aho-Corasick SIMD prefilter, Shannon entropy, cross-engine scrubber, .git history
-│   ├── uirapia-sca/       # 16 lockfile parsers, OSV/EPSS/KEV sync, import reachability, streaming OCI tarballs
-│   ├── uirapia-iac/       # Kubernetes/Helm, Terraform/OpenTofu, OCI config, MCP/SKILL.md, GHA, Dockerfiles, Sumex pipelines
-│   ├── uirapia-sarif/     # OASIS SARIF 2.1.0, CycloneDX 1.6 SBOM, OpenVEX v0.2.0, and deduplicator
+│   ├── uirapia-sca/       # 16 lockfile parsers, OSV/EPSS/KEV/Vulnrichment sync, reachability, OCI tarballs
+│   ├── uirapia-iac/       # K8s/Helm, Terraform/OpenTofu, OCI config, AIBOM, MCP/SKILL.md, GHA, Dockerfiles, Sumex
+│   ├── uirapia-sarif/     # SARIF 2.1.0, CycloneDX 1.6 SBOM/AIBOM + OmniBOR, CSAF 2.0 VEX, OpenVEX v0.2.0, merge
 │   ├── uirapia-mcp/       # Confined JSON-RPC 2.0 MCP server (9 tools) with <untrusted_code_snippet> fencing
-│   ├── uirapia-lsp/       # UTF-16 JSON-RPC 2.0 LSP server for editors and IDEs
+│   ├── uirapia-lsp/       # UTF-16 JSON-RPC 2.0 LSP server with SSVC v2.1 & single-file chains
 │   └── uirapia-cli/       # Single-binary CLI entry point (scan, image, sbom, advisories, plugin, rules, merge, mcp, lsp, init)
 ├── integrations/agent-pack/ # Distributable Apache-2.0 AppSec skills & read-only reviewer subagent
 ├── rules/                 # Built-in Apache-2.0 rule descriptors (CWE & OWASP mapped)
@@ -67,8 +67,8 @@ Because rules inspect typed CST/AST nodes and intraprocedural variable scopes:
 ### 2.4. Workspace Import Reachability & Opt-In Advisory Sync (`uirapia-sca`)
 - Exact-line parsers extract locked versions from **16 manifest/lockfile formats**: `Cargo.lock`, `poetry.lock`, `uv.lock`, `requirements*.txt`, `package-lock.json`, `pnpm-lock.yaml` (v5.4–v9), `yarn.lock` (Classic v1 & Berry v2–v4), `bun.lock` (JSONC), `go.mod`, `pom.xml`, `build.gradle`, `build.gradle.kts`, `composer.lock`, `conanfile.txt`, `vcpkg.json`, and `Gemfile.lock`.
 - `uirapia scan` runs **100% offline** by default against Uirapia's built-in curated catalog (`OSV`, `EPSS`, `CISA KEV`) plus `.uirapia-advisories.json` when present.
-- `uirapia advisories sync` queries `OSV.dev` (`/v1/querybatch` + parallel `/v1/vulns/{id}` over `rustls`), enriches matched CVEs with `FIRST.org` `EPSS` (*Exploit Prediction Scoring System* — probability + `epss_percentile`) and the `CISA KEV` (*Known Exploited Vulnerabilities*) JSON feed, and exports updated `.uirapia-advisories.json` bundles (taking precedence over static built-in records for matched CVEs during scans).
-- Workspace import graphs (`use`, `import`, `require`, `#include`, framework base classes) classify each vulnerable dependency as `reachable: true` (`high` confidence) or `reachable: false` (`low` confidence), cutting transitive alert noise by **72.5%** on large real-world repositories.
+- `uirapia advisories sync` queries `OSV.dev` (`/v1/querybatch` + parallel `/v1/vulns/{id}` over `rustls`), enriches matched CVEs with `FIRST.org` `EPSS` (*Exploit Prediction Scoring System* — probability + `epss_percentile`), the `CISA KEV` (*Known Exploited Vulnerabilities*) JSON feed, and compact `CISA Vulnrichment` SSVC signals ([ADR 0014](../adr/0014-compact-cisa-vulnrichment-ssvc-index.md)), and exports updated `.uirapia-advisories.json` bundles (taking precedence over static built-in records for matched CVEs during scans).
+- Workspace import graphs (`use`, `import`, `require`, `#include`, framework base classes) classify each vulnerable dependency as `reachable: true` (`high` confidence) or `reachable: false` (`low` confidence), cutting transitive alert noise by **72.5%** on large real-world repositories, while `uirapia-core` evaluates deterministic **`SSVC v2.1`** + **`CISA BOD 26-04`** decisions ([ADR 0015](../adr/0015-deterministic-ssvc-v2-1-and-cisa-bod-26-04-engine.md)) and post-VEX multi-domain **attack-chain correlation** (`UIRAPIA-CHAIN-001..005`, [ADR 0018](../adr/0018-deterministic-multi-domain-attack-chain-correlation.md)).
 
 ### 2.5. Agentic Security & Defensive Output Hygiene (`uirapia-iac`, `uirapia-mcp`, `uirapia-lsp`)
 - Audits AI Code Agent configurations (`mcp.json`, `.vscode/mcp.json`, `*.mcp.jsonc`, `opencode.json*`, `claude_desktop_config.json`) for unpinned remote execution (`npx -y pkg@latest`), shell command wrappers, and hardcoded `env` secrets (`UIRAPIA-MCP-001..002`), and Sumex `.sumex/*.ts` pipelines (`UIRAPIA-SUMEX-001..004`).
@@ -81,7 +81,7 @@ Because rules inspect typed CST/AST nodes and intraprocedural variable scopes:
 
 ### 2.7. Streaming Git History & Native SBOM/OpenVEX ([ADR 0006](../adr/0006-native-cyclonedx-sbom-and-openvex.md), [ADR 0007](../adr/0007-streaming-git-history-secret-scanning.md))
 - `--git-history` (`--git-history=<never|auto|always>`) streams `git log -p --cc -U0` directly through bounded buffers (`64 KiB` lines / `256 KiB` hunks with 1-line overlap), concurrent bounded `stderr` draining (`MAX_STDERR_BYTES = 8 KiB` drained to EOF), C-quoted diff path unquoting, and hardened Git flags/env (`-c core.fsmonitor=false -c diff.external= -c diff.mnemonicPrefix=false -c diff.noprefix=false -c diff.submodule=short -c diff.suppressBlankEmpty=false -c protocol.allow=never -c core.sshCommand=false -c credential.helper= --no-ext-diff --no-textconv --src-prefix=a/ --dst-prefix=b/ --`, `GIT_NO_LAZY_FETCH=1`, `GIT_TERMINAL_PROMPT=0`, inherited `GIT_*` repo/hook/transport env scrubbing), avoiding temporary worktrees and shell interpolation while allowing `--git-history=auto` to skip `.git`-less CAS sandboxes cleanly.
-- `uirapia-sarif` emits native `CycloneDX 1.6` SBOMs (with a fast lockfile-only path when `--with-vex` is omitted) and bidirectional `OpenVEX v0.2.0` JSON-LD triage documents with zero extra dependencies.
+- `uirapia-sarif` emits native `CycloneDX 1.6` SBOM/**AIBOM** documents with `OmniBOR` (`gitoid:blob:sha256`) hashes ([ADR 0017](../adr/0017-cyclonedx-1-6-aibom-and-omnibor-artifact-hashes.md); fast lockfile + AI manifest path when `--with-vex` is omitted), parses multi-source **`OASIS CSAF 2.0`** (`csaf_vex`) advisories ([ADR 0016](../adr/0016-multi-source-oasis-csaf-2-0-vex-ingestion-and-precedence.md)), and emits bidirectional `OpenVEX v0.2.0` JSON-LD triage documents with zero extra dependencies.
 
 ### 2.8. Extensibility Without Bloat: YAML CST Rules & Zero-Trust Plugins ([ADR 0009](../adr/0009-zero-trust-subprocess-plugin-dispatcher.md), [ADR 0011](../adr/0011-declarative-yaml-custom-sast-rules.md))
 - Declarative YAML custom SAST rules (`--rules`, `[rules].dirs`) compile into native `Tree-sitter` queries executed on the **exact same single-pass CST** already built for built-in rules, protected by prefilters, `QueryCursor::set_match_limit(1024)`, and workspace/symlink confinement.

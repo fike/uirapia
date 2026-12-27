@@ -538,6 +538,34 @@ html.coal .hljs-deletion {
   max-inline-size: none;
 }
 
+.content .table-wrapper {
+  overflow-x: auto;
+  max-inline-size: 100%;
+  margin-block: 1.6rem;
+}
+
+.content .table-wrapper:focus-visible {
+  outline: 2px solid var(--links);
+  outline-offset: 2px;
+}
+
+.content .table-wrapper > table {
+  margin: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html {
+    scroll-behavior: auto;
+  }
+
+  .sidebar,
+  .page-wrapper,
+  .nav-chapters,
+  .chapter li a {
+    transition: none !important;
+  }
+}
+
 @media (forced-colors: active) {
   .uirapia-chart-figure,
   .uirapia-zoom-dialog,

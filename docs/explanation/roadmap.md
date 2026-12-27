@@ -4,7 +4,7 @@
 
 This document defines Uirapia's 12-month+ engineering roadmap, explicit architectural non-goals, and supported-version upgrade path. Active deliverables are tracked transparently in English [GitHub Issues](https://github.com/fike/uirapia/issues) and [Milestones](https://github.com/fike/uirapia/milestones).
 
-> **Unfamiliar with `SSVC v2.1`, `CISA BOD 26-04`, `OASIS CSAF 2.0`, `AIBOM`, or `OmniBOR`?** See the plain-English [Roadmap Standards Glossary](./appsec-concepts-and-glossary.md#4-roadmap-standards-glossary-v040).
+> **Unfamiliar with `SSVC v2.1`, `CISA BOD 26-04`, `OASIS CSAF 2.0`, `AIBOM`, or `OmniBOR`?** See the plain-English [Operational Risk, VEX, and AI Supply-Chain Standards](./appsec-concepts-and-glossary.md#4-operational-risk-vex-and-ai-supply-chain-standards-v040).
 
 ## 1. 12-Month+ Engineering Roadmap (`2026 Q4 – 2027 Q4`)
 
@@ -38,13 +38,13 @@ Tracked in [Milestone `v0.3.0`](https://github.com/fike/uirapia/milestone/2):
 - **Built-in Sumex Pipeline Rules (`UIRAPIA-SUMEX-001..004`) ([#58](https://github.com/fike/uirapia/issues/58), [#139](https://github.com/fike/uirapia/issues/139), [#172](https://github.com/fike/uirapia/issues/172)):**
   - Audits `.sumex/pipeline.ts` for shell bypasses, `env_allowlist` secret leaks, `workdir`/`outputs`/cache escapes, and missing `evalStep` resource/prompt-injection guardrails (`52` -> `56` built-in rules).
 
-### `v0.4.0` (`2027 Q1–Q2` — Operational Risk, Multi-Source VEX & AI Supply Chain)
-Tracked in [Milestone `v0.4.0`](https://github.com/fike/uirapia/milestone/4):
-- **Compact `CISA Vulnrichment` SSVC Signal Index ([#22](https://github.com/fike/uirapia/issues/22)):** Sync compact `exploitation`, `automatable`, and `technical_impact` signals from CISA's public CVE enrichment feed while keeping `uirapia scan` offline by default.
-- **Deterministic `SSVC v2.1` & `CISA BOD 26-04` Engine ([#23](https://github.com/fike/uirapia/issues/23)):** Evaluate *Stakeholder-Specific Vulnerability Categorization* (`Act` / `Attend` / `Track*` / `Track`) prioritization trees aligned with CISA Binding Operational Directive 26-04 against `[context]` settings in `uirapia.toml`.
-- **Multi-Source `OASIS CSAF 2.0` (`csaf_vex`) Ingestion ([#24](https://github.com/fike/uirapia/issues/24)):** Deterministic precedence across vendor *Common Security Advisory Framework* (`CSAF`) advisories and local OpenVEX statements.
-- **`CycloneDX 1.6` `AIBOM` & `OmniBOR` Identities ([#25](https://github.com/fike/uirapia/issues/25)):** Emit *AI Bill of Materials* (`machine-learning-model` / agent components) alongside content-addressable `gitoid:blob:sha256` *OmniBOR* artifact dependency identities.
-- **Deterministic Multi-Domain Attack-Chain Correlation ([#26](https://github.com/fike/uirapia/issues/26)):** Correlate medium/low SAST, Secrets, SCA, and IaC findings into actionable exploit paths.
+### `v0.4.0` (Implemented on `main` — Pre-Release Stabilization)
+Tracked in [Milestone `v0.4.0`](https://github.com/fike/uirapia/milestone/4) and specified in ADRs `0014`–`0018` below:
+- **Compact `CISA Vulnrichment` SSVC Signal Index ([#22](https://github.com/fike/uirapia/issues/22), [ADR 0014](../adr/0014-compact-cisa-vulnrichment-ssvc-index.md)):** Sync compact `exploitation`, `automatable`, and `technical_impact` signals from CISA's public CVE enrichment feed while keeping `uirapia scan` offline by default.
+- **Deterministic `SSVC v2.1` & `CISA BOD 26-04` Engine ([#23](https://github.com/fike/uirapia/issues/23), [ADR 0015](../adr/0015-deterministic-ssvc-v2-1-and-cisa-bod-26-04-engine.md)):** Evaluate *Stakeholder-Specific Vulnerability Categorization* (`Act` / `Attend` / `Track*` / `Track`) prioritization trees aligned with CISA Binding Operational Directive 26-04 against `[context]` settings in `uirapia.toml`.
+- **Multi-Source `OASIS CSAF 2.0` (`csaf_vex`) Ingestion ([#24](https://github.com/fike/uirapia/issues/24), [ADR 0016](../adr/0016-multi-source-oasis-csaf-2-0-vex-ingestion-and-precedence.md)):** Deterministic precedence across vendor *Common Security Advisory Framework* (`CSAF`) advisories and local OpenVEX statements.
+- **`CycloneDX 1.6` `AIBOM` & `OmniBOR` Identities ([#25](https://github.com/fike/uirapia/issues/25), [ADR 0017](../adr/0017-cyclonedx-1-6-aibom-and-omnibor-artifact-hashes.md)):** Emit *AI Bill of Materials* (`machine-learning-model` / agent components) alongside content-addressable `gitoid:blob:sha256` *OmniBOR* artifact dependency identities.
+- **Deterministic Multi-Domain Attack-Chain Correlation ([#26](https://github.com/fike/uirapia/issues/26), [ADR 0018](../adr/0018-deterministic-multi-domain-attack-chain-correlation.md)):** Correlate medium/low SAST, Secrets, SCA, and IaC findings into actionable exploit paths (`UIRAPIA-CHAIN-001..005`).
 
 ### `v0.5.0 – v1.0.0` (`2027 Q3–Q4` — Interprocedural Precision, Autofix & 1.0 Stability)
 - **Bounded Cross-Function Taint Summaries:** Extend single-pass AST taint resolution across module boundaries while preserving strict RSS caps (`< 350 MB` on mega-repositories).

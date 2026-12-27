@@ -31,6 +31,13 @@ pub const MAX_AIBOM_ENTRIES_PER_FILE: usize = 256;
 
 const MAX_FRONTMATTER_BYTES: usize = 4_096;
 const MAX_MODEL_ID_CHARS: usize = 128;
+const MIN_GENERIC_TOKEN_LEN: usize = 24;
+const MIN_OPAQUE_SEGMENT_LEN: usize = 16;
+const MIN_SECRET_ENTROPY_BITS: f64 = 3.25;
+const HIGH_SECRET_ENTROPY_BITS: f64 = 4.25;
+const MIN_SEGMENT_DA_TRANSITIONS: usize = 4;
+const MIN_TOTAL_DA_TRANSITIONS: usize = 8;
+const MIN_MIXED_CASE_TRANSITIONS: usize = 3;
 
 const SECRET_TOKEN_PREFIXES: &[&str] = &[
     "sk-",
@@ -171,6 +178,73 @@ fn check_json_depth(raw: &str, max_depth: usize) -> bool {
     true
 }
 
+fn ascii_shannon_entropy(s: &str) -> f64 {
+    let mut counts = [0u32; 128];
+    let mut total = 0u32;
+    for &byte in s.as_bytes() {
+        if let Some(slot) = counts.get_mut(usize::from(byte)) {
+            *slot = slot.saturating_add(1);
+            total = total.saturating_add(1);
+        }
+    }
+    if total == 0 {
+        return 0.0;
+    }
+    let total_f = f64::from(total);
+    let mut entropy = 0.0_f64;
+    for count in counts {
+        if count > 0 {
+            let prob = f64::from(count) / total_f;
+            entropy -= prob * prob.log2();
+        }
+    }
+    entropy
+}
+
+fn digit_alpha_transitions(s: &str) -> usize {
+    s.as_bytes()
+        .windows(2)
+        .filter(|pair| {
+            matches!(
+                pair,
+                [a, b]
+                    if (a.is_ascii_digit() && b.is_ascii_alphabetic())
+                        || (a.is_ascii_alphabetic() && b.is_ascii_digit())
+            )
+        })
+        .count()
+}
+
+fn lower_to_upper_transitions(s: &str) -> usize {
+    s.as_bytes()
+        .windows(2)
+        .filter(|pair| matches!(pair, [a, b] if a.is_ascii_lowercase() && b.is_ascii_uppercase()))
+        .count()
+}
+
+fn is_hex_like_token(s: &str) -> bool {
+    s.bytes()
+        .all(|b| b.is_ascii_hexdigit() || matches!(b, b'-' | b'_'))
+}
+
+fn is_opaque_secret_segment(seg: &str) -> bool {
+    if seg.len() < MIN_OPAQUE_SEGMENT_LEN {
+        return false;
+    }
+    let has_digit = seg.bytes().any(|b| b.is_ascii_digit());
+    let has_alpha = seg.bytes().any(|b| b.is_ascii_alphabetic());
+    if !(has_digit && has_alpha) {
+        return false;
+    }
+    let entropy = ascii_shannon_entropy(seg);
+    if entropy < MIN_SECRET_ENTROPY_BITS {
+        return false;
+    }
+    is_hex_like_token(seg)
+        || entropy >= HIGH_SECRET_ENTROPY_BITS
+        || digit_alpha_transitions(seg) >= MIN_SEGMENT_DA_TRANSITIONS
+}
+
 fn looks_like_secret_token(raw: &str) -> bool {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
@@ -182,12 +256,33 @@ fn looks_like_secret_token(raw: &str) -> bool {
     {
         return true;
     }
-    let has_digit = trimmed.bytes().any(|b| b.is_ascii_digit());
-    let has_alpha = trimmed.bytes().any(|b| b.is_ascii_alphabetic());
+    if trimmed.len() < MIN_GENERIC_TOKEN_LEN {
+        return false;
+    }
     let token_chars = trimmed
         .bytes()
         .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'));
-    token_chars && trimmed.len() >= 24 && has_digit && has_alpha
+    if !token_chars {
+        return false;
+    }
+    let has_digit = trimmed.bytes().any(|b| b.is_ascii_digit());
+    let has_alpha = trimmed.bytes().any(|b| b.is_ascii_alphabetic());
+    if !(has_digit && has_alpha) {
+        return false;
+    }
+    let entropy = ascii_shannon_entropy(trimmed);
+    if entropy < MIN_SECRET_ENTROPY_BITS {
+        return false;
+    }
+    if is_hex_like_token(trimmed) {
+        return true;
+    }
+    if trimmed.split(['-', '_', '.']).any(is_opaque_secret_segment) {
+        return true;
+    }
+    digit_alpha_transitions(trimmed) >= MIN_TOTAL_DA_TRANSITIONS
+        || (entropy >= HIGH_SECRET_ENTROPY_BITS
+            && lower_to_upper_transitions(trimmed) >= MIN_MIXED_CASE_TRANSITIONS)
 }
 
 fn is_private_ipv4(ip: Ipv4Addr) -> bool {
@@ -1053,7 +1148,7 @@ fn extract_hf_config_component(file: &ScannedFile) -> AibomExtraction {
 /// use uirapia_core::{LineIndex, ScannedFile};
 /// use uirapia_iac::extract_aibom_from_file;
 ///
-/// let raw = r#"{"mcpServers":{"demo":{"command":"npx","args":["-y","pkg@1.0.0"],"env":{"API_KEY":"secret-val"}}}}"#;
+/// let raw = r#"{"model":"anthropic/claude-sonnet-4-5-20250929","mcpServers":{"demo":{"command":"npx","args":["-y","pkg@1.0.0"],"env":{"API_KEY":"secret-val"}}}}"#;
 /// let file = ScannedFile {
 ///     abs_path: PathBuf::from(".mcp.json"),
 ///     rel_path: PathBuf::from(".mcp.json"),
@@ -1061,6 +1156,7 @@ fn extract_hf_config_component(file: &ScannedFile) -> AibomExtraction {
 ///     line_index: LineIndex::lazy(),
 /// };
 /// let extracted = extract_aibom_from_file(&file);
+/// assert_eq!(extracted.components.len(), 1);
 /// assert_eq!(extracted.services.len(), 1);
 /// assert!(!format!("{extracted:?}").contains("secret-val"));
 /// ```
@@ -1356,6 +1452,118 @@ mod tests {
             assert!(
                 !is_safe_package_spec(bad),
                 "expected unsafe pkg spec: {bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn secret_token_entropy_and_transition_helpers_kill_boundaries() {
+        assert!((ascii_shannon_entropy("") - 0.0).abs() < 1e-9);
+        assert!((ascii_shannon_entropy("aaaa") - 0.0).abs() < 1e-9);
+        assert!((ascii_shannon_entropy("ab") - 1.0).abs() < 1e-9);
+        assert!((ascii_shannon_entropy("0123456789abcdef") - 4.0).abs() < 1e-9);
+
+        assert_eq!(digit_alpha_transitions("a1"), 1);
+        assert_eq!(digit_alpha_transitions("1a"), 1);
+        assert_eq!(digit_alpha_transitions("ab"), 0);
+        assert_eq!(digit_alpha_transitions("12"), 0);
+        assert_eq!(digit_alpha_transitions("a-1"), 0);
+
+        assert_eq!(lower_to_upper_transitions("aB"), 1);
+        assert_eq!(lower_to_upper_transitions("Ba"), 0);
+        assert_eq!(lower_to_upper_transitions("ab"), 0);
+        assert_eq!(lower_to_upper_transitions("AB"), 0);
+
+        assert!(is_hex_like_token("09afAF-"));
+        assert!(is_hex_like_token("09afAF_"));
+        assert!(!is_hex_like_token("09af.1"));
+        assert!(!is_hex_like_token("09afg"));
+
+        for benign_seg in [
+            "0123456789abcde",
+            "0123456789012345",
+            "abcdefghijklmnopqrstuvwx",
+            "000000000000000a",
+            "g1hijkmnpqrstuv2",
+            "Qwen2ForSequenceClassification",
+        ] {
+            assert!(
+                !is_opaque_secret_segment(benign_seg),
+                "expected non-opaque segment"
+            );
+        }
+        for opaque_seg in [
+            "0123456789abcdef",
+            "00000000111122223333444456789abc",
+            "aabbccddeeffgghhiijjkkll0mnopqrs",
+            "g1h2ijkmnpqrstuv",
+        ] {
+            assert!(
+                is_opaque_secret_segment(opaque_seg),
+                "expected opaque segment"
+            );
+        }
+    }
+
+    #[test]
+    fn looks_like_secret_token_preserves_dated_model_ids_and_rejects_secrets() {
+        for model_id in [
+            "claude-3-5-sonnet-20241022",
+            "claude-sonnet-4-5-20250929",
+            "claude-3-7-sonnet-20250219",
+            "claude-opus-4-1-20250805",
+            "gpt-4o-realtime-preview-2024-12-17",
+            "gemini-2.5-pro-preview-05-06",
+            "qwen2.5-coder-32b-instruct",
+            "Meta-Llama-3.1-405B-Instruct-FP8",
+            "mixtral-8x22b-instruct-v0.1-q4_k_m-fp16",
+            "anthropic.claude-3-5-sonnet-20241022",
+            "Qwen2ForSequenceClassification",
+            "MistralForCausalLM20241022",
+        ] {
+            assert!(
+                !looks_like_secret_token(model_id),
+                "dated/versioned model ID flagged as secret"
+            );
+            assert!(
+                is_safe_model_id(model_id),
+                "dated/versioned model ID rejected by is_safe_model_id"
+            );
+        }
+        for negative in [
+            "   ",
+            "a1b2c3d4e5f60718293a4b5",
+            "a1b2c3d4e5f60718293a4b5c!",
+            "012345678901234567890123",
+            "abcdefghijklmnopqrstuvwxyz",
+            "00000000000000000000000a",
+            "g1h2-i3j4-km5-npqrs-tuvwx",
+            "aAbBefghij-Cckmnp11-xyefghijkmnp",
+            "aAbB-cCef-ghij-efgh-ijef-1111-ef",
+        ] {
+            assert!(
+                !looks_like_secret_token(negative),
+                "expected boundary negative to pass filter"
+            );
+        }
+        for rejected in [
+            concat!("sk-", "short123"),
+            "a1b2c3d4e5f60718293a4b5c",
+            "00000000111122223333444456789abc",
+            "550e8400-e29b-41d4-a716-446655440000",
+            "a9b8c7d6_e5f4a3b2_c1d0e9f8",
+            "live-0123456789abcdef0123",
+            "live_0123456789abcdef0123",
+            "live.0123456789abcdef0123",
+            "K7mP2xQ9vL4nR8wT1yB6jF3h",
+            "g1h2-i3j4-k5m-npqrs-tuvwx",
+            "aAbBefghij-cCkmnp11-xyefghijkmnp",
+            "9xK2-mP7q-R4vW-8zL3-nB6t-Y1cF",
+            "T01234567-B89ABCDEF-xYz1234567890AbCdEf",
+        ] {
+            assert!(
+                looks_like_secret_token(rejected),
+                "expected secret-like token to be rejected"
             );
         }
     }

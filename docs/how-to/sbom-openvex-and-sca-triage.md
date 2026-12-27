@@ -2,13 +2,13 @@
 
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 
-This guide provides goal-oriented recipes for syncing live vulnerability telemetry (`OSV.dev`, `FIRST.org EPSS`, `CISA KEV`), prioritizing alerts using **Workspace Import Reachability**, exporting `CycloneDX 1.6` SBOMs, and managing `.uirapia-baseline.json` vs. `OpenVEX v0.2.0` triage documents.
+This guide provides goal-oriented recipes for syncing live vulnerability telemetry (`OSV.dev`, `FIRST.org EPSS`, `CISA KEV`, `CISA Vulnrichment`), prioritizing alerts with `SSVC v2.1` and **Workspace Import Reachability**, exporting `CycloneDX 1.6` SBOM/AIBOM documents with `OmniBOR` hashes, and managing `.uirapia-baseline.json`, `OpenVEX v0.2.0`, and `OASIS CSAF 2.0` (`--vex`) overlays.
 
 > **New to `EPSS`, `CISA KEV`, `CycloneDX`, or `OpenVEX`?** Read [Signal-Driven SCA, SBOMs, and VEX Triage](../explanation/appsec-concepts-and-glossary.md#2-signal-driven-sca-sboms-and-vex-triage).
 
 ---
 
-## 1. Sync Live `OSV.dev`, `FIRST.org EPSS`, and `CISA KEV` Telemetry
+## 1. Sync Live `OSV.dev`, `EPSS`, `CISA KEV`, and `CISA Vulnrichment` Telemetry
 
 `uirapia scan` runs **100% offline** by default. To enrich your repository's 16 supported lockfile/manifest formats (`Cargo.lock`, `poetry.lock`, `uv.lock`, `requirements*.txt`, `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `go.mod`, `pom.xml`, `build.gradle`, `build.gradle.kts`, `composer.lock`, `conanfile.txt`, `vcpkg.json`, `Gemfile.lock`) with fresh upstream data:
 
@@ -46,7 +46,7 @@ uirapia advisories status . --format json
 
 ---
 
-## 2. Prioritize SCA Alerts (Reachability + `CISA KEV` + `EPSS`)
+## 2. Prioritize SCA Alerts (`SSVC v2.1` + `BOD 26-04` + Reachability + `KEV` + `EPSS`)
 
 ![Multi-Source VEX Precedence and SSVC v2.1 Decision Flow](../assets/ssvc-vex-decision-flow.svg)
 
@@ -98,7 +98,11 @@ uirapia sbom . --include-plugins --output bom-with-tools.cdx.json
 # 5. Equivalent `uirapia sbom` with embedded VEX + baseline filtering (applies to CycloneDX `--with-vex` too)
 uirapia sbom . --with-vex --baseline .uirapia-baseline.json --output bom-filtered.cdx.json
 
-# 6. Same via `uirapia scan` (preserves services[], externalReferences, and VEX-annotated vulnerabilities including not_affected/resolved states)
+# 6. Combine external OASIS CSAF 2.0 / OpenVEX overlays with local baseline triage
+#    (add --ignore-vendor-vex to validate --vex fail-closed while ignoring vendor/external suppressions)
+uirapia sbom . --with-vex --vex vendor-vex/ --baseline .uirapia-baseline.json --output bom-vex-overlay.cdx.json
+
+# 7. Same via `uirapia scan` (preserves services[], externalReferences, and VEX-annotated vulnerabilities including not_affected/resolved states)
 uirapia scan . --format cyclonedx --baseline .uirapia-baseline.json > bom-filtered.cdx.json
 ```
 
@@ -111,7 +115,14 @@ uirapia scan . --format cyclonedx --baseline .uirapia-baseline.json > bom-filter
 | **Agent Skills & Instructions** | `components[]` (`type: "file"`, `hashes`, `omniborId`) | Hashes `SKILL.md`, `AGENTS.md`, `CLAUDE.md`, `.cursorrules`, `.cursor/rules/*.mdc`; reads bounded `name`/`license` frontmatter only (never raw Markdown body). |
 | **OCI Layers & Verified Plugins** | `components[]` (`type: "container"`) / `metadata.tools.components[]` | Streaming RAM layer digests (`uirapia sbom --image`); opt-in verified plugins (`--include-plugins` / `--plugin-dir`). |
 
-*(Note: `uirapia sbom` accepts `--advisory-db <FILE>` and `--baseline <FILE>`, applying `--baseline` across both `--format openvex` and `--format cyclonedx --with-vex` to emit VEX-annotated vulnerability states (`not_affected`, `resolved`, `exploitable`, `in_triage`).)*
+### VEX & Overlay Options on `uirapia sbom`
+
+All four flags below require either `--with-vex` or `--format openvex`; passing them on a plain inventory run exits with code `2`:
+
+- **`--advisory-db <FILE>`:** Load a custom offline advisory JSON cache for VEX evaluation.
+- **`--baseline <FILE>`:** Apply `.uirapia-baseline.json` or `OpenVEX v0.2.0` suppressions across both `--format openvex` and `--format cyclonedx --with-vex`, emitting VEX-annotated vulnerability states (`not_affected`, `resolved`, `exploitable`, `in_triage`).
+- **`--vex <FILE_OR_DIR>`:** Repeatable overlay accepting `OASIS CSAF 2.0` (`csaf_vex`), `OpenVEX v0.2.0`, or `CycloneDX 1.6 VEX` documents with the same precedence rules as `uirapia scan`.
+- **`--ignore-vendor-vex`:** Validate every `--vex` input fail-closed (exiting `2` on corrupt or hostile files) while ignoring vendor/external suppressions so only local `--baseline` triage takes effect.
 
 ---
 
@@ -141,12 +152,14 @@ uirapia scan . --baseline triage.openvex.json --fail-on high
 When loading either `.uirapia-baseline.json` or an `OpenVEX v0.2.0` document via `--baseline`:
 - **`not_affected`** and **`fixed`** suppress matching findings during CI gating (and report the suppressed count explicitly on `stderr`).
 - **`under_investigation`** and **`affected`** remain active, preserve their `vex_status` annotation in JSON/SARIF/text output, and continue to trigger `--fail-on`.
-- Every entry binds to the finding's canonical **64-character `SHA-256` hex `fingerprint`**. For `SAST`, `Secrets`, and `IaC`, Uirapia emits line-shift-resilient **`uirapia/v2`** fingerprints (`partialFingerprints["uirapia/v2"]`) with automatic **`uirapia/v1`** fallback so existing `v0.2.x` `.uirapia-baseline.json` and `OpenVEX` files continue matching cleanly (see [Structural Fingerprints (`uirapia/v2`)](../explanation/appsec-concepts-and-glossary.md#24-structural-fingerprints-uirapiav2--why-baselines-survive-line-edits)). OpenVEX note serialization strips prior `(uirapia fingerprint: ...)` markers before sanitizing/capping prose (`1024` chars) and appends the canonical lowercase marker once, matching label/hex case-insensitively and scanning right-to-left so long multi-cycle roundtrips never corrupt suppression.
-- For SCA findings, `OpenVEX` product rules inspect both `products[]` and `subcomponents[].identifiers.purl`, enforce full `(type, namespace, name, version, qualifiers)` `purl` coordinates with PEP 503 consecutive `[-_.]+` normalization for PyPI, reject malformed empty-`@` versions (including in `uirapia_triage_vex`), and apply deterministic last-wins precedence across statements.
+- **Canonical Fingerprint Binding (`uirapia/v2` + `v1` fallback):** Every entry binds to the finding's canonical **64-character `SHA-256` hex `fingerprint`**. For `SAST`, `Secrets`, and `IaC`, Uirapia emits line-shift-resilient **`uirapia/v2`** fingerprints (`partialFingerprints["uirapia/v2"]`) with automatic **`uirapia/v1`** fallback so existing `v0.2.x` `.uirapia-baseline.json` and `OpenVEX` files continue matching cleanly (see [Structural Fingerprints (`uirapia/v2`)](../explanation/appsec-concepts-and-glossary.md#24-structural-fingerprints-uirapiav2--why-baselines-survive-line-edits)).
+- **Idempotent OpenVEX Note Serialization:** Prior `(uirapia fingerprint: ...)` markers are stripped before sanitizing and capping prose (`1024` chars), then the canonical lowercase marker is appended once. Parsing matches label/hex case-insensitively and scans right-to-left so multi-cycle roundtrips never corrupt suppression.
+- **Exact SCA `PURL` Coordinates:** OpenVEX product rules inspect both `products[]` and `subcomponents[].identifiers.purl`, enforcing full `(type, namespace, name, version, qualifiers)` coordinates with PEP 503 consecutive `[-_.]+` normalization for PyPI.
+- **Strict Validation & Last-Wins Ordering:** Malformed empty-`@` versions are rejected (including in `uirapia_triage_vex`), and deterministic last-wins precedence applies across matching statements.
 
 ### Multi-Source `OASIS CSAF 2.0` (`csaf_vex`) & Precedence (`--vex`)
 
-Uirapia accepts repeatable `--vex <FILE_OR_DIR>` inputs on both `uirapia scan` and `uirapia image`, auto-detecting `OASIS CSAF 2.0` (`csaf_vex`), `OpenVEX v0.2.0`, and `CycloneDX 1.6 VEX` documents ([ADR 0016](../adr/0016-multi-source-oasis-csaf-2-0-vex-ingestion-and-precedence.md)):
+Uirapia accepts repeatable `--vex <FILE_OR_DIR>` inputs on `uirapia scan`, `uirapia image`, and `uirapia sbom` (when `--with-vex` or `--format openvex` is set), auto-detecting `OASIS CSAF 2.0` (`csaf_vex`), `OpenVEX v0.2.0`, and `CycloneDX 1.6 VEX` documents ([ADR 0016](../adr/0016-multi-source-oasis-csaf-2-0-vex-ingestion-and-precedence.md)):
 
 ```bash
 # Combine a mixed vendor VEX directory with local analyst triage and emit SARIF suppressions[]
@@ -154,6 +167,9 @@ uirapia scan . --vex vendor-vex/ --baseline .uirapia-baseline.json --format sari
 
 # Apply upstream Alpine/Debian/Red Hat CSAF 2.0 advisories to an OCI archive
 uirapia image app.tar.zst --vex distro-csaf.json --format sarif -o image.sarif
+
+# Apply the same overlays when emitting CycloneDX 1.6 SBOM/AIBOM with embedded VEX
+uirapia sbom . --with-vex --vex vendor-vex/ --baseline .uirapia-baseline.json --output bom-vex.cdx.json
 
 # Strict mode: validate --vex files fail-closed while ignoring vendor/external suppressions
 uirapia scan . --vex vendor-vex/ --ignore-vendor-vex --baseline .uirapia-baseline.json
@@ -186,4 +202,9 @@ When combining Uirapia with external scanners (e.g., CodeQL or a custom plugin) 
 uirapia merge uirapia.sarif external.sarif > combined.sarif
 ```
 
-`uirapia merge` parses optional-field OASIS SARIF 2.1.0 logs (defaulting omitted `level` per spec, resolving `ruleIndex`, supporting `markdown`/`id` messages and logical-only locations), preserves distinct per-driver `runs[]` (for example, keeping Uirapia and external scanner runs separate), retains `codeFlows`, `relatedLocations`, `suppressions`, `invocations`, and unknown extension properties, deep-merges `run.properties` (deduplicating `attack_chains` by `attack_chain_id`), normalizes cross-OS and percent-encoded URIs (`\`/`./`/`file://`), and collapses same-driver runs while deduplicating fingerprinted findings by fingerprint and keeping distinct unfingerprinted findings keyed by normalized message text.
+`uirapia merge` safely combines OASIS SARIF 2.1.0 logs with deterministic normalization:
+
+- **Spec-Compliant Parsing:** Handles optional SARIF fields (defaulting omitted `level` per spec, resolving `ruleIndex`, supporting `markdown`/`id` messages, and accepting logical-only locations).
+- **Multi-Driver Isolation:** Preserves distinct per-driver `runs[]` (keeping Uirapia and external scanner runs separate) and collapses same-driver runs.
+- **Metadata & Chain Preservation:** Retains `codeFlows`, `relatedLocations`, `suppressions`, `invocations`, and unknown extension properties, while deep-merging `run.properties` and deduplicating `attack_chains` by `attack_chain_id`.
+- **URI Normalization & Deduplication:** Normalizes cross-OS and percent-encoded URIs (`\`/`./`/`file://`), deduplicates fingerprinted findings by fingerprint, and keeps distinct unfingerprinted findings keyed by normalized message text.

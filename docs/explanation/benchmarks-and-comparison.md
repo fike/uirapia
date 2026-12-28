@@ -99,7 +99,16 @@ Streaming real `docker save` archives directly without extracting blobs to disk 
 | **False Positives on `safe.*`** | **0** | 1 | **3** | 0 | 0 |
 | **Corpus Precision** | **100.0%** | 95.5% | 40.0% | N/A | N/A |
 
-*(In `v0.2.0` with 52 built-in rules, the expanded `33`-file `testdata/corpus` achieved `45/45` true positives and `0` false positives — `100.0%` precision — in `< 6 ms` / `14.0 MB` Max RSS. In `v0.3.0` with `56` built-in rules, the `50`-file `testdata/corpus` achieved `76/76` true positives and `0` false positives. In `v0.4.0` (`58` built-in rules, `#257`), the `58`-fixture / `23`-manifest `testdata/corpus` achieves `58/58` built-in rule coverage (`121/121` exact true positives: `112` static filesystem + `1` runtime-assembled SCA lockfile + `1` runtime-assembled PEM + `7` OCI config) and `0` false positives — `100.0%` precision — in `7.5 ms` / `16.9 MiB` Max RSS.)*
+#### Corpus Precision Evolution (`v0.1.0` – `v0.4.0`)
+
+| Release | Built-in Rules | Corpus Scope | True Positives | False Positives | Latency / Max RSS |
+| :--- | ---: | :--- | ---: | ---: | :--- |
+| **`v0.1.0`** | `39` | Initial paired suite | `27/27` (`100.0%`) | `0` | `3.5 ms` / `11.7 MB` |
+| **`v0.2.0`** | `52` | `33` files | `45/45` (`100.0%`) | `0` | `< 6 ms` / `14.0 MB` |
+| **`v0.3.0`** | `56` | `50` files | `76/76` (`100.0%`) | `0` | `4.4 ms` / `14.8 MiB` |
+| **`v0.4.0`** | `58` | `58` fixtures / `23` manifests (`58/58` rule coverage) | `121/121` (`100.0%`)* | `0` | `7.5 ms` / `16.9 MiB` |
+
+*\*`v0.4.0` breakdown (`#257`): `112` static filesystem + `1` runtime-assembled SCA lockfile + `1` runtime-assembled PEM + `7` OCI config.*
 
 ### 4.2. SCA Transitive Noise Reduction via Reachability
 On the five 2025 repositories containing dependency lockfiles (`nest`, `prometheus`, `uv`, `mastodon`, `spring-boot`), flat vulnerability scanners (`OSV-Scanner`: `2,123` alerts; `Trivy`: `891` alerts) treat every transitive dependency equally. Uirapia's `advisories sync` + `scan` pipeline identified `1,610` unique package-CVE matches and automatically partitioned them by workspace import reachability:

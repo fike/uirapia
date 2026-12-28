@@ -258,6 +258,9 @@ git_history = "auto"
 max_history_commits = 500
 </code></pre>
 <p>When using an AI coding agent over <code>uirapia mcp</code>, pass <code>{"path": ".", "diff": "origin/main", "git_history": "auto", "max_commits": 0}</code> (or <code>"git_history": true</code>) to <code>uirapia_scan</code>.</p>
+<blockquote>
+<p><strong>Note (CLI/TOML vs. MCP boolean default):</strong> Bare CLI <code>--git-history</code> and <code>uirapia.toml</code> <code>git_history = true</code> map to <code>"always"</code> (failing closed with exit <code>2</code> if <code>.git</code> is absent). Over <code>uirapia mcp</code>, <code>"git_history": true</code> maps to <code>"auto"</code> so AI agents working inside <code>.git</code>-less sandboxes complete file scans cleanly. Pass an explicit <code>"never"</code>, <code>"auto"</code>, or <code>"always"</code> string when you want identical behavior across every interface.</p>
+</blockquote>
 <hr />
 <h2 id="3-cloud--container-iac-auditing-kubernetes-helm--terraformopentofu"><a class="header" href="#3-cloud--container-iac-auditing-kubernetes-helm--terraformopentofu">3. Cloud &amp; Container IaC Auditing (Kubernetes, Helm &amp; Terraform/OpenTofu)</a></h2>
 <p>Every <code>uirapia scan .</code> automatically runs Uirapia's zero-allocation IaC state machines (<code>ADR 0005</code>) with <strong>no external <code>OPA/Rego</code> or <code>helm</code> binary required</strong>:</p>

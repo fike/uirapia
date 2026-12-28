@@ -309,7 +309,13 @@ uirapia plugin verify
 uirapia plugin verify aws-cspm
 </code></pre>
 <h3 id="22-run-a-verified-plugin-uirapia-plugin-run"><a class="header" href="#22-run-a-verified-plugin-uirapia-plugin-run">2.2. Run a Verified Plugin (<code>uirapia plugin run</code>)</a></h3>
-<p>Before spawning the subprocess, Uirapia loads <code>uirapia.toml</code> <code>[scan].fail_on</code> and <code>--baseline</code>, re-verifies the binary's <code>SHA-256</code> digest against <code>plugins.toml</code> (exiting <code>2</code> on any mismatch, symlink, or group/world-writable mode), caps <code>stdout</code> (<code>32 MiB</code>) while draining <code>stderr</code> completely with <code>64 KiB</code> bounded retention, enforces <code>--timeout-secs &gt;= 1</code> (default <code>120</code>s; <code>0</code> fails with exit <code>2</code>) across output reading and process exit without blocking on detached grandchildren, ingests <code>SARIF 2.1.0</code> or Uirapia <code>Finding</code> JSON (supporting <code>--format text|json|sarif</code> and <code>-o/--output &lt;FILE|-&gt;</code>), and runs cross-engine secret/ANSI/BiDi scrubbing across all finding string fields (<code>rule_id</code>, <code>path</code>, <code>owasp</code>, <code>message</code>, <code>remediation</code>, <code>snippet</code>, <code>fingerprint</code>, <code>legacy_fingerprint</code>, <code>purl</code>, <code>vex_status</code>) as well as <code>stderr</code>:</p>
+<p>Before spawning a trusted plugin, Uirapia applies these runtime guardrails:</p>
+<ul>
+<li><strong>Pre-spawn verification:</strong> Loads <code>uirapia.toml</code> <code>[scan].fail_on</code> and <code>--baseline</code>, then re-verifies the binary's <code>SHA-256</code> digest against <code>plugins.toml</code> (exiting <code>2</code> on mismatch, symlink, or group/world-writable mode).</li>
+<li><strong>Bounded <code>stdio</code> &amp; timeouts:</strong> Caps <code>stdout</code> at <code>32 MiB</code>, drains <code>stderr</code> completely with <code>64 KiB</code> retention, and enforces <code>--timeout-secs &gt;= 1</code> (default <code>120</code>s; <code>0</code> exits <code>2</code>) without blocking on detached grandchildren.</li>
+<li><strong>Supported output formats:</strong> Ingests <code>SARIF 2.1.0</code> or Uirapia <code>Finding</code> JSON, supporting <code>--format text|json|sarif</code> and <code>-o/--output &lt;FILE|-&gt;</code>.</li>
+<li><strong>Cross-engine scrubbing:</strong> Strips ANSI/BiDi controls and scrubs secrets across all finding string fields (<code>rule_id</code>, <code>path</code>, <code>owasp</code>, <code>message</code>, <code>remediation</code>, <code>snippet</code>, <code>fingerprint</code>, <code>legacy_fingerprint</code>, <code>purl</code>, <code>vex_status</code>) and <code>stderr</code>.</li>
+</ul>
 <pre><code class="language-bash"># Execute the verified plugin and pass plugin-specific flags after `--`
 uirapia plugin run aws-cspm \
   --format sarif \
@@ -322,6 +328,18 @@ uirapia plugin run aws-cspm \
 uirapia plugin remove aws-cspm
 </code></pre>
 <p>Over <code>uirapia mcp</code>, AI coding agents can call <code>uirapia_list_plugins</code> and <code>uirapia_run_plugin</code> on already-trusted plugins, while <code>trust</code> and <code>remove</code> remain strictly CLI-only so an untrusted repository can never escalate privileges.</p>
+<h3 id="23-authoring-an-external-plugin-uirapia-pluginv1-contract"><a class="header" href="#23-authoring-an-external-plugin-uirapia-pluginv1-contract">2.3. Authoring an External Plugin (<code>uirapia-plugin/v1</code> Contract)</a></h3>
+<p>Any standalone executable can integrate with <code>uirapia plugin</code>, <code>--format sarif|json|text</code>, <code>.uirapia-baseline.json</code>, and <code>uirapia mcp</code> by following the <code>uirapia-plugin/v1</code> contract (<a href="../adr/0009-zero-trust-subprocess-plugin-dispatcher.html">ADR 0009</a>):</p>
+<ul>
+<li><strong>Executable naming:</strong> Name the binary <code>uirapia-&lt;name&gt;</code> (<code>[a-z0-9][a-z0-9_-]*</code>, max <code>48</code> chars, avoiding built-in subcommand names) and register it via <code>uirapia plugin trust</code>.</li>
+<li><strong>Request input (<code>stdin</code> + CLI args):</strong> Uirapia forwards arguments after <code>--</code> as <code>argv</code> and writes one JSON envelope line to <code>stdin</code>:
+<pre><code class="language-json">{"protocol_version":"uirapia-plugin/v1","plugin":"aws-cspm","workspace_root":"/path/to/repo","args":["--region","us-east-1"]}
+</code></pre>
+</li>
+<li><strong>Output format (<code>stdout</code> / <code>stderr</code>):</strong> Write <strong>OASIS <code>SARIF 2.1.0</code></strong>, <code>{"findings": [...]}</code> JSON, or a bare JSON array <code>[...]</code> of Uirapia <code>Finding</code> objects to <code>stdout</code> (<code>&lt;= 32 MiB</code>). Write logs or diagnostics strictly to <code>stderr</code> (<code>64 KiB</code> bounded retention; ANSI/BiDi/secrets scrubbed).</li>
+<li><strong>Exit codes &amp; timeout:</strong> Exit <code>0</code> (clean or findings emitted) or <code>1</code> with non-empty <code>stdout</code> (findings emitted); any other non-zero exit code (or exit <code>1</code> with empty <code>stdout</code>) surfaces as an engine error. Finish within <code>--timeout-secs</code> (default <code>120</code>s, enforced across output reading and exit).</li>
+<li><strong>Automatic post-processing:</strong> Uirapia scrubs secrets and ANSI/BiDi controls across every finding field, applies workspace <code>.uirapia-baseline.json</code>, gates on <code>--fail-on</code>, and fences snippets inside <code>&lt;untrusted_code_snippet&gt;</code> when called via MCP <code>uirapia_run_plugin</code>.</li>
+</ul>
 
                     </main>
 

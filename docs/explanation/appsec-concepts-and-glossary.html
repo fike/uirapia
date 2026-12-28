@@ -220,6 +220,23 @@ cursor.execute(f"SELECT id FROM users WHERE email = '{email}'")    # Unsafe: dyn
 <li><strong>True Positive (<code>TP</code>):</strong> A real vulnerability pattern that genuinely deserves attention.</li>
 <li><strong>False Positive (<code>FP</code>):</strong> A false alarm on safe code or prose. Uirapia's paired <code>safe</code>/<code>unsafe</code> corpus tests enforce <code>0</code> false positives.</li>
 </ul>
+<h4 id="intraprocedural-vs-interprocedural-taint-what-uirapia-catches--and-what-it-does-not-yet"><a class="header" href="#intraprocedural-vs-interprocedural-taint-what-uirapia-catches--and-what-it-does-not-yet">Intraprocedural vs. Interprocedural Taint (What Uirapia Catches — and What It Does Not Yet)</a></h4>
+<p>Uirapia tracks untrusted values assigned to local variables <strong>within the same function</strong> (<em>intraprocedural</em> taint) without invoking language compilers or slow whole-program build graphs. It does <strong>not</strong> yet follow values returned from helpers defined in other files (<em>interprocedural</em> taint).</p>
+<pre><code class="language-python"># 1. FLAGGED (intraprocedural taint inside the same function)
+def run_report(user_arg):
+    cmd = f"report --target {user_arg}"
+    subprocess.run(cmd, shell=True)
+
+# 2. IGNORED (constant literal — zero false-positive noise)
+def run_health():
+    cmd = "report --health"
+    subprocess.run(cmd, shell=True)
+
+# 3. NOT TRACKED IN v0.4.0 (cross-file helper — planned for v0.5.0)
+def run_helper(user_arg):
+    cmd = helpers.build_cmd(user_arg)
+    subprocess.run(cmd, shell=True)
+</code></pre>
 <h3 id="03-essential-appsec-terms-you-will-see-in-scan-output"><a class="header" href="#03-essential-appsec-terms-you-will-see-in-scan-output">0.3. Essential AppSec Terms You Will See in Scan Output</a></h3>
 <div class="table-wrapper"><table><thead><tr><th style="text-align: left">Term</th><th style="text-align: left">Plain-English Meaning</th><th style="text-align: left">How It Appears in Uirapia</th></tr></thead><tbody>
 <tr><td style="text-align: left"><strong><code>CWE</code></strong> <em>(Common Weakness Enumeration)</em></td><td style="text-align: left">A numbered catalog of <strong>bug categories</strong> (e.g., <code>CWE-78</code> = OS Command Injection, <code>CWE-89</code> = SQL Injection, <code>CWE-798</code> = Hardcoded Credential).</td><td style="text-align: left">Shown in parentheses on findings: <code>(CWE-78)</code>.</td></tr>
@@ -229,6 +246,22 @@ cursor.execute(f"SELECT id FROM users WHERE email = '{email}'")    # Unsafe: dyn
 <tr><td style="text-align: left"><strong><code>SARIF</code></strong> <em>(Static Analysis Results Interchange Format)</em></td><td style="text-align: left">A standard JSON format that lets CI tools (like GitHub Code Scanning) display inline PR annotations from any scanner.</td><td style="text-align: left">Produced by <code>uirapia scan . --format sarif</code>.</td></tr>
 <tr><td style="text-align: left"><strong><code>PURL</code></strong> <em>(Package URL)</em></td><td style="text-align: left">A standard string identifying an exact package across ecosystems (e.g., <code>pkg:pypi/pyyaml@5.3.1</code> or <code>pkg:cargo/serde@1.0.210</code>).</td><td style="text-align: left">Used in <code>SBOM</code>, <code>OpenVEX</code>, and <code>CSAF</code> matching.</td></tr>
 <tr><td style="text-align: left"><strong>Intraprocedural Taint</strong></td><td style="text-align: left">Tracking whether an untrusted value assigned to a variable inside the <strong>same function</strong> flows into a dangerous call (e.g., <code>cmd = f"ls {user_input}"; os.system(cmd)</code>).</td><td style="text-align: left">Reduces noise on safe constant arguments without requiring a slow whole-program build.</td></tr>
+</tbody></table>
+</div>
+<h3 id="04-secrets-privacy--engineering-terms-you-will-encounter"><a class="header" href="#04-secrets-privacy--engineering-terms-you-will-encounter">0.4. Secrets, Privacy &amp; Engineering Terms You Will Encounter</a></h3>
+<div class="table-wrapper"><table><thead><tr><th style="text-align: left">Term</th><th style="text-align: left">Plain-English Meaning</th></tr></thead><tbody>
+<tr><td style="text-align: left"><strong>Shannon Entropy &amp; <code>Aho-Corasick</code> SIMD / DFA</strong></td><td style="text-align: left">Shannon entropy measures character randomness so <code>UIRAPIA-SEC-004</code> flags genuine high-randomness tokens while ignoring predictable placeholders (<code>"changeme"</code>, <code>"${API_KEY}"</code>, <code>SCREAMING_SNAKE_CASE</code> constants). <code>Aho-Corasick</code> SIMD prefilters scan known prefixes in one pass, and linear-time DFA regexes are immune to catastrophic backtracking (<code>ReDoS</code>).</td></tr>
+<tr><td style="text-align: left"><strong>Fail-Closed</strong></td><td style="text-align: left">When a config, cache, custom rule, symlink, or VEX file is invalid or ambiguous, Uirapia exits with code <code>2</code> instead of silently passing CI.</td></tr>
+<tr><td style="text-align: left"><strong>Max <code>RSS</code></strong></td><td style="text-align: left"><em>Maximum Resident Set Size</em> — peak physical RAM held by the scanner process (e.g., <code>16.9 MiB</code> on <code>testdata/corpus</code>).</td></tr>
+<tr><td style="text-align: left"><strong><code>UTF-16</code> Columns (<code>LSP</code>)</strong></td><td style="text-align: left">Language Server Protocol <code>3.17</code> measures editor column offsets in UTF-16 code units rather than UTF-8 bytes so diagnostics align accurately on lines containing emoji or accented characters.</td></tr>
+<tr><td style="text-align: left"><strong><code>CAS</code></strong></td><td style="text-align: left"><em>Content-Addressed Storage</em> — caching build or CI step outputs by the cryptographic hash of their inputs rather than file timestamps (used by Sumex pipelines).</td></tr>
+</tbody></table>
+</div>
+<h4 id="what-leaves-my-machine-network--privacy-model"><a class="header" href="#what-leaves-my-machine-network--privacy-model">What Leaves My Machine? (Network &amp; Privacy Model)</a></h4>
+<div class="table-wrapper"><table><thead><tr><th style="text-align: left">Command</th><th style="text-align: left">Outbound Network Data</th><th style="text-align: left">Never Sent</th></tr></thead><tbody>
+<tr><td style="text-align: left"><code>scan</code>, <code>image</code>, <code>sbom</code>, <code>advisories status</code>, <code>rules</code>, <code>merge</code>, <code>mcp</code>, <code>lsp</code>, <code>plugin list|verify</code></td><td style="text-align: left"><strong>Nothing</strong> — 100% offline, zero outbound network calls.</td><td style="text-align: left">Source code, file paths, repo names, secrets.</td></tr>
+<tr><td style="text-align: left"><code>uirapia advisories sync</code> <em>(explicit opt-in)</em></td><td style="text-align: left"><strong>Only</strong> locked package names, versions, and ecosystems (<code>POST /v1/querybatch</code> to <code>OSV.dev</code>) plus matched public <code>CVE</code> IDs (<code>FIRST.org EPSS</code>, <code>CISA KEV</code>, <code>CISA Vulnrichment</code>) over TLS (<code>rustls</code>).</td><td style="text-align: left">Source code, file paths, internal repo names, secrets.</td></tr>
+<tr><td style="text-align: left"><code>uirapia plugin run</code> <em>(explicit opt-in)</em></td><td style="text-align: left">Runs only an operator-pinned external binary (<code>SHA-256</code>-verified in <code>~/.uirapia/plugins/plugins.toml</code>), which may query cloud or cluster APIs according to that plugin's own purpose.</td><td style="text-align: left">Uirapia core itself sends zero telemetry.</td></tr>
 </tbody></table>
 </div>
 <hr />
@@ -321,7 +354,11 @@ subprocess.run(cmd, shell=True)
 <hr />
 <h2 id="3-zero-docker-oci-containers-zero-trust-plugins-and-release-provenance"><a class="header" href="#3-zero-docker-oci-containers-zero-trust-plugins-and-release-provenance">3. Zero-Docker OCI Containers, Zero-Trust Plugins, and Release Provenance</a></h2>
 <h3 id="31-zero-docker-streaming-oci-inspection-uirapia-image"><a class="header" href="#31-zero-docker-streaming-oci-inspection-uirapia-image">3.1. Zero-Docker Streaming OCI Inspection (<code>uirapia image</code>)</a></h3>
-<p>Unlike container scanners that pull images via a privileged Docker socket or extract gigabytes of layers to <code>/tmp</code>, <code>uirapia image &lt;archive&gt;</code> streams <code>.tar</code>, <code>.tar.gz</code>, or <code>.tar.zst</code> archives produced by <code>docker save</code>, <code>podman save</code>, or <code>skopeo</code> <strong>strictly in RAM with zero disk extraction</strong>. It folds OCI overlay whiteouts (<code>.wh.*</code>) to reconstruct the final OS (<code>apk</code>/<code>dpkg</code>) and application lockfile state while still inspecting earlier layers for accidentally committed and deleted secrets plus <code>UIRAPIA-IMG-001..003</code> container posture issues.</p>
+<p>Unlike container scanners that pull images via a privileged Docker socket or extract gigabytes of layers to <code>/tmp</code>, <code>uirapia image &lt;archive&gt;</code> streams <code>.tar</code>, <code>.tar.gz</code>, or <code>.tar.zst</code> archives produced by <code>docker save</code>, <code>podman save</code>, or <code>skopeo</code> <strong>strictly in RAM with zero disk extraction</strong>:</p>
+<ul>
+<li><strong>Why deleted secrets still exist in containers:</strong> Container images are stacks of immutable layers. If one <code>Dockerfile</code> step copies <code>.env</code> and a later step runs <code>rm .env</code>, Docker does not erase the earlier layer—it writes an empty <code>.wh..env</code> (<em>whiteout</em>) marker file in the newer layer that merely hides <code>.env</code> at runtime (the exact same reason <code>git rm .env</code> leaves secrets visible in <code>--git-history</code>).</li>
+<li><strong>How Uirapia handles whiteouts:</strong> Uirapia folds <code>.wh.*</code> markers in memory so the reconstructed <code>apk</code>/<code>dpkg</code> and app lockfile inventory reflects only packages present in the final image, while still scanning every earlier layer for deleted secrets plus <code>UIRAPIA-IMG-001..003</code> container posture issues.</li>
+</ul>
 <h3 id="32-zero-trust-subprocess-plugins-uirapia-plugin"><a class="header" href="#32-zero-trust-subprocess-plugins-uirapia-plugin">3.2. Zero-Trust Subprocess Plugins (<code>uirapia plugin</code>)</a></h3>
 <p>To keep the core offline binary under <code>20 MiB</code> (<code>ADR 0003</code>, <code>ADR 0009</code>), heavy or network-connected auditors (such as Cloud CSPM or live cluster scanners) run outside core as standalone <code>uirapia-&lt;name&gt;</code> executables stored in <code>~/.uirapia/plugins/</code> (never loaded from a scanned repository). Before execution, Uirapia rejects symlinks and verifies the binary's <code>SHA-256</code> digest against <code>~/.uirapia/plugins/plugins.toml</code>. <code>uirapia mcp</code> can only <em>list</em> and <em>run</em> already-trusted plugins—never <code>trust</code> or <code>remove</code> them.</p>
 <h3 id="33-keyless-sigstore-cosign-rekor-v2-and-slsa-build-provenance"><a class="header" href="#33-keyless-sigstore-cosign-rekor-v2-and-slsa-build-provenance">3.3. Keyless Sigstore Cosign, Rekor v2, and SLSA Build Provenance</a></h3>
@@ -340,7 +377,7 @@ subprocess.run(cmd, shell=True)
 <tr><td style="text-align: left"><strong><code>CISA Vulnrichment</code></strong></td><td style="text-align: left"><em>CISA CVE Enrichment Feed</em></td><td style="text-align: left">Public CISA data feed enriching CVEs with structured SSVC inputs (<code>exploitation</code>, <code>automatable</code>, <code>technical_impact</code>).</td></tr>
 <tr><td style="text-align: left"><strong><code>OASIS CSAF 2.0</code> (<code>csaf_vex</code>)</strong></td><td style="text-align: left"><em>Common Security Advisory Framework</em></td><td style="text-align: left">Machine-readable JSON standard used by vendors (Red Hat, Cisco, Microsoft, etc.) to publish authoritative security advisories and VEX profiles.</td></tr>
 <tr><td style="text-align: left"><strong><code>AIBOM</code></strong></td><td style="text-align: left"><em>AI Bill of Materials</em></td><td style="text-align: left">Inventory of AI models, datasets, prompts, and agent tools embedded inside <code>CycloneDX 1.6</code> (<code>machine-learning-model</code> components).</td></tr>
-<tr><td style="text-align: left"><strong><code>OmniBOR</code></strong></td><td style="text-align: left"><em>Omni Bill of Requirements</em></td><td style="text-align: left">Content-addressable artifact dependency graph (<code>gitoid:blob:sha256</code>) linking compiled binaries to exact source inputs for tamper-evident provenance.</td></tr>
+<tr><td style="text-align: left"><strong><code>OmniBOR</code></strong></td><td style="text-align: left"><em>Omni Bill of Requirements</em></td><td style="text-align: left">Content-addressable artifact ID (<code>gitoid:blob:sha256</code> = <code>SHA-256("blob &lt;len&gt;\0" || bytes)</code>) giving reproducible, filename-independent hashes for lockfiles, skills, models, OCI layers, and verified plugins.</td></tr>
 </tbody></table>
 </div>
 <h3 id="41-deterministic-multi-domain-attack-chain-correlation-adr-0018"><a class="header" href="#41-deterministic-multi-domain-attack-chain-correlation-adr-0018">4.1. Deterministic Multi-Domain Attack-Chain Correlation (<code>ADR 0018</code>)</a></h3>
@@ -348,8 +385,52 @@ subprocess.run(cmd, shell=True)
 <p>Modern AI-assisted attackers chain multiple <strong>Medium</strong> and <strong>Low</strong> flaws across infrastructure, dependencies, CI/CD pipelines, secrets, and agent configurations instead of relying on a single <code>Critical</code> CVE. Rather than inflating isolated severities (which breaks baselines and creates alert fatigue), Uirapia runs a bounded $O(N)$ post-VEX correlation pass (<code>UIRAPIA-CHAIN-001..005</code>) grouped by workload scope:</p>
 <ul>
 <li><strong>Original findings stay immutable:</strong> <code>severity</code>, <code>fingerprint</code>, <code>legacy_fingerprint</code>, and <code>ssvc_decision</code> never change.</li>
+<li><strong>Workload scope isolation in monorepos:</strong> <code>services/&lt;name&gt;</code>, <code>apps/&lt;name&gt;</code>, <code>packages/&lt;name&gt;</code>, <code>crates/&lt;name&gt;</code>, <code>microservices/&lt;name&gt;</code>, <code>modules/&lt;name&gt;</code>, <code>workloads/&lt;name&gt;</code>, individual <code>.github/workflows/&lt;file&gt;</code> pipelines, and <code>.sumex</code> are isolated in separate buckets so flaws in one service do not falsely chain with another; shared root directories (<code>k8s/</code>, <code>deploy/</code>, <code>terraform/</code>, <code>src/</code>, <code>.agents/</code>) group under <code>"."</code>. (<code>uirapia image</code> correlates as a single workload; <code>uirapia lsp</code> correlates single-file chains.)</li>
+<li><strong>Post-VEX dissolution &amp; CI gating:</strong> Correlation runs <em>after</em> <code>.uirapia-baseline.json</code>, <code>OpenVEX</code>, and <code>--vex</code> suppression, so fixing or validly suppressing <strong>any single link</strong> dissolves the chain. Because individual severities, SSVC decisions, and fingerprints stay immutable, chains add prioritization and SARIF <code>relatedLocations[]</code> context without silently breaking <code>--fail-on</code>, <code>--fail-on-ssvc</code>, or existing baselines.</li>
 <li><strong>High-signal cross-domain paths:</strong> Exposed/privileged IaC + reachable sink (<code>CHAIN-001</code>), MCP/agent surface + pivot sink/credential (<code>CHAIN-002</code>), cross-engine credential + runtime/sink (<code>CHAIN-003</code>), CI/CD drift + untrusted execution/token (<code>CHAIN-004</code>), and privileged container/cloud posture + network/data exposure (<code>CHAIN-005</code>).</li>
 <li><strong>Actionable everywhere:</strong> Emitted as text badges + summary, per-finding JSON <code>attack_chains[]</code> (within the bare <code>Finding[]</code> array), SARIF 2.1.0 <code>relatedLocations[]</code> + <code>properties.attack_chains</code>, and MCP <code>uirapia_scan</code> top-level <code>attack_chains</code> (opt out via <code>--no-chains</code>, <code>[chains] enabled = false</code>, or MCP <code>include_chains: false</code>).</li>
+</ul>
+<h3 id="42-how-ssvc-v21-computes-decisions-offline-sast-secrets-iac--sca"><a class="header" href="#42-how-ssvc-v21-computes-decisions-offline-sast-secrets-iac--sca">4.2. How <code>SSVC v2.1</code> Computes Decisions Offline (<code>SAST</code>, <code>Secrets</code>, <code>IaC</code> &amp; <code>SCA</code>)</a></h3>
+<p>Uirapia evaluates CISA's deterministic 36-row <strong>SSVC v2.1</strong> table (<a href="../adr/0015-deterministic-ssvc-v2-1-and-cisa-bod-26-04-engine.html">ADR 0015</a>) across four axes—synthesizing safe offline defaults whenever <code>CISA Vulnrichment</code> is not synced or when scoring non-SCA findings (<code>SAST</code>, <code>Secrets</code>, <code>IaC</code>):</p>
+<div class="table-wrapper"><table><thead><tr><th style="text-align: left">SSVC Axis</th><th style="text-align: left">How Uirapia Populates It Offline</th></tr></thead><tbody>
+<tr><td style="text-align: left"><strong><code>Exploitation</code></strong></td><td style="text-align: left">Uses synced <code>Vulnrichment</code> signal if present; promotes to <code>Active</code> on <code>CISA KEV</code>; otherwise <code>PoC</code> when <code>EPSS &gt;= 0.10</code>, <code>epss_percentile &gt;= 0.95</code>, or high-confidence <code>Secrets</code>; else <code>None</code>.</td></tr>
+<tr><td style="text-align: left"><strong><code>Automatable</code></strong></td><td style="text-align: left">Uses synced <code>Vulnrichment</code> signal if present; otherwise <code>Yes</code> when <code>internet_exposed = true</code> on <code>high+</code>, <code>Secrets</code>, or <code>Active</code> findings, or on <code>Critical</code> <code>CISA KEV</code> SCA hits; else <code>No</code>.</td></tr>
+<tr><td style="text-align: left"><strong><code>Technical Impact</code></strong></td><td style="text-align: left">Uses synced <code>Vulnrichment</code> signal if present; otherwise <code>Total</code> for <code>Critical</code> findings or high-confidence <code>Secrets</code>; else <code>Partial</code>.</td></tr>
+<tr><td style="text-align: left"><strong><code>Mission Impact</code></strong> (<code>[context]</code>)</td><td style="text-align: left">Configured via <code>mission_impact</code> (<code>low</code> | <code>medium</code> default | <code>high</code>) and <code>internet_exposed</code> (<code>false</code> default) in <code>uirapia.toml</code>. Setting <code>internet_exposed = true</code> uplifts effective <code>mission_impact</code> by one tier (<code>low → medium → high</code>) on reachable or unknown-reachability findings.</td></tr>
+</tbody></table>
+</div>
+<blockquote>
+<p><strong>Reachability &amp; the <code>CISA KEV</code> Safety Floor:</strong> When <code>reachable: false</code>, Uirapia downgrades effective <code>Automatable</code> to <code>No</code>, <code>Technical Impact</code> to <code>Partial</code>, and skips internet-exposure uplift—while always keeping a <strong><code>Track*</code> (<code>60 days</code>) floor</strong> on <code>CISA KEV</code> / <code>Active</code> findings so actively exploited CVEs are never silently dropped to bare <code>Track</code> in case of dynamic or reflective loading.</p>
+</blockquote>
+<h3 id="43-aibom--omnibor-gitoidblobsha256-in-practice"><a class="header" href="#43-aibom--omnibor-gitoidblobsha256-in-practice">4.3. <code>AIBOM</code> &amp; <code>OmniBOR</code> (<code>gitoid:blob:sha256</code>) in Practice</a></h3>
+<p><code>gitoid:blob:sha256</code> computes <code>SHA-256("blob &lt;byte_len&gt;\0" || raw_bytes)</code>—identical to Git's SHA-256 blob object ID. Any downstream auditor can independently verify a lockfile, agent skill, AI model file, OCI layer, or pinned plugin binary regardless of filename or registry:</p>
+<pre><code class="language-json">{
+  "bomFormat": "CycloneDX",
+  "specVersion": "1.6",
+  "components": [
+    {
+      "type": "machine-learning-model",
+      "name": "local-reranker",
+      "omniborId": ["gitoid:blob:sha256:e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"],
+      "modelCard": { "modelParameters": { "task": "text-ranking" } }
+    }
+  ],
+  "services": [
+    {
+      "bom-ref": "mcp:uirapia",
+      "name": "uirapia",
+      "endpoints": ["https://mcp.example.com/rpc"],
+      "properties": [
+        { "name": "uirapia:mcp_transport", "value": "http" },
+        { "name": "uirapia:mcp_env_keys", "value": "API_TOKEN" }
+      ]
+    }
+  ]
+}
+</code></pre>
+<ul>
+<li><strong>Strict redaction by design:</strong> <code>Modelfile</code> <code>SYSTEM</code> prompts, <code>SKILL.md</code> Markdown bodies, raw MCP <code>args</code>, and <code>env</code>/<code>headers</code> values are intentionally excluded from <code>AIBOM</code> output to prevent credential leaks and indirect prompt injection inside compliance artifacts.</li>
+<li><strong>Illustrative digest note:</strong> The example <code>gitoid:blob:sha256</code> value above is a placeholder digest; real <code>uirapia sbom</code> output hashes each artifact's exact byte content (and marks oversized local weight files above <code>max_file_bytes</code> as <code>unhashed</code>).</li>
 </ul>
 
                     </main>

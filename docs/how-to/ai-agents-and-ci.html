@@ -226,7 +226,13 @@ uirapia init --agents --force
 <hr />
 <h2 id="2-configure-the-model-context-protocol-mcp-server"><a class="header" href="#2-configure-the-model-context-protocol-mcp-server">2. Configure the Model Context Protocol (<code>MCP</code>) Server</a></h2>
 <p><img src="../assets/mcp-two-roles.svg" alt="The Two Distinct Roles of MCP in Uirapia" /></p>
-<p><code>uirapia mcp</code> speaks JSON-RPC 2.0 (<code>2024-11-05</code>) over <code>stdio</code>. It is <strong>100% offline by design</strong> (<code>ADR 0010</code>), enforces strict JSON Schemas (<code>additionalProperties: false</code>, MCP <code>annotations</code>, <code>-32602</code> on invalid args, <code>-32700</code> recovery on invalid UTF-8), confines every read/write strictly inside the canonical workspace root (blocking symlinks and traversal), strips ANSI/BiDi escapes without truncating deep paths or remediations (<code>sanitize_metadata_field</code>), scrubs secrets, caps responses at <code>2 MiB</code> (<code>max_findings</code> default <code>200</code>, max <code>1,000</code>), and wraps repository snippets inside <code>&lt;untrusted_code_snippet&gt;</code> boundary tags (with a <code>SECURITY BOUNDARY</code> note on <code>uirapia_sbom</code>) so hostile code comments cannot hijack the calling LLM.</p>
+<p><code>uirapia mcp</code> speaks JSON-RPC 2.0 (<code>2024-11-05</code>) over <code>stdio</code> with four built-in safety boundaries (<code>ADR 0010</code>):</p>
+<ul>
+<li><strong>Offline &amp; strict schemas:</strong> Performs zero outbound network calls and enforces <code>additionalProperties: false</code>, MCP <code>annotations</code>, <code>-32602</code> on invalid arguments, and <code>-32700</code> recovery on invalid UTF-8.</li>
+<li><strong>Workspace confinement:</strong> Restricts every read and write strictly inside the canonical workspace root, blocking symlinks and path traversal.</li>
+<li><strong>Output hygiene &amp; fencing:</strong> Strips ANSI/BiDi escapes without truncating paths or remediations (<code>sanitize_metadata_field</code>), scrubs secrets, and wraps snippets inside <code>&lt;untrusted_code_snippet&gt;</code> tags (plus a <code>SECURITY BOUNDARY</code> note on <code>uirapia_sbom</code>).</li>
+<li><strong>Response caps:</strong> Caps serialized payloads at <code>2 MiB</code> (<code>max_findings</code> default <code>200</code>, max <code>1,000</code>).</li>
+</ul>
 <h3 id="exposed-mcp-tools-9-tools"><a class="header" href="#exposed-mcp-tools-9-tools">Exposed MCP Tools (<code>9</code> Tools)</a></h3>
 <p>Full JSON input schemas live in <a href="../reference/cli.html#mcp-protocol-tools-uirapia-mcp">CLI &amp; Protocol Reference</a>. Summary:</p>
 <ul>
@@ -373,7 +379,7 @@ jobs:
   appsec:
     runs-on: ubuntu-latest
     env:
-      UIRAPIA_VERSION: v0.3.0
+      UIRAPIA_VERSION: v0.4.0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -420,7 +426,13 @@ jobs:
 </tbody></table>
 </div>
 <h3 id="52-pipeline-dag-stages-sumexpipelinets"><a class="header" href="#52-pipeline-dag-stages-sumexpipelinets">5.2. Pipeline DAG Stages (<code>.sumex/pipeline.ts</code>)</a></h3>
-<p><code>.sumex/pipeline.ts</code> is evaluated deterministically inside Sumex's embedded <code>oxc</code> + <code>rquickjs</code> sandbox (zero Node.js runtime) and enforces strict AppSec hygiene: <code>// SPDX-License-Identifier: Apache-2.0</code> and CAS <code>inputs</code> completeness (no <code>fuzz/target/</code> or workspace-irrelevant <code>fuzz/</code> leakage, verified continuously by <code>cargo xtask verify</code>), explicit <code>inputs</code>, minimal <code>env_allowlist: ["CARGO_TARGET_DIR"]</code> for <code>pre_pr</code>/build steps (with release-only <code>OSXCROSS_ROOT</code>, <code>SDKROOT</code>, <code>UIRAPIA_RELEASE_TAG</code>, and <code>GH_TOKEN</code> isolated strictly to <code>stage: "release"</code> steps per <a href="../adr/0013-sumex-osxcross-macos-release-builds.html">ADR 0013</a>), shell-free <code>command: [...]</code> arrays (zero <code>sh -c</code>), bounded <code>resources</code> (<code>vcpus</code>, <code>memory_mb</code>, <code>timeout_ms</code>) on every step, and <code>cache_policy: "disabled"</code> on <code>release</code> and <code>scheduled</code> stages:</p>
+<p><code>.sumex/pipeline.ts</code> is evaluated deterministically inside Sumex's embedded <code>oxc</code> + <code>rquickjs</code> sandbox (zero Node.js runtime) and enforces strict AppSec hygiene:</p>
+<ul>
+<li><strong>SPDX &amp; CAS <code>inputs</code>:</strong> Requires <code>// SPDX-License-Identifier: Apache-2.0</code> and complete CAS <code>inputs</code> (no <code>fuzz/target/</code> or unrelated <code>fuzz/</code> leakage, enforced continuously by <code>cargo xtask verify</code>).</li>
+<li><strong>Least-privilege <code>env_allowlist</code>:</strong> Exposes only <code>["CARGO_TARGET_DIR"]</code> on <code>pre_pr</code>/build steps; release credentials (<code>OSXCROSS_ROOT</code>, <code>SDKROOT</code>, <code>UIRAPIA_RELEASE_TAG</code>, <code>GH_TOKEN</code>) stay isolated to <code>stage: "release"</code> (<a href="../adr/0013-sumex-osxcross-macos-release-builds.html">ADR 0013</a>).</li>
+<li><strong>Shell-free commands &amp; bounded resources:</strong> Uses direct <code>command: [...]</code> arrays (zero <code>sh -c</code>) and explicit <code>resources</code> (<code>vcpus</code>, <code>memory_mb</code>, <code>timeout_ms</code>) on every step.</li>
+<li><strong>Non-cached side-effect stages:</strong> Enforces <code>cache_policy: "disabled"</code> on <code>release</code> and <code>scheduled</code> stages.</li>
+</ul>
 <div class="table-wrapper"><table><thead><tr><th style="text-align: left">Stage / Wave</th><th style="text-align: left">Steps</th><th style="text-align: left">Purpose</th></tr></thead><tbody>
 <tr><td style="text-align: left"><strong><code>pre_pr</code> (Wave 1)</strong></td><td style="text-align: left"><code>changelog-check</code>, <code>sync-agents-check</code>, <code>docs-parity</code>, <code>fmt</code>, <code>check</code>, <code>fuzz-clippy</code>, <code>deny</code></td><td style="text-align: left">Fast static parity, Rust AST early-cutoff check (<code>ast_early_cutoff</code>), fuzz target lints, and license/advisory gates</td></tr>
 <tr><td style="text-align: left"><strong><code>pre_pr</code> (Wave 2)</strong></td><td style="text-align: left"><code>clippy</code>, <code>test-unit</code>, <code>test-integration</code></td><td style="text-align: left">Strict <code>-D warnings</code> lints plus workspace unit and integration suites</td></tr>

@@ -279,7 +279,7 @@ subprocess.run(["tar", "-czf", archive, "."], check=True)
 </code></pre>
 <p>For <em>Unsafe → Safe</em> examples covering SQL injection, secrets, SCA dependencies, Kubernetes, and MCP configs, see <strong><a href="./reading-and-fixing-findings.html">Reading Findings, Explaining Rules &amp; Fixing Common Vulnerabilities</a></strong>.</p>
 <hr />
-<h2 id="step-4-sync-live-osvdev-firstorg-epss--cisa-kev-telemetry-optional"><a class="header" href="#step-4-sync-live-osvdev-firstorg-epss--cisa-kev-telemetry-optional">Step 4. Sync Live <code>OSV.dev</code>, <code>FIRST.org EPSS</code> &amp; <code>CISA KEV</code> Telemetry (Optional)</a></h2>
+<h2 id="step-4-sync-live-osvdev-firstorg-epss-cisa-kev--cisa-vulnrichment-telemetry-optional"><a class="header" href="#step-4-sync-live-osvdev-firstorg-epss-cisa-kev--cisa-vulnrichment-telemetry-optional">Step 4. Sync Live <code>OSV.dev</code>, <code>FIRST.org EPSS</code>, <code>CISA KEV</code> &amp; <code>CISA Vulnrichment</code> Telemetry (Optional)</a></h2>
 <p>Because <code>uirapia scan</code> is offline by default, you opt in explicitly whenever you want fresh upstream vulnerability and exploitability data for your workspace lockfiles:</p>
 <pre><code class="language-bash"># Queries OSV.dev + FIRST.org EPSS (30-day exploit probability + percentile) + CISA KEV
 # + CISA Vulnrichment SSVC signals and caches results locally in .uirapia-advisories.json

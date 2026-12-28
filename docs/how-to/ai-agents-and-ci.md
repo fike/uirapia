@@ -39,7 +39,12 @@ Core workflows installed into `.agents/skills/` and `.agents/subagents/`:
 
 ![The Two Distinct Roles of MCP in Uirapia](../assets/mcp-two-roles.svg)
 
-`uirapia mcp` speaks JSON-RPC 2.0 (`2024-11-05`) over `stdio`. It is **100% offline by design** (`ADR 0010`), enforces strict JSON Schemas (`additionalProperties: false`, MCP `annotations`, `-32602` on invalid args, `-32700` recovery on invalid UTF-8), confines every read/write strictly inside the canonical workspace root (blocking symlinks and traversal), strips ANSI/BiDi escapes without truncating deep paths or remediations (`sanitize_metadata_field`), scrubs secrets, caps responses at `2 MiB` (`max_findings` default `200`, max `1,000`), and wraps repository snippets inside `<untrusted_code_snippet>` boundary tags (with a `SECURITY BOUNDARY` note on `uirapia_sbom`) so hostile code comments cannot hijack the calling LLM.
+`uirapia mcp` speaks JSON-RPC 2.0 (`2024-11-05`) over `stdio` with four built-in safety boundaries (`ADR 0010`):
+
+- **Offline & strict schemas:** Performs zero outbound network calls and enforces `additionalProperties: false`, MCP `annotations`, `-32602` on invalid arguments, and `-32700` recovery on invalid UTF-8.
+- **Workspace confinement:** Restricts every read and write strictly inside the canonical workspace root, blocking symlinks and path traversal.
+- **Output hygiene & fencing:** Strips ANSI/BiDi escapes without truncating paths or remediations (`sanitize_metadata_field`), scrubs secrets, and wraps snippets inside `<untrusted_code_snippet>` tags (plus a `SECURITY BOUNDARY` note on `uirapia_sbom`).
+- **Response caps:** Caps serialized payloads at `2 MiB` (`max_findings` default `200`, max `1,000`).
 
 ### Exposed MCP Tools (`9` Tools)
 
@@ -274,7 +279,12 @@ Deleting `.github/workflows/*.yml` outright would break OpenSSF Scorecard (`v5.7
 
 ### 5.2. Pipeline DAG Stages (`.sumex/pipeline.ts`)
 
-`.sumex/pipeline.ts` is evaluated deterministically inside Sumex's embedded `oxc` + `rquickjs` sandbox (zero Node.js runtime) and enforces strict AppSec hygiene: `// SPDX-License-Identifier: Apache-2.0` and CAS `inputs` completeness (no `fuzz/target/` or workspace-irrelevant `fuzz/` leakage, verified continuously by `cargo xtask verify`), explicit `inputs`, minimal `env_allowlist: ["CARGO_TARGET_DIR"]` for `pre_pr`/build steps (with release-only `OSXCROSS_ROOT`, `SDKROOT`, `UIRAPIA_RELEASE_TAG`, and `GH_TOKEN` isolated strictly to `stage: "release"` steps per [ADR 0013](../adr/0013-sumex-osxcross-macos-release-builds.md)), shell-free `command: [...]` arrays (zero `sh -c`), bounded `resources` (`vcpus`, `memory_mb`, `timeout_ms`) on every step, and `cache_policy: "disabled"` on `release` and `scheduled` stages:
+`.sumex/pipeline.ts` is evaluated deterministically inside Sumex's embedded `oxc` + `rquickjs` sandbox (zero Node.js runtime) and enforces strict AppSec hygiene:
+
+- **SPDX & CAS `inputs`:** Requires `// SPDX-License-Identifier: Apache-2.0` and complete CAS `inputs` (no `fuzz/target/` or unrelated `fuzz/` leakage, enforced continuously by `cargo xtask verify`).
+- **Least-privilege `env_allowlist`:** Exposes only `["CARGO_TARGET_DIR"]` on `pre_pr`/build steps; release credentials (`OSXCROSS_ROOT`, `SDKROOT`, `UIRAPIA_RELEASE_TAG`, `GH_TOKEN`) stay isolated to `stage: "release"` ([ADR 0013](../adr/0013-sumex-osxcross-macos-release-builds.md)).
+- **Shell-free commands & bounded resources:** Uses direct `command: [...]` arrays (zero `sh -c`) and explicit `resources` (`vcpus`, `memory_mb`, `timeout_ms`) on every step.
+- **Non-cached side-effect stages:** Enforces `cache_policy: "disabled"` on `release` and `scheduled` stages.
 
 | Stage / Wave | Steps | Purpose |
 | :--- | :--- | :--- |

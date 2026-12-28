@@ -2,7 +2,7 @@
 
 # uirapia
 
-Single-binary, zero-Docker Application Security (`AppSec`) CLI combining Tree-sitter SAST, SIMD + entropy secret scanning (including `--git-history`), reachable SCA (16 lockfile formats), zero-Docker OCI container inspection, IaC/AI-agent auditing, `SARIF 2.1.0`, `CycloneDX 1.6` SBOM, `OpenVEX v0.2.0`, `MCP`, and `LSP`.
+Single-binary, zero-Docker Application Security (`AppSec`) CLI combining Tree-sitter SAST, SIMD + entropy secret scanning (including `--git-history`), reachable SCA (16 lockfile/manifest formats across 9 ecosystems with `CISA Vulnrichment`, `SSVC v2.1`, and `BOD 26-04`), zero-Docker OCI container inspection, IaC/AI-agent auditing, multi-domain attack-chain correlation, `SARIF 2.1.0`, `OASIS CSAF 2.0` (`--vex`), `CycloneDX 1.6` SBOM/**AIBOM** + `OmniBOR`, `OpenVEX v0.2.0`, `MCP`, and `LSP`.
 
 ## Installation
 

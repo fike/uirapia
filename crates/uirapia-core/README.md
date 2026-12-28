@@ -2,7 +2,7 @@
 
 # uirapia-core
 
-Core domain model, single-pass workspace walker, UTF-8/UTF-16 `LineIndex`, `uirapia.toml` configuration loader, bounded no-symlink filesystem helpers, secret redaction, snippet sanitization, extensible `SBOM`/`PURL` types, and unified `VEX` policy resolution for [Uirapia](https://github.com/fike/uirapia).
+Core domain model, single-pass workspace walker, UTF-8/UTF-16 `LineIndex`, `uirapia.toml` configuration loader, bounded no-symlink filesystem helpers, secret redaction, snippet sanitization, deterministic `SSVC v2.1` / `CISA BOD 26-04` prioritization, `OmniBOR` (`gitoid:blob:sha256`) hashing, multi-domain attack-chain correlation, extensible `SBOM`/`PURL` types, and unified `VEX` policy resolution for [Uirapia](https://github.com/fike/uirapia).
 
 ## Installation
 

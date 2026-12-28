@@ -219,7 +219,7 @@ jobs:
   appsec:
     runs-on: ubuntu-latest
     env:
-      UIRAPIA_VERSION: v0.3.0
+      UIRAPIA_VERSION: v0.4.0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 

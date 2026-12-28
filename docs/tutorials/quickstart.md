@@ -119,7 +119,7 @@ For *Unsafe → Safe* examples covering SQL injection, secrets, SCA dependencies
 
 ---
 
-## Step 4. Sync Live `OSV.dev`, `FIRST.org EPSS` & `CISA KEV` Telemetry (Optional)
+## Step 4. Sync Live `OSV.dev`, `FIRST.org EPSS`, `CISA KEV` & `CISA Vulnrichment` Telemetry (Optional)
 
 Because `uirapia scan` is offline by default, you opt in explicitly whenever you want fresh upstream vulnerability and exploitability data for your workspace lockfiles:
 

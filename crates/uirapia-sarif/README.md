@@ -2,7 +2,7 @@
 
 # uirapia-sarif
 
-`SARIF 2.1.0`, `CycloneDX 1.6` SBOM, and `OpenVEX v0.2.0` serialization, parsing, and deduplication library for [Uirapia](https://github.com/fike/uirapia).
+`SARIF 2.1.0`, `CycloneDX 1.6` SBOM/**AIBOM** + `OmniBOR` (`gitoid:blob:sha256`), `OASIS CSAF 2.0` (`csaf_vex`) ingestion, and `OpenVEX v0.2.0` serialization, parsing, and deduplication library for [Uirapia](https://github.com/fike/uirapia).
 
 ## Installation
 

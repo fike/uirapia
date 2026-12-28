@@ -89,7 +89,7 @@ uirapia lsp             # Start real-time LSP editor diagnostics server
 
 | Quadrant | Guides |
 | :--- | :--- |
-| **Tutorial** | [Quickstart: First Scan, Live Advisory Sync & Suppression](./docs/tutorials/quickstart.md) |
+| **Tutorial** | [Quickstart: First Scan, Live Advisory Sync & Suppression](./docs/tutorials/quickstart.md) · [Reading Findings & Fixing Vulnerabilities](./docs/tutorials/reading-and-fixing-findings.md) |
 | **How-To Guides** | [AI Agents (`MCP`, `Skills`), `LSP` & CI/CD](./docs/how-to/ai-agents-and-ci.md) · [SBOM (`CycloneDX 1.6`), `OpenVEX` & SCA Triage](./docs/how-to/sbom-openvex-and-sca-triage.md) · [Containers, Git History & Cloud IaC](./docs/how-to/containers-git-history-and-iac.md) · [Custom YAML Rules & Zero-Trust Plugins](./docs/how-to/custom-rules-and-plugins.md) |
 | **Reference** | [CLI, Flags, `uirapia.toml` & MCP Schemas](./docs/reference/cli.md) · [Built-in Rules Catalog (58 Rules)](./docs/reference/rules.md) · [Releases, Checksums & Signatures](./docs/reference/releases.md) ([`CHANGELOG.md`](./CHANGELOG.md)) |
 | **Explanation** | [Modern AppSec Concepts & Glossary](./docs/explanation/appsec-concepts-and-glossary.md) · [Motivation & Single-Pass Architecture](./docs/explanation/motivation-and-architecture.md) · [Empirical Benchmarks](./docs/explanation/benchmarks-and-comparison.md) · [Roadmap (`2026–2027`)](./docs/explanation/roadmap.md) · [ADRs (`0001–0018`)](./docs/adr/) |

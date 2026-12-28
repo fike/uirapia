@@ -2,7 +2,7 @@
 
 # uirapia-iac
 
-Infrastructure-as-Code (`Dockerfile`, `Kubernetes`/`Helm`, `Terraform`/`OpenTofu`), `OCI` image posture, `GitHub Actions`, `Sumex` CI pipeline, and AI Agent / `MCP` configuration security auditor for [Uirapia](https://github.com/fike/uirapia).
+Infrastructure-as-Code (`Dockerfile`, `Kubernetes`/`Helm`, `Terraform`/`OpenTofu`), `OCI` image posture, `GitHub Actions`, `Sumex` CI pipeline, `AIBOM` extraction, and AI Agent / `MCP` configuration security auditor for [Uirapia](https://github.com/fike/uirapia).
 
 ## Installation
 

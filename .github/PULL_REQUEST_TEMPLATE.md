@@ -22,7 +22,7 @@ Closes #
 
 - **Updated / Improved Docs:** List exact documentation files updated or improved (or `N/A — <reason>` for internal-only changes).
 - **4-Surface Documentation Matrix** (check evaluated/applied surfaces or note `N/A`):
-  - [ ] **Diátaxis User & Security Docs (`docs/`):** tutorials, how-to recipes, reference (`cli.md`, `rules.md`, `configuration.md`, `releases.md`), explanation/glossary (`appsec-concepts-and-glossary.md`), and security docs (`threat-model.md`, `assurance-case.md`)
+  - [ ] **Diátaxis User & Security Docs (`docs/`):** tutorials, how-to recipes, reference (`cli.md`, `rules.md`, `releases.md`), explanation/glossary (`appsec-concepts-and-glossary.md`), and security docs (`threat-model.md`, `assurance-case.md`)
   - [ ] **Rust Public API Docs (`rustdoc`):** `///` / `//!` doc comments and runnable doc-tests for new or modified public items in `crates/`
   - [ ] **Navigation, Website & Agentic Docs:** `docs/SUMMARY.md`, `docs/README.md`, `README.md`, `site/`, and `integrations/agent-pack/` skills when flags, rules, or MCP tools change
   - [ ] **Continuous Didactic Improvement:** left touched docs clearer than found (copy-pasteable CLI or before/after examples, scannable bullets/tables, troubleshooting/edge-case notes, acronyms expanded/linked on first use; `cargo xtask check-docs` & `cargo xtask build-site` verified when `docs/` or `site/` changed)

@@ -16,7 +16,7 @@ This reference tracks every published release of **Uirapia**, pre-built cross-pl
 
 ## 2. Pre-Built Archives (`v0.4.0`)
 
-Every tagged release publishes 6 target archives. Per [ADR 0013](../adr/0013-sumex-osxcross-macos-release-builds.md), [`.github/workflows/release.yml`](https://github.com/fike/uirapia/blob/main/.github/workflows/release.yml) builds Linux and Windows binaries on GitHub Actions (`SHA256SUMS.txt` + GitHub SLSA Build Provenance + Sigstore Cosign), while macOS (`aarch64-apple-darwin`, `x86_64-apple-darwin`) archives are cross-built on the private Sumex `osxcross` worker (`cargo xtask release-macos`, indexed in `SHA256SUMS.macos.txt`), with `workflow_dispatch` `include_macos=true` retained as an emergency GitHub `macos-15` fallback (`v0.1.0`–`v0.3.0` include all 6 targets inside `SHA256SUMS.txt`):
+Every tagged release publishes 6 target archives. Per [ADR 0013](../adr/0013-sumex-osxcross-macos-release-builds.md), [`.github/workflows/release.yml`](https://github.com/fike/uirapia/blob/main/.github/workflows/release.yml) builds Linux and Windows binaries on GitHub Actions (`SHA256SUMS.txt` + GitHub SLSA Build Provenance + Sigstore Cosign), while macOS (`aarch64-apple-darwin`, `x86_64-apple-darwin`) archives are cross-built on the private Sumex `osxcross` worker (`cargo xtask release-macos`, indexed in `SHA256SUMS.macos.txt`), with `workflow_dispatch` `include_macos=true` retained as an emergency GitHub `macos-15` fallback (`v0.1.0`–`v0.4.0` include all 6 targets inside `SHA256SUMS.txt`—`v0.4.0` via the `include_macos=true` fallback):
 
 | Platform | Architecture | Rust Target Triple | Archive |
 | :--- | :--- | :--- | :--- |
@@ -27,7 +27,7 @@ Every tagged release publishes 6 target archives. Per [ADR 0013](../adr/0013-sum
 | **Windows** | `x86_64` (`AMD64`) | `x86_64-pc-windows-msvc` | [`uirapia-v0.4.0-x86_64-pc-windows-msvc.zip`](https://github.com/fike/uirapia/releases/download/v0.4.0/uirapia-v0.4.0-x86_64-pc-windows-msvc.zip) |
 | **Windows** | `ARM64` (`AArch64`) | `aarch64-pc-windows-msvc` | [`uirapia-v0.4.0-aarch64-pc-windows-msvc.zip`](https://github.com/fike/uirapia/releases/download/v0.4.0/uirapia-v0.4.0-aarch64-pc-windows-msvc.zip) |
 
-Verify Linux/Windows archives (and `v0.1.0`–`v0.3.0` macOS archives) against [`SHA256SUMS.txt`](https://github.com/fike/uirapia/releases/download/v0.4.0/SHA256SUMS.txt); on macOS releases built via Sumex `osxcross` ([ADR 0013](../adr/0013-sumex-osxcross-macos-release-builds.md)), `install.sh` checks `SHA256SUMS.txt` first and falls back automatically to `SHA256SUMS.macos.txt`:
+Verify Linux/Windows archives (and `v0.1.0`–`v0.4.0` macOS archives) against [`SHA256SUMS.txt`](https://github.com/fike/uirapia/releases/download/v0.4.0/SHA256SUMS.txt); on macOS releases built via Sumex `osxcross` ([ADR 0013](../adr/0013-sumex-osxcross-macos-release-builds.md)), `install.sh` checks `SHA256SUMS.txt` first and falls back automatically to `SHA256SUMS.macos.txt`:
 
 ```bash
 curl -fsSLO https://github.com/fike/uirapia/releases/download/v0.4.0/uirapia-v0.4.0-x86_64-unknown-linux-gnu.tar.gz
@@ -40,7 +40,7 @@ sudo install -m 755 uirapia-v0.4.0-x86_64-unknown-linux-gnu/uirapia /usr/local/b
 ### Cryptographic Signature & SLSA Build Provenance Verification (`v0.2.0+`)
 
 Releases signed by [`.github/workflows/release.yml`](https://github.com/fike/uirapia/blob/main/.github/workflows/release.yml) publish two independent keyless OIDC proofs (no long-lived signing keys; see [Artifact & Release Integrity](../explanation/appsec-concepts-and-glossary.md#33-keyless-sigstore-cosign-rekor-v2-and-slsa-build-provenance)):
-1. **GitHub SLSA Build Provenance (`actions/attest-build-provenance`):** Attests the **4 Linux/Windows target archives** built by `release.yml` on tag pushes (or all **6** targets for `v0.2.0`–`v0.3.0` and `workflow_dispatch` runs with `include_macos=true`); macOS archives cross-built on the private Sumex `osxcross` worker verify against `SHA256SUMS.macos.txt` (per [ADR 0013](../adr/0013-sumex-osxcross-macos-release-builds.md)). Pass the downloaded archive filename to `gh attestation verify`.
+1. **GitHub SLSA Build Provenance (`actions/attest-build-provenance`):** Attests the **4 Linux/Windows target archives** built by `release.yml` on tag pushes (or all **6** targets for `v0.2.0`–`v0.4.0` and `workflow_dispatch` runs with `include_macos=true`); macOS archives cross-built on the private Sumex `osxcross` worker verify against `SHA256SUMS.macos.txt` (per [ADR 0013](../adr/0013-sumex-osxcross-macos-release-builds.md)). Pass the downloaded archive filename to `gh attestation verify`.
 2. **Sigstore Cosign Bundle (`SHA256SUMS.txt.sigstore.json`):** Signs `SHA256SUMS.txt` itself. For releases signed via Sigstore **Rekor v2** with an RFC 3161 Timestamp Authority (`v0.2.0+` failover), pass `--use-signed-timestamps` (`cosign v2.4+` / `v3`). If a release signs via Rekor v1 without a TSA timestamp, omit `--use-signed-timestamps`.
 
 ```bash

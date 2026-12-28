@@ -2,7 +2,7 @@
 
 # uirapia-sca
 
-Lockfile and manifest parser (16 ecosystems), `OSV.dev` / `EPSS` / `CISA KEV` advisory enrichment, lexical workspace import reachability analysis, and zero-Docker streaming OCI container image inspection for [Uirapia](https://github.com/fike/uirapia).
+Lockfile and manifest parser (16 lockfile/manifest formats across 9 ecosystems), `OSV.dev` / `EPSS` / `CISA KEV` / `CISA Vulnrichment` SSVC advisory enrichment, lexical workspace import reachability analysis, and zero-Docker streaming OCI container image inspection for [Uirapia](https://github.com/fike/uirapia).
 
 ## Installation
 

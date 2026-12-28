@@ -11,7 +11,7 @@ Documentation in Uirapia follows the four **Diátaxis** quadrants so developers,
 | **New to SAST/AppSec or running your first scan** | [AppSec & SAST 101](./explanation/appsec-concepts-and-glossary.md#0-appsec-and-sast-101-for-developers-no-prior-security-experience-required) → [Quickstart Tutorial](./tutorials/quickstart.md) |
 | **Got an alert (`[ssvc: Act]` or `[chain: ...]`) and want to fix it** | [Reading Findings & Fixing Vulnerabilities](./tutorials/reading-and-fixing-findings.md) |
 | **Connecting AI Code Agents (`MCP`, `Skills`) or your IDE (`LSP`)** | [AI Agents (`MCP`, `Skills`), `LSP` & CI/CD](./how-to/ai-agents-and-ci.md) |
-| **Generating SBOM/AIBOM & VEX for compliance (EU CRA / CSAF)** | [SBOM (`CycloneDX 1.6`), `OpenVEX` & SCA Triage](./how-to/sbom-openvex-and-sca-triage.md) |
+| **Generating SBOM/AIBOM & VEX for compliance (EU Cyber Resilience Act / CSAF)** | [SBOM (`CycloneDX 1.6`), `OpenVEX` & SCA Triage](./how-to/sbom-openvex-and-sca-triage.md) |
 
 ## 1. Tutorials (`docs/tutorials/`)
 - **[Quickstart: First Scan, Live Advisory Sync & Suppression](./tutorials/quickstart.md)** — Guided 10-minute hands-on walkthrough from installing `uirapia` to reading `[ssvc: ...]` badges, fixing a finding, syncing `OSV.dev` + `EPSS` + `CISA KEV` + `CISA Vulnrichment`, and suppressing a reviewed exception.

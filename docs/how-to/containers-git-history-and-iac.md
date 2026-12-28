@@ -77,6 +77,8 @@ max_history_commits = 500
 
 When using an AI coding agent over `uirapia mcp`, pass `{"path": ".", "diff": "origin/main", "git_history": "auto", "max_commits": 0}` (or `"git_history": true`) to `uirapia_scan`.
 
+> **Note (CLI/TOML vs. MCP boolean default):** Bare CLI `--git-history` and `uirapia.toml` `git_history = true` map to `"always"` (failing closed with exit `2` if `.git` is absent). Over `uirapia mcp`, `"git_history": true` maps to `"auto"` so AI agents working inside `.git`-less sandboxes complete file scans cleanly. Pass an explicit `"never"`, `"auto"`, or `"always"` string when you want identical behavior across every interface.
+
 ---
 
 ## 3. Cloud & Container IaC Auditing (Kubernetes, Helm & Terraform/OpenTofu)

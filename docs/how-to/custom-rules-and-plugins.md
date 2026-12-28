@@ -157,3 +157,16 @@ uirapia plugin remove aws-cspm
 ```
 
 Over `uirapia mcp`, AI coding agents can call `uirapia_list_plugins` and `uirapia_run_plugin` on already-trusted plugins, while `trust` and `remove` remain strictly CLI-only so an untrusted repository can never escalate privileges.
+
+### 2.3. Authoring an External Plugin (`uirapia-plugin/v1` Contract)
+
+Any standalone executable can integrate with `uirapia plugin`, `--format sarif|json|text`, `.uirapia-baseline.json`, and `uirapia mcp` by following the `uirapia-plugin/v1` contract ([ADR 0009](../adr/0009-zero-trust-subprocess-plugin-dispatcher.md)):
+
+- **Executable naming:** Name the binary `uirapia-<name>` (`[a-z0-9][a-z0-9_-]*`, max `48` chars, avoiding built-in subcommand names) and register it via `uirapia plugin trust`.
+- **Request input (`stdin` + CLI args):** Uirapia forwards arguments after `--` as `argv` and writes one JSON envelope line to `stdin`:
+  ```json
+  {"protocol_version":"uirapia-plugin/v1","plugin":"aws-cspm","workspace_root":"/path/to/repo","args":["--region","us-east-1"]}
+  ```
+- **Output format (`stdout` / `stderr`):** Write **OASIS `SARIF 2.1.0`**, `{"findings": [...]}` JSON, or a bare JSON array `[...]` of Uirapia `Finding` objects to `stdout` (`<= 32 MiB`). Write logs or diagnostics strictly to `stderr` (`64 KiB` bounded retention; ANSI/BiDi/secrets scrubbed).
+- **Exit codes & timeout:** Exit `0` (clean or findings emitted) or `1` with non-empty `stdout` (findings emitted); any other non-zero exit code (or exit `1` with empty `stdout`) surfaces as an engine error. Finish within `--timeout-secs` (default `120`s, enforced across output reading and exit).
+- **Automatic post-processing:** Uirapia scrubs secrets and ANSI/BiDi controls across every finding field, applies workspace `.uirapia-baseline.json`, gates on `--fail-on`, and fences snippets inside `<untrusted_code_snippet>` when called via MCP `uirapia_run_plugin`.

@@ -135,7 +135,7 @@ Two distinct agent-hijacking threats exist in real repositories:
 Traditional Software Composition Analysis (`SCA`) flags every vulnerable package found anywhere in a lockfile—even deep transitive dependencies that your application never imports.
 
 - **How `Workspace Import Reachability` works:** During the single-pass file walk, Uirapia extracts real package/module imports (`import`, `from ... import`, `require()`, `use`, `#include`, and framework base classes like `ActiveRecord::`) across your workspace source files and correlates them against locked dependencies. Packages imported by your workspace are marked `reachable: true` (`high` confidence); transitive packages never imported anywhere in the workspace are marked `reachable: false` (`low` confidence).
-- **Scope Honesty:** This is **package/module import reachability**, not whole-program interprocedural call-graph verification of an individual vulnerable function. On real-world flagship repositories, workspace import reachability alone separates **72.5%** of transitive alert noise without requiring slow per-language compilers or build graphs.
+- **Scope Honesty:** This is **package/module import reachability**, not whole-program interprocedural call-graph verification of an individual vulnerable function. On the 5 flagship lockfile repositories (`v0.4.0`), workspace import reachability alone separates **80.0%** of transitive alert noise without requiring slow per-language compilers or build graphs.
 
 ### 2.2. Combining `CVSS`, `OSV.dev`, `FIRST.org EPSS`, `CISA KEV`, and `CISA Vulnrichment`
 

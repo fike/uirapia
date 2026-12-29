@@ -50,7 +50,7 @@ pub use fs_safe::{
     compute_file_artifact_digests, create_dir_all_no_symlink, ensure_no_symlink_between,
     has_symlink_between, open_regular_file_for_read, read_bounded_regular_file,
     safe_write_file_atomic_no_symlink, safe_write_file_atomic_no_symlink_with_mode,
-    sha256_file_hex,
+    safe_write_file_atomic_no_symlink_with_writer, sha256_file_hex,
 };
 pub use model::{
     Confidence, CweId, EngineKind, Finding, RuleMetadata, ScanAdvisoriesStatus, Severity,

@@ -17,7 +17,7 @@ use crate::cli_args::{
     ColorChoice, format_invalid_value, format_unknown_option, has_help_flag, reject_inline_value,
     split_option_arg, take_value,
 };
-use crate::io_out::{OutputDest, write_rendered_output};
+use crate::io_out::OutputDest;
 use crate::scan_engine::{
     AibomMode, ChainsMode, ScanReport, VendorVexMode, finalize_with_vex_and_ssvc,
 };
@@ -25,7 +25,7 @@ use crate::workspace_ctx::{
     ScanError, all_builtin_rules, classify_oci_image_error, resolve_default_advisory_db,
     resolve_default_baseline,
 };
-use crate::{CliError, OutputFormat, render_scan_report};
+use crate::{CliError, OutputFormat, write_scan_report};
 
 const IMAGE_VALUE_FLAGS: &[&str] = &[
     "--format",
@@ -416,8 +416,7 @@ pub(crate) fn cmd_image(args: &[String]) -> Result<ExitCode, CliError> {
     })?;
 
     let color = parsed.color.should_color(parsed.output.is_stdout());
-    let rendered = render_scan_report(parsed.fmt, &out.scan, color)?;
-    write_rendered_output(&parsed.output, &rendered, true)?;
+    write_scan_report(parsed.fmt, &out.scan, color, &parsed.output)?;
 
     let (blocking, gate_label) = crate::count_blocking_findings(
         &out.scan.findings,

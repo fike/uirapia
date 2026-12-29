@@ -29,7 +29,7 @@ use cli_args::{
     format_unknown_option, has_help_flag, reject_inline_value, split_option_arg, suggest_closest,
     take_value,
 };
-use io_out::{OutputDest, write_rendered_output};
+use io_out::{OutputDest, write_rendered_output, write_streamed_output};
 use lsp_scanner::scan_in_memory_document_in_root;
 use mcp_backend::UirapiaMcpEngine;
 use scan_engine::{ScanInvocation, ScanReport, SlowFileTiming, execute_scan};
@@ -40,9 +40,10 @@ use uirapia_core::{
 };
 use uirapia_sarif::{
     build_cyclonedx_bom_with_policy, build_openvex_document_with_policy,
-    findings_to_sarif_with_chains, merge_sarif_logs, parse_sarif_json, to_cyclonedx_json_pretty,
-    to_openvex_json_pretty, to_sarif_json_pretty,
+    findings_to_sarif_with_chains, merge_sarif_logs, parse_sarif_json, to_sarif_json_pretty,
 };
+#[cfg(test)]
+use uirapia_sarif::{to_cyclonedx_json_pretty, to_openvex_json_pretty};
 use workspace_ctx::{ScanError, resolve_custom_rules};
 
 pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -655,6 +656,7 @@ fn parse_scan_args(args: &[String]) -> Result<ScanCliArgs, CliError> {
     Ok(parsed)
 }
 
+#[cfg(test)]
 pub(crate) fn render_scan_report(
     fmt: OutputFormat,
     report: &ScanReport,
@@ -701,6 +703,63 @@ pub(crate) fn render_scan_report(
             to_openvex_json_pretty(&doc).map_err(CliError::Engine)
         }
     }
+}
+
+fn write_json_pretty_line<T: serde::Serialize>(
+    value: &T,
+    label: &str,
+    out: &mut dyn Write,
+) -> Result<(), CliError> {
+    serde_json::to_writer_pretty(&mut *out, value)
+        .map_err(|e| CliError::Engine(format!("{label}: {e}")))?;
+    out.write_all(b"\n")
+        .map_err(|e| CliError::Engine(format!("{label}: {e}")))
+}
+
+pub(crate) fn write_scan_report(
+    fmt: OutputFormat,
+    report: &ScanReport,
+    color: bool,
+    dest: &OutputDest,
+) -> Result<(), CliError> {
+    write_streamed_output(dest, |out| match fmt {
+        OutputFormat::Text => {
+            write_text_report_with_chains(&report.findings, &report.attack_chains, out, color)
+                .map_err(|e| CliError::Engine(format!("format error: {e}")))
+        }
+        OutputFormat::Json => write_json_pretty_line(&report.findings, "JSON error", out),
+        OutputFormat::Sarif => {
+            let sarif = findings_to_sarif_with_chains(
+                &report.findings,
+                &report.suppressed_findings,
+                &report.attack_chains,
+                &report.active_rules,
+                VERSION,
+            );
+            write_json_pretty_line(&sarif, "SARIF serialization error", out)
+        }
+        OutputFormat::CycloneDx => {
+            let bom = build_cyclonedx_bom_with_policy(
+                &report.workspace_name,
+                &report.sbom_report,
+                true,
+                report.vex_policy.as_ref(),
+                VERSION,
+                None,
+            );
+            write_json_pretty_line(&bom, "CycloneDX serialization error", out)
+        }
+        OutputFormat::OpenVex => {
+            let doc = build_openvex_document_with_policy(
+                &report.workspace_name,
+                &report.sbom_report,
+                report.vex_policy.as_ref(),
+                VERSION,
+                None,
+            );
+            write_json_pretty_line(&doc, "OpenVEX serialization error", out)
+        }
+    })
 }
 
 fn emit_scan_advisory_note(report: &ScanReport, target: &Path) {
@@ -845,8 +904,7 @@ fn cmd_scan(args: &[String]) -> Result<ExitCode, CliError> {
         ScanError::Engine(m) => CliError::Engine(m),
     })?;
     let color = parsed.color.should_color(parsed.output.is_stdout());
-    let rendered = render_scan_report(parsed.fmt, &report, color)?;
-    write_rendered_output(&parsed.output, &rendered, true)?;
+    write_scan_report(parsed.fmt, &report, color, &parsed.output)?;
 
     if let Some(skip_note) = &report.git_history_skipped_note {
         let _ = writeln!(io::stderr(), "uirapia note: {skip_note}");

@@ -221,6 +221,9 @@
   const closeForm = document.createElement("form");
   closeForm.method = "dialog";
   closeForm.className = "uirapia-zoom-close-form";
+  closeForm.addEventListener("submit", (event) => {
+    event.stopPropagation();
+  });
 
   const closeBtn = document.createElement("button");
   closeBtn.type = "submit";
@@ -247,6 +250,8 @@
   document.body.append(dialog);
 
   if (typeof dialog.showModal !== "function") return;
+
+  let lastInvoker = null;
 
   function setMagnified(magnified) {
     if (magnified) {
@@ -326,8 +331,9 @@
     }
     setMagnified(false);
 
-    if (invoker instanceof HTMLElement) {
-      invoker.focus({ preventScroll: true });
+    lastInvoker = invoker instanceof HTMLElement ? invoker : null;
+    if (lastInvoker) {
+      lastInvoker.focus({ preventScroll: true });
     }
     dialog.showModal();
   }
@@ -415,12 +421,52 @@
   });
 
   stage.addEventListener("click", () => {
+    const selection = window.getSelection();
+    if (selection && selection.toString().trim().length > 0) return;
     setMagnified(stage.getAttribute("data-magnified") !== "true");
   });
+
+  dialog.addEventListener("keydown", (event) => {
+    if (!dialog.open) return;
+    event.stopPropagation();
+  });
+
+  window.addEventListener(
+    "keydown",
+    (event) => {
+      if (!dialog.open) return;
+      if (event.key === "Escape" && !event.altKey && !event.ctrlKey && !event.metaKey) {
+        event.preventDefault();
+        event.stopPropagation();
+        dialog.close();
+        return;
+      }
+      if (
+        !event.altKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !(event.target instanceof Node && dialog.contains(event.target)) &&
+        (event.key === "/" ||
+          event.key === "s" ||
+          event.key === "S" ||
+          event.key === "?" ||
+          event.key === "ArrowLeft" ||
+          event.key === "ArrowRight")
+      ) {
+        event.preventDefault();
+        event.stopPropagation();
+      }
+    },
+    true,
+  );
 
   dialog.addEventListener("close", () => {
     dialog.returnValue = "";
     setMagnified(false);
+    if (lastInvoker && lastInvoker.isConnected) {
+      lastInvoker.focus({ preventScroll: true });
+    }
+    lastInvoker = null;
   });
 
   if (!("closedBy" in HTMLDialogElement.prototype)) {

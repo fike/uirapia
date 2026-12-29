@@ -820,7 +820,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
 
         <div role="region" aria-labelledby="mega-bench-caption" class="table-wrapper">
           <table class="data-table">
-            <caption id="mega-bench-caption" class="table-caption">Mega-repository scale stress test (v0.4.0, 58 rules, 17.73 MiB binary, streaming single-pass engine, 32 threads)</caption>
+            <caption id="mega-bench-caption" class="table-caption">Mega-repository scale stress test (main / post-#418, 58 rules, 17.77 MiB binary, streaming single-pass engine, 20-thread bounded Rayon pool)</caption>
             <thead>
               <tr>
                 <th scope="col">Workload</th>
@@ -835,22 +835,22 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
                 <th scope="row">PostgreSQL</th>
                 <td data-label="Release / Commit"><code>REL_19_0</code> / <code>ae32e88</code></td>
                 <td data-label="Files Scanned" class="num">7,712</td>
-                <td data-label="Peak RAM (RSS)" class="num"><strong>158.3 MiB</strong></td>
-                <td data-label="Wall-Clock Time" class="num delta-good">288.3 ms</td>
+                <td data-label="Peak RAM (RSS)" class="num"><strong>116.8 MiB</strong></td>
+                <td data-label="Wall-Clock Time" class="num delta-good">301.1 ms</td>
               </tr>
               <tr>
                 <th scope="row">Kubernetes</th>
                 <td data-label="Release / Commit"><code>HEAD</code> / <code>b63bb470</code></td>
                 <td data-label="Files Scanned" class="num">25,621</td>
-                <td data-label="Peak RAM (RSS)" class="num"><strong>384.3 MiB</strong></td>
-                <td data-label="Wall-Clock Time" class="num delta-good">575.4 ms</td>
+                <td data-label="Peak RAM (RSS)" class="num"><strong>317.0 MiB</strong></td>
+                <td data-label="Wall-Clock Time" class="num delta-good">580.8 ms</td>
               </tr>
               <tr>
                 <th scope="row">Linux Kernel</th>
                 <td data-label="Release / Commit"><code>HEAD</code> / <code>b3b75d4f1</code></td>
                 <td data-label="Files Scanned" class="num">97,112</td>
-                <td data-label="Peak RAM (RSS)" class="num"><strong>378.6 MiB</strong></td>
-                <td data-label="Wall-Clock Time" class="num delta-good">2.52 s</td>
+                <td data-label="Peak RAM (RSS)" class="num"><strong>263.7 MiB</strong></td>
+                <td data-label="Wall-Clock Time" class="num delta-good">2.93 s</td>
               </tr>
             </tbody>
           </table>

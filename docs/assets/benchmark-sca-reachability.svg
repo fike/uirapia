@@ -1,7 +1,7 @@
-<svg class="uirapia-svg-bench" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 458" role="img" aria-labelledby="sr-title sr-desc">
+<svg class="uirapia-svg-bench" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1000 462" role="img" aria-labelledby="sr-title sr-desc">
   <!-- SPDX-License-Identifier: Apache-2.0 -->
-  <title id="sr-title">Uirapia SCA Source Reachability Noise Reduction</title>
-  <desc id="sr-desc">Across 1,610 synced OSV.dev vulnerability matches on five 2025 repositories (spring-boot v4.0.1, nest v11.1.11, uv 0.9.21, mastodon v4.5.3, prometheus v3.8.1), Uirapia identifies 443 reachable findings (27.5%) and filters 1,167 unreachable transitive dependencies, reducing alert noise by 72.5%.</desc>
+  <title id="sr-title">Uirapia v0.4.0 SCA Source Reachability Noise Reduction</title>
+  <desc id="sr-desc">Across 1,834 synced OSV.dev vulnerability matches on the five flagship 2025 lockfile repositories (spring-boot v4.0.1, uv 0.9.21, nest v11.1.11, prometheus v3.8.1, mastodon v4.5.3), Uirapia v0.4.0 identifies 366 reachable findings (20.0%) and filters 1,468 unreachable transitive dependencies, reducing alert noise by 80.0% while enriching with EPSS, CISA KEV, and Vulnrichment SSVC v2.1 decisions.</desc>
   <style>
     .uirapia-svg-bench {
       --s-bg: #f2f3ed;
@@ -75,12 +75,12 @@
     .kpi-num { font: 800 22px "Bricolage Grotesque", "Work Sans", ui-sans-serif, system-ui, sans-serif; fill: var(--s-ink); font-variant-numeric: tabular-nums; }
     .kpi-em { font: 800 22px "Bricolage Grotesque", "Work Sans", ui-sans-serif, system-ui, sans-serif; fill: var(--s-emerald); font-variant-numeric: tabular-nums; }
     .kpi-blu { font: 800 22px "Bricolage Grotesque", "Work Sans", ui-sans-serif, system-ui, sans-serif; fill: var(--s-blue); font-variant-numeric: tabular-nums; }
-    .kpi-lbl { font: 600 10px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-ink-muted); letter-spacing: 0.04em; }
+    .kpi-lbl { font: 600 9.5px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-ink-muted); letter-spacing: 0.04em; }
     .label { font: 600 12px "Work Sans", ui-sans-serif, system-ui, sans-serif; fill: var(--s-ink); }
     .sublabel { font: 400 10px "Work Sans", ui-sans-serif, system-ui, sans-serif; fill: var(--s-ink-muted); }
     .mono { font: 600 10.5px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-ink); font-variant-numeric: tabular-nums; }
     .mono-em { font: 700 10.5px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-emerald); font-variant-numeric: tabular-nums; }
-    .mono-mut { font: 500 10px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-ink-muted); font-variant-numeric: tabular-nums; }
+    .mono-mut { font: 500 9.8px "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, monospace; fill: var(--s-ink-muted); font-variant-numeric: tabular-nums; }
   </style>
 
   <defs>
@@ -93,41 +93,41 @@
     </pattern>
   </defs>
 
-  <rect class="canvas" x="0.5" y="0.5" width="999" height="457"/>
-  <rect fill="url(#sr-dots)" x="1" y="49" width="998" height="372"/>
+  <rect class="canvas" x="0.5" y="0.5" width="999" height="461"/>
+  <rect fill="url(#sr-dots)" x="1" y="49" width="998" height="376"/>
 
   <!-- Header & Footer -->
   <rect class="band" x="1" y="1" width="998" height="48"/>
   <line class="rule" x1="1" y1="49" x2="999" y2="49"/>
   <text class="head-title" x="24" y="30">SCA WORKSPACE IMPORT REACHABILITY · SIGNAL VS. TRANSITIVE NOISE</text>
   <rect fill="var(--s-emerald-tint)" stroke="var(--s-emerald)" stroke-width="1" x="802" y="13" width="174" height="24"/>
-  <text class="mono-em" x="889" y="29" text-anchor="middle">-72.5% ALERT NOISE</text>
+  <text class="mono-em" x="889" y="29" text-anchor="middle">-80.0% ALERT NOISE</text>
 
-  <rect class="band" x="1" y="421" width="998" height="36"/>
-  <line class="rule" x1="1" y1="421" x2="999" y2="421"/>
-  <text class="mono-mut" x="24" y="443">SOURCE IMPORT REACHABILITY ACROSS LOCKFILES · ENRICHED WITH EPSS, CISA KEV &amp; VULNRICHMENT</text>
-  <text class="mono-mut" x="976" y="443" text-anchor="end">UIRAPIA-SCA-001</text>
+  <rect class="band" x="1" y="425" width="998" height="36"/>
+  <line class="rule" x1="1" y1="425" x2="999" y2="425"/>
+  <text class="mono-mut" x="24" y="447">v0.4.0 ECOSYSTEM-ISOLATED REACHABILITY · SSVC v2.1 FUNNEL: 2 ACT · 9 ATTEND · 12 TRACK* · 1,811 TRACK</text>
+  <text class="mono-mut" x="976" y="447" text-anchor="end">UIRAPIA-SCA-001</text>
 
-  <path class="tick" d="M 10 59 v -6 h 6 M 990 59 v -6 h -6 M 10 411 v 6 h 6 M 990 411 v 6 h -6"/>
+  <path class="tick" d="M 10 59 v -6 h 6 M 990 59 v -6 h -6 M 10 415 v 6 h 6 M 990 415 v 6 h -6"/>
 
   <!-- 3 KPI Cards -->
   <rect class="kpi" x="24" y="64" width="304" height="64"/>
   <rect fill="var(--s-rule-strong)" x="24" y="64" width="4" height="64"/>
-  <text class="kpi-num" x="42" y="95">1,610</text>
+  <text class="kpi-num" x="42" y="95">1,834</text>
   <text class="kpi-lbl" x="42" y="114">SYNCED OSV.DEV MATCHES (5 REPOS)</text>
 
   <rect class="kpi" x="348" y="64" width="304" height="64"/>
   <rect fill="var(--s-emerald)" x="348" y="64" width="4" height="64"/>
-  <text class="kpi-em" x="366" y="95">443</text>
-  <text class="kpi-lbl" x="366" y="114">REACHABLE · HIGH CONFIDENCE (27.5%)</text>
+  <text class="kpi-em" x="366" y="95">366</text>
+  <text class="kpi-lbl" x="366" y="114">REACHABLE · HIGH CONFIDENCE (20.0%)</text>
 
   <rect class="kpi" x="672" y="64" width="304" height="64"/>
   <rect fill="var(--s-blue)" x="672" y="64" width="4" height="64"/>
-  <text class="kpi-blu" x="690" y="95">1,167</text>
-  <text class="kpi-lbl" x="690" y="114">FILTERED UNIMPORTED TRANSITIVE (-72.5%)</text>
+  <text class="kpi-blu" x="690" y="95">1,468</text>
+  <text class="kpi-lbl" x="690" y="114">FILTERED UNIMPORTED TRANSITIVE (-80.0%)</text>
 
   <!-- Main Stacked Bar Panel -->
-  <rect class="panel" x="24" y="144" width="952" height="262"/>
+  <rect class="panel" x="24" y="144" width="952" height="266"/>
   <rect class="band" x="25" y="145" width="950" height="34"/>
   <line class="rule" x1="25" y1="179" x2="975" y2="179"/>
 
@@ -138,68 +138,68 @@
   <text class="mono-mut" x="768" y="166">reachable: false (filtered)</text>
 
   <!-- Gridlines (x=220..730, w=510) -->
-  <line class="gridline" x1="347.5" y1="184" x2="347.5" y2="383"/>
-  <line class="gridline" x1="475" y1="184" x2="475" y2="383"/>
-  <line class="gridline" x1="602.5" y1="184" x2="602.5" y2="383"/>
+  <line class="gridline" x1="347.5" y1="184" x2="347.5" y2="387"/>
+  <line class="gridline" x1="475" y1="184" x2="475" y2="387"/>
+  <line class="gridline" x1="602.5" y1="184" x2="602.5" y2="387"/>
 
   <!-- Highlight band for Combined Total -->
   <rect fill="var(--s-emerald-tint)" x="25" y="349" width="950" height="44"/>
 
-  <!-- Row 1: spring-boot v4.0.1 (10/130 = 7.69%) -->
+  <!-- Row 1: spring-boot v4.0.1 (10/135 = 7.41%) -->
   <text class="label" x="40" y="200">spring-boot v4.0.1</text>
-  <text class="sublabel" x="40" y="214">Gradle + npm · 130 hits</text>
-  <rect class="bar-reach" x="220" y="191" width="39.2" height="22"/>
-  <rect class="bar-noise" x="259.2" y="191" width="470.8" height="22"/>
-  <text class="mono" x="744" y="206">10 / 130</text>
-  <text class="mono-em" x="960" y="206" text-anchor="end">-92.3% noise</text>
+  <text class="sublabel" x="40" y="214">Gradle + npm · 135 hits</text>
+  <rect class="bar-reach" x="220" y="191" width="37.8" height="22"/>
+  <rect class="bar-noise" x="257.8" y="191" width="472.2" height="22"/>
+  <text class="mono" x="744" y="206">10 / 135</text>
+  <text class="mono-em" x="960" y="206" text-anchor="end">-92.6% noise</text>
 
-  <!-- Row 2: nest v11.1.11 (74/449 = 16.48%) -->
-  <text class="label" x="40" y="232">nest v11.1.11</text>
-  <text class="sublabel" x="40" y="246">npm · 449 hits</text>
-  <rect class="bar-reach" x="220" y="223" width="84.1" height="22"/>
-  <rect class="bar-noise" x="304.1" y="223" width="425.9" height="22"/>
-  <text class="mono" x="744" y="238">74 / 449</text>
-  <text class="mono-em" x="960" y="238" text-anchor="end">-83.5% noise</text>
+  <!-- Row 2: uv 0.9.21 (43/328 = 13.11%) -->
+  <text class="label" x="40" y="232">uv 0.9.21</text>
+  <text class="sublabel" x="40" y="246">Cargo + PyPI · 328 hits</text>
+  <rect class="bar-reach" x="220" y="223" width="66.9" height="22"/>
+  <rect class="bar-noise" x="286.9" y="223" width="443.1" height="22"/>
+  <text class="mono" x="744" y="238">43 / 328</text>
+  <text class="mono-em" x="960" y="238" text-anchor="end">-86.9% noise</text>
 
-  <!-- Row 3: uv 0.9.21 (71/325 = 21.85%) -->
-  <text class="label" x="40" y="264">uv 0.9.21</text>
-  <text class="sublabel" x="40" y="278">Cargo + PyPI · 325 hits</text>
-  <rect class="bar-reach" x="220" y="255" width="111.4" height="22"/>
-  <rect class="bar-noise" x="331.4" y="255" width="398.6" height="22"/>
-  <text class="mono" x="744" y="270">71 / 325</text>
-  <text class="mono-em" x="960" y="270" text-anchor="end">-78.2% noise</text>
+  <!-- Row 3: nest v11.1.11 (69/458 = 15.07%) -->
+  <text class="label" x="40" y="264">nest v11.1.11</text>
+  <text class="sublabel" x="40" y="278">npm · 458 hits</text>
+  <rect class="bar-reach" x="220" y="255" width="76.8" height="22"/>
+  <rect class="bar-noise" x="296.8" y="255" width="433.2" height="22"/>
+  <text class="mono" x="744" y="270">69 / 458</text>
+  <text class="mono-em" x="960" y="270" text-anchor="end">-84.9% noise</text>
 
-  <!-- Row 4: mastodon v4.5.3 (58/154 = 37.66%) -->
-  <text class="label" x="40" y="296">mastodon v4.5.3</text>
-  <text class="sublabel" x="40" y="310">RubyGems · 154 hits</text>
-  <rect class="bar-reach" x="220" y="287" width="192.1" height="22"/>
-  <rect class="bar-noise" x="412.1" y="287" width="317.9" height="22"/>
-  <text class="mono" x="744" y="302">58 / 154</text>
-  <text class="mono-em" x="960" y="302" text-anchor="end">-62.3% noise</text>
+  <!-- Row 4: prometheus v3.8.1 (110/550 = 20.00%) -->
+  <text class="label" x="40" y="296">prometheus v3.8.1</text>
+  <text class="sublabel" x="40" y="310">Go + npm · 550 hits</text>
+  <rect class="bar-reach" x="220" y="287" width="102.0" height="22"/>
+  <rect class="bar-noise" x="322.0" y="287" width="408.0" height="22"/>
+  <text class="mono" x="744" y="302">110 / 550</text>
+  <text class="mono-em" x="960" y="302" text-anchor="end">-80.0% noise</text>
 
-  <!-- Row 5: prometheus v3.8.1 (230/552 = 41.67%) -->
-  <text class="label" x="40" y="326">prometheus v3.8.1</text>
-  <text class="sublabel" x="40" y="338">Go + npm · 552 hits</text>
-  <rect class="bar-reach" x="220" y="317" width="212.5" height="20"/>
-  <rect class="bar-noise" x="432.5" y="317" width="297.5" height="20"/>
-  <text class="mono" x="744" y="331">230 / 552</text>
-  <text class="mono-em" x="960" y="331" text-anchor="end">-58.3% noise</text>
+  <!-- Row 5: mastodon v4.5.3 (134/363 = 36.91%) -->
+  <text class="label" x="40" y="326">mastodon v4.5.3</text>
+  <text class="sublabel" x="40" y="338">RubyGems · 363 hits</text>
+  <rect class="bar-reach" x="220" y="317" width="188.3" height="20"/>
+  <rect class="bar-noise" x="408.3" y="317" width="321.7" height="20"/>
+  <text class="mono" x="744" y="331">134 / 363</text>
+  <text class="mono-em" x="960" y="331" text-anchor="end">-63.1% noise</text>
 
   <line class="rule" x1="25" y1="349" x2="975" y2="349"/>
 
-  <!-- Combined Total (443/1,610 = 27.52%) -->
+  <!-- Combined Total (366/1,834 = 19.96%) -->
   <text class="label" x="40" y="368">Combined (5 Repos)</text>
-  <text class="sublabel" x="40" y="383">1,610 synced OSV hits</text>
-  <rect class="bar-reach" x="220" y="360" width="140.3" height="24"/>
-  <rect class="bar-noise" x="360.3" y="360" width="369.7" height="24"/>
-  <text class="mono" x="744" y="376">443 / 1,610</text>
+  <text class="sublabel" x="40" y="383">1,834 synced OSV hits</text>
+  <rect class="bar-reach" x="220" y="360" width="101.8" height="24"/>
+  <rect class="bar-noise" x="321.8" y="360" width="408.2" height="24"/>
+  <text class="mono" x="744" y="376">366 / 1,834</text>
   <rect fill="var(--s-surface)" stroke="var(--s-emerald)" stroke-width="1.2" x="846" y="360" width="114" height="24"/>
-  <text class="mono-em" x="903" y="376" text-anchor="middle">-72.5% NOISE</text>
+  <text class="mono-em" x="903" y="376" text-anchor="middle">-80.0% NOISE</text>
 
   <!-- Axis ticks -->
-  <text class="mono-mut" x="220" y="401">0%</text>
-  <text class="mono-mut" x="347.5" y="401" text-anchor="middle">25%</text>
-  <text class="mono-mut" x="475" y="401" text-anchor="middle">50%</text>
-  <text class="mono-mut" x="602.5" y="401" text-anchor="middle">75%</text>
-  <text class="mono-mut" x="730" y="401" text-anchor="end">100%</text>
+  <text class="mono-mut" x="220" y="404">0%</text>
+  <text class="mono-mut" x="347.5" y="404" text-anchor="middle">25%</text>
+  <text class="mono-mut" x="475" y="404" text-anchor="middle">50%</text>
+  <text class="mono-mut" x="602.5" y="404" text-anchor="middle">75%</text>
+  <text class="mono-mut" x="730" y="404" text-anchor="end">100%</text>
 </svg>

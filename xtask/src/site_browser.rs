@@ -38,6 +38,8 @@ const INLINE_SVG_PAGES: &[&str] = &[
     "/docs/reference/rules.html",
     "/docs/security/assurance-case.html",
 ];
+const LIGHTBOX_PAGE: &str = "/docs/explanation/benchmarks-and-comparison.html";
+const LIGHTBOX_VIEWPORTS: &[(u32, u32)] = &[(1920, 1080), (1280, 720)];
 const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
 const BASE64_TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
 const MAX_CDP_MESSAGES: usize = 256;
@@ -75,6 +77,37 @@ const SVG_EXPR: &str = r#"new Promise(async resolve => {
   lines.unshift('SUMMARY|' + svgCount + '|' + textCount);
   resolve(lines.join('\n'));
 })"#;
+const LIGHTBOX_OPEN_EXPR: &str = r"new Promise(async resolve => {
+  for (let i = 0; i < 30; i++) {
+    if (document.querySelector('.uirapia-chart-trigger svg')) break;
+    await new Promise(r => requestAnimationFrame(r));
+  }
+  const trigger = document.querySelector('.uirapia-chart-trigger');
+  const dlg = document.querySelector('.uirapia-zoom-dialog');
+  const stage = dlg ? dlg.querySelector('.uirapia-zoom-stage') : null;
+  if (!trigger || !dlg || !stage) {
+    resolve('LIGHTBOX_OPEN|missing');
+    return;
+  }
+  if (dlg.open) dlg.close();
+  trigger.click();
+  await new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+  const dr = dlg.getBoundingClientRect();
+  resolve('LIGHTBOX_OPEN|' + dlg.open + '|' + Math.round(dr.width) + '|' + Math.round(dr.height) + '|' + window.innerWidth + '|' + window.innerHeight + '|' + stage.scrollHeight + '|' + stage.clientHeight + '|' + stage.scrollWidth + '|' + stage.clientWidth);
+})";
+const LIGHTBOX_SHORTCUTS_EXPR: &str = r"new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
+  const dlg = document.querySelector('.uirapia-zoom-dialog');
+  const search = document.getElementById('mdbook-search-wrapper');
+  const searchHidden = search ? search.classList.contains('hidden') : true;
+  resolve('LIGHTBOX_KEYS|' + Boolean(dlg && dlg.open) + '|' + searchHidden + '|' + location.pathname);
+})))";
+const LIGHTBOX_STATE_EXPR: &str =
+    r"'LIGHTBOX_STATE|' + Boolean(document.querySelector('.uirapia-zoom-dialog')?.open)";
+const LIGHTBOX_CLICK_CLOSE_EXPR: &str = r"(() => {
+  const btn = document.querySelector('.uirapia-zoom-close-form button');
+  if (btn) btn.click();
+  return 'LIGHTBOX_STATE|' + Boolean(document.querySelector('.uirapia-zoom-dialog')?.open);
+})()";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BrowserCheckMode {
@@ -107,7 +140,7 @@ pub(crate) fn run_browser_smoke(out_dir: &Path, mode: BrowserCheckMode) -> Resul
     run_cdp_audit(chrome.cdp_port, &server.base_url(), &svg_assets)?;
     let _ = writeln!(
         io::stdout(),
-        "xtask: browser smoke PASSED ({} pages x {} viewports, zero-JS panels, {} SVG assets + {} inline pages).",
+        "xtask: browser smoke PASSED ({} pages x {} viewports, zero-JS panels, {} SVG assets + {} inline pages, diagram lightbox fullscreen/Esc/Close/shortcuts).",
         REFLOW_PAGES.len(),
         REFLOW_WIDTHS.len(),
         svg_assets.len(),
@@ -1119,6 +1152,109 @@ fn evaluate_svg_overlap_report(url: &str, raw: &str, require_text: bool) -> Resu
     Ok(())
 }
 
+fn dispatch_key(cdp: &mut CdpClient, key: &str, code: &str, vk: u32) -> Result<(), String> {
+    let down = format!(
+        r#"{{"type":"rawKeyDown","key":{},"code":{},"windowsVirtualKeyCode":{vk},"nativeVirtualKeyCode":{vk}}}"#,
+        json_quote(key),
+        json_quote(code)
+    );
+    let up = format!(
+        r#"{{"type":"keyUp","key":{},"code":{},"windowsVirtualKeyCode":{vk},"nativeVirtualKeyCode":{vk}}}"#,
+        json_quote(key),
+        json_quote(code)
+    );
+    let _ = cdp.call("Input.dispatchKeyEvent", &down)?;
+    let _ = cdp.call("Input.dispatchKeyEvent", &up)?;
+    Ok(())
+}
+
+fn parse_lightbox_f64(raw: &str, field: &str, page: &str) -> Result<f64, String> {
+    raw.parse::<f64>()
+        .map_err(|_| format!("invalid lightbox `{field}` value `{raw}` on `{page}`"))
+}
+
+fn evaluate_lightbox_open_report(
+    page: &str,
+    width: u32,
+    height: u32,
+    raw: &str,
+) -> Result<(), String> {
+    let Some(rest) = raw.trim().strip_prefix("LIGHTBOX_OPEN|") else {
+        return Err(format!(
+            "invalid lightbox open report on `{page}`@{width}x{height}: `{raw}`"
+        ));
+    };
+    let mut cols = rest.split('|');
+    let open = cols.next().unwrap_or("");
+    if open != "true" {
+        return Err(format!(
+            "diagram lightbox failed to open on `{page}`@{width}x{height}: `{raw}`"
+        ));
+    }
+    let dlg_w = parse_lightbox_f64(cols.next().unwrap_or(""), "dlgW", page)?;
+    let dlg_h = parse_lightbox_f64(cols.next().unwrap_or(""), "dlgH", page)?;
+    let vp_w = parse_lightbox_f64(cols.next().unwrap_or(""), "vpW", page)?;
+    let vp_h = parse_lightbox_f64(cols.next().unwrap_or(""), "vpH", page)?;
+    let scroll_height = parse_lightbox_f64(cols.next().unwrap_or(""), "stageSH", page)?;
+    let client_height = parse_lightbox_f64(cols.next().unwrap_or(""), "stageCH", page)?;
+    let scroll_width = parse_lightbox_f64(cols.next().unwrap_or(""), "stageSW", page)?;
+    let client_width = parse_lightbox_f64(cols.next().unwrap_or(""), "stageCW", page)?;
+
+    if dlg_w < vp_w - 2.0 || dlg_h < vp_h - 2.0 {
+        return Err(format!(
+            "diagram lightbox is not fullscreen on `{page}`@{width}x{height}: dialog={dlg_w}x{dlg_h} < viewport={vp_w}x{vp_h}"
+        ));
+    }
+    if scroll_height > client_height + 1.0 || scroll_width > client_width + 1.0 {
+        return Err(format!(
+            "diagram lightbox overflows in 100% Fit mode on `{page}`@{width}x{height}: scroll={scroll_width}x{scroll_height} > client={client_width}x{client_height}"
+        ));
+    }
+    Ok(())
+}
+
+fn evaluate_lightbox_shortcuts_report(page: &str, raw: &str) -> Result<(), String> {
+    let Some(rest) = raw.trim().strip_prefix("LIGHTBOX_KEYS|") else {
+        return Err(format!(
+            "invalid lightbox shortcuts report on `{page}`: `{raw}`"
+        ));
+    };
+    let mut cols = rest.split('|');
+    let open = cols.next().unwrap_or("");
+    let search_hidden = cols.next().unwrap_or("");
+    let pathname = cols.next().unwrap_or("");
+    if open != "true" {
+        return Err(format!(
+            "diagram lightbox closed unexpectedly during shortcut check on `{page}`: `{raw}`"
+        ));
+    }
+    if search_hidden != "true" {
+        return Err(format!(
+            "mdBook search shortcut `/` leaked while diagram lightbox was open on `{page}`"
+        ));
+    }
+    if pathname != page {
+        return Err(format!(
+            "mdBook navigation shortcut `ArrowRight` leaked while diagram lightbox was open: expected `{page}`, got `{pathname}`"
+        ));
+    }
+    Ok(())
+}
+
+fn evaluate_lightbox_closed_report(action: &str, raw: &str) -> Result<(), String> {
+    let Some(open) = raw.trim().strip_prefix("LIGHTBOX_STATE|") else {
+        return Err(format!(
+            "invalid lightbox close report after `{action}`: `{raw}`"
+        ));
+    };
+    if open != "false" {
+        return Err(format!(
+            "diagram lightbox remained open after `{action}`: `{raw}`"
+        ));
+    }
+    Ok(())
+}
+
 fn run_cdp_audit(cdp_port: u16, base_url: &str, svg_assets: &[String]) -> Result<(), String> {
     let targets_json = http_get_localhost(cdp_port, "/json/list")?;
     let ws_url = parse_cdp_page_ws_url(&targets_json)?;
@@ -1169,16 +1305,46 @@ fn run_cdp_audit(cdp_port: u16, base_url: &str, svg_assets: &[String]) -> Result
         let raw = cdp.eval_string(SVG_EXPR, true)?;
         evaluate_svg_overlap_report(path, &raw, require_text)?;
     }
+
+    // 4. mdBook diagram lightbox fullscreen, shortcut isolation, Escape, and Close button
+    for &(width, height) in LIGHTBOX_VIEWPORTS {
+        let params = format!(
+            r#"{{"width":{width},"height":{height},"deviceScaleFactor":1,"mobile":false}}"#
+        );
+        let _ = cdp.call("Emulation.setDeviceMetricsOverride", &params)?;
+        cdp.navigate_and_wait(&format!("{base_url}{LIGHTBOX_PAGE}"))?;
+        let open_raw = cdp.eval_string(LIGHTBOX_OPEN_EXPR, true)?;
+        evaluate_lightbox_open_report(LIGHTBOX_PAGE, width, height, &open_raw)?;
+
+        if (width, height) == (1920, 1080) {
+            dispatch_key(&mut cdp, "/", "Slash", 191)?;
+            dispatch_key(&mut cdp, "ArrowRight", "ArrowRight", 39)?;
+            let keys_raw = cdp.eval_string(LIGHTBOX_SHORTCUTS_EXPR, true)?;
+            evaluate_lightbox_shortcuts_report(LIGHTBOX_PAGE, &keys_raw)?;
+
+            dispatch_key(&mut cdp, "Escape", "Escape", 27)?;
+            let esc_raw = cdp.eval_string(LIGHTBOX_STATE_EXPR, false)?;
+            evaluate_lightbox_closed_report("Escape", &esc_raw)?;
+
+            let reopen_raw = cdp.eval_string(LIGHTBOX_OPEN_EXPR, true)?;
+            evaluate_lightbox_open_report(LIGHTBOX_PAGE, width, height, &reopen_raw)?;
+
+            let btn_raw = cdp.eval_string(LIGHTBOX_CLICK_CLOSE_EXPR, false)?;
+            evaluate_lightbox_closed_report("Close button", &btn_raw)?;
+        }
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        StaticSiteServer, base64_encode, encode_ws_client_frame, evaluate_reflow_report,
-        evaluate_svg_overlap_report, evaluate_zero_js_panels_report, extract_json_id_field,
-        extract_json_string_field, http_get_localhost, parse_cdp_page_ws_url,
-        parse_devtools_port_from_stderr, run_cdp_audit, ws_accept_key,
+        LIGHTBOX_PAGE, StaticSiteServer, base64_encode, encode_ws_client_frame,
+        evaluate_lightbox_closed_report, evaluate_lightbox_open_report,
+        evaluate_lightbox_shortcuts_report, evaluate_reflow_report, evaluate_svg_overlap_report,
+        evaluate_zero_js_panels_report, extract_json_id_field, extract_json_string_field,
+        http_get_localhost, parse_cdp_page_ws_url, parse_devtools_port_from_stderr, run_cdp_audit,
+        ws_accept_key,
     };
     use std::fs;
     use std::io::{Read, Write};
@@ -1280,6 +1446,12 @@ mod tests {
                         };
                         let value = if msg.contains("document.readyState") {
                             "complete"
+                        } else if msg.contains("LIGHTBOX_OPEN|") {
+                            "LIGHTBOX_OPEN|true|1920|1080|1920|1080|990|990|1888|1888"
+                        } else if msg.contains("LIGHTBOX_KEYS|") {
+                            "LIGHTBOX_KEYS|true|true|/docs/explanation/benchmarks-and-comparison.html"
+                        } else if msg.contains("LIGHTBOX_STATE|") {
+                            "LIGHTBOX_STATE|false"
                         } else if msg.contains("scrollWidth") {
                             if overflow_once { "362|320" } else { "320|320" }
                         } else if msg.contains("tabpanel") {
@@ -1359,6 +1531,100 @@ mod tests {
                 true
             )
             .is_err()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn lightbox_report_evaluators_handle_pass_and_failure_cases() -> Result<(), String> {
+        evaluate_lightbox_open_report(
+            LIGHTBOX_PAGE,
+            1920,
+            1080,
+            "LIGHTBOX_OPEN|true|1920|1080|1920|1080|990|990|1888|1888",
+        )?;
+        assert!(
+            evaluate_lightbox_open_report(LIGHTBOX_PAGE, 1920, 1080, "LIGHTBOX_OPEN|missing")
+                .is_err()
+        );
+        assert!(
+            evaluate_lightbox_open_report(
+                LIGHTBOX_PAGE,
+                1920,
+                1080,
+                "LIGHTBOX_OPEN|false|1920|1080|1920|1080|990|990|1888|1888"
+            )
+            .is_err()
+        );
+        assert!(
+            evaluate_lightbox_open_report(
+                LIGHTBOX_PAGE,
+                1920,
+                1080,
+                "LIGHTBOX_OPEN|true|1122|711|1920|1080|628|628|1120|1120"
+            )
+            .err()
+            .is_some_and(|e| e.contains("not fullscreen"))
+        );
+        assert!(
+            evaluate_lightbox_open_report(
+                LIGHTBOX_PAGE,
+                1280,
+                720,
+                "LIGHTBOX_OPEN|true|1280|720|1280|720|620|581|1280|1280"
+            )
+            .err()
+            .is_some_and(|e| e.contains("overflows in 100% Fit"))
+        );
+        assert!(
+            evaluate_lightbox_open_report(
+                LIGHTBOX_PAGE,
+                1280,
+                720,
+                "LIGHTBOX_OPEN|true|1280|720|1280|720|581|581|1300|1280"
+            )
+            .err()
+            .is_some_and(|e| e.contains("overflows in 100% Fit"))
+        );
+
+        evaluate_lightbox_shortcuts_report(
+            LIGHTBOX_PAGE,
+            &format!("LIGHTBOX_KEYS|true|true|{LIGHTBOX_PAGE}"),
+        )?;
+        assert!(
+            evaluate_lightbox_shortcuts_report(
+                LIGHTBOX_PAGE,
+                &format!("LIGHTBOX_KEYS|false|true|{LIGHTBOX_PAGE}")
+            )
+            .is_err()
+        );
+        assert!(
+            evaluate_lightbox_shortcuts_report(
+                LIGHTBOX_PAGE,
+                &format!("LIGHTBOX_KEYS|true|false|{LIGHTBOX_PAGE}")
+            )
+            .err()
+            .is_some_and(|e| e.contains("search shortcut"))
+        );
+        assert!(
+            evaluate_lightbox_shortcuts_report(
+                LIGHTBOX_PAGE,
+                "LIGHTBOX_KEYS|true|true|/docs/other.html"
+            )
+            .err()
+            .is_some_and(|e| e.contains("ArrowRight"))
+        );
+
+        evaluate_lightbox_closed_report("Escape", "LIGHTBOX_STATE|false")?;
+        assert!(
+            evaluate_lightbox_closed_report("Escape", "LIGHTBOX_STATE|true")
+                .err()
+                .is_some_and(|e| e.contains("Escape"))
+        );
+        assert!(
+            evaluate_lightbox_closed_report("Close button", "LIGHTBOX_STATE|true")
+                .err()
+                .is_some_and(|e| e.contains("Close button"))
         );
         Ok(())
     }

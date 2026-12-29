@@ -80,20 +80,21 @@ All `v0.4.0` measurements were reproduced on the **same host** (`AMD Ryzen AI Ma
 - **`uv` note (`51 ms` → `165.8 ms`):** Driven by deep Tree-sitter Rust AST inspection for the two new `v0.4.0` Rust rules (`UIRAPIA-RS-002` TLS bypass and `UIRAPIA-RS-003` hardcoded crypto keys/nonces), still `4.2×` faster than Trivy and `33.0×` faster than OpenGrep.
 - **`bitcoin` note:** `771 ms` (`v0.1.0`) → **`518.0 ms`** (`v0.4.0`, **`32.8%` faster**); Qt XML locale files (`src/qt/locale/*.ts`) are parsed under the `.ts` grammar extension, accounting for the `463.2 MiB` peak RSS.
 
-### 3.1. Mega-Repository Scale Stress Test (`v0.4.0` vs `v0.2.0`)
+### 3.1. Mega-Repository Scale Stress Test (`v0.2.0` vs `v0.4.0` vs `main / #418`)
 
-| Repository | Release / Commit | Files Scanned (`v0.4.0`) | `v0.2.0` (`52` rules) | `v0.4.0` (`58` rules) | Findings (`v0.2.0` → `v0.4.0`) |
-| :--- | :--- | ---: | :--- | :--- | :--- |
-| **`PostgreSQL`** *(historical)* | `REL_12_0` / `ad1f288` | 5,499 | `192.2 ms` / `119.4 MiB` | **`236.7 ms` / `130.6 MiB`** | `2,300` → `2,375` |
-| **`PostgreSQL`** *(recent)* | `REL_19_0` / `ae32e88` | 7,712 | `251.4 ms` / `141.4 MiB` | **`288.3 ms` / `158.3 MiB`** | `2,091` → `2,166` |
-| **`Kubernetes`** *(historical)* | `v1.22.0` / `c2b5237c` | 15,564 | `415.0 ms` / `246.3 MiB` | **`490.3 ms` / `275.3 MiB`** | `6,529` → `6,538` |
-| **`Kubernetes`** *(recent)* | `HEAD` / `b63bb470` | 25,621 | `489.0 ms` / `336.4 MiB` | **`575.4 ms` / `384.3 MiB`** | `12,215` → `12,229` |
-| **`Linux Kernel`** *(historical)* | `v5.10` / `2c85ebc57` | 70,465 | `1.80 s` / `259.0 MiB` | **`2.02 s` / `316.2 MiB`** | `4,047` → `10,947` (`2.7×`) |
-| **`Linux Kernel`** *(recent)* | `HEAD` / `b3b75d4f1` | 97,112 | `2.17 s` / `333.8 MiB` | **`2.52 s` / `378.6 MiB`** | `3,265` → `7,889` (`2.4×`) |
+| Repository | Release / Commit | Files Scanned (`v0.4.0`) | `v0.2.0` (`52` rules) | `v0.4.0` (`58` rules) | `main (#418)` *(post-`v0.4.0`)* | Findings (`v0.2.0` → `v0.4.0` / `main`) |
+| :--- | :--- | ---: | :--- | :--- | :--- | :--- |
+| **`PostgreSQL`** *(historical)* | `REL_12_0` / `ad1f288` | 5,499 | `192.2 ms` / `119.4 MiB` | **`236.7 ms` / `130.6 MiB`** | — | `2,300` → `2,375` |
+| **`PostgreSQL`** *(recent)* | `REL_19_0` / `ae32e88` | 7,712 | `251.4 ms` / `141.4 MiB` | `288.3 ms` / `158.3 MiB` | **`301.1 ms` / `116.8 MiB`** | `2,091` → `2,166` |
+| **`Kubernetes`** *(historical)* | `v1.22.0` / `c2b5237c` | 15,564 | `415.0 ms` / `246.3 MiB` | **`490.3 ms` / `275.3 MiB`** | — | `6,529` → `6,538` |
+| **`Kubernetes`** *(recent)* | `HEAD` / `b63bb470` | 25,621 | `489.0 ms` / `336.4 MiB` | `575.4 ms` / `384.3 MiB` | **`580.8 ms` / `317.0 MiB`** | `12,215` → `12,229` |
+| **`Linux Kernel`** *(historical)* | `v5.10` / `2c85ebc57` | 70,465 | `1.80 s` / `259.0 MiB` | **`2.02 s` / `316.2 MiB`** | — | `4,047` → `10,947` (`2.7×`) |
+| **`Linux Kernel`** *(recent)* | `HEAD` / `b3b75d4f1` | 97,112 | `2.17 s` / `333.8 MiB` | `2.52 s` / `378.6 MiB` | **`2.93 s` / `263.7 MiB`** | `3,265` → `7,889` (`2.4×`) |
 
-**Why RSS grew `+45–57 MiB` on `k8s-b63bb470` and `linux-*`:**
-- `#252` closed C/C++ `assignment_expression` and `return_statement` sink blind spots (`UIRAPIA-CPP-001..004`), increasing Linux Kernel findings by **`2.4×–2.7×`** (`6,757` `CPP-001`, `787` `CPP-002`, `170` `CPP-003`, `96` `CPP-004` on `b3b75d4f1`).
-- Every retained `Finding` in `v0.4.0` also carries `legacy_fingerprint`, `scope`, `ssvc_decision`, and `bod_26_04_sla` metadata (plus `UIRAPIA-K8S-005` holds `10,103` of `12,229` findings on `Kubernetes`). Peak RSS remains under **`385 MiB`** on `97,112` files.
+**Why RSS initially grew in `v0.4.0` and how `#418` dropped it below `350 MiB`:**
+- `#252` closed C/C++ `assignment_expression` and `return_statement` sink blind spots (`UIRAPIA-CPP-001..004`), increasing Linux Kernel findings by **`2.4×–2.7×`** (`6,757` `CPP-001`, `787` `CPP-002`, `170` `CPP-003`, `96` `CPP-004` on `b3b75d4f1`). Every retained `Finding` in `v0.4.0` also carries `legacy_fingerprint`, `scope`, `ssvc_decision`, and `bod_26_04_sla` metadata (plus `UIRAPIA-K8S-005` holds `10,103` of `12,229` findings on `Kubernetes`).
+- On the 32-vCPU host, `v0.4.0` also left Rayon's global thread pool uncapped (spawning 32 `glibc` malloc arenas and per-thread `Tree-sitter` buffers) alongside `512 KiB` per-pattern secret regex DFA caches and full-report JSON cloning on `--output`.
+- **Post-`v0.4.0` fix (`#418`, `main`, `17.77 MiB` binary):** Bounding the default Rayon scan pool (`MAX_DEFAULT_SCAN_THREADS = 20`, overridable via `RAYON_NUM_THREADS`), lowering secret regex `dfa_size_limit` to `64 KiB`, switching to zero-clone finalization/in-place scrubbing, and streaming atomic file writes brought all three recent mega-repositories well below `350 MiB` with **bit-for-bit identical `--format json` `SHA-256` digests** (`-23.4%` vs same-machine baseline on `PostgreSQL REL_19_0` / `-26.2%` vs the `v0.4.0` column above, `-17.0%` / `-17.5%` on `Kubernetes HEAD`, and `-31.3%` / `-30.3%` on `Linux Kernel HEAD`). Historical snapshots (`REL_12_0`, `v1.22.0`, `v5.10`) were not re-measured in `#418` (`—`).
 
 ### 3.2. Streaming OCI Container Image Benchmarks (`uirapia image` vs `trivy image --input`)
 

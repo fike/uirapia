@@ -675,8 +675,17 @@ impl VexPolicy {
     #[must_use]
     pub fn filter_findings_detailed(
         &self,
-        findings: Vec<Finding>,
+        mut findings: Vec<Finding>,
     ) -> (Vec<Finding>, Vec<SuppressedFinding>) {
+        if self.is_empty() {
+            for f in &mut findings {
+                if f.reachable == Some(false) && f.vex_provenance.is_none() {
+                    f.vex_provenance =
+                        Some(VexAuthority::AstUnreachable.provenance_label().to_string());
+                }
+            }
+            return (findings, Vec::new());
+        }
         let resolver = self.resolver();
         let mut active = Vec::with_capacity(findings.len());
         let mut suppressed = Vec::new();
@@ -2478,6 +2487,62 @@ mod tests {
                 .resolver()
                 .resolve_sbom_vulnerability(&empty_id_vuln)
                 .is_none()
+        );
+    }
+
+    #[test]
+    fn empty_vex_policy_annotates_unreachable_findings_in_place() {
+        let mut unreachable = Finding::new(
+            "UIRAPIA-SCA-001".to_string(),
+            EngineKind::Sca,
+            Severity::High,
+            Confidence::High,
+            "unreachable dep".to_string(),
+            PathBuf::from("Cargo.lock"),
+            SourcePosition::one(),
+            "a".repeat(64),
+        );
+        unreachable.reachable = Some(false);
+
+        let mut preserved = Finding::new(
+            "UIRAPIA-SCA-001".to_string(),
+            EngineKind::Sca,
+            Severity::High,
+            Confidence::High,
+            "already annotated".to_string(),
+            PathBuf::from("Cargo.lock"),
+            SourcePosition::one(),
+            "b".repeat(64),
+        );
+        preserved.reachable = Some(false);
+        preserved.vex_provenance = Some("local".to_string());
+
+        let reachable = Finding::new(
+            "UIRAPIA-SAST-001".to_string(),
+            EngineKind::Sast,
+            Severity::High,
+            Confidence::High,
+            "reachable finding".to_string(),
+            PathBuf::from("src/lib.rs"),
+            SourcePosition::one(),
+            "c".repeat(64),
+        );
+
+        let (active, suppressed) =
+            VexPolicy::empty().filter_findings_detailed(vec![unreachable, preserved, reachable]);
+        assert_eq!(suppressed.len(), 0);
+        assert_eq!(active.len(), 3);
+        assert_eq!(
+            active.first().and_then(|f| f.vex_provenance.as_deref()),
+            Some("ast_unreachable")
+        );
+        assert_eq!(
+            active.get(1).and_then(|f| f.vex_provenance.as_deref()),
+            Some("local")
+        );
+        assert_eq!(
+            active.get(2).and_then(|f| f.vex_provenance.as_deref()),
+            None
         );
     }
 }

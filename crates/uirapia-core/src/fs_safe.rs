@@ -345,6 +345,33 @@ pub fn safe_write_file_atomic_no_symlink_with_mode(
     bytes: &[u8],
     unix_mode: Option<u32>,
 ) -> Result<(), CoreError> {
+    safe_write_file_atomic_no_symlink_with_writer(path, unix_mode, |file| file.write_all(bytes))
+}
+
+/// Atomically writes streamed output from `write_fn` to `path` via a unique sibling temporary file
+/// (`O_CREAT | O_EXCL` with optional Unix permissions) and `rename`, rejecting live/dangling
+/// symlinks and non-regular targets and deleting the temporary file if `write_fn` or `rename`
+/// fails.
+///
+/// # Examples
+///
+/// ```
+/// # use std::io::Write as _;
+/// let dir = tempfile::tempdir().unwrap();
+/// let target = dir.path().join("streamed.json");
+/// uirapia_core::safe_write_file_atomic_no_symlink_with_writer(&target, None, |file| {
+///     file.write_all(b"{\"ok\":true}\n")
+/// }).unwrap();
+/// assert_eq!(std::fs::read(&target).unwrap(), b"{\"ok\":true}\n");
+/// ```
+pub fn safe_write_file_atomic_no_symlink_with_writer<F>(
+    path: &Path,
+    unix_mode: Option<u32>,
+    write_fn: F,
+) -> Result<(), CoreError>
+where
+    F: FnOnce(&mut fs::File) -> std::io::Result<()>,
+{
     static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
     let Some(file_name) = path.file_name().filter(|n| !n.is_empty()) else {
@@ -428,7 +455,7 @@ pub fn safe_write_file_atomic_no_symlink_with_mode(
     };
 
     let write_res = (|| -> std::io::Result<()> {
-        file.write_all(bytes)?;
+        write_fn(&mut file)?;
         file.flush()?;
         file.sync_all()?;
         Ok(())
@@ -1139,6 +1166,54 @@ mod tests {
             assert!(symlink(&path, &link).is_ok());
             assert!(matches!(
                 compute_file_artifact_digests(&link, Some(64), true),
+                Err(CoreError::SymlinkRejected(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn safe_write_file_atomic_no_symlink_with_writer_cleans_up_temp_on_error() {
+        let Ok(tmp) = tempfile::tempdir() else {
+            return;
+        };
+        let target = tmp.path().join("report.json");
+        assert!(
+            safe_write_file_atomic_no_symlink_with_writer(&target, None, |file| {
+                file.write_all(b"{\"ok\":true}\n")
+            })
+            .is_ok()
+        );
+        assert_eq!(
+            fs::read_to_string(&target).ok().as_deref(),
+            Some("{\"ok\":true}\n")
+        );
+
+        let err = safe_write_file_atomic_no_symlink_with_writer(&target, None, |file| {
+            file.write_all(b"partial")?;
+            Err(std::io::Error::other("simulated failure"))
+        });
+        assert!(err.is_err());
+        assert_eq!(
+            fs::read_to_string(&target).ok().as_deref(),
+            Some("{\"ok\":true}\n")
+        );
+        let entries: Vec<String> = fs::read_dir(tmp.path())
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .filter_map(|e| e.file_name().into_string().ok())
+            .collect();
+        assert_eq!(entries, vec!["report.json".to_string()]);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let link = tmp.path().join("link.json");
+            assert!(symlink(&target, &link).is_ok());
+            assert!(matches!(
+                safe_write_file_atomic_no_symlink_with_writer(&link, None, |file| {
+                    file.write_all(b"nope")
+                }),
                 Err(CoreError::SymlinkRejected(_))
             ));
         }

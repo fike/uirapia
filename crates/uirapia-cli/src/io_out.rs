@@ -6,7 +6,9 @@
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use uirapia_core::{CoreError, create_dir_all_no_symlink, safe_write_file_atomic_no_symlink};
+use uirapia_core::{
+    CoreError, create_dir_all_no_symlink, safe_write_file_atomic_no_symlink_with_writer,
+};
 
 use crate::CliError;
 
@@ -43,11 +45,43 @@ fn map_fs_error(err: &CoreError, context: &str) -> CliError {
     }
 }
 
-fn ensure_trailing_newline(content: &str) -> String {
-    if content.is_empty() || content.ends_with('\n') {
-        content.to_string()
-    } else {
-        format!("{content}\n")
+/// Streams output from `write_fn` directly to `dest`, wrapping the sink in a buffered writer,
+/// creating missing parent directories, and performing an atomic no-symlink write for files.
+pub(crate) fn write_streamed_output<F>(dest: &OutputDest, write_fn: F) -> Result<(), CliError>
+where
+    F: FnOnce(&mut dyn Write) -> Result<(), CliError>,
+{
+    match dest {
+        OutputDest::Stdout => {
+            let stdout = io::stdout().lock();
+            let mut writer = io::BufWriter::with_capacity(64 * 1024, stdout);
+            write_fn(&mut writer)?;
+            writer
+                .flush()
+                .map_err(|e| CliError::Engine(format!("stdout error: {e}")))
+        }
+        OutputDest::File(path) => {
+            if let Some(parent) = path.parent()
+                && !parent.as_os_str().is_empty()
+            {
+                create_dir_all_no_symlink(None, parent).map_err(|e| {
+                    map_fs_error(&e, &format!("failed creating `{}`", parent.display()))
+                })?;
+            }
+            let mut callback_err: Option<CliError> = None;
+            let res = safe_write_file_atomic_no_symlink_with_writer(path, None, |file| {
+                let mut writer = io::BufWriter::with_capacity(64 * 1024, file);
+                if let Err(err) = write_fn(&mut writer) {
+                    callback_err = Some(err);
+                    return Err(io::Error::other("stream writer failed"));
+                }
+                writer.flush()
+            });
+            if let Some(err) = callback_err {
+                return Err(err);
+            }
+            res.map_err(|e| map_fs_error(&e, &format!("failed writing `{}`", path.display())))
+        }
     }
 }
 
@@ -88,9 +122,16 @@ fn write_file_atomic(path: &Path, content: &str, write_empty_file: bool) -> Resu
         create_dir_all_no_symlink(None, parent)
             .map_err(|e| map_fs_error(&e, &format!("failed creating `{}`", parent.display())))?;
     }
-    let body = ensure_trailing_newline(content);
-    safe_write_file_atomic_no_symlink(path, body.as_bytes())
-        .map_err(|e| map_fs_error(&e, &format!("failed writing `{}`", path.display())))
+    safe_write_file_atomic_no_symlink_with_writer(path, None, |file| {
+        if !content.is_empty() {
+            file.write_all(content.as_bytes())?;
+            if !content.ends_with('\n') {
+                file.write_all(b"\n")?;
+            }
+        }
+        Ok(())
+    })
+    .map_err(|e| map_fs_error(&e, &format!("failed writing `{}`", path.display())))
 }
 
 #[cfg(test)]
@@ -154,6 +195,56 @@ mod tests {
                 Err(CliError::Usage(_))
             ));
             assert_eq!(fs::read_to_string(&target).ok().as_deref(), Some("orig"));
+        }
+    }
+
+    #[test]
+    fn write_streamed_output_creates_dirs_propagates_errors_and_rejects_symlinks() {
+        let Ok(tmp) = TempDir::new() else {
+            return;
+        };
+        let nested = tmp.path().join("x/y/stream.json");
+        assert!(
+            write_streamed_output(&OutputDest::File(nested.clone()), |out| {
+                out.write_all(b"{\"stream\":true}\n")
+                    .map_err(|e| CliError::Engine(e.to_string()))
+            })
+            .is_ok()
+        );
+        assert_eq!(
+            fs::read_to_string(&nested).ok().as_deref(),
+            Some("{\"stream\":true}\n")
+        );
+
+        let err = write_streamed_output(&OutputDest::File(nested.clone()), |out| {
+            out.write_all(b"partial")
+                .map_err(|e| CliError::Engine(e.to_string()))?;
+            Err(CliError::Usage("bad payload".to_string()))
+        });
+        assert!(matches!(err, Err(CliError::Usage(msg)) if msg == "bad payload"));
+        assert_eq!(
+            fs::read_to_string(&nested).ok().as_deref(),
+            Some("{\"stream\":true}\n")
+        );
+        let dir_entries: Vec<String> = fs::read_dir(tmp.path().join("x/y"))
+            .into_iter()
+            .flatten()
+            .filter_map(Result::ok)
+            .filter_map(|e| e.file_name().into_string().ok())
+            .collect();
+        assert_eq!(dir_entries, vec!["stream.json".to_string()]);
+
+        #[cfg(unix)]
+        {
+            let link = tmp.path().join("stream-link.json");
+            assert!(std::os::unix::fs::symlink(&nested, &link).is_ok());
+            assert!(matches!(
+                write_streamed_output(&OutputDest::File(link), |out| {
+                    out.write_all(b"nope")
+                        .map_err(|e| CliError::Engine(e.to_string()))
+                }),
+                Err(CliError::Usage(_))
+            ));
         }
     }
 }

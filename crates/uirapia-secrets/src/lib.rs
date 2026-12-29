@@ -170,7 +170,7 @@ impl CompiledScanner {
     fn compile_bounded_regex(pattern: &str) -> Option<Regex> {
         RegexBuilder::new(pattern)
             .unicode(false)
-            .dfa_size_limit(512 * 1024)
+            .dfa_size_limit(64 * 1024)
             .build()
             .ok()
     }
@@ -827,6 +827,39 @@ pub fn scrub_secrets(raw: &str) -> String {
     }
     let spans = build_redaction_spans(&hits);
     redact_slice_in_range(raw, 0..raw.len(), &spans)
+}
+
+/// Scrubs any detected secret tokens from `text` in place, avoiding heap allocation when no
+/// secrets are present. Returns `true` if `text` was modified.
+///
+/// # Examples
+///
+/// ```
+/// use uirapia_secrets::scrub_secrets_in_place;
+///
+/// let mut clean = String::from("no credentials here");
+/// assert!(!scrub_secrets_in_place(&mut clean));
+///
+/// let token = format!("{}{}", "gho_", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8");
+/// let mut raw = format!(r#"{{"token": "{token}"}}"#);
+/// assert!(scrub_secrets_in_place(&mut raw));
+/// assert!(!raw.contains(&token));
+/// ```
+pub fn scrub_secrets_in_place(text: &mut String) -> bool {
+    if text.is_empty() {
+        return false;
+    }
+    let Some(scanner) = SCANNER.as_ref() else {
+        return false;
+    };
+    let hits = collect_secret_hits(scanner, text);
+    if hits.is_empty() {
+        return false;
+    }
+    let spans = build_redaction_spans(&hits);
+    let redacted = redact_slice_in_range(text, 0..text.len(), &spans);
+    *text = redacted;
+    true
 }
 
 fn collect_sec004_hits<'a>(
@@ -2080,5 +2113,28 @@ api_key: projects/my-proj-123/secrets/api-key/versions/latest
         let cross_scrubbed = scrub_secrets(&cross_raw);
         assert_eq!(cross_scrubbed, cross_expected);
         assert!(!cross_scrubbed.contains(&gh));
+    }
+
+    #[test]
+    fn scrub_secrets_in_place_avoids_alloc_when_clean_and_matches_scrub_secrets() {
+        let mut empty = String::new();
+        assert!(!scrub_secrets_in_place(&mut empty));
+        assert_eq!(empty, "");
+
+        let mut clean = String::from("ordinary log line without secrets");
+        let clean_ptr = clean.as_ptr();
+        let clean_cap = clean.capacity();
+        assert!(!scrub_secrets_in_place(&mut clean));
+        assert_eq!(clean.as_ptr(), clean_ptr);
+        assert_eq!(clean.capacity(), clean_cap);
+        assert_eq!(clean, "ordinary log line without secrets");
+
+        let gh = format!("{}{}", "gho_", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8");
+        let raw = format!(r#"subprocess.run(cmd, env={{"API_TOKEN": "{gh}"}}, shell=True)"#);
+        let expected = scrub_secrets(&raw);
+        let mut in_place = raw;
+        assert!(scrub_secrets_in_place(&mut in_place));
+        assert_eq!(in_place, expected);
+        assert!(!in_place.contains(&gh));
     }
 }

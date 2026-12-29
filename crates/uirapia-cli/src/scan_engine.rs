@@ -221,21 +221,18 @@ pub(crate) fn finalize_findings(
 
 pub(crate) fn scrub_cross_engine_snippets(findings: &mut [Finding]) {
     for finding in findings {
-        if let Some(snippet) = finding.snippet.take() {
-            finding.snippet = Some(uirapia_secrets::scrub_secrets(&snippet));
+        if let Some(snippet) = finding.snippet.as_mut() {
+            let _ = uirapia_secrets::scrub_secrets_in_place(snippet);
         }
-        finding.message = uirapia_secrets::scrub_secrets(&finding.message);
+        let _ = uirapia_secrets::scrub_secrets_in_place(&mut finding.message);
     }
 }
 
-pub(crate) fn dedup_and_sort(findings: Vec<Finding>) -> Vec<Finding> {
-    let mut seen = HashSet::new();
-    let mut unique: Vec<Finding> = findings
-        .into_iter()
-        .filter(|f| seen.insert(f.fingerprint.clone()))
-        .collect();
-    sort_findings_deterministic(&mut unique);
-    unique
+pub(crate) fn dedup_and_sort(mut findings: Vec<Finding>) -> Vec<Finding> {
+    let mut seen = HashSet::with_capacity(findings.len());
+    findings.retain(|f| seen.insert(f.fingerprint.clone()));
+    sort_findings_deterministic(&mut findings);
+    findings
 }
 
 fn merge_component_entry(target: &mut SbomComponent, incoming: SbomComponent) {
@@ -360,14 +357,14 @@ fn merge_aibom_into_report(
 }
 
 fn scrub_opt_string(opt: &mut Option<String>) {
-    if let Some(val) = opt.take() {
-        *opt = Some(uirapia_secrets::scrub_secrets(&val));
+    if let Some(val) = opt.as_mut() {
+        let _ = uirapia_secrets::scrub_secrets_in_place(val);
     }
 }
 
 fn scrub_string_vec(values: &mut [String]) {
     for val in values {
-        *val = uirapia_secrets::scrub_secrets(val);
+        let _ = uirapia_secrets::scrub_secrets_in_place(val);
     }
 }
 
@@ -385,22 +382,22 @@ pub(crate) fn scrub_sbom_report(report: &mut SbomReport) {
     let scrub_refs = |refs: &mut Vec<SbomExternalReference>| {
         for r in refs {
             if !uirapia_core::is_valid_omnibor_gitoid(&r.url) {
-                r.url = uirapia_secrets::scrub_secrets(&r.url);
+                let _ = uirapia_secrets::scrub_secrets_in_place(&mut r.url);
             }
             scrub_opt_string(&mut r.comment);
         }
     };
     let scrub_props = |props: &mut Vec<uirapia_core::SbomProperty>| {
         for p in props {
-            p.name = uirapia_secrets::scrub_secrets(&p.name);
-            p.value = uirapia_secrets::scrub_secrets(&p.value);
+            let _ = uirapia_secrets::scrub_secrets_in_place(&mut p.name);
+            let _ = uirapia_secrets::scrub_secrets_in_place(&mut p.value);
         }
     };
     for comp in &mut report.components {
-        comp.name = uirapia_secrets::scrub_secrets(&comp.name);
+        let _ = uirapia_secrets::scrub_secrets_in_place(&mut comp.name);
         scrub_opt_string(&mut comp.group);
-        comp.version = uirapia_secrets::scrub_secrets(&comp.version);
-        comp.purl = uirapia_secrets::scrub_secrets(&comp.purl);
+        let _ = uirapia_secrets::scrub_secrets_in_place(&mut comp.version);
+        let _ = uirapia_secrets::scrub_secrets_in_place(&mut comp.purl);
         scrub_string_vec(&mut comp.manifest_paths);
         if let Some(card) = &mut comp.model_card {
             scrub_model_card(card);
@@ -409,24 +406,20 @@ pub(crate) fn scrub_sbom_report(report: &mut SbomReport) {
         scrub_refs(&mut comp.external_references);
     }
     for vuln in &mut report.vulnerabilities {
-        vuln.aliases = vuln
-            .aliases
-            .drain(..)
-            .map(|s| uirapia_secrets::scrub_secrets(&s))
-            .collect();
-        vuln.purl = uirapia_secrets::scrub_secrets(&vuln.purl);
-        vuln.package_name = uirapia_secrets::scrub_secrets(&vuln.package_name);
-        vuln.installed_version = uirapia_secrets::scrub_secrets(&vuln.installed_version);
-        vuln.fixed_version = uirapia_secrets::scrub_secrets(&vuln.fixed_version);
-        vuln.manifest_path = uirapia_secrets::scrub_secrets(&vuln.manifest_path);
-        vuln.summary = uirapia_secrets::scrub_secrets(&vuln.summary);
+        scrub_string_vec(&mut vuln.aliases);
+        let _ = uirapia_secrets::scrub_secrets_in_place(&mut vuln.purl);
+        let _ = uirapia_secrets::scrub_secrets_in_place(&mut vuln.package_name);
+        let _ = uirapia_secrets::scrub_secrets_in_place(&mut vuln.installed_version);
+        let _ = uirapia_secrets::scrub_secrets_in_place(&mut vuln.fixed_version);
+        let _ = uirapia_secrets::scrub_secrets_in_place(&mut vuln.manifest_path);
+        let _ = uirapia_secrets::scrub_secrets_in_place(&mut vuln.summary);
     }
     for edge in &mut report.dependencies {
-        edge.parent_ref = uirapia_secrets::scrub_secrets(&edge.parent_ref);
+        let _ = uirapia_secrets::scrub_secrets_in_place(&mut edge.parent_ref);
         scrub_string_vec(&mut edge.depends_on);
     }
     for svc in &mut report.services {
-        svc.name = uirapia_secrets::scrub_secrets(&svc.name);
+        let _ = uirapia_secrets::scrub_secrets_in_place(&mut svc.name);
         scrub_opt_string(&mut svc.group);
         scrub_opt_string(&mut svc.version);
         scrub_opt_string(&mut svc.description);
@@ -436,7 +429,7 @@ pub(crate) fn scrub_sbom_report(report: &mut SbomReport) {
     }
     scrub_refs(&mut report.root_external_references);
     for tool in &mut report.tool_components {
-        tool.name = uirapia_secrets::scrub_secrets(&tool.name);
+        let _ = uirapia_secrets::scrub_secrets_in_place(&mut tool.name);
         scrub_opt_string(&mut tool.version);
         scrub_opt_string(&mut tool.description);
         scrub_props(&mut tool.properties);
@@ -454,6 +447,33 @@ struct StreamAcc {
     slow_files: Vec<SlowFileTiming>,
 }
 
+/// Default upper bound on `Rayon` scan worker threads so high-core-count hosts
+/// (32–256+ vCPUs) do not multiply per-thread `glibc` arenas and `Tree-sitter` buffers.
+/// Users may override explicitly via `RAYON_NUM_THREADS`.
+pub(crate) const MAX_DEFAULT_SCAN_THREADS: usize = 20;
+
+pub(crate) fn resolve_scan_thread_count(env_override: Option<&str>, available: usize) -> usize {
+    if let Some(raw) = env_override
+        && let Ok(parsed) = raw.trim().parse::<usize>()
+        && parsed > 0
+    {
+        return parsed;
+    }
+    available.clamp(1, MAX_DEFAULT_SCAN_THREADS)
+}
+
+fn ensure_bounded_rayon_pool() {
+    static INIT: std::sync::Once = std::sync::Once::new();
+    INIT.call_once(|| {
+        let available = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+        let env_raw = std::env::var("RAYON_NUM_THREADS").ok();
+        let threads = resolve_scan_thread_count(env_raw.as_deref(), available);
+        let _ = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build_global();
+    });
+}
+
 struct StreamScanParams<'a> {
     canonical_root: &'a Path,
     candidate_paths: Vec<(PathBuf, PathBuf)>,
@@ -467,6 +487,15 @@ struct StreamScanParams<'a> {
     diff_reachability_cfg: Option<&'a WalkConfig>,
 }
 
+struct ScanCandidateCtx<'a> {
+    canonical_root: &'a Path,
+    max_file_bytes: u64,
+    max_line_bytes: Option<u64>,
+    slow_files_ms: Option<u64>,
+    collect_sbom: bool,
+    custom_rules: &'a uirapia_sast::CustomRuleSet,
+}
+
 fn scan_non_sca_engines(
     file: &ScannedFile,
     custom_rules: &uirapia_sast::CustomRuleSet,
@@ -474,7 +503,6 @@ fn scan_non_sca_engines(
     let mut local = uirapia_sast::scan_file_with_custom(file, Some(custom_rules));
     local.extend(uirapia_secrets::scan_file(file));
     local.extend(uirapia_iac::scan_file(file));
-    scrub_cross_engine_snippets(&mut local);
     local
 }
 
@@ -496,22 +524,18 @@ fn record_slow_file(
 }
 
 fn scan_candidate_into(
-    params: &StreamScanParams<'_>,
+    ctx: &ScanCandidateCtx<'_>,
     abs_path: &Path,
     rel_path: PathBuf,
     acc: &mut StreamAcc,
     on_file: impl FnOnce(&ScannedFile),
 ) {
-    let started = params.slow_files_ms.map(|_| Instant::now());
-    let Some(file) = load_scanned_file(
-        params.canonical_root,
-        abs_path,
-        rel_path,
-        params.max_file_bytes,
-    ) else {
+    let started = ctx.slow_files_ms.map(|_| Instant::now());
+    let Some(file) = load_scanned_file(ctx.canonical_root, abs_path, rel_path, ctx.max_file_bytes)
+    else {
         return;
     };
-    if let Some(limit) = params.max_line_bytes
+    if let Some(limit) = ctx.max_line_bytes
         && let Some(line_bytes) = first_line_exceeding_bytes(&file.content, limit)
     {
         acc.skipped_long_line_files.push(SkippedLongLineFile {
@@ -522,15 +546,15 @@ fn scan_candidate_into(
     }
     acc.files_scanned += 1;
     acc.findings
-        .extend(scan_non_sca_engines(&file, params.custom_rules));
-    if params.collect_sbom {
+        .extend(scan_non_sca_engines(&file, ctx.custom_rules));
+    if ctx.collect_sbom {
         acc.aibom_extractions
             .push((file.rel_path.clone(), extract_aibom_from_file(&file)));
     }
     on_file(&file);
     record_slow_file(
         started,
-        params.slow_files_ms,
+        ctx.slow_files_ms,
         &file.rel_path,
         &mut acc.slow_files,
     );
@@ -549,6 +573,12 @@ fn observe_untouched_workspace_imports(
     }
     let (_ws_root, all_ws_paths) = discover_workspace_candidates(canonical_root, reach_cfg)
         .map_err(|e| ScanError::Engine(e.to_string()))?;
+    if all_ws_paths.is_empty() {
+        return Ok(());
+    }
+    if all_ws_paths.len() > 1 {
+        ensure_bounded_rayon_pool();
+    }
     all_ws_paths
         .into_par_iter()
         .for_each(|(abs_path, rel_path)| {
@@ -579,6 +609,15 @@ fn collect_weight_components(
     max_file_bytes: u64,
 ) -> Vec<SbomComponent> {
     weight_paths.sort_by(|a, b| a.1.cmp(&b.1));
+    if weight_paths.len() <= 1 {
+        return weight_paths
+            .into_iter()
+            .filter_map(|(abs_path, rel_path)| {
+                extract_aibom_from_weight_file(canonical_root, &abs_path, &rel_path, max_file_bytes)
+            })
+            .collect();
+    }
+    ensure_bounded_rayon_pool();
     weight_paths
         .into_par_iter()
         .filter_map(|(abs_path, rel_path)| {
@@ -679,34 +718,55 @@ fn generate_vex_workspace_sbom(inputs: VexSbomInputs<'_>) -> Result<SbomOutput, 
         }
     }
     let plan = builder.build();
-    let (src_count, aibom_extractions) = inputs
-        .source_paths
-        .into_par_iter()
-        .fold(
-            || (0usize, Vec::new()),
-            |(mut count, mut exts), (abs_path, rel_path)| {
-                if let Some(f) = load_scanned_file(
-                    inputs.canonical_root,
-                    &abs_path,
-                    rel_path,
-                    inputs.max_file_bytes,
-                ) {
-                    count += 1;
-                    if include_aibom {
-                        exts.push((f.rel_path.clone(), extract_aibom_from_file(&f)));
-                    }
-                    plan.observe_source_file(&f);
+    let (src_count, aibom_extractions) = if inputs.source_paths.len() <= 1 {
+        let mut count = 0usize;
+        let mut exts = Vec::new();
+        for (abs_path, rel_path) in inputs.source_paths {
+            if let Some(f) = load_scanned_file(
+                inputs.canonical_root,
+                &abs_path,
+                rel_path,
+                inputs.max_file_bytes,
+            ) {
+                count += 1;
+                if include_aibom {
+                    exts.push((f.rel_path.clone(), extract_aibom_from_file(&f)));
                 }
-                (count, exts)
-            },
-        )
-        .reduce(
-            || (0usize, Vec::new()),
-            |(lc, mut le), (rc, mut re)| {
-                le.append(&mut re);
-                (lc + rc, le)
-            },
-        );
+                plan.observe_source_file(&f);
+            }
+        }
+        (count, exts)
+    } else {
+        ensure_bounded_rayon_pool();
+        inputs
+            .source_paths
+            .into_par_iter()
+            .fold(
+                || (0usize, Vec::new()),
+                |(mut count, mut exts), (abs_path, rel_path)| {
+                    if let Some(f) = load_scanned_file(
+                        inputs.canonical_root,
+                        &abs_path,
+                        rel_path,
+                        inputs.max_file_bytes,
+                    ) {
+                        count += 1;
+                        if include_aibom {
+                            exts.push((f.rel_path.clone(), extract_aibom_from_file(&f)));
+                        }
+                        plan.observe_source_file(&f);
+                    }
+                    (count, exts)
+                },
+            )
+            .reduce(
+                || (0usize, Vec::new()),
+                |(lc, mut le), (rc, mut re)| {
+                    le.append(&mut re);
+                    (lc + rc, le)
+                },
+            )
+    };
     files_scanned += src_count + inputs.weight_components.len();
     let (_findings, mut report) = plan.finish_with_sbom();
     finalize_sbom_aibom(
@@ -723,17 +783,59 @@ fn generate_vex_workspace_sbom(inputs: VexSbomInputs<'_>) -> Result<SbomOutput, 
     })
 }
 
-fn stream_scan_candidates(params: &StreamScanParams<'_>) -> Result<StreamAcc, ScanError> {
+fn scan_source_paths(
+    ctx: &ScanCandidateCtx<'_>,
+    source_paths: Vec<(PathBuf, PathBuf)>,
+    sca_plan: &uirapia_sca::ScaWatchPlan,
+) -> StreamAcc {
+    if source_paths.len() <= 1 {
+        let mut worker = StreamAcc::default();
+        for (abs_path, rel_path) in source_paths {
+            scan_candidate_into(ctx, &abs_path, rel_path, &mut worker, |file| {
+                sca_plan.observe_source_file(file);
+            });
+        }
+        return worker;
+    }
+    ensure_bounded_rayon_pool();
+    source_paths
+        .into_par_iter()
+        .fold(StreamAcc::default, |mut worker, (abs_path, rel_path)| {
+            scan_candidate_into(ctx, &abs_path, rel_path, &mut worker, |file| {
+                sca_plan.observe_source_file(file);
+            });
+            worker
+        })
+        .reduce(StreamAcc::default, |mut left, mut right| {
+            left.files_scanned += right.files_scanned;
+            left.findings.append(&mut right.findings);
+            left.aibom_extractions.append(&mut right.aibom_extractions);
+            left.skipped_long_line_files
+                .append(&mut right.skipped_long_line_files);
+            left.slow_files.append(&mut right.slow_files);
+            left
+        })
+}
+
+fn stream_scan_candidates(params: StreamScanParams<'_>) -> Result<StreamAcc, ScanError> {
+    let ctx = ScanCandidateCtx {
+        canonical_root: params.canonical_root,
+        max_file_bytes: params.max_file_bytes,
+        max_line_bytes: params.max_line_bytes,
+        slow_files_ms: params.slow_files_ms,
+        collect_sbom: params.collect_sbom,
+        custom_rules: params.custom_rules,
+    };
     let mut lockfile_paths = Vec::new();
     let mut source_paths = Vec::with_capacity(params.candidate_paths.len());
-    for pair in params.candidate_paths.iter().cloned() {
+    for pair in params.candidate_paths {
         if uirapia_sca::is_lockfile_path(&pair.1) {
             lockfile_paths.push(pair);
         } else {
             source_paths.push(pair);
         }
     }
-    let weight_paths = if params.collect_sbom {
+    let weight_paths = if ctx.collect_sbom {
         source_paths
             .iter()
             .filter(|(_, rel)| is_binary_model_weight_path(rel))
@@ -751,49 +853,30 @@ fn stream_scan_candidates(params: &StreamScanParams<'_>) -> Result<StreamAcc, Sc
             HashSet::new()
         };
 
-    let mut sca_builder = if let Some(extra) = params.preloaded_advisories.clone() {
-        uirapia_sca::ScaWatchBuilder::from_extra_advisories(extra, params.collect_sbom)
+    let mut sca_builder = if let Some(extra) = params.preloaded_advisories {
+        uirapia_sca::ScaWatchBuilder::from_extra_advisories(extra, ctx.collect_sbom)
     } else {
-        uirapia_sca::ScaWatchBuilder::new_with_inventory(
-            params.advisory_db_path,
-            params.collect_sbom,
-        )
-        .map_err(ScanError::ConfigOrInput)?
+        uirapia_sca::ScaWatchBuilder::new_with_inventory(params.advisory_db_path, ctx.collect_sbom)
+            .map_err(ScanError::ConfigOrInput)?
     };
     let mut lockfile_acc = StreamAcc::default();
     for (abs_path, rel_path) in lockfile_paths {
-        scan_candidate_into(params, &abs_path, rel_path, &mut lockfile_acc, |file| {
+        scan_candidate_into(&ctx, &abs_path, rel_path, &mut lockfile_acc, |file| {
             sca_builder.ingest_lockfile(file);
         });
     }
 
     let sca_plan = sca_builder.build();
-    let mut acc = source_paths
-        .into_par_iter()
-        .fold(StreamAcc::default, |mut worker, (abs_path, rel_path)| {
-            scan_candidate_into(params, &abs_path, rel_path, &mut worker, |file| {
-                sca_plan.observe_source_file(file);
-            });
-            worker
-        })
-        .reduce(StreamAcc::default, |mut left, mut right| {
-            left.files_scanned += right.files_scanned;
-            left.findings.append(&mut right.findings);
-            left.aibom_extractions.append(&mut right.aibom_extractions);
-            left.skipped_long_line_files
-                .append(&mut right.skipped_long_line_files);
-            left.slow_files.append(&mut right.slow_files);
-            left
-        });
+    let mut acc = scan_source_paths(&ctx, source_paths, &sca_plan);
 
     if let Some(reach_cfg) = params.diff_reachability_cfg
         && has_changed_lockfiles
     {
         observe_untouched_workspace_imports(
-            params.canonical_root,
+            ctx.canonical_root,
             reach_cfg,
-            params.max_file_bytes,
-            params.max_line_bytes,
+            ctx.max_file_bytes,
+            ctx.max_line_bytes,
             &seen_source_rels,
             &sca_plan,
         )?;
@@ -1058,7 +1141,7 @@ pub(crate) fn execute_scan(inv: &ScanInvocation) -> Result<ScanReport, ScanError
         cfg
     });
 
-    let acc = stream_scan_candidates(&StreamScanParams {
+    let acc = stream_scan_candidates(StreamScanParams {
         canonical_root: &prep.canonical_root,
         candidate_paths: prep.candidate_paths,
         max_file_bytes: prep.max_file_bytes,
@@ -1198,6 +1281,41 @@ mod tests {
     use uirapia_core::{BaselineEntry, Confidence, CweId, EngineKind, SourcePosition};
 
     use super::*;
+
+    #[test]
+    fn resolve_scan_thread_count_clamps_default_and_honors_valid_env_override() {
+        assert_eq!(resolve_scan_thread_count(None, 0), 1);
+        assert_eq!(resolve_scan_thread_count(None, 1), 1);
+        assert_eq!(resolve_scan_thread_count(None, 4), 4);
+        assert_eq!(resolve_scan_thread_count(None, 8), 8);
+        assert_eq!(resolve_scan_thread_count(None, 16), 16);
+        assert_eq!(
+            resolve_scan_thread_count(None, 32),
+            MAX_DEFAULT_SCAN_THREADS
+        );
+        assert_eq!(
+            resolve_scan_thread_count(None, 64),
+            MAX_DEFAULT_SCAN_THREADS
+        );
+        assert_eq!(
+            resolve_scan_thread_count(None, 128),
+            MAX_DEFAULT_SCAN_THREADS
+        );
+        assert_eq!(resolve_scan_thread_count(Some("4"), 32), 4);
+        assert_eq!(resolve_scan_thread_count(Some(" 32 "), 32), 32);
+        assert_eq!(
+            resolve_scan_thread_count(Some(""), 32),
+            MAX_DEFAULT_SCAN_THREADS
+        );
+        assert_eq!(
+            resolve_scan_thread_count(Some("0"), 32),
+            MAX_DEFAULT_SCAN_THREADS
+        );
+        assert_eq!(
+            resolve_scan_thread_count(Some("abc"), 32),
+            MAX_DEFAULT_SCAN_THREADS
+        );
+    }
 
     #[test]
     fn scrub_cross_engine_snippets_masks_sca_snippet_and_message() {

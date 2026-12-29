@@ -122,7 +122,7 @@ thread_local! {
 }
 
 /// Parses `file` once with `language` and invokes `walk` on the root AST node.
-/// Giant files (`> 128 KiB`) run under a bounded concurrency gate with an ephemeral `Parser`
+/// Giant files (`> 256 KiB`) run under a bounded concurrency gate with an ephemeral `Parser`
 /// that is freed along with its `Tree` before releasing the permit.
 pub(crate) fn with_parsed_tree<F>(file: &ScannedFile, language: &Language, walk: F) -> Vec<Finding>
 where

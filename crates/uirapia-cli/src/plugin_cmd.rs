@@ -26,10 +26,10 @@ use crate::cli_args::{
     ColorChoice, TextOrJsonFormat, format_invalid_value, format_unknown_option, has_help_flag,
     split_option_arg, take_value,
 };
-use crate::io_out::{OutputDest, write_rendered_output};
+use crate::io_out::OutputDest;
 use crate::scan_engine::{ScanReport, finalize_findings};
 use crate::workspace_ctx::{ScanError, all_builtin_rules, resolve_default_baseline};
-use crate::{CliError, OutputFormat, render_scan_report};
+use crate::{CliError, OutputFormat, write_scan_report};
 
 const PLUGIN_LIST_VALUE_FLAGS: &[&str] = &["--plugin-dir", "--format", "-f"];
 const PLUGIN_TRUST_VALUE_FLAGS: &[&str] = &["--name", "--version", "--description", "--plugin-dir"];
@@ -1656,8 +1656,7 @@ fn cmd_plugin_run(args: &[String]) -> Result<ExitCode, CliError> {
     };
 
     let color = parsed.color.should_color(parsed.output.is_stdout());
-    let rendered = render_scan_report(parsed.fmt, &report, color)?;
-    write_rendered_output(&parsed.output, &rendered, true)?;
+    write_scan_report(parsed.fmt, &report, color, &parsed.output)?;
 
     let blocking = report
         .findings

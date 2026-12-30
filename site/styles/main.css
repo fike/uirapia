@@ -2004,6 +2004,16 @@ dialog::backdrop {
   text-decoration: underline;
 }
 
+/* WCAG 2.2 SC 2.5.8: standalone landing meta/footer links get a >= 24px
+ * tall tap box without changing the visual text size or hierarchy. */
+.install-console-foot a,
+.plate-footer a,
+.footer-links a {
+  display: inline-flex;
+  align-items: center;
+  min-block-size: 24px;
+}
+
 .not-found-body {
   padding: clamp(1.5rem, 4vw, 2.5rem);
 }

@@ -456,3 +456,51 @@ fn triage_vex_fails_closed_on_corrupt_config_and_omitted_or_downgraded_ssvc() {
         assert!(!ws_sym.join(".uirapia-baseline.json").exists());
     }
 }
+
+#[test]
+fn triage_vex_requires_verifiable_fix_evidence_for_status_fixed() {
+    let Ok(dir) = TempDir::new() else {
+        return;
+    };
+    let home = dir.path().join("home");
+    let ws = dir.path().join("ws");
+    assert!(fs::create_dir_all(&home).is_ok());
+    assert!(fs::create_dir_all(&ws).is_ok());
+    assert!(
+        fs::write(
+            ws.join("uirapia.toml"),
+            "[context]\ninternet_exposed = true\nmission_impact = \"high\"\n"
+        )
+        .is_ok()
+    );
+
+    let fp = "a".repeat(64);
+    let bad = [serde_json::json!({
+        "fingerprint": fp,
+        "rule_id": "UIRAPIA-PY-001",
+        "status": "fixed",
+        "justification": "fixed it ok"
+    })];
+    let Some(resps_bad) = call_mcp_triage(&home, &ws, &bad) else {
+        return;
+    };
+    if let Some(resp) = resps_bad.first() {
+        assert!(is_mcp_tool_error(resp));
+        assert!(tool_text(resp).contains("remediation evidence"));
+    }
+    assert!(!ws.join(".uirapia-baseline.json").exists());
+
+    let good = [serde_json::json!({
+        "fingerprint": fp,
+        "rule_id": "UIRAPIA-PY-001",
+        "status": "fixed",
+        "justification": "Fixed in commit a1b2c3d (upgraded to 2.3.1)"
+    })];
+    let Some(resps_good) = call_mcp_triage(&home, &ws, &good) else {
+        return;
+    };
+    if let Some(resp) = resps_good.first() {
+        assert!(!is_mcp_tool_error(resp), "{}", tool_text(resp));
+    }
+    assert!(ws.join(".uirapia-baseline.json").is_file());
+}

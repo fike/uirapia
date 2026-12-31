@@ -281,10 +281,89 @@ fn detect_format_and_validate(
     Ok(detected)
 }
 
+fn is_hex_sha_token(tok: &str) -> bool {
+    let trimmed = tok
+        .strip_prefix("sha:")
+        .or_else(|| tok.strip_prefix("rev:"))
+        .unwrap_or(tok);
+    (7..=40).contains(&trimmed.len())
+        && trimmed.bytes().all(|b| b.is_ascii_hexdigit())
+        && trimmed.bytes().any(|b| b.is_ascii_digit())
+        && trimmed
+            .bytes()
+            .any(|b| matches!(b, b'a'..=b'f' | b'A'..=b'F'))
+}
+
+fn is_issue_or_advisory_ref(tok: &str) -> bool {
+    if let Some(rest) = tok.strip_prefix('#') {
+        return !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_digit());
+    }
+    let upper = tok.to_ascii_uppercase();
+    if let Some(rest) = upper.strip_prefix("CVE-") {
+        let mut parts = rest.split('-');
+        return parts
+            .next()
+            .is_some_and(|y| y.len() == 4 && y.bytes().all(|b| b.is_ascii_digit()))
+            && parts
+                .next()
+                .is_some_and(|n| n.len() >= 4 && n.bytes().all(|b| b.is_ascii_digit()))
+            && parts.next().is_none();
+    }
+    if let Some(rest) = upper.strip_prefix("GHSA-") {
+        return rest.len() >= 4 && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-');
+    }
+    if let Some((prefix, num)) = tok.split_once('-') {
+        return (2..=10).contains(&prefix.len())
+            && prefix.bytes().all(|b| b.is_ascii_uppercase())
+            && !num.is_empty()
+            && num.bytes().all(|b| b.is_ascii_digit());
+    }
+    false
+}
+
+fn is_version_token(tok: &str) -> bool {
+    let s = tok
+        .strip_prefix('v')
+        .or_else(|| tok.strip_prefix('V'))
+        .unwrap_or(tok);
+    let mut parts = s.split('.');
+    let Some(major) = parts.next() else {
+        return false;
+    };
+    let Some(minor) = parts.next() else {
+        return false;
+    };
+    let has_v_prefix = tok.starts_with(['v', 'V']);
+    let patch_ok = match parts.next() {
+        Some(patch) => {
+            !patch.is_empty()
+                && patch.bytes().take_while(u8::is_ascii_digit).count() > 0
+                && (parts.next().is_none())
+        }
+        None => has_v_prefix,
+    };
+    !major.is_empty()
+        && major.bytes().all(|b| b.is_ascii_digit())
+        && !minor.is_empty()
+        && minor.bytes().all(|b| b.is_ascii_digit())
+        && patch_ok
+}
+
+fn has_verifiable_fix_evidence(justification: &str) -> bool {
+    justification
+        .split(|c: char| {
+            c.is_ascii_whitespace() || matches!(c, '(' | ')' | '[' | ']' | ',' | ';' | '"' | '\'')
+        })
+        .map(|tok| tok.trim_end_matches(['.', '!']))
+        .filter(|tok| !tok.is_empty())
+        .any(|tok| is_hex_sha_token(tok) || is_issue_or_advisory_ref(tok) || is_version_token(tok))
+}
+
 fn resolve_triage_ssvc_decision(
     requested: Option<&str>,
     status: &str,
     vex_justification: Option<&str>,
+    justification: &str,
     asset_context: uirapia_core::ContextSectionConfig,
 ) -> Result<SsvcDecision, String> {
     let ssvc_decision = match requested {
@@ -307,6 +386,12 @@ fn resolve_triage_ssvc_decision(
     if status == "not_affected" && vex_justification.is_none() {
         return Err(
             "refusing to suppress a finding as `not_affected` without an explicit OpenVEX `vex_justification` code (required to prevent bypassing SSVC `Act` triage guards, e.g. `vulnerable_code_not_in_execute_path`)"
+                .to_string(),
+        );
+    }
+    if status == "fixed" && !has_verifiable_fix_evidence(justification) {
+        return Err(
+            "refusing to suppress a finding as `fixed` without verifiable remediation evidence in `justification` (include a commit SHA, PR/issue ID like `#123`, advisory ID, or patched version like `v1.2.3` to prevent bypassing SSVC `Act` triage guards)"
                 .to_string(),
         );
     }
@@ -336,6 +421,7 @@ pub(crate) fn record_confined_triage(
         req.ssvc_decision.as_deref(),
         status,
         vex_justification,
+        &justification,
         asset_context,
     )?;
     let bod_26_04_sla = ssvc_decision.bod_26_04_sla();
@@ -855,68 +941,103 @@ mod tests {
         };
         let internal_med = uirapia_core::ContextSectionConfig::default();
 
-        assert!(resolve_triage_ssvc_decision(None, "not_affected", None, exposed_high).is_err());
+        let f = resolve_triage_ssvc_decision;
+        assert!(f(None, "not_affected", None, "vague note", exposed_high).is_err());
         assert!(
-            resolve_triage_ssvc_decision(Some("track"), "not_affected", None, exposed_high)
-                .is_err()
-        );
-        assert!(resolve_triage_ssvc_decision(None, "not_affected", None, internal_med).is_err());
-        assert_eq!(
-            resolve_triage_ssvc_decision(
-                None,
-                "not_affected",
-                Some("vulnerable_code_not_in_execute_path"),
-                exposed_high,
-            ),
-            Ok(SsvcDecision::Track)
-        );
-        assert_eq!(
-            resolve_triage_ssvc_decision(
+            f(
                 Some("track"),
                 "not_affected",
-                Some("vulnerable_code_not_in_execute_path"),
-                exposed_high,
+                None,
+                "vague note",
+                exposed_high
+            )
+            .is_err()
+        );
+        assert!(f(None, "not_affected", None, "vague note", internal_med).is_err());
+        let vj = Some("vulnerable_code_not_in_execute_path");
+        assert_eq!(
+            f(None, "not_affected", vj, "unused code path", exposed_high),
+            Ok(SsvcDecision::Track)
+        );
+        assert_eq!(
+            f(
+                Some("track"),
+                "not_affected",
+                vj,
+                "unused path",
+                exposed_high
             ),
             Ok(SsvcDecision::Track)
         );
         assert_eq!(
-            resolve_triage_ssvc_decision(None, "fixed", None, exposed_high),
-            Ok(SsvcDecision::Track)
-        );
-        assert_eq!(
-            resolve_triage_ssvc_decision(None, "under_investigation", None, exposed_high),
+            f(
+                None,
+                "under_investigation",
+                None,
+                "investigating",
+                exposed_high
+            ),
             Ok(SsvcDecision::TrackStar)
         );
         assert_eq!(
-            resolve_triage_ssvc_decision(None, "affected", None, exposed_high),
+            f(None, "affected", None, "confirmed", exposed_high),
             Ok(SsvcDecision::Act)
         );
         assert_eq!(
-            resolve_triage_ssvc_decision(None, "affected", None, exposed_med),
+            f(None, "affected", None, "confirmed", exposed_med),
             Ok(SsvcDecision::Attend)
         );
         assert_eq!(
-            resolve_triage_ssvc_decision(None, "affected", None, internal_high),
+            f(None, "affected", None, "confirmed", internal_high),
             Ok(SsvcDecision::Attend)
         );
         assert_eq!(
-            resolve_triage_ssvc_decision(None, "affected", None, internal_med),
+            f(None, "affected", None, "confirmed", internal_med),
             Ok(SsvcDecision::Attend)
         );
+        assert!(f(Some("bogus"), "affected", None, "confirmed", internal_med).is_err());
         assert!(
-            resolve_triage_ssvc_decision(Some("bogus"), "affected", None, internal_med).is_err()
+            f(
+                Some("act"),
+                "not_affected",
+                None,
+                "vague note",
+                internal_med
+            )
+            .is_err()
+        );
+        assert_eq!(
+            f(Some("act"), "not_affected", vj, "unused path", internal_med),
+            Ok(SsvcDecision::Act)
+        );
+    }
+
+    #[test]
+    fn resolve_triage_ssvc_decision_guards_status_fixed() {
+        let exposed_high = uirapia_core::ContextSectionConfig {
+            internet_exposed: true,
+            mission_impact: MissionImpact::High,
+        };
+        assert!(
+            resolve_triage_ssvc_decision(None, "fixed", None, "fixed it ok", exposed_high).is_err()
         );
         assert!(
-            resolve_triage_ssvc_decision(Some("act"), "not_affected", None, internal_med).is_err()
+            resolve_triage_ssvc_decision(Some("track"), "fixed", None, "fixed it ok", exposed_high)
+                .is_err()
         );
         assert_eq!(
             resolve_triage_ssvc_decision(
-                Some("act"),
-                "not_affected",
-                Some("vulnerable_code_not_in_execute_path"),
-                internal_med,
+                None,
+                "fixed",
+                None,
+                "Fixed in commit a1b2c3d (upgraded to 2.3.1)",
+                exposed_high
             ),
-            Ok(SsvcDecision::Act)
+            Ok(SsvcDecision::Track)
+        );
+        assert_eq!(
+            resolve_triage_ssvc_decision(None, "fixed", None, "Patched in PR #42", exposed_high),
+            Ok(SsvcDecision::Track)
         );
     }
 

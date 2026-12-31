@@ -390,7 +390,7 @@ fn mcp_triage_vex_roundtrips_into_mcp_sbom_cyclonedx_with_vex() {
         concat!(
             "{{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"initialize\",\"params\":{{}}}}\n",
             "{{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{{\"name\":\"uirapia_triage_vex\",\"arguments\":{{\"fingerprint\":\"{fp_openssl}\",\"rule_id\":\"UIRAPIA-SCA-001\",\"status\":\"not_affected\",\"vex_justification\":\"inline_mitigations_already_exist\",\"justification\":\"Mutual TLS validation rejects untrusted ASN.1 chains\"}}}}}}\n",
-            "{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{{\"name\":\"uirapia_triage_vex\",\"arguments\":{{\"fingerprint\":\"{fp_requests}\",\"rule_id\":\"UIRAPIA-SCA-001\",\"status\":\"fixed\",\"justification\":\"Upgraded internal vendored wheel to patched release\"}}}}}}\n",
+            "{{\"jsonrpc\":\"2.0\",\"id\":3,\"method\":\"tools/call\",\"params\":{{\"name\":\"uirapia_triage_vex\",\"arguments\":{{\"fingerprint\":\"{fp_requests}\",\"rule_id\":\"UIRAPIA-SCA-001\",\"status\":\"fixed\",\"justification\":\"Upgraded internal vendored wheel to patched release v2.3.1 (PR #42)\"}}}}}}\n",
             "{{\"jsonrpc\":\"2.0\",\"id\":4,\"method\":\"tools/call\",\"params\":{{\"name\":\"uirapia_triage_vex\",\"arguments\":{{\"fingerprint\":\"{fp_lodash}\",\"rule_id\":\"UIRAPIA-SCA-001\",\"status\":\"affected\",\"justification\":\"Dynamic plugin executes lodash template helper\"}}}}}}\n",
             "{{\"jsonrpc\":\"2.0\",\"id\":5,\"method\":\"tools/call\",\"params\":{{\"name\":\"uirapia_sbom\",\"arguments\":{{\"path\":\".\",\"format\":\"cyclonedx\",\"with_vex\":true}}}}}}\n"
         ),

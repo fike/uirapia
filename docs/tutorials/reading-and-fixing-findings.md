@@ -155,7 +155,7 @@ Suppression is for **verified, reviewed exceptions**—never to silence CI just 
 | Situation | Recommended Action | Blocks CI? |
 | :--- | :--- | :--- |
 | Real bug in your code or reachable dependency | **Fix the code or upgrade the package** (Step 3). | Until fixed |
-| Transitive `CVE` verified unreachable in your app | Record an `OpenVEX v0.2.0` statement (`status: "not_affected"`, `vex_justification: "vulnerable_code_not_in_execute_path"`). | No (audited) |
+| Transitive `CVE` verified not reachable in your app | Record an `OpenVEX v0.2.0` statement (`status: "not_affected"`, `vex_justification: "vulnerable_code_not_in_execute_path"`). | No (audited) |
 | Approved non-security exception (e.g., `MD5` used only for cache sharding) | Record its 64-hex `fingerprint` in `.uirapia-baseline.json` with a clear `justification`. | No (audited) |
 | Still investigating ownership or impact | Record `status: "under_investigation"` in `.uirapia-baseline.json` or `OpenVEX`. | **Yes** (fail-closed) |
 

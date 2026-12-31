@@ -579,7 +579,15 @@ fn build_cdx_analysis(vuln: &SbomVulnerability, policy: Option<&VexPolicy>) -> C
             state: "in_triage".to_string(),
             justification: None,
             detail: Some(
-                "Package is imported in workspace source files (Uirapia import reachability)."
+                "Package is directly imported in workspace source files (Uirapia import reachability)."
+                    .to_string(),
+            ),
+        },
+        ReachabilityProvenance::TransitiveImport => CdxAnalysis {
+            state: "in_triage".to_string(),
+            justification: None,
+            detail: Some(
+                "Package is not directly imported, but is a transitive dependency of an imported package (Uirapia import reachability)."
                     .to_string(),
             ),
         },
@@ -587,7 +595,7 @@ fn build_cdx_analysis(vuln: &SbomVulnerability, policy: Option<&VexPolicy>) -> C
             state: "not_affected".to_string(),
             justification: Some("code_not_reachable".to_string()),
             detail: Some(
-                "Package is locked in manifest but not imported in workspace source files."
+                "Package is locked in manifest and not directly imported in workspace source files."
                     .to_string(),
             ),
         },
@@ -607,6 +615,7 @@ fn map_cdx_vulnerability(vuln: &SbomVulnerability, policy: Option<&VexPolicy>) -
     let cwes = vuln.cwe.map(CweId::number).into_iter().collect();
     let reachable_str = match vuln.effective_reachability() {
         ReachabilityProvenance::DirectImport => "true",
+        ReachabilityProvenance::TransitiveImport => "transitive",
         ReachabilityProvenance::NotImported => "false",
         _ => "unknown",
     };

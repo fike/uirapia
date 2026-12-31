@@ -199,6 +199,72 @@ fn osv_vuln_iri(vuln_name: &str) -> Option<String> {
     }
 }
 
+type OpenVexOutcome = (
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
+
+fn reachability_openvex_fields(vuln: &SbomVulnerability) -> OpenVexOutcome {
+    match vuln.effective_reachability() {
+        ReachabilityProvenance::NotImported => (
+            "not_affected".to_string(),
+            None,
+            Some("vulnerable_code_not_in_execute_path".to_string()),
+            Some(format!(
+                "Dependency `{}` is locked in `{}` but no workspace source imports reference this package (uirapia fingerprint: {}).",
+                sanitize_snippet(&vuln.package_name),
+                sanitize_snippet(&vuln.manifest_path),
+                vuln.fingerprint
+            )),
+            None,
+        ),
+        ReachabilityProvenance::TransitiveImport => (
+            "under_investigation".to_string(),
+            Some(format!(
+                "Dependency `{}` in `{}` is not directly imported, but is pulled in transitively by a directly imported package (uirapia fingerprint: {}).",
+                sanitize_snippet(&vuln.package_name),
+                sanitize_snippet(&vuln.manifest_path),
+                vuln.fingerprint
+            )),
+            None,
+            None,
+            None,
+        ),
+        ReachabilityProvenance::DirectImport => {
+            let clean_fixed = sanitize_snippet(&vuln.fixed_version);
+            let action = if clean_fixed.is_empty() || clean_fixed == "999999.0.0" {
+                format!(
+                    "No upstream fix available yet for `{}` (`{}`) (uirapia fingerprint: {}).",
+                    sanitize_snippet(&vuln.package_name),
+                    sanitize_snippet(&vuln.installed_version),
+                    vuln.fingerprint
+                )
+            } else {
+                format!(
+                    "Upgrade `{}` from `{}` to >= `{clean_fixed}` (uirapia fingerprint: {}).",
+                    sanitize_snippet(&vuln.package_name),
+                    sanitize_snippet(&vuln.installed_version),
+                    vuln.fingerprint
+                )
+            };
+            ("affected".to_string(), None, None, None, Some(action))
+        }
+        _ => (
+            "under_investigation".to_string(),
+            Some(format!(
+                "Package is present in artifact/image; source reachability was not analyzed (uirapia fingerprint: {}).",
+                vuln.fingerprint
+            )),
+            None,
+            None,
+            None,
+        ),
+    }
+}
+
 fn build_statement_for_vuln(
     vuln: &SbomVulnerability,
     policy: Option<&VexPolicy>,
@@ -239,49 +305,7 @@ fn build_statement_for_vuln(
             other => (other.to_string(), Some(with_fp), None, None, None),
         }
     } else {
-        match vuln.effective_reachability() {
-            ReachabilityProvenance::NotImported => (
-                "not_affected".to_string(),
-                None,
-                Some("vulnerable_code_not_in_execute_path".to_string()),
-                Some(format!(
-                    "Dependency `{}` is locked in `{}` but no workspace source imports reference this package (uirapia fingerprint: {}).",
-                    sanitize_snippet(&vuln.package_name),
-                    sanitize_snippet(&vuln.manifest_path),
-                    vuln.fingerprint
-                )),
-                None,
-            ),
-            ReachabilityProvenance::DirectImport => {
-                let clean_fixed = sanitize_snippet(&vuln.fixed_version);
-                let action = if clean_fixed.is_empty() || clean_fixed == "999999.0.0" {
-                    format!(
-                        "No upstream fix available yet for `{}` (`{}`) (uirapia fingerprint: {}).",
-                        sanitize_snippet(&vuln.package_name),
-                        sanitize_snippet(&vuln.installed_version),
-                        vuln.fingerprint
-                    )
-                } else {
-                    format!(
-                        "Upgrade `{}` from `{}` to >= `{clean_fixed}` (uirapia fingerprint: {}).",
-                        sanitize_snippet(&vuln.package_name),
-                        sanitize_snippet(&vuln.installed_version),
-                        vuln.fingerprint
-                    )
-                };
-                ("affected".to_string(), None, None, None, Some(action))
-            }
-            _ => (
-                "under_investigation".to_string(),
-                Some(format!(
-                    "Package is present in artifact/image; source reachability was not analyzed (uirapia fingerprint: {}).",
-                    vuln.fingerprint
-                )),
-                None,
-                None,
-                None,
-            ),
-        }
+        reachability_openvex_fields(vuln)
     };
 
     OpenVexStatement {

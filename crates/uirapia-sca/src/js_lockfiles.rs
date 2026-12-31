@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 
 use uirapia_core::{ScannedFile, SourcePosition};
 
-use crate::lockfiles::{MAX_LOCKFILE_DEPENDENCIES, ParsedDependency};
+use crate::lockfiles::{MAX_LOCKFILE_DEPENDENCIES, ParsedDependency, ParsedLockfile, push_edge};
 
 const MAX_KEY_BYTES: usize = 512;
 const MAX_BUN_LOCK_BYTES: usize = 16 * 1024 * 1024;
@@ -187,10 +187,47 @@ fn extract_pnpm_mapping_key(line: &str) -> Option<&str> {
     None
 }
 
-pub(crate) fn parse_pnpm_lock_yaml(file: &ScannedFile) -> Vec<ParsedDependency> {
-    let mut out = Vec::new();
+fn handle_pnpm_importer_line(
+    raw_line: &str,
+    in_root_importer: &mut bool,
+    in_root_deps: &mut bool,
+    direct_roots: &mut BTreeSet<String>,
+) {
+    if let Some(after2) = raw_line.strip_prefix("  ")
+        && !after2.starts_with([' ', '\t'])
+    {
+        let key = after2.split(':').next().unwrap_or("").trim();
+        *in_root_importer = key == "." || key == "'.'" || key == "\".\"";
+        *in_root_deps = false;
+    } else if *in_root_importer
+        && let Some(after4) = raw_line.strip_prefix("    ")
+        && !after4.starts_with([' ', '\t'])
+    {
+        let key = after4.split(':').next().unwrap_or("").trim();
+        *in_root_deps = matches!(
+            key,
+            "dependencies" | "devDependencies" | "optionalDependencies"
+        );
+    } else if *in_root_deps
+        && let Some(after6) = raw_line.strip_prefix("      ")
+        && !after6.starts_with([' ', '\t'])
+        && let Some(raw_dep) = extract_pnpm_mapping_key(after6)
+    {
+        let dep = strip_matching_quotes(raw_dep);
+        if is_valid_npm_pkg_name(dep) {
+            direct_roots.insert(dep.to_string());
+        }
+    }
+}
+
+pub(crate) fn parse_pnpm_lock_yaml_graph(file: &ScannedFile) -> ParsedLockfile {
+    let mut graph = ParsedLockfile::default();
     let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
     let mut in_pkg_section = false;
+    let mut in_importers = false;
+    let mut in_root_importer = false;
+    let mut in_root_deps = false;
+    let mut in_pkg_deps = false;
     let mut pending: Option<PendingPnpmEntry> = None;
 
     for (idx, raw_line) in file.content.lines().enumerate() {
@@ -200,19 +237,33 @@ pub(crate) fn parse_pnpm_lock_yaml(file: &ScannedFile) -> Vec<ParsedDependency> 
             continue;
         }
         if !raw_line.starts_with([' ', '\t']) {
-            flush_pnpm_entry(&mut pending, &mut seen, &mut out);
+            flush_pnpm_entry(&mut pending, &mut seen, &mut graph.deps);
             let section = trimmed.split(" #").next().unwrap_or(trimmed).trim();
             in_pkg_section = section == "packages:" || section == "snapshots:";
+            in_importers = section == "importers:";
+            in_root_importer = false;
+            in_root_deps = false;
+            in_pkg_deps = false;
             continue;
         }
-        if !in_pkg_section || out.len() >= MAX_LOCKFILE_DEPENDENCIES {
+        if in_importers {
+            handle_pnpm_importer_line(
+                raw_line,
+                &mut in_root_importer,
+                &mut in_root_deps,
+                &mut graph.direct_roots,
+            );
+            continue;
+        }
+        if !in_pkg_section || graph.deps.len() >= MAX_LOCKFILE_DEPENDENCIES {
             continue;
         }
 
         if let Some(after2) = raw_line.strip_prefix("  ")
             && !after2.starts_with([' ', '\t'])
         {
-            flush_pnpm_entry(&mut pending, &mut seen, &mut out);
+            flush_pnpm_entry(&mut pending, &mut seen, &mut graph.deps);
+            in_pkg_deps = false;
             let Some(raw_key) = extract_pnpm_mapping_key(after2) else {
                 continue;
             };
@@ -229,6 +280,7 @@ pub(crate) fn parse_pnpm_lock_yaml(file: &ScannedFile) -> Vec<ParsedDependency> 
         {
             let key = k.trim();
             let val = v.split(" #").next().unwrap_or(v).trim();
+            in_pkg_deps = matches!(key, "dependencies" | "optionalDependencies");
             if key == "name" && cur.name.is_none() {
                 let candidate = strip_matching_quotes(val);
                 if is_valid_npm_pkg_name(candidate) {
@@ -241,11 +293,26 @@ pub(crate) fn parse_pnpm_lock_yaml(file: &ScannedFile) -> Vec<ParsedDependency> 
                 cur.version = Some(clean_ver);
                 cur.line = line_no;
             }
+        } else if in_pkg_deps
+            && let Some(after6) = raw_line.strip_prefix("      ")
+            && !after6.starts_with([' ', '\t'])
+            && let Some(parent) = pending.as_ref().and_then(|p| p.name.as_deref())
+            && let Some((raw_child, _)) = after6.split_once(':')
+        {
+            let child = strip_matching_quotes(raw_child);
+            if is_valid_npm_pkg_name(child) {
+                push_edge(&mut graph.edges, parent, child);
+            }
         }
     }
 
-    flush_pnpm_entry(&mut pending, &mut seen, &mut out);
-    out
+    flush_pnpm_entry(&mut pending, &mut seen, &mut graph.deps);
+    graph
+}
+
+#[cfg(test)]
+pub(crate) fn parse_pnpm_lock_yaml(file: &ScannedFile) -> Vec<ParsedDependency> {
+    parse_pnpm_lock_yaml_graph(file).deps
 }
 
 fn parse_yarn_header_pkg(raw_header: &str) -> Option<String> {
@@ -305,11 +372,12 @@ fn flush_yarn_entry(
     }
 }
 
-pub(crate) fn parse_yarn_lock(file: &ScannedFile) -> Vec<ParsedDependency> {
-    let mut out = Vec::new();
+pub(crate) fn parse_yarn_lock_graph(file: &ScannedFile) -> ParsedLockfile {
+    let mut graph = ParsedLockfile::default();
     let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
     let mut current_pkg: Option<String> = None;
     let mut current_ver: Option<(String, usize)> = None;
+    let mut in_deps = false;
 
     for (idx, raw_line) in file.content.lines().enumerate() {
         let line_no = idx + 1;
@@ -318,8 +386,14 @@ pub(crate) fn parse_yarn_lock(file: &ScannedFile) -> Vec<ParsedDependency> {
             continue;
         }
         if !raw_line.starts_with([' ', '\t']) {
-            flush_yarn_entry(&mut current_pkg, &mut current_ver, &mut seen, &mut out);
-            if out.len() >= MAX_LOCKFILE_DEPENDENCIES {
+            flush_yarn_entry(
+                &mut current_pkg,
+                &mut current_ver,
+                &mut seen,
+                &mut graph.deps,
+            );
+            in_deps = false;
+            if graph.deps.len() >= MAX_LOCKFILE_DEPENDENCIES {
                 break;
             }
             if trimmed == "__metadata:" {
@@ -334,12 +408,31 @@ pub(crate) fn parse_yarn_lock(file: &ScannedFile) -> Vec<ParsedDependency> {
         if current_pkg.is_none() {
             continue;
         }
+        if in_deps
+            && let Some(after4) = raw_line.strip_prefix("    ")
+            && !after4.starts_with([' ', '\t'])
+            && let Some(parent) = current_pkg.as_deref()
+        {
+            let raw_child = after4
+                .split(':')
+                .next()
+                .unwrap_or(after4)
+                .split_ascii_whitespace()
+                .next()
+                .unwrap_or("");
+            let child = strip_matching_quotes(raw_child);
+            if is_valid_npm_pkg_name(child) {
+                push_edge(&mut graph.edges, parent, child);
+            }
+            continue;
+        }
         let Some(field) = raw_line.strip_prefix("  ") else {
             continue;
         };
         if field.starts_with([' ', '\t']) {
             continue;
         }
+        in_deps = matches!(field.trim(), "dependencies:" | "optionalDependencies:");
         if field.starts_with("resolution:")
             && (field.contains("@workspace:")
                 || field.contains("@portal:")
@@ -348,6 +441,7 @@ pub(crate) fn parse_yarn_lock(file: &ScannedFile) -> Vec<ParsedDependency> {
         {
             current_pkg = None;
             current_ver = None;
+            in_deps = false;
             continue;
         }
         if let Some(raw_val) = field
@@ -359,8 +453,18 @@ pub(crate) fn parse_yarn_lock(file: &ScannedFile) -> Vec<ParsedDependency> {
         }
     }
 
-    flush_yarn_entry(&mut current_pkg, &mut current_ver, &mut seen, &mut out);
-    out
+    flush_yarn_entry(
+        &mut current_pkg,
+        &mut current_ver,
+        &mut seen,
+        &mut graph.deps,
+    );
+    graph
+}
+
+#[cfg(test)]
+pub(crate) fn parse_yarn_lock(file: &ScannedFile) -> Vec<ParsedDependency> {
+    parse_yarn_lock_graph(file).deps
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -757,11 +861,141 @@ fn parse_bun_package_spec(spec: &str, depth: usize) -> Option<(String, String)> 
     Some((lhs_name.to_string(), version))
 }
 
+fn collect_bun_dep_map_keys(
+    scanner: &mut JsoncScanner<'_>,
+    depth: usize,
+    mut on_key: impl FnMut(String),
+) -> bool {
+    if !scanner.skip_ws_and_comments() {
+        return false;
+    }
+    if scanner.peek() != Some(b'{') {
+        return scanner.skip_value(depth);
+    }
+    scanner.pos += 1;
+    let mut visited = 0usize;
+    loop {
+        if !scanner.skip_ws_and_comments() {
+            return false;
+        }
+        match scanner.peek() {
+            Some(b'}') => {
+                scanner.pos += 1;
+                return true;
+            }
+            Some(b'"') => {
+                visited += 1;
+                if visited > MAX_LOCKFILE_DEPENDENCIES {
+                    return false;
+                }
+                let dep_name = match scanner.read_bounded_string(MAX_KEY_BYTES) {
+                    BoundedStr::Valid(k, _) => is_valid_npm_pkg_name(&k).then_some(k),
+                    BoundedStr::TooLong => None,
+                    BoundedStr::Invalid => return false,
+                };
+                if !scanner.skip_ws_and_comments() || scanner.peek() != Some(b':') {
+                    return false;
+                }
+                scanner.pos += 1;
+                if let Some(name) = dep_name {
+                    on_key(name);
+                }
+                if !scanner.skip_value(depth + 1) {
+                    return false;
+                }
+                if !scanner.skip_ws_and_comments() {
+                    return false;
+                }
+                match scanner.peek() {
+                    Some(b',') => scanner.pos += 1,
+                    Some(b'}') => {
+                        scanner.pos += 1;
+                        return true;
+                    }
+                    _ => return false,
+                }
+            }
+            _ => return false,
+        }
+    }
+}
+
+fn parse_bun_meta_edges(
+    scanner: &mut JsoncScanner<'_>,
+    parent: &str,
+    edges: &mut Vec<(String, String)>,
+) -> bool {
+    if !scanner.skip_ws_and_comments() {
+        return false;
+    }
+    if scanner.peek() != Some(b'{') {
+        return scanner.skip_value(3);
+    }
+    scanner.pos += 1;
+    loop {
+        if !scanner.skip_ws_and_comments() {
+            return false;
+        }
+        match scanner.peek() {
+            Some(b'}') => {
+                scanner.pos += 1;
+                return true;
+            }
+            Some(b'"') => {
+                let is_dep_field = match scanner.read_bounded_string(MAX_KEY_BYTES) {
+                    BoundedStr::Valid(k, _) => matches!(
+                        k.as_str(),
+                        "dependencies" | "optionalDependencies" | "peerDependencies"
+                    ),
+                    BoundedStr::TooLong => false,
+                    BoundedStr::Invalid => return false,
+                };
+                if !scanner.skip_ws_and_comments() || scanner.peek() != Some(b':') {
+                    return false;
+                }
+                scanner.pos += 1;
+                if is_dep_field {
+                    if !collect_bun_dep_map_keys(scanner, 4, |child| {
+                        push_edge(edges, parent, &child);
+                    }) {
+                        return false;
+                    }
+                } else if !scanner.skip_value(4) {
+                    return false;
+                }
+                if !scanner.skip_ws_and_comments() {
+                    return false;
+                }
+                match scanner.peek() {
+                    Some(b',') => scanner.pos += 1,
+                    Some(b'}') => {
+                        scanner.pos += 1;
+                        return true;
+                    }
+                    _ => return false,
+                }
+            }
+            _ => return false,
+        }
+    }
+}
+
+fn split_bun_nested_parent(key: &str) -> Option<(&str, &str)> {
+    let (seg, after_first) = key.split_once('/')?;
+    if seg.starts_with('@') {
+        let (_pkg, rest) = after_first.split_once('/')?;
+        let parent_len = key.len().checked_sub(rest.len() + 1)?;
+        let parent = key.get(..parent_len)?;
+        return (!rest.is_empty()).then_some((parent, rest));
+    }
+    (!after_first.is_empty()).then_some((seg, after_first))
+}
+
 fn parse_bun_package_tuple(
     scanner: &mut JsoncScanner<'_>,
     valid_key: Option<&str>,
     seen: &mut BTreeSet<(String, String)>,
-    out: &mut Vec<ParsedDependency>,
+    graph: &mut ParsedLockfile,
 ) -> bool {
     if scanner.peek() != Some(b'[') {
         return scanner.skip_value(2);
@@ -781,16 +1015,57 @@ fn parse_bun_package_tuple(
                 BoundedStr::TooLong => None,
                 BoundedStr::Invalid => return false,
             };
-            if !scanner.skip_container_loop(vec![JsoncFrame::ArrCommaOrEnd], 2) {
-                return false;
+            let parsed_dep = spec_opt.as_ref().and_then(|(spec, line)| {
+                parse_bun_package_spec(spec, 0).map(|(n, v)| (n, v, *line))
+            });
+            if let (Some(key), Some((name, _, _))) = (valid_key, parsed_dep.as_ref())
+                && let Some((parent, _)) = split_bun_nested_parent(key)
+            {
+                let leaf_parent = parent
+                    .rsplit_once('/')
+                    .map_or(parent, |(p, s)| if p.starts_with('@') { parent } else { s });
+                push_edge(&mut graph.edges, leaf_parent, name);
+            }
+            let mut elem_idx = 0usize;
+            loop {
+                if !scanner.skip_ws_and_comments() {
+                    return false;
+                }
+                match scanner.peek() {
+                    Some(b']') => {
+                        scanner.pos += 1;
+                        break;
+                    }
+                    Some(b',') => {
+                        scanner.pos += 1;
+                        elem_idx += 1;
+                        if !scanner.skip_ws_and_comments() {
+                            return false;
+                        }
+                        if scanner.peek() == Some(b']') {
+                            scanner.pos += 1;
+                            break;
+                        }
+                        if elem_idx == 2
+                            && scanner.peek() == Some(b'{')
+                            && let Some((parent, _, _)) = parsed_dep.as_ref()
+                        {
+                            if !parse_bun_meta_edges(scanner, parent, &mut graph.edges) {
+                                return false;
+                            }
+                        } else if !scanner.skip_value(3) {
+                            return false;
+                        }
+                    }
+                    _ => return false,
+                }
             }
             if valid_key.is_some()
-                && out.len() < MAX_LOCKFILE_DEPENDENCIES
-                && let Some((spec, line)) = spec_opt
-                && let Some((name, version)) = parse_bun_package_spec(&spec, 0)
+                && graph.deps.len() < MAX_LOCKFILE_DEPENDENCIES
+                && let Some((name, version, line)) = parsed_dep
                 && seen.insert((name.clone(), version.clone()))
             {
-                out.push(ParsedDependency {
+                graph.deps.push(ParsedDependency {
                     name,
                     osv_package: None,
                     version,
@@ -809,7 +1084,7 @@ fn parse_bun_package_tuple(
 fn parse_bun_packages_object(
     scanner: &mut JsoncScanner<'_>,
     seen: &mut BTreeSet<(String, String)>,
-    out: &mut Vec<ParsedDependency>,
+    graph: &mut ParsedLockfile,
 ) -> bool {
     if !scanner.skip_ws_and_comments() {
         return false;
@@ -848,7 +1123,7 @@ fn parse_bun_packages_object(
                 if !scanner.skip_ws_and_comments() {
                     return false;
                 }
-                if !parse_bun_package_tuple(scanner, valid_key.as_deref(), seen, out) {
+                if !parse_bun_package_tuple(scanner, valid_key.as_deref(), seen, graph) {
                     return false;
                 }
                 if !scanner.skip_ws_and_comments() {
@@ -868,17 +1143,75 @@ fn parse_bun_packages_object(
     }
 }
 
-pub(crate) fn parse_bun_lock(file: &ScannedFile) -> Vec<ParsedDependency> {
+fn parse_bun_workspaces_object(
+    scanner: &mut JsoncScanner<'_>,
+    direct_roots: &mut BTreeSet<String>,
+) -> bool {
+    if !scanner.skip_ws_and_comments() {
+        return false;
+    }
+    if scanner.peek() != Some(b'{') {
+        return scanner.skip_value(1);
+    }
+    scanner.pos += 1;
+    loop {
+        if !scanner.skip_ws_and_comments() {
+            return false;
+        }
+        match scanner.peek() {
+            Some(b'}') => {
+                scanner.pos += 1;
+                return true;
+            }
+            Some(b'"') => {
+                let is_root = match scanner.read_bounded_string(MAX_KEY_BYTES) {
+                    BoundedStr::Valid(k, _) => k.is_empty(),
+                    BoundedStr::TooLong => false,
+                    BoundedStr::Invalid => return false,
+                };
+                if !scanner.skip_ws_and_comments() || scanner.peek() != Some(b':') {
+                    return false;
+                }
+                scanner.pos += 1;
+                if is_root {
+                    let mut root_edges = Vec::new();
+                    if !parse_bun_meta_edges(scanner, "", &mut root_edges) {
+                        return false;
+                    }
+                    for (_, dep_name) in root_edges {
+                        direct_roots.insert(dep_name);
+                    }
+                } else if !scanner.skip_value(2) {
+                    return false;
+                }
+                if !scanner.skip_ws_and_comments() {
+                    return false;
+                }
+                match scanner.peek() {
+                    Some(b',') => scanner.pos += 1,
+                    Some(b'}') => {
+                        scanner.pos += 1;
+                        return true;
+                    }
+                    _ => return false,
+                }
+            }
+            _ => return false,
+        }
+    }
+}
+
+pub(crate) fn parse_bun_lock_graph(file: &ScannedFile) -> ParsedLockfile {
+    let mut graph = ParsedLockfile::default();
     if file.content.len() > MAX_BUN_LOCK_BYTES {
-        return Vec::new();
+        return graph;
     }
     let mut scanner = JsoncScanner::new(&file.content);
     if !scanner.skip_ws_and_comments() || scanner.peek() != Some(b'{') {
-        return Vec::new();
+        return graph;
     }
     scanner.pos += 1;
 
-    let mut out = Vec::new();
     let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
 
     loop {
@@ -890,17 +1223,21 @@ pub(crate) fn parse_bun_lock(file: &ScannedFile) -> Vec<ParsedDependency> {
                 break;
             }
             Some(b'"') => {
-                let is_packages = match scanner.read_bounded_string(MAX_KEY_BYTES) {
-                    BoundedStr::Valid(key, _) => key == "packages",
-                    BoundedStr::TooLong => false,
+                let key_name = match scanner.read_bounded_string(MAX_KEY_BYTES) {
+                    BoundedStr::Valid(key, _) => Some(key),
+                    BoundedStr::TooLong => None,
                     BoundedStr::Invalid => break,
                 };
                 if !scanner.skip_ws_and_comments() || scanner.peek() != Some(b':') {
                     break;
                 }
                 scanner.pos += 1;
-                if is_packages {
-                    if !parse_bun_packages_object(&mut scanner, &mut seen, &mut out) {
+                if key_name.as_deref() == Some("packages") {
+                    if !parse_bun_packages_object(&mut scanner, &mut seen, &mut graph) {
+                        break;
+                    }
+                } else if key_name.as_deref() == Some("workspaces") {
+                    if !parse_bun_workspaces_object(&mut scanner, &mut graph.direct_roots) {
                         break;
                     }
                 } else if !scanner.skip_value(1) {
@@ -920,7 +1257,12 @@ pub(crate) fn parse_bun_lock(file: &ScannedFile) -> Vec<ParsedDependency> {
             _ => break,
         }
     }
-    out
+    graph
+}
+
+#[cfg(test)]
+pub(crate) fn parse_bun_lock(file: &ScannedFile) -> Vec<ParsedDependency> {
+    parse_bun_lock_graph(file).deps
 }
 
 #[cfg(test)]

@@ -4,15 +4,114 @@
 //! `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `requirements.txt`, `go.mod`, `pom.xml`, `build.gradle`,
 //! `composer.lock`, `conanfile.txt`, `vcpkg.json`, and `Gemfile.lock`.
 
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::Path;
 
 use serde_json::{Map, Value};
 use uirapia_core::{ScannedFile, SourcePosition};
 
-use crate::js_lockfiles::{parse_bun_lock, parse_pnpm_lock_yaml, parse_yarn_lock};
+use crate::js_lockfiles::{
+    parse_bun_lock_graph, parse_pnpm_lock_yaml_graph, parse_yarn_lock_graph,
+};
 
 pub(crate) const MAX_LOCKFILE_DEPENDENCIES: usize = 100_000;
+pub(crate) const MAX_LOCKFILE_EDGES: usize = 65_536;
+pub(crate) const MAX_RESOLVED_ANCESTORS: usize = 64;
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct ParsedLockfile {
+    pub(crate) deps: Vec<ParsedDependency>,
+    pub(crate) direct_roots: BTreeSet<String>,
+    pub(crate) edges: Vec<(String, String)>,
+}
+
+pub(crate) fn push_edge(edges: &mut Vec<(String, String)>, parent: &str, child: &str) {
+    let p = parent.trim();
+    let c = child.trim();
+    if edges.len() >= MAX_LOCKFILE_EDGES || p.is_empty() || c.is_empty() || p == c {
+        return;
+    }
+    edges.push((p.to_string(), c.to_string()));
+}
+
+pub(crate) fn build_reverse_adjacency(edges: &[(String, String)]) -> HashMap<&str, Vec<&str>> {
+    let mut rev: HashMap<&str, Vec<&str>> = HashMap::new();
+    for (parent, child) in edges {
+        rev.entry(child.as_str()).or_default().push(parent.as_str());
+    }
+    rev
+}
+
+/// Resolves direct workspace ancestor dependencies that pull in `target` via lockfile edges.
+/// Bounded and cycle-safe against hostile/fuzzed dependency graphs.
+pub(crate) fn resolve_direct_ancestors(
+    target: &str,
+    direct_roots: &BTreeSet<String>,
+    reverse_adj: &HashMap<&str, Vec<&str>>,
+) -> Vec<String> {
+    let Some(immediate_parents) = reverse_adj.get(target) else {
+        return Vec::new();
+    };
+    let mut visited: BTreeSet<&str> = BTreeSet::new();
+    visited.insert(target);
+    let mut queue: VecDeque<&str> = VecDeque::new();
+    let mut roots: BTreeSet<String> = BTreeSet::new();
+    let mut fallback_top: BTreeSet<String> = BTreeSet::new();
+
+    for &p in immediate_parents {
+        if visited.insert(p) {
+            queue.push_back(p);
+        }
+    }
+
+    while let Some(node) = queue.pop_front() {
+        if visited.len() > MAX_LOCKFILE_DEPENDENCIES {
+            break;
+        }
+        if direct_roots.contains(node) {
+            roots.insert(node.to_string());
+            if roots.len() >= MAX_RESOLVED_ANCESTORS {
+                break;
+            }
+            continue;
+        }
+        match reverse_adj.get(node) {
+            Some(parents) if !parents.is_empty() => {
+                let mut pushed_any = false;
+                for &p in parents {
+                    if visited.insert(p) {
+                        queue.push_back(p);
+                        pushed_any = true;
+                    }
+                }
+                if !pushed_any && fallback_top.len() < MAX_RESOLVED_ANCESTORS {
+                    fallback_top.insert(node.to_string());
+                }
+            }
+            _ => {
+                if fallback_top.len() < MAX_RESOLVED_ANCESTORS {
+                    fallback_top.insert(node.to_string());
+                }
+            }
+        }
+    }
+
+    if !roots.is_empty() {
+        roots.into_iter().collect()
+    } else if !fallback_top.is_empty() {
+        fallback_top.into_iter().collect()
+    } else {
+        let mut imm: BTreeSet<String> = immediate_parents
+            .iter()
+            .filter(|&&p| p != target)
+            .map(|&p| p.to_string())
+            .collect();
+        while imm.len() > MAX_RESOLVED_ANCESTORS {
+            imm.pop_last();
+        }
+        imm.into_iter().collect()
+    }
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum OsvQueryEligibility {
@@ -74,47 +173,57 @@ pub(crate) fn is_lockfile(file: &ScannedFile) -> bool {
     is_lockfile_path(&file.rel_path)
 }
 
-pub(crate) fn parse_lockfile(file: &ScannedFile) -> Vec<ParsedDependency> {
+pub(crate) fn parse_lockfile_graph(file: &ScannedFile) -> ParsedLockfile {
     let Some(name) = file.file_name_str() else {
-        return Vec::new();
+        return ParsedLockfile::default();
     };
     let lower = name.to_ascii_lowercase();
     if lower == "cargo.lock" {
-        parse_toml_pkg_lock(file, "cargo")
+        parse_toml_pkg_lock_graph(file, "cargo")
     } else if lower == "poetry.lock" || lower == "uv.lock" {
-        parse_toml_pkg_lock(file, "pypi")
+        parse_toml_pkg_lock_graph(file, "pypi")
     } else if lower == "package-lock.json" {
-        parse_package_lock_json(file)
+        parse_package_lock_json_graph(file)
     } else if lower == "pnpm-lock.yaml" {
-        parse_pnpm_lock_yaml(file)
+        parse_pnpm_lock_yaml_graph(file)
     } else if lower == "yarn.lock" {
-        parse_yarn_lock(file)
+        parse_yarn_lock_graph(file)
     } else if lower == "bun.lock" {
-        parse_bun_lock(file)
-    } else if lower == "go.mod" {
-        parse_go_mod(file)
-    } else if lower == "pom.xml" {
-        parse_maven_pom_xml(file)
-    } else if lower == "build.gradle" || lower == "build.gradle.kts" {
-        parse_gradle_build(file)
+        parse_bun_lock_graph(file)
     } else if lower == "composer.lock" {
-        parse_composer_lock(file)
-    } else if lower == "conanfile.txt" {
-        parse_conanfile_txt(file)
-    } else if lower == "vcpkg.json" {
-        parse_vcpkg_json(file)
+        parse_composer_lock_graph(file)
     } else if lower == "gemfile.lock" {
-        parse_gemfile_lock(file)
-    } else if lower == "requirements.txt"
-        || (lower.starts_with("requirements")
-            && file
-                .extension_lower()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("txt")))
-    {
-        parse_requirements_txt(file)
+        parse_gemfile_lock_graph(file)
     } else {
-        Vec::new()
+        let deps = if lower == "go.mod" {
+            parse_go_mod(file)
+        } else if lower == "pom.xml" {
+            parse_maven_pom_xml(file)
+        } else if lower == "build.gradle" || lower == "build.gradle.kts" {
+            parse_gradle_build(file)
+        } else if lower == "conanfile.txt" {
+            parse_conanfile_txt(file)
+        } else if lower == "vcpkg.json" {
+            parse_vcpkg_json(file)
+        } else if lower == "requirements.txt"
+            || (lower.starts_with("requirements")
+                && file
+                    .extension_lower()
+                    .is_some_and(|ext| ext.eq_ignore_ascii_case("txt")))
+        {
+            parse_requirements_txt(file)
+        } else {
+            Vec::new()
+        };
+        ParsedLockfile {
+            deps,
+            ..ParsedLockfile::default()
+        }
     }
+}
+
+pub(crate) fn parse_lockfile(file: &ScannedFile) -> Vec<ParsedDependency> {
+    parse_lockfile_graph(file).deps
 }
 
 fn strip_toml_quotes(raw: &str) -> &str {
@@ -134,21 +243,77 @@ fn is_crates_io_source(source: &str) -> bool {
         || trimmed == "sparse+https://index.crates.io"
 }
 
-fn flush_toml_pkg(
-    out: &mut Vec<ParsedDependency>,
+fn extract_toml_dep_names_from_array_chunk(
+    chunk: &str,
+    ecosystem: &'static str,
+    pending_deps: &mut Vec<String>,
+) {
+    if ecosystem == "cargo" {
+        let mut rest = chunk;
+        while let Some((_, after_open)) = rest.split_once('"') {
+            let Some((item, after_close)) = after_open.split_once('"') else {
+                break;
+            };
+            if let Some(name) = item.split_ascii_whitespace().next()
+                && !name.is_empty()
+            {
+                pending_deps.push(name.to_string());
+            }
+            rest = after_close;
+        }
+    } else {
+        let mut rest = chunk;
+        while let Some((_, after_name)) = rest.split_once("name") {
+            let after_eq = after_name.trim_start();
+            let Some(after_eq) = after_eq.strip_prefix('=') else {
+                rest = after_name;
+                continue;
+            };
+            let val = after_eq.trim_start();
+            let quote = val.chars().next().filter(|&c| c == '"' || c == '\'');
+            if let Some(q) = quote
+                && let Some(inner) = val.get(1..)
+                && let Some((name, after_close)) = inner.split_once(q)
+            {
+                if !name.is_empty() {
+                    pending_deps.push(name.to_string());
+                }
+                rest = after_close;
+            } else {
+                rest = val;
+            }
+        }
+    }
+}
+
+fn flush_toml_pkg_graph(
+    graph: &mut ParsedLockfile,
     ecosystem: &'static str,
     pkg_name: &mut Option<String>,
     pkg_ver: &mut Option<(String, usize)>,
     pkg_source: &mut Option<String>,
+    pkg_deps: &mut Vec<String>,
 ) {
-    if out.len() >= MAX_LOCKFILE_DEPENDENCIES {
+    if graph.deps.len() >= MAX_LOCKFILE_DEPENDENCIES {
         *pkg_name = None;
         *pkg_ver = None;
         *pkg_source = None;
+        pkg_deps.clear();
         return;
     }
     let source = pkg_source.take();
+    let has_source = source.is_some();
+    let deps_list = std::mem::take(pkg_deps);
     if let (Some(name), Some((version, line))) = (pkg_name.take(), pkg_ver.take()) {
+        if ecosystem == "cargo" && !has_source {
+            // Workspace/path members without `source` are direct roots for transitive edges.
+            for child in &deps_list {
+                graph.direct_roots.insert(child.clone());
+            }
+        }
+        for child in &deps_list {
+            push_edge(&mut graph.edges, &name, child);
+        }
         // Cargo.lock records `source` only for registry/git crates; workspace/path
         // members omit it, while poetry.lock/uv.lock omit `source` for public PyPI.
         let osv_eligibility = if ecosystem == "cargo" {
@@ -160,7 +325,7 @@ fn flush_toml_pkg(
         } else {
             OsvQueryEligibility::Public
         };
-        out.push(ParsedDependency {
+        graph.deps.push(ParsedDependency {
             name,
             osv_package: None,
             version,
@@ -174,37 +339,58 @@ fn flush_toml_pkg(
     }
 }
 
-fn parse_toml_pkg_lock(file: &ScannedFile, ecosystem: &'static str) -> Vec<ParsedDependency> {
-    let mut out = Vec::new();
+fn parse_toml_pkg_lock_graph(file: &ScannedFile, ecosystem: &'static str) -> ParsedLockfile {
+    let mut graph = ParsedLockfile::default();
     let mut in_pkg = false;
+    let mut in_poetry_deps = false;
+    let mut in_deps_array = false;
     let mut pkg_name: Option<String> = None;
     let mut pkg_ver: Option<(String, usize)> = None;
     let mut pkg_source: Option<String> = None;
+    let mut pkg_deps: Vec<String> = Vec::new();
 
     for (idx, raw_line) in file.content.lines().enumerate() {
-        if out.len() >= MAX_LOCKFILE_DEPENDENCIES {
+        if graph.deps.len() >= MAX_LOCKFILE_DEPENDENCIES {
             break;
         }
         let line_no = idx + 1;
         let trimmed = raw_line.split('#').next().unwrap_or("").trim();
+        if in_deps_array {
+            extract_toml_dep_names_from_array_chunk(trimmed, ecosystem, &mut pkg_deps);
+            if trimmed.contains(']') {
+                in_deps_array = false;
+            }
+            continue;
+        }
         if trimmed == "[[package]]" {
-            flush_toml_pkg(
-                &mut out,
+            flush_toml_pkg_graph(
+                &mut graph,
                 ecosystem,
                 &mut pkg_name,
                 &mut pkg_ver,
                 &mut pkg_source,
+                &mut pkg_deps,
             );
             in_pkg = true;
+            in_poetry_deps = false;
+        } else if trimmed == "[package.dependencies]" {
+            in_poetry_deps = in_pkg;
         } else if trimmed.starts_with('[') {
-            flush_toml_pkg(
-                &mut out,
+            flush_toml_pkg_graph(
+                &mut graph,
                 ecosystem,
                 &mut pkg_name,
                 &mut pkg_ver,
                 &mut pkg_source,
+                &mut pkg_deps,
             );
             in_pkg = false;
+            in_poetry_deps = false;
+        } else if in_poetry_deps && let Some((lhs, _)) = trimmed.split_once('=') {
+            let dep_name = strip_toml_quotes(lhs);
+            if !dep_name.is_empty() {
+                pkg_deps.push(dep_name.to_string());
+            }
         } else if in_pkg && let Some((lhs, rhs)) = trimmed.split_once('=') {
             let key = lhs.trim();
             let val = strip_toml_quotes(rhs);
@@ -214,17 +400,26 @@ fn parse_toml_pkg_lock(file: &ScannedFile, ecosystem: &'static str) -> Vec<Parse
                 pkg_ver = Some((val.to_string(), line_no));
             } else if key == "source" && !val.is_empty() {
                 pkg_source = Some(val.to_string());
+            } else if key == "dependencies" {
+                let rhs_trim = rhs.trim();
+                if rhs_trim.starts_with('[') {
+                    extract_toml_dep_names_from_array_chunk(rhs_trim, ecosystem, &mut pkg_deps);
+                    if !rhs_trim.contains(']') {
+                        in_deps_array = true;
+                    }
+                }
             }
         }
     }
-    flush_toml_pkg(
-        &mut out,
+    flush_toml_pkg_graph(
+        &mut graph,
         ecosystem,
         &mut pkg_name,
         &mut pkg_ver,
         &mut pkg_source,
+        &mut pkg_deps,
     );
-    out
+    graph
 }
 
 struct JsonOffsetFrame {
@@ -360,27 +555,52 @@ fn lookup_indexed_pos(
     SourcePosition::one()
 }
 
+fn record_json_dep_edges(
+    entry: &Value,
+    parent: &str,
+    fields: &[&str],
+    edges: &mut Vec<(String, String)>,
+) {
+    for field in fields {
+        if let Some(map) = entry.get(*field).and_then(Value::as_object) {
+            for child in map.keys() {
+                push_edge(edges, parent, child);
+            }
+        }
+    }
+}
+
 fn collect_npm_deps_tree(
     file: &ScannedFile,
     offsets: &HashMap<String, Vec<(Option<String>, usize)>>,
     deps_map: &Map<String, Value>,
+    parent_pkg: Option<&str>,
     seen: &mut BTreeSet<(String, String)>,
-    out: &mut Vec<ParsedDependency>,
+    graph: &mut ParsedLockfile,
     depth: usize,
 ) {
-    if depth > 16 || out.len() >= MAX_LOCKFILE_DEPENDENCIES {
+    if depth > 16 || graph.deps.len() >= MAX_LOCKFILE_DEPENDENCIES {
         return;
     }
     for (pkg_name, entry) in deps_map {
-        if out.len() >= MAX_LOCKFILE_DEPENDENCIES {
+        if graph.deps.len() >= MAX_LOCKFILE_DEPENDENCIES {
             break;
         }
+        match parent_pkg {
+            None => {
+                graph.direct_roots.insert(pkg_name.clone());
+            }
+            Some(parent) => {
+                push_edge(&mut graph.edges, parent, pkg_name);
+            }
+        }
+        record_json_dep_edges(entry, pkg_name, &["requires"], &mut graph.edges);
         if let Some(ver) = entry.get("version").and_then(Value::as_str)
             && !pkg_name.is_empty()
             && !ver.is_empty()
             && seen.insert((pkg_name.clone(), ver.to_string()))
         {
-            out.push(ParsedDependency {
+            graph.deps.push(ParsedDependency {
                 name: pkg_name.clone(),
                 osv_package: None,
                 version: ver.to_string(),
@@ -390,28 +610,50 @@ fn collect_npm_deps_tree(
             });
         }
         if let Some(nested) = entry.get("dependencies").and_then(Value::as_object) {
-            collect_npm_deps_tree(file, offsets, nested, seen, out, depth + 1);
+            collect_npm_deps_tree(
+                file,
+                offsets,
+                nested,
+                Some(pkg_name.as_str()),
+                seen,
+                graph,
+                depth + 1,
+            );
         }
     }
 }
 
-fn parse_package_lock_json(file: &ScannedFile) -> Vec<ParsedDependency> {
+fn parse_package_lock_json_graph(file: &ScannedFile) -> ParsedLockfile {
     let Ok(root) = serde_json::from_str::<Value>(&file.content) else {
-        return Vec::new();
+        return ParsedLockfile::default();
     };
     let offsets = index_json_version_offsets(&file.content);
-    let mut out = Vec::new();
+    let mut graph = ParsedLockfile::default();
     let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
 
     if let Some(packages) = root.get("packages").and_then(Value::as_object) {
+        if let Some(root_entry) = packages.get("") {
+            for field in [
+                "dependencies",
+                "devDependencies",
+                "optionalDependencies",
+                "peerDependencies",
+            ] {
+                if let Some(map) = root_entry.get(field).and_then(Value::as_object) {
+                    for dep_name in map.keys() {
+                        graph.direct_roots.insert(dep_name.clone());
+                    }
+                }
+            }
+        }
         for (key, entry) in packages {
-            if out.len() >= MAX_LOCKFILE_DEPENDENCIES {
+            if graph.deps.len() >= MAX_LOCKFILE_DEPENDENCIES {
                 break;
             }
             if key.is_empty() || entry.get("link").and_then(Value::as_bool) == Some(true) {
                 continue;
             }
-            let Some((_, derived)) = key.rsplit_once("node_modules/") else {
+            let Some((prefix, derived)) = key.rsplit_once("node_modules/") else {
                 continue;
             };
             let Some(ver) = entry.get("version").and_then(Value::as_str) else {
@@ -422,11 +664,24 @@ fn parse_package_lock_json(file: &ScannedFile) -> Vec<ParsedDependency> {
                 .and_then(Value::as_str)
                 .filter(|s| !s.is_empty())
                 .unwrap_or(derived);
+            if let Some((_, parent_name)) = prefix
+                .trim_end_matches('/')
+                .rsplit_once("node_modules/")
+                .filter(|(_, p)| !p.is_empty())
+            {
+                push_edge(&mut graph.edges, parent_name, pkg_name);
+            }
+            record_json_dep_edges(
+                entry,
+                pkg_name,
+                &["dependencies", "optionalDependencies", "peerDependencies"],
+                &mut graph.edges,
+            );
             if !pkg_name.is_empty()
                 && !ver.is_empty()
                 && seen.insert((pkg_name.to_string(), ver.to_string()))
             {
-                out.push(ParsedDependency {
+                graph.deps.push(ParsedDependency {
                     name: pkg_name.to_string(),
                     osv_package: None,
                     version: ver.to_string(),
@@ -438,9 +693,9 @@ fn parse_package_lock_json(file: &ScannedFile) -> Vec<ParsedDependency> {
         }
     }
     if let Some(deps) = root.get("dependencies").and_then(Value::as_object) {
-        collect_npm_deps_tree(file, &offsets, deps, &mut seen, &mut out, 0);
+        collect_npm_deps_tree(file, &offsets, deps, None, &mut seen, &mut graph, 0);
     }
-    out
+    graph
 }
 
 fn parse_requirements_txt(file: &ScannedFile) -> Vec<ParsedDependency> {
@@ -903,19 +1158,19 @@ fn parse_gradle_build(file: &ScannedFile) -> Vec<ParsedDependency> {
     out
 }
 
-fn parse_composer_lock(file: &ScannedFile) -> Vec<ParsedDependency> {
+fn parse_composer_lock_graph(file: &ScannedFile) -> ParsedLockfile {
     let Ok(root) = serde_json::from_str::<Value>(&file.content) else {
-        return Vec::new();
+        return ParsedLockfile::default();
     };
-    let mut out = Vec::new();
+    let mut graph = ParsedLockfile::default();
     let mut cursor_byte = 0usize;
     for section in ["packages", "packages-dev"] {
         let Some(arr) = root.get(section).and_then(Value::as_array) else {
             continue;
         };
         for item in arr {
-            if out.len() >= MAX_LOCKFILE_DEPENDENCIES {
-                return out;
+            if graph.deps.len() >= MAX_LOCKFILE_DEPENDENCIES {
+                return graph;
             }
             let Some(obj) = item.as_object() else {
                 continue;
@@ -926,6 +1181,15 @@ fn parse_composer_lock(file: &ScannedFile) -> Vec<ParsedDependency> {
             ) else {
                 continue;
             };
+            for field in ["require", "require-dev"] {
+                if let Some(req_map) = obj.get(field).and_then(Value::as_object) {
+                    for child in req_map.keys() {
+                        if child != "php" && !child.starts_with("ext-") {
+                            push_edge(&mut graph.edges, name, child);
+                        }
+                    }
+                }
+            }
             let needle = format!("\"{name}\"");
             let matched_name = file
                 .content
@@ -945,7 +1209,7 @@ fn parse_composer_lock(file: &ScannedFile) -> Vec<ParsedDependency> {
                 cursor_byte = npos.saturating_add(needle.len()).min(file.content.len());
             }
             let pos = file.line_index.position_at_byte(&file.content, ver_off);
-            out.push(ParsedDependency {
+            graph.deps.push(ParsedDependency {
                 name: name.to_string(),
                 osv_package: None,
                 version: ver.to_string(),
@@ -955,7 +1219,7 @@ fn parse_composer_lock(file: &ScannedFile) -> Vec<ParsedDependency> {
             });
         }
     }
-    out
+    graph
 }
 
 fn parse_conanfile_txt(file: &ScannedFile) -> Vec<ParsedDependency> {
@@ -1118,10 +1382,11 @@ fn parse_vcpkg_json(file: &ScannedFile) -> Vec<ParsedDependency> {
     out
 }
 
-fn parse_gemfile_lock(file: &ScannedFile) -> Vec<ParsedDependency> {
-    let mut out = Vec::new();
+fn parse_gemfile_lock_graph(file: &ScannedFile) -> ParsedLockfile {
+    let mut graph = ParsedLockfile::default();
     let mut seen = BTreeSet::new();
     let mut in_specs = false;
+    let mut current_gem: Option<String> = None;
     for (idx, raw_line) in file.content.lines().enumerate() {
         let line_no = idx + 1;
         let trimmed_end = raw_line.trim_end();
@@ -1130,10 +1395,12 @@ fn parse_gemfile_lock(file: &ScannedFile) -> Vec<ParsedDependency> {
         }
         if !trimmed_end.starts_with(' ') {
             in_specs = false;
+            current_gem = None;
             continue;
         }
         if trimmed_end == "  specs:" {
             in_specs = true;
+            current_gem = None;
             continue;
         }
         if !in_specs {
@@ -1142,7 +1409,15 @@ fn parse_gemfile_lock(file: &ScannedFile) -> Vec<ParsedDependency> {
         let Some(after_indent) = trimmed_end.strip_prefix("    ") else {
             continue;
         };
-        if after_indent.starts_with(' ') {
+        if let Some(sub_dep) = after_indent.strip_prefix("  ") {
+            if let Some(parent) = current_gem.as_deref() {
+                let child = sub_dep
+                    .split(|c: char| c.is_ascii_whitespace() || c == '(')
+                    .next()
+                    .unwrap_or("")
+                    .trim();
+                push_edge(&mut graph.edges, parent, child);
+            }
             continue;
         }
         let Some((gem_name, rest)) = after_indent.trim().split_once(" (") else {
@@ -1153,11 +1428,14 @@ fn parse_gemfile_lock(file: &ScannedFile) -> Vec<ParsedDependency> {
         };
         let clean_ver = raw_ver.split('-').next().unwrap_or(raw_ver).trim();
         let clean_name = gem_name.trim();
+        if !clean_name.is_empty() {
+            current_gem = Some(clean_name.to_string());
+        }
         if !clean_name.is_empty()
             && !clean_ver.is_empty()
             && seen.insert((clean_name.to_string(), clean_ver.to_string()))
         {
-            out.push(ParsedDependency {
+            graph.deps.push(ParsedDependency {
                 name: clean_name.to_string(),
                 osv_package: None,
                 version: clean_ver.to_string(),
@@ -1167,7 +1445,22 @@ fn parse_gemfile_lock(file: &ScannedFile) -> Vec<ParsedDependency> {
             });
         }
     }
-    out
+    graph
+}
+
+#[cfg(test)]
+fn parse_toml_pkg_lock(file: &ScannedFile, ecosystem: &'static str) -> Vec<ParsedDependency> {
+    parse_toml_pkg_lock_graph(file, ecosystem).deps
+}
+
+#[cfg(test)]
+fn parse_package_lock_json(file: &ScannedFile) -> Vec<ParsedDependency> {
+    parse_package_lock_json_graph(file).deps
+}
+
+#[cfg(test)]
+fn parse_composer_lock(file: &ScannedFile) -> Vec<ParsedDependency> {
+    parse_composer_lock_graph(file).deps
 }
 
 #[cfg(test)]

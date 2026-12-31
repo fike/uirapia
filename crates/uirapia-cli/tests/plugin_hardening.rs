@@ -499,3 +499,81 @@ fn plugin_run_sanitizes_ansi_bidi_and_tokens_across_all_finding_fields() {
         }
     }
 }
+
+#[cfg(unix)]
+#[test]
+fn plugin_run_sanitizes_attack_chains_secrets_and_escapes() {
+    let Ok(dir) = TempDir::new() else {
+        return;
+    };
+    let home = dir.path().join("home");
+    let pdir = dir.path().join("plugins");
+    let staging = dir.path().join("staging");
+    assert!(fs::create_dir_all(&home).is_ok());
+    assert!(fs::create_dir_all(&staging).is_ok());
+    let tok = concat!("ghp_", "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789");
+    let payload = serde_json::json!([{
+        "rule_id": "ACME-1",
+        "engine": "iac",
+        "severity": "high",
+        "confidence": "high",
+        "message": "ok",
+        "path": "a.yaml",
+        "start": { "line": 1, "column": 1 },
+        "fingerprint": "a".repeat(64),
+        "attack_chains": [{
+            "attack_chain_id": format!("cid\x1b[31m\u{202E}-{tok}"),
+            "pattern_id": format!("UIRAPIA-CHAIN-003\x1b[31m\u{202E}-{tok}"),
+            "effective_priority": "critical",
+            "role": "credential",
+            "chain_steps": 2,
+            "related_fingerprints": [format!("rfp\x1b[31m\u{202E}-{tok}"), "\x1b[31m\u{202E}"]
+        }]
+    }]);
+    let data = staging.join("findings.json");
+    let script = staging.join("uirapia-chaincli");
+    assert!(fs::write(&data, payload.to_string()).is_ok());
+    assert!(
+        fs::write(
+            &script,
+            format!("#!/bin/sh\ncat >/dev/null\ncat '{}'\n", data.display())
+        )
+        .is_ok()
+    );
+    assert!(
+        isolated_cmd(&home)
+            .args(["plugin", "trust"])
+            .arg(&script)
+            .args(["--name", "chaincli", "--plugin-dir"])
+            .arg(&pdir)
+            .output()
+            .is_ok_and(|o| o.status.success())
+    );
+    let Ok(out) = isolated_cmd(&home)
+        .args([
+            "plugin",
+            "run",
+            "chaincli",
+            "--format",
+            "json",
+            "--fail-on",
+            "info",
+            "--plugin-dir",
+        ])
+        .arg(&pdir)
+        .output()
+    else {
+        return;
+    };
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert!(!stdout.contains(tok) && !stdout.contains('\x1b') && !stdout.contains('\u{202E}'));
+    let parsed: Vec<serde_json::Value> = serde_json::from_slice(&out.stdout).unwrap_or_default();
+    assert_eq!(
+        parsed
+            .first()
+            .and_then(|v| v.pointer("/attack_chains/0/related_fingerprints"))
+            .and_then(serde_json::Value::as_array)
+            .map(Vec::len),
+        Some(1)
+    );
+}

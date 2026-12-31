@@ -417,6 +417,76 @@ fn mcp_run_plugin_applies_workspace_baseline_and_paginates_severity_first() {
     );
 }
 
+#[cfg(unix)]
+#[test]
+fn mcp_run_plugin_scrubs_secrets_and_escapes_in_attack_chains() {
+    let Ok(dir) = TempDir::new() else {
+        return;
+    };
+    let home = dir.path().join("home");
+    let ws = dir.path().join("ws");
+    let pdir = dir.path().join("plugins");
+    let staging = dir.path().join("staging");
+    assert!(fs::create_dir_all(&home).is_ok());
+    assert!(fs::create_dir_all(&ws).is_ok());
+    assert!(fs::create_dir_all(&staging).is_ok());
+
+    let tok = concat!("ghp_", "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789");
+    let findings_json = json!([{
+        "rule_id": "EXT-CHAIN-1",
+        "engine": "iac",
+        "severity": "high",
+        "confidence": "high",
+        "message": "plugin finding",
+        "path": "a.yaml",
+        "start": { "line": 1, "column": 1 },
+        "fingerprint": "3".repeat(64),
+        "attack_chains": [{
+            "attack_chain_id": format!("cid\x1b[31m\u{202E}-{tok}"),
+            "pattern_id": format!("PAT\x1b[31m\u{202E}-{tok}"),
+            "effective_priority": "critical",
+            "role": "credential",
+            "chain_steps": 2,
+            "related_fingerprints": [format!("rfp\x1b[31m\u{202E}-{tok}")]
+        }]
+    }]);
+    let data_path = staging.join("findings.json");
+    assert!(fs::write(&data_path, findings_json.to_string()).is_ok());
+    let script_path = staging.join("uirapia-chainscrub");
+    assert!(
+        fs::write(
+            &script_path,
+            format!("#!/bin/sh\ncat >/dev/null\ncat '{}'\n", data_path.display())
+        )
+        .is_ok()
+    );
+    let trust = Command::new(uirapia_bin())
+        .env("HOME", &home)
+        .args(["plugin", "trust"])
+        .arg(&script_path)
+        .args(["--name", "chainscrub", "--plugin-dir"])
+        .arg(&pdir)
+        .output();
+    assert!(trust.is_ok_and(|o| o.status.success()));
+
+    let req = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": { "name": "uirapia_run_plugin", "arguments": { "name": "chainscrub" } }
+    });
+    let resps = run_mcp_raw(&home, &ws, Some(&pdir), format!("{req}\n").as_bytes());
+    let raw = resps
+        .first()
+        .and_then(|v| v.pointer("/result/content/0/text"))
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    assert!(raw.contains("attack_chains"), "{raw}");
+    assert!(!raw.contains(tok), "{raw}");
+    assert!(!raw.contains('\x1b'), "{raw}");
+    assert!(!raw.contains('\u{202E}'), "{raw}");
+}
+
 fn build_contract_tar(entries: &[(&str, &[u8])]) -> Vec<u8> {
     let mut out = Vec::new();
     for &(name, data) in entries {

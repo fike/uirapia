@@ -577,9 +577,22 @@ fn cli_advisories_sync_and_offline_auto_discovery_work() {
         .arg(dir.path())
         .output();
     let _ = server.join();
-    assert!(sync_out.is_ok_and(|o| {
-        o.status.success() && !String::from_utf8_lossy(&o.stderr).contains("non-public skipped")
-    }));
+    assert!(sync_out.as_ref().is_ok_and(|o| o.status.success()));
+    if let Ok(out) = &sync_out {
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !stderr.contains("non-public skipped"),
+            "unexpected non-public skip note: {stderr}"
+        );
+        assert!(
+            stderr.contains("enrichment skipped: loopback --api-url; pass --epss-url/--kev-url/--vulnrichment-url to enable"),
+            "{stderr}"
+        );
+    }
+    let cache_raw =
+        fs::read_to_string(dir.path().join(".uirapia-advisories.json")).unwrap_or_default();
+    assert!(!cache_raw.contains("\"epss\""), "{cache_raw}");
+    assert!(!cache_raw.contains("\"kev\""), "{cache_raw}");
     assert!(dir.path().join(".uirapia-advisories.json").is_file());
 
     // Subsequent `uirapia scan` runs 100% offline (mock server is already closed!)
@@ -1817,6 +1830,9 @@ fn cli_advisories_sync_enriches_epss_percentile_and_kev_for_pnpm_and_yarn() {
             .as_ref()
             .is_ok_and(|o| o.status.success() && String::from_utf8_lossy(&o.stderr).contains("KEV"))
     );
+    assert!(sync_out.as_ref().is_ok_and(|o| {
+        String::from_utf8_lossy(&o.stderr).contains("SSVC skipped (loopback --api-url)")
+    }));
 
     let scan_json = Command::new(uirapia_bin())
         .args(["scan", "--format", "json"])

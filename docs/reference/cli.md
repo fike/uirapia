@@ -74,7 +74,7 @@ All options accept both `--flag value` and `--flag=value` (plus `-f=value` and `
 
 - `uirapia advisories sync [PATH|--image <ARCHIVE>]`:
   - Combining positional `[PATH]` with `--image` is rejected with exit `2`; invalid/SSRF-refused URLs exit `2`, while network failures and HTTP redirects exit `3`.
-  - `--api-url <URL>`: Override the `OSV.dev` batch query endpoint.
+  - `--api-url <URL>`: Override the `OSV.dev` batch query endpoint. When `--api-url` uses loopback HTTP (`localhost`, `127.0.0.1`, `[::1]`), default public `EPSS`/`KEV`/`Vulnrichment` enrichment feeds are skipped to keep local mirrors/tests hermetic; pass `--epss-url`, `--kev-url`, and/or `--vulnrichment-url` explicitly to enable them. Unqueried `epss` and `kev` fields are omitted from cached advisory JSON (never written as `0.0`/`false`), and `stderr` reports each skipped source explicitly.
   - `--epss-url <URL>`: Override the `FIRST.org` EPSS lookup endpoint (`epss` + `epss_percentile`).
   - `--kev-url <URL>`: Override the `CISA KEV` Known Exploited Vulnerabilities JSON catalog endpoint.
   - `--vulnrichment-url <URL>`: Override the `CISA Vulnrichment` source ([ADR 0014](../adr/0014-compact-cisa-vulnrichment-ssvc-index.md)). Base URLs (default `https://raw.githubusercontent.com/cisagov/vulnrichment/develop`) perform bounded targeted CVE 5.1 ADP lookups (`<= 500` CVEs, `KEV`-first/`EPSS`-descending, `2 MiB` per CVE / `32 MiB` total); URLs ending in `.json` or `.json.gz` switch to streaming compact index mode (`16 MiB` limit, skipping unmatched CVEs with zero DOM retention).

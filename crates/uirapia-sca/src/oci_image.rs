@@ -1238,8 +1238,8 @@ fn evaluate_image_packages(
                     adv.severity,
                     adv.summary.clone(),
                     false,
-                    adv.epss,
-                    adv.kev,
+                    adv.epss.unwrap_or(0.0),
+                    adv.kev.unwrap_or(false),
                     finding.fingerprint.clone(),
                 );
                 vuln.aliases.clone_from(&adv.aliases);

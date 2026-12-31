@@ -40,7 +40,9 @@ pub use advisories::{
     parse_semver_tuple,
 };
 pub use cvss::parse_cvss_base_score;
-pub use epss_kev_sync::{AdvisorySyncOptions, DEFAULT_EPSS_API_URL, DEFAULT_KEV_FEED_URL};
+pub use epss_kev_sync::{
+    AdvisorySyncOptions, DEFAULT_EPSS_API_URL, DEFAULT_KEV_FEED_URL, EnrichmentFeedStatus,
+};
 pub use lockfiles::is_lockfile_path;
 pub use oci_image::{
     ImageScanReport, scan_oci_image_archive_with_visitor,
@@ -163,7 +165,11 @@ pub(crate) fn build_sca_finding_from_parts(
             "reachability unknown: source reachability not analyzed",
         ),
     };
-    let kev_tag = if adv.kev { " [CISA KEV]" } else { "" };
+    let kev_tag = if adv.kev == Some(true) {
+        " [CISA KEV]"
+    } else {
+        ""
+    };
     let detail = if adv.summary.is_empty() {
         "known vulnerability"
     } else {
@@ -222,9 +228,9 @@ pub(crate) fn build_sca_finding_from_parts(
     finding.end_line = Some(dep.pos.line);
     finding.snippet = snippet;
     finding.reachable = reachable_opt;
-    finding.epss = Some(adv.epss);
+    finding.epss = adv.epss;
     finding.epss_percentile = adv.epss_percentile;
-    finding.kev = Some(adv.kev);
+    finding.kev = adv.kev;
     finding.purl = Some(purl);
     finding.vuln_id = Some(adv.cve.clone());
     finding.aliases.clone_from(&adv.aliases);
@@ -765,8 +771,8 @@ impl ScaWatchPlan {
                         hit.adv.severity,
                         hit.adv.summary.clone(),
                         reachable,
-                        hit.adv.epss,
-                        hit.adv.kev,
+                        hit.adv.epss.unwrap_or(0.0),
+                        hit.adv.kev.unwrap_or(false),
                         finding.fingerprint.clone(),
                     );
                     vuln.aliases.clone_from(&hit.adv.aliases);

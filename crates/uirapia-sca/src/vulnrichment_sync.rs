@@ -826,9 +826,12 @@ fn prioritize_target_cves(advisories: &[AdvisoryEntry]) -> Vec<String> {
     for entry in advisories {
         for cve in entry_cves(entry) {
             let slot = rank.entry(cve).or_insert((false, 0.0));
-            slot.0 |= entry.kev;
-            if entry.epss.is_finite() && entry.epss > slot.1 {
-                slot.1 = entry.epss;
+            slot.0 |= entry.kev == Some(true);
+            if let Some(epss) = entry.epss
+                && epss.is_finite()
+                && epss > slot.1
+            {
+                slot.1 = epss;
             }
         }
     }
@@ -1888,9 +1891,9 @@ mod tests {
             severity: uirapia_core::Severity::High,
             cvss_vector: None,
             cvss_score: None,
-            epss,
+            epss: Some(epss),
             epss_percentile: None,
-            kev,
+            kev: Some(kev),
             kev_date_added: None,
             kev_due_date: None,
             kev_ransomware_use: None,

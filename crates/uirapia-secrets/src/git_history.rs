@@ -14,7 +14,8 @@ use uirapia_core::{
 };
 
 use crate::{
-    CompiledScanner, SCANNER, build_redaction_spans, collect_secret_hits, redacted_line_snippet,
+    CompiledScanner, SCANNER, build_redaction_spans, collect_secret_hits,
+    effective_secret_confidence, is_vendor_documented_example_secret, redacted_line_snippet,
 };
 
 /// Default commit traversal cap when `--git-history` is enabled without `--max-commits`.
@@ -187,6 +188,9 @@ impl<'a> StreamState<'a> {
             };
 
             for hit in hits {
+                if is_vendor_documented_example_secret(hit.secret_value) {
+                    continue;
+                }
                 let fingerprint =
                     compute_secret_fingerprint_v2(hit.spec.id, &rel_str, hit.secret_value);
                 if !self.seen_secret_hashes.insert(fingerprint.clone()) {
@@ -220,12 +224,18 @@ impl<'a> StreamState<'a> {
                         hit.spec.description
                     )
                 };
+                let confidence = effective_secret_confidence(
+                    hit.spec.confidence,
+                    rel_path,
+                    &self.hunk.text,
+                    hit.anchor_byte,
+                );
 
                 let mut finding = Finding::new(
                     hit.spec.id.to_string(),
                     EngineKind::Secrets,
                     hit.spec.severity,
-                    hit.spec.confidence,
+                    confidence,
                     message,
                     rel_path.clone(),
                     start,

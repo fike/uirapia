@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, HashSet};
 use std::ops::Range;
+use std::path::Path;
 use std::sync::LazyLock;
 
 use aho_corasick::AhoCorasick;
@@ -338,6 +339,254 @@ fn is_opencode_placeholder(trimmed: &str) -> bool {
         return !path.is_empty();
     }
     false
+}
+
+/// Exact, case-sensitive allowlist of vendor-documented example credentials.
+///
+/// Matching is strictly exact (never loose substring matching on `"example"`/`"test"`/`"fake"`)
+/// so real or synthetic provider tokens are never hidden.
+pub(crate) fn is_vendor_documented_example_secret(candidate: &str) -> bool {
+    const VENDOR_EXAMPLE_SECRETS: &[&str] = &[
+        concat!("AKIA", "IOSFODNN7EXAMPLE"),
+        concat!("AKIA", "I44QH8DHBEXAMPLE"),
+        concat!("ASIA", "IOSFODNN7EXAMPLE"),
+        concat!("wJalrXUtnFEMI/K7MDENG/", "bPxRfiCYEXAMPLEKEY"),
+        concat!("je7MtGbClwBF/2Zp9Utk/", "h3yCo8nvbEXAMPLEKEY"),
+    ];
+    VENDOR_EXAMPLE_SECRETS.contains(&candidate.trim())
+}
+
+fn is_doc_or_test_path(rel_path: &Path) -> bool {
+    if let Some(ext) = rel_path.extension().and_then(|s| s.to_str())
+        && matches!(
+            ext.to_ascii_lowercase().as_str(),
+            "md" | "mdx" | "rst" | "adoc"
+        )
+    {
+        return true;
+    }
+    if let Some(file_name) = rel_path.file_name().and_then(|s| s.to_str()) {
+        let lower_name = file_name.to_ascii_lowercase();
+        if lower_name.starts_with("readme.")
+            || lower_name.starts_with("changelog.")
+            || lower_name.starts_with("contributing.")
+            || lower_name.starts_with("security.")
+        {
+            return true;
+        }
+    }
+    if let Some(stem) = rel_path.file_stem().and_then(|s| s.to_str()) {
+        let lower_stem = stem.to_ascii_lowercase();
+        let stem_ext = Path::new(&lower_stem).extension();
+        if lower_stem.ends_with("_test")
+            || lower_stem.ends_with("_tests")
+            || stem_ext.is_some_and(|e| e.eq_ignore_ascii_case("test"))
+            || stem_ext.is_some_and(|e| e.eq_ignore_ascii_case("spec"))
+            || lower_stem.starts_with("test_")
+        {
+            return true;
+        }
+    }
+    for comp in rel_path.components() {
+        let std::path::Component::Normal(seg) = comp else {
+            continue;
+        };
+        let Some(s) = seg.to_str() else {
+            continue;
+        };
+        if matches!(
+            s.to_ascii_lowercase().as_str(),
+            "doc"
+                | "docs"
+                | "test"
+                | "tests"
+                | "__tests__"
+                | "spec"
+                | "specs"
+                | "fixture"
+                | "fixtures"
+                | "testdata"
+                | "example"
+                | "examples"
+                | "bench"
+                | "benches"
+                | "fuzz"
+                | "fuzz_targets"
+        ) {
+            return true;
+        }
+    }
+    false
+}
+
+fn is_cfg_test_attribute(attr_inner: &str) -> bool {
+    let compact: String = attr_inner
+        .chars()
+        .filter(|c| !c.is_ascii_whitespace())
+        .collect();
+    if compact == "cfg(test)" {
+        return true;
+    }
+    if let Some(rest) = compact
+        .strip_prefix("cfg(all(")
+        .and_then(|s| s.strip_suffix("))"))
+    {
+        return rest.split(',').any(|part| part == "test");
+    }
+    false
+}
+
+fn skip_rust_comment_or_literal(bytes: &[u8], i: usize, limit: usize) -> Option<usize> {
+    let b = bytes.get(i).copied()?;
+    if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
+        let mut j = i + 2;
+        while j < limit && bytes.get(j) != Some(&b'\n') {
+            j += 1;
+        }
+        return Some(j);
+    }
+    if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
+        let mut j = i + 2;
+        let mut cdepth = 1usize;
+        while j < limit && cdepth > 0 {
+            if bytes.get(j) == Some(&b'/') && bytes.get(j + 1) == Some(&b'*') {
+                cdepth += 1;
+                j += 2;
+            } else if bytes.get(j) == Some(&b'*') && bytes.get(j + 1) == Some(&b'/') {
+                cdepth -= 1;
+                j += 2;
+            } else {
+                j += 1;
+            }
+        }
+        return Some(j);
+    }
+    if b == b'r' {
+        let mut j = i + 1;
+        let mut hashes = 0usize;
+        while bytes.get(j) == Some(&b'#') {
+            hashes += 1;
+            j += 1;
+        }
+        if bytes.get(j) == Some(&b'"') {
+            j += 1;
+            while j < limit {
+                if bytes.get(j) == Some(&b'"') {
+                    let mut matched = 0usize;
+                    while matched < hashes && bytes.get(j + 1 + matched) == Some(&b'#') {
+                        matched += 1;
+                    }
+                    if matched == hashes {
+                        return Some(j + 1 + hashes);
+                    }
+                }
+                j += 1;
+            }
+            return Some(j);
+        }
+    }
+    if b == b'"' {
+        let mut j = i + 1;
+        while j < limit {
+            match bytes.get(j).copied().unwrap_or(0) {
+                b'\\' => j = j.saturating_add(2),
+                b'"' => return Some(j + 1),
+                _ => j += 1,
+            }
+        }
+        return Some(j);
+    }
+    if b == b'\'' {
+        if bytes.get(i + 1) == Some(&b'\\') {
+            let mut j = i + 2;
+            while j < limit && j < i + 10 && bytes.get(j) != Some(&b'\'') {
+                j += 1;
+            }
+            if bytes.get(j) == Some(&b'\'') {
+                return Some(j + 1);
+            }
+        } else if bytes.get(i + 2) == Some(&b'\'') {
+            return Some(i + 3);
+        }
+    }
+    None
+}
+
+fn is_inside_rust_cfg_test(content: &str, target_byte: usize) -> bool {
+    let bytes = content.as_bytes();
+    let limit = target_byte.min(bytes.len());
+    let mut i = 0usize;
+    let mut depth = 0usize;
+    let mut pending_cfg_test = false;
+    let mut cfg_test_depths: Vec<usize> = Vec::new();
+
+    while i < limit {
+        if let Some(next) = skip_rust_comment_or_literal(bytes, i, limit) {
+            i = next;
+            continue;
+        }
+        let b = bytes.get(i).copied().unwrap_or(0);
+        if b == b'#' && bytes.get(i + 1) == Some(&b'[') {
+            let start = i + 2;
+            let mut j = start;
+            let mut bracket_depth = 1usize;
+            while j < bytes.len() && bracket_depth > 0 {
+                match bytes.get(j).copied().unwrap_or(0) {
+                    b'[' => bracket_depth += 1,
+                    b']' => bracket_depth -= 1,
+                    _ => {}
+                }
+                j += 1;
+            }
+            if bracket_depth == 0
+                && let Some(inner) = content.get(start..j.saturating_sub(1))
+                && is_cfg_test_attribute(inner)
+            {
+                pending_cfg_test = true;
+            }
+            i = j;
+            continue;
+        }
+        if b == b'{' {
+            depth += 1;
+            if pending_cfg_test {
+                cfg_test_depths.push(depth);
+                pending_cfg_test = false;
+            }
+        } else if b == b'}' {
+            if cfg_test_depths.last() == Some(&depth) {
+                cfg_test_depths.pop();
+            }
+            depth = depth.saturating_sub(1);
+        } else if b == b';' {
+            pending_cfg_test = false;
+        }
+        i += 1;
+    }
+
+    !cfg_test_depths.is_empty()
+}
+
+/// Lowers confidence (never silently suppressing) for real secrets found in docs, test-only
+/// paths, or Rust `#[cfg(test)]` blocks so they remain visible without triggering `Act` chains.
+pub(crate) fn effective_secret_confidence(
+    base: Confidence,
+    rel_path: &Path,
+    content: &str,
+    anchor_byte: usize,
+) -> Confidence {
+    if is_doc_or_test_path(rel_path) {
+        return Confidence::Low;
+    }
+    if rel_path
+        .extension()
+        .and_then(|s| s.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("rs"))
+        && is_inside_rust_cfg_test(content, anchor_byte)
+    {
+        return Confidence::Low;
+    }
+    base
 }
 
 fn is_placeholder_or_env_ref(candidate: &str) -> bool {
@@ -1005,6 +1254,7 @@ fn build_redacted_findings(file: &ScannedFile, hits: &[RawSecretHit<'_>]) -> Vec
     let rel_path = file.rel_path_str();
     let mut findings: Vec<Finding> = hits
         .iter()
+        .filter(|hit| !is_vendor_documented_example_secret(hit.secret_value))
         .map(|hit| {
             let start = file
                 .line_index
@@ -1015,11 +1265,17 @@ fn build_redacted_findings(file: &ScannedFile, hits: &[RawSecretHit<'_>]) -> Vec
             let legacy_fingerprint = Some(compute_fingerprint(hit.spec.id, &rel_path, &redacted));
             let fingerprint =
                 compute_secret_fingerprint_v2(hit.spec.id, &rel_path, hit.secret_value);
+            let confidence = effective_secret_confidence(
+                hit.spec.confidence,
+                &file.rel_path,
+                &file.content,
+                hit.anchor_byte,
+            );
             let mut finding = Finding::new(
                 hit.spec.id.to_string(),
                 EngineKind::Secrets,
                 hit.spec.severity,
-                hit.spec.confidence,
+                confidence,
                 format!("{} ({redacted}).", hit.spec.description),
                 file.rel_path.clone(),
                 start,
@@ -2136,5 +2392,81 @@ api_key: projects/my-proj-123/secrets/api-key/versions/latest
         assert!(scrub_secrets_in_place(&mut in_place));
         assert_eq!(in_place, expected);
         assert!(!in_place.contains(&gh));
+    }
+
+    #[test]
+    fn vendor_documented_example_keys_are_suppressed_and_real_keys_calibrated() {
+        let aws_example_id = concat!("AKIA", "IOSFODNN7EXAMPLE");
+        let aws_example_s3 = concat!("AKIA", "I44QH8DHBEXAMPLE");
+        let aws_example_sts = concat!("ASIA", "IOSFODNN7EXAMPLE");
+        let aws_example_secret = concat!("wJalrXUtnFEMI/K7MDENG/", "bPxRfiCYEXAMPLEKEY");
+        let aws_example_secret_2 = concat!("je7MtGbClwBF/2Zp9Utk/", "h3yCo8nvbEXAMPLEKEY");
+        for ex in [
+            aws_example_id,
+            aws_example_s3,
+            aws_example_sts,
+            aws_example_secret,
+            aws_example_secret_2,
+        ] {
+            assert!(is_vendor_documented_example_secret(ex));
+        }
+        let doc_content = format!(
+            "id: {aws_example_id}\ns3: {aws_example_s3}\nsts: {aws_example_sts}\nsecret_key = \"{aws_example_secret}\"\nsecret_key_2 = \"{aws_example_secret_2}\"\n"
+        );
+        let doc_file = ScannedFile {
+            abs_path: PathBuf::from("pkg/docs/x.md"),
+            rel_path: PathBuf::from("pkg/docs/x.md"),
+            line_index: uirapia_core::LineIndex::new(&doc_content),
+            content: doc_content,
+        };
+        assert_eq!(scan_file(&doc_file), []);
+
+        let synth_akia = format!("{}{}", "AKIA", "Q9X7M2L5P3R6K8T4");
+        let synth_sts_key = format!("{}{}", "ASIA", "Q9X7M2L5P3R6K8T4");
+        assert!(!is_vendor_documented_example_secret(&synth_akia));
+        assert!(!is_vendor_documented_example_secret(&synth_sts_key));
+        let doc_real = format!("id: {synth_akia}\n");
+        let doc_real_file = ScannedFile {
+            abs_path: PathBuf::from("pkg/docs/x.md"),
+            rel_path: PathBuf::from("pkg/docs/x.md"),
+            line_index: uirapia_core::LineIndex::new(&doc_real),
+            content: doc_real,
+        };
+        let doc_findings = scan_file(&doc_real_file);
+        assert_eq!(doc_findings.len(), 1);
+        assert_eq!(
+            doc_findings.first().map(|f| f.confidence),
+            Some(Confidence::Low)
+        );
+
+        let rs_cfg_test = format!(
+            "pub fn prod() {{ let brace = \"{{\"; let _ = brace; }}\n#[cfg(test)]\nmod tests {{\n    const K: &str = \"{synth_akia}\";\n}}\n"
+        );
+        let rs_file = ScannedFile {
+            abs_path: PathBuf::from("src/lib.rs"),
+            rel_path: PathBuf::from("src/lib.rs"),
+            line_index: uirapia_core::LineIndex::new(&rs_cfg_test),
+            content: rs_cfg_test,
+        };
+        let rs_findings = scan_file(&rs_file);
+        assert_eq!(rs_findings.len(), 1);
+        assert_eq!(
+            rs_findings.first().map(|f| f.confidence),
+            Some(Confidence::Low)
+        );
+
+        let prod_content = format!("const K: &str = \"{synth_akia}\";\n");
+        let prod_file = ScannedFile {
+            abs_path: PathBuf::from("src/auth.rs"),
+            rel_path: PathBuf::from("src/auth.rs"),
+            line_index: uirapia_core::LineIndex::new(&prod_content),
+            content: prod_content,
+        };
+        let prod_findings = scan_file(&prod_file);
+        assert_eq!(prod_findings.len(), 1);
+        assert_eq!(
+            prod_findings.first().map(|f| (f.severity, f.confidence)),
+            Some((Severity::Critical, Confidence::High))
+        );
     }
 }

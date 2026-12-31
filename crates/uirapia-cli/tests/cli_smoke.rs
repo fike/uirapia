@@ -3598,6 +3598,48 @@ fn cli_scan_reports_distinct_secrets_with_same_redacted_mask_and_unquoted_env_ya
 }
 
 #[test]
+fn cli_image_corrupt_streams_and_decompression_bomb_exit_two() {
+    let Ok(dir) = TempDir::new() else {
+        return;
+    };
+    let root = dir.path();
+    let gzip_trunc = [
+        0x1f, 0x8b, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03, 0xed, 0xc1, 0x01, 0x0d, 0x00,
+        0x00, 0x00, 0xc2, 0xa0, 0xf7,
+    ];
+    let zstd_trunc = [0x28u8, 0xb5, 0x2f, 0xfd, 0x00, 0x00, 0xff, 0xff];
+    let mut zstd_bomb = vec![0x28u8, 0xb5, 0x2f, 0xfd, 0x00, 0x00];
+    let blocks = 64usize; // 64 * 128 KiB = 8 MiB expanded from < 300 bytes (> 100:1 ratio)
+    for idx in 0..blocks {
+        let last_flag = u32::from(idx + 1 == blocks);
+        let header = (131_072_u32 << 3) | (1_u32 << 1) | last_flag;
+        let [b0, b1, b2, _] = header.to_le_bytes();
+        zstd_bomb.extend_from_slice(&[b0, b1, b2, 0x00]);
+    }
+    for (fname, payload) in [
+        ("trunc.tar.gz", gzip_trunc.as_slice()),
+        ("bad.tar.zst", zstd_trunc.as_slice()),
+        ("bomb.tar.zst", zstd_bomb.as_slice()),
+    ] {
+        let bad_path = root.join(fname);
+        assert!(fs::write(&bad_path, payload).is_ok());
+        if let Ok(out) = Command::new(uirapia_bin())
+            .arg("image")
+            .arg(&bad_path)
+            .output()
+        {
+            assert_eq!(
+                out.status.code(),
+                Some(2),
+                "expected exit 2 for {fname}, stderr={}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert_eq!(out.stdout.len(), 0);
+        }
+    }
+}
+
+#[test]
 fn cli_image_bad_advisory_db_merge_flags_and_help_edge_cases_exit_two() {
     let Ok(dir) = TempDir::new() else {
         return;
@@ -3881,7 +3923,7 @@ fn cli_image_dpkg_source_split_pkg_and_layer_overwrites_work() {
         .output();
     assert!(over_out.is_ok());
     if let Ok(out) = over_out {
-        assert_eq!(out.status.code(), Some(3));
+        assert_eq!(out.status.code(), Some(2));
         assert_eq!(out.stdout.len(), 0);
         assert!(String::from_utf8_lossy(&out.stderr).contains("layer limit"));
     }

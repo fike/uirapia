@@ -270,7 +270,18 @@ impl<R: Read> Read for DecompressedStream<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let n = match &mut self.kind {
             DecompressedKind::Plain(r) => return r.read(buf),
-            DecompressedKind::Gzip(r) => r.read(buf)?,
+            DecompressedKind::Gzip(r) => r.read(buf).map_err(|err| {
+                if matches!(
+                    err.kind(),
+                    io::ErrorKind::InvalidData
+                        | io::ErrorKind::InvalidInput
+                        | io::ErrorKind::UnexpectedEof
+                ) {
+                    io::Error::new(err.kind(), format!("corrupt gzip stream: {err}"))
+                } else {
+                    err
+                }
+            })?,
             DecompressedKind::Zstd(r) => r.read(buf)?,
         };
         if n > 0 {

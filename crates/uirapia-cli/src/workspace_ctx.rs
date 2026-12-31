@@ -152,16 +152,40 @@ pub(crate) fn rebase_exclude_prefixes(
 }
 
 /// Classifies OCI / Docker archive errors into configuration/input (`exit 2`) vs. engine (`exit 3`).
+///
+/// Matches specific archive/compression/tar/budget phrases (never bare `"safety limit"` or
+/// `"byte safety limit"`, which also appear in remote HTTP advisory sync errors).
 pub(crate) fn classify_oci_image_error(err: String) -> ScanError {
-    if err.contains("invalid ")
-        || err.contains("missing ")
-        || err.contains("no readable OCI or Docker manifest")
-        || err.contains("advisory cache")
-        || err.contains("advisory database")
-        || err.contains("symlink")
-        || err.contains("not a regular file")
-        || err.contains("does not exist")
-    {
+    const INPUT_ERROR_PATTERNS: &[&str] = &[
+        "invalid ",
+        "missing ",
+        "no readable OCI or Docker manifest",
+        "advisory cache",
+        "advisory database",
+        "symlink",
+        "not a regular file",
+        "does not exist",
+        "concurrent replacement",
+        "corrupt gzip",
+        "corrupt deflate",
+        "zstd block decode error",
+        "zstd stream exceeded",
+        "zstd skippable frame exceeded",
+        "truncated zstd skippable",
+        "decompression ratio exceeded 100:1 safety limit (possible decompression bomb)",
+        "archive decompressed stream exceeded",
+        "tar header checksum",
+        "truncated 512-byte tar",
+        "unexpected EOF inside tar",
+        "tar archive exceeded",
+        "tar entry size",
+        "negative GNU base-256",
+        "global PAX header exceeded",
+        "container image metadata exceeded memory safety limit",
+        "maximum supported layer limit",
+        "maximum supported alias limit",
+    ];
+    if INPUT_ERROR_PATTERNS.iter().any(|p| err.contains(p)) {
         ScanError::ConfigOrInput(err)
     } else {
         ScanError::Engine(err)
@@ -312,8 +336,29 @@ mod tests {
             ),
             ScanError::ConfigOrInput(_)
         ));
+        for input_err in [
+            "failed reading tar header: corrupt gzip stream: corrupt deflate stream",
+            "failed reading tar header: zstd block decode error: bad block",
+            "decompression ratio exceeded 100:1 safety limit (possible decompression bomb)",
+            "truncated 512-byte tar header block",
+            "tar header checksum mismatch",
+        ] {
+            assert!(
+                matches!(
+                    classify_oci_image_error(input_err.to_string()),
+                    ScanError::ConfigOrInput(_)
+                ),
+                "expected ConfigOrInput for {input_err}"
+            );
+        }
         assert!(matches!(
-            classify_oci_image_error("unexpected zlib stream failure".to_string()),
+            classify_oci_image_error(
+                "failed opening image archive /tmp/a.tar: permission denied".to_string()
+            ),
+            ScanError::Engine(_)
+        ));
+        assert!(matches!(
+            classify_oci_image_error("OSV response exceeded 16 MiB byte safety limit".to_string()),
             ScanError::Engine(_)
         ));
     }

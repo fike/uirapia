@@ -533,7 +533,7 @@ fn cli_advisories_sync_and_offline_auto_discovery_work() {
     assert!(
         fs::write(
             dir.path().join("Cargo.lock"),
-            "[[package]]\nname = \"demo-net\"\nversion = \"1.4.0\"\n",
+            "[[package]]\nname = \"demo-net\"\nversion = \"1.4.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n",
         )
         .is_ok()
     );
@@ -566,6 +566,116 @@ fn cli_advisories_sync_and_offline_auto_discovery_work() {
         let stdout = String::from_utf8_lossy(&res.stdout);
         assert!(stdout.contains("CVE-2099-1234"));
         assert!(stdout.contains("\"reachable\": true"));
+    }
+}
+
+#[test]
+fn cli_advisories_sync_skips_non_public_cargo_lock_packages() {
+    use std::io::Read as _;
+    use std::sync::{Arc, Mutex};
+
+    let Ok(dir) = TempDir::new() else {
+        return;
+    };
+    let Ok(listener) = TcpListener::bind("127.0.0.1:0") else {
+        return;
+    };
+    let Ok(addr) = listener.local_addr() else {
+        return;
+    };
+    let captured_body = Arc::new(Mutex::new(String::new()));
+    let body_clone = Arc::clone(&captured_body);
+    let server = thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                match stream.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        raw.extend_from_slice(buf.get(..n).unwrap_or_default());
+                        let text = String::from_utf8_lossy(&raw);
+                        if let Some((hdr, body)) = text.split_once("\r\n\r\n") {
+                            let content_len = hdr
+                                .lines()
+                                .find_map(|l| {
+                                    let (k, v) = l.split_once(':')?;
+                                    k.trim()
+                                        .eq_ignore_ascii_case("content-length")
+                                        .then(|| v.trim().parse::<usize>().ok())?
+                                })
+                                .unwrap_or(0);
+                            if body.len() >= content_len {
+                                if let Ok(mut guard) = body_clone.lock() {
+                                    *guard = body.to_string();
+                                }
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            let body = r#"{"results":[{},{}]}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        }
+    });
+
+    let cargo_lock = r#"version = 4
+
+[[package]]
+name = "acme-local-member"
+version = "0.1.0"
+
+[[package]]
+name = "acme-private-git"
+version = "0.2.0"
+source = "git+ssh://git.example.com/acme/private.git?rev=abc#abc"
+
+[[package]]
+name = "acme-private-registry"
+version = "0.3.0"
+source = "registry+https://cargo.example.com/index"
+
+[[package]]
+name = "serde"
+version = "1.0.200"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+
+[[package]]
+name = "tokio"
+version = "1.40.0"
+source = "sparse+https://index.crates.io/"
+"#;
+    assert!(fs::write(dir.path().join("Cargo.lock"), cargo_lock).is_ok());
+
+    let api_url = format!("http://{addr}/v1");
+    let sync_out = Command::new(uirapia_bin())
+        .args(["advisories", "sync", "--api-url", &api_url])
+        .arg(dir.path())
+        .output();
+    let _ = server.join();
+    assert!(sync_out.is_ok());
+    if let Ok(out) = sync_out {
+        assert!(
+            out.status.success(),
+            "sync failed: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("2 package(s) (3 non-public skipped)"),
+            "{stderr}"
+        );
+        let sent = captured_body.lock().map(|g| g.clone()).unwrap_or_default();
+        assert!(sent.contains("\"serde\""), "{sent}");
+        assert!(sent.contains("\"tokio\""), "{sent}");
+        assert!(!sent.contains("acme-local-member"), "{sent}");
+        assert!(!sent.contains("acme-private-git"), "{sent}");
+        assert!(!sent.contains("acme-private-registry"), "{sent}");
     }
 }
 

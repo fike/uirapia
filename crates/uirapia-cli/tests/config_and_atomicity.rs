@@ -189,7 +189,7 @@ fn advisories_sync_normal_write_leaves_no_temp_files() {
     assert!(
         fs::write(
             ws.join("Cargo.lock"),
-            "[[package]]\nname = \"demo-net\"\nversion = \"1.4.0\"\n"
+            "[[package]]\nname = \"demo-net\"\nversion = \"1.4.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n"
         )
         .is_ok()
     );
@@ -250,7 +250,7 @@ fn advisories_sync_rejects_dangling_and_live_symlinks_without_touching_targets()
     assert!(
         fs::write(
             ws.join("Cargo.lock"),
-            "[[package]]\nname = \"demo-net\"\nversion = \"1.4.0\"\n"
+            "[[package]]\nname = \"demo-net\"\nversion = \"1.4.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n"
         )
         .is_ok()
     );

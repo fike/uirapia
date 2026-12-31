@@ -14,6 +14,13 @@ use crate::js_lockfiles::{parse_bun_lock, parse_pnpm_lock_yaml, parse_yarn_lock}
 
 pub(crate) const MAX_LOCKFILE_DEPENDENCIES: usize = 100_000;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum OsvQueryEligibility {
+    #[default]
+    Public,
+    NonPublicLocalOrPrivate,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ParsedDependency {
     pub(crate) name: String,
@@ -21,6 +28,7 @@ pub(crate) struct ParsedDependency {
     pub(crate) version: String,
     pub(crate) ecosystem: &'static str,
     pub(crate) pos: SourcePosition,
+    pub(crate) osv_eligibility: OsvQueryEligibility,
 }
 
 /// Returns `true` when `rel_path` matches a supported lockfile or dependency manifest filename.
@@ -120,24 +128,45 @@ fn strip_toml_quotes(raw: &str) -> &str {
     trimmed
 }
 
+fn is_crates_io_source(source: &str) -> bool {
+    let trimmed = source.trim().trim_end_matches('/');
+    trimmed == "registry+https://github.com/rust-lang/crates.io-index"
+        || trimmed == "sparse+https://index.crates.io"
+}
+
 fn flush_toml_pkg(
     out: &mut Vec<ParsedDependency>,
     ecosystem: &'static str,
     pkg_name: &mut Option<String>,
     pkg_ver: &mut Option<(String, usize)>,
+    pkg_source: &mut Option<String>,
 ) {
     if out.len() >= MAX_LOCKFILE_DEPENDENCIES {
         *pkg_name = None;
         *pkg_ver = None;
+        *pkg_source = None;
         return;
     }
+    let source = pkg_source.take();
     if let (Some(name), Some((version, line))) = (pkg_name.take(), pkg_ver.take()) {
+        // Cargo.lock records `source` only for registry/git crates; workspace/path
+        // members omit it, while poetry.lock/uv.lock omit `source` for public PyPI.
+        let osv_eligibility = if ecosystem == "cargo" {
+            if source.as_deref().is_some_and(is_crates_io_source) {
+                OsvQueryEligibility::Public
+            } else {
+                OsvQueryEligibility::NonPublicLocalOrPrivate
+            }
+        } else {
+            OsvQueryEligibility::Public
+        };
         out.push(ParsedDependency {
             name,
             osv_package: None,
             version,
             ecosystem,
             pos: SourcePosition::from_1_based(line, 1),
+            osv_eligibility,
         });
     } else {
         *pkg_name = None;
@@ -150,6 +179,7 @@ fn parse_toml_pkg_lock(file: &ScannedFile, ecosystem: &'static str) -> Vec<Parse
     let mut in_pkg = false;
     let mut pkg_name: Option<String> = None;
     let mut pkg_ver: Option<(String, usize)> = None;
+    let mut pkg_source: Option<String> = None;
 
     for (idx, raw_line) in file.content.lines().enumerate() {
         if out.len() >= MAX_LOCKFILE_DEPENDENCIES {
@@ -158,10 +188,22 @@ fn parse_toml_pkg_lock(file: &ScannedFile, ecosystem: &'static str) -> Vec<Parse
         let line_no = idx + 1;
         let trimmed = raw_line.split('#').next().unwrap_or("").trim();
         if trimmed == "[[package]]" {
-            flush_toml_pkg(&mut out, ecosystem, &mut pkg_name, &mut pkg_ver);
+            flush_toml_pkg(
+                &mut out,
+                ecosystem,
+                &mut pkg_name,
+                &mut pkg_ver,
+                &mut pkg_source,
+            );
             in_pkg = true;
         } else if trimmed.starts_with('[') {
-            flush_toml_pkg(&mut out, ecosystem, &mut pkg_name, &mut pkg_ver);
+            flush_toml_pkg(
+                &mut out,
+                ecosystem,
+                &mut pkg_name,
+                &mut pkg_ver,
+                &mut pkg_source,
+            );
             in_pkg = false;
         } else if in_pkg && let Some((lhs, rhs)) = trimmed.split_once('=') {
             let key = lhs.trim();
@@ -170,10 +212,18 @@ fn parse_toml_pkg_lock(file: &ScannedFile, ecosystem: &'static str) -> Vec<Parse
                 pkg_name = Some(val.to_string());
             } else if key == "version" && !val.is_empty() {
                 pkg_ver = Some((val.to_string(), line_no));
+            } else if key == "source" && !val.is_empty() {
+                pkg_source = Some(val.to_string());
             }
         }
     }
-    flush_toml_pkg(&mut out, ecosystem, &mut pkg_name, &mut pkg_ver);
+    flush_toml_pkg(
+        &mut out,
+        ecosystem,
+        &mut pkg_name,
+        &mut pkg_ver,
+        &mut pkg_source,
+    );
     out
 }
 
@@ -336,6 +386,7 @@ fn collect_npm_deps_tree(
                 version: ver.to_string(),
                 ecosystem: "npm",
                 pos: lookup_indexed_pos(file, offsets, pkg_name, ver),
+                osv_eligibility: OsvQueryEligibility::Public,
             });
         }
         if let Some(nested) = entry.get("dependencies").and_then(Value::as_object) {
@@ -381,6 +432,7 @@ fn parse_package_lock_json(file: &ScannedFile) -> Vec<ParsedDependency> {
                     version: ver.to_string(),
                     ecosystem: "npm",
                     pos: lookup_indexed_pos(file, &offsets, key, ver),
+                    osv_eligibility: OsvQueryEligibility::Public,
                 });
             }
         }
@@ -421,6 +473,7 @@ fn parse_requirements_txt(file: &ScannedFile) -> Vec<ParsedDependency> {
                 version: ver.to_string(),
                 ecosystem: "pypi",
                 pos: SourcePosition::from_1_based(line_no, 1),
+                osv_eligibility: OsvQueryEligibility::Public,
             });
         }
     }
@@ -578,6 +631,7 @@ fn parse_go_mod(file: &ScannedFile) -> Vec<ParsedDependency> {
             version: final_ver,
             ecosystem: "go",
             pos: final_pos,
+            osv_eligibility: OsvQueryEligibility::Public,
         });
     }
     out
@@ -778,6 +832,7 @@ fn parse_maven_pom_xml(file: &ScannedFile) -> Vec<ParsedDependency> {
                             version: resolved_ver,
                             ecosystem: "maven",
                             pos: file.line_index.position_at_byte(&file.content, ver_off),
+                            osv_eligibility: OsvQueryEligibility::Public,
                         });
                     }
                     in_dep = false;
@@ -838,6 +893,7 @@ fn parse_gradle_build(file: &ScannedFile) -> Vec<ParsedDependency> {
                         version: ver.trim().to_string(),
                         ecosystem: "maven",
                         pos: SourcePosition::from_1_based(line_no, 1),
+                        osv_eligibility: OsvQueryEligibility::Public,
                     });
                 }
                 let _ = parts.next();
@@ -895,6 +951,7 @@ fn parse_composer_lock(file: &ScannedFile) -> Vec<ParsedDependency> {
                 version: ver.to_string(),
                 ecosystem: "packagist",
                 pos,
+                osv_eligibility: OsvQueryEligibility::Public,
             });
         }
     }
@@ -933,6 +990,7 @@ fn parse_conanfile_txt(file: &ScannedFile) -> Vec<ParsedDependency> {
                     version: clean_ver.to_string(),
                     ecosystem: "cpp",
                     pos: SourcePosition::from_1_based(line_no, 1),
+                    osv_eligibility: OsvQueryEligibility::Public,
                 });
             }
         }
@@ -1027,6 +1085,7 @@ fn parse_vcpkg_json(file: &ScannedFile) -> Vec<ParsedDependency> {
                     version: ovr_ver.clone(),
                     ecosystem: "cpp",
                     pos: *ovr_pos,
+                    osv_eligibility: OsvQueryEligibility::Public,
                 });
             } else if let Some(ver) = declared_ver {
                 emitted.insert(name.to_string());
@@ -1036,6 +1095,7 @@ fn parse_vcpkg_json(file: &ScannedFile) -> Vec<ParsedDependency> {
                     version: ver.to_string(),
                     ecosystem: "cpp",
                     pos,
+                    osv_eligibility: OsvQueryEligibility::Public,
                 });
             }
         }
@@ -1051,6 +1111,7 @@ fn parse_vcpkg_json(file: &ScannedFile) -> Vec<ParsedDependency> {
                 version: ver,
                 ecosystem: "cpp",
                 pos,
+                osv_eligibility: OsvQueryEligibility::Public,
             });
         }
     }
@@ -1102,6 +1163,7 @@ fn parse_gemfile_lock(file: &ScannedFile) -> Vec<ParsedDependency> {
                 version: clean_ver.to_string(),
                 ecosystem: "rubygems",
                 pos: SourcePosition::from_1_based(line_no, 1),
+                osv_eligibility: OsvQueryEligibility::Public,
             });
         }
     }

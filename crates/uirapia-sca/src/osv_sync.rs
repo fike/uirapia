@@ -41,6 +41,7 @@ pub(crate) const MAX_TOTAL_HYDRATED_BYTES: u64 = 128 * 1024 * 1024;
 pub struct OsvSyncReport {
     pub lockfiles_scanned: usize,
     pub unique_packages_queried: usize,
+    pub skipped_non_public_packages: usize,
     pub epss_enriched_count: usize,
     pub kev_enriched_count: usize,
     pub ssvc_enriched_count: usize,
@@ -398,9 +399,10 @@ fn build_http_agent() -> Agent {
         .into()
 }
 
-fn collect_query_targets(files: &[ScannedFile]) -> (usize, Vec<QueryTarget>) {
+fn collect_query_targets(files: &[ScannedFile]) -> (usize, Vec<QueryTarget>, usize) {
     let mut lockfiles_scanned = 0usize;
     let mut set = BTreeSet::new();
+    let mut skipped_non_public = BTreeSet::new();
 
     for file in files {
         if !is_lockfile(file) {
@@ -421,7 +423,7 @@ fn collect_query_targets(files: &[ScannedFile]) -> (usize, Vec<QueryTarget>) {
             if osv_name.is_empty() || osv_version.is_empty() {
                 continue;
             }
-            set.insert(QueryTarget {
+            let target = QueryTarget {
                 local_ecosystem: dep.ecosystem.to_string(),
                 osv_ecosystem: osv_eco.to_string(),
                 version_ecosystem: dep.ecosystem.to_string(),
@@ -429,11 +431,21 @@ fn collect_query_targets(files: &[ScannedFile]) -> (usize, Vec<QueryTarget>) {
                 osv_name,
                 local_version: dep.version,
                 osv_version,
-            });
+            };
+            if dep.osv_eligibility == crate::lockfiles::OsvQueryEligibility::NonPublicLocalOrPrivate
+            {
+                skipped_non_public.insert(target);
+            } else {
+                set.insert(target);
+            }
         }
     }
 
-    (lockfiles_scanned, set.into_iter().collect())
+    let skipped_count = skipped_non_public
+        .into_iter()
+        .filter(|target| !set.contains(target))
+        .count();
+    (lockfiles_scanned, set.into_iter().collect(), skipped_count)
 }
 
 fn query_osv_batches(
@@ -1176,8 +1188,8 @@ pub fn sync_osv_advisories_with_options(
     files: &[ScannedFile],
     opts: &AdvisorySyncOptions<'_>,
 ) -> Result<OsvSyncReport, String> {
-    let (lockfiles_scanned, targets) = collect_query_targets(files);
-    execute_osv_sync(lockfiles_scanned, &targets, opts)
+    let (lockfiles_scanned, targets, skipped_non_public) = collect_query_targets(files);
+    execute_osv_sync(lockfiles_scanned, &targets, skipped_non_public, opts)
 }
 
 /// Queries `OSV.dev` (or a custom `OSV` v1 mirror) for all lockfile dependencies in `files`
@@ -1203,7 +1215,10 @@ pub fn sync_image_osv_advisories_with_options(
 ) -> Result<OsvSyncReport, String> {
     let inventory = crate::oci_image::scan_oci_image_packages_for_sync(archive_path)?;
     let mut targets = BTreeSet::new();
+    let mut skipped_non_public = BTreeSet::new();
     for dep in inventory.packages {
+        let is_non_public =
+            dep.osv_eligibility == crate::lockfiles::OsvQueryEligibility::NonPublicLocalOrPrivate;
         let (local_ecosystem, osv_ecosystem, version_ecosystem, local_name, osv_name) =
             if matches!(dep.ecosystem, "apk" | "deb") {
                 let distro = inventory.os_distro.clone().unwrap_or_else(|| {
@@ -1247,7 +1262,7 @@ pub fn sync_image_osv_advisories_with_options(
         if local_name.is_empty() || osv_name.is_empty() || osv_version.is_empty() {
             continue;
         }
-        targets.insert(QueryTarget {
+        let target = QueryTarget {
             local_ecosystem,
             osv_ecosystem,
             version_ecosystem,
@@ -1255,10 +1270,19 @@ pub fn sync_image_osv_advisories_with_options(
             osv_name,
             local_version: dep.version,
             osv_version,
-        });
+        };
+        if is_non_public {
+            skipped_non_public.insert(target);
+        } else {
+            targets.insert(target);
+        }
     }
+    let skipped_count = skipped_non_public
+        .into_iter()
+        .filter(|target| !targets.contains(target))
+        .count();
     let collected: Vec<QueryTarget> = targets.into_iter().collect();
-    execute_osv_sync(inventory.layers_scanned, &collected, opts)
+    execute_osv_sync(inventory.layers_scanned, &collected, skipped_count, opts)
 }
 
 /// Inventories packages from an OCI / `docker save` container archive and queries `OSV.dev`
@@ -1324,6 +1348,7 @@ fn merge_ranged_advisory(
 fn execute_osv_sync(
     lockfiles_scanned: usize,
     targets: &[QueryTarget],
+    skipped_non_public_packages: usize,
     opts: &AdvisorySyncOptions<'_>,
 ) -> Result<OsvSyncReport, String> {
     let urls = resolve_sync_urls(opts, DEFAULT_OSV_API_URL)?;
@@ -1331,6 +1356,7 @@ fn execute_osv_sync(
         return Ok(OsvSyncReport {
             lockfiles_scanned,
             unique_packages_queried: 0,
+            skipped_non_public_packages,
             epss_enriched_count: 0,
             kev_enriched_count: 0,
             ssvc_enriched_count: 0,
@@ -1346,6 +1372,7 @@ fn execute_osv_sync(
         return Ok(OsvSyncReport {
             lockfiles_scanned,
             unique_packages_queried: targets.len(),
+            skipped_non_public_packages,
             epss_enriched_count: 0,
             kev_enriched_count: 0,
             ssvc_enriched_count: 0,
@@ -1410,6 +1437,7 @@ fn execute_osv_sync(
     Ok(OsvSyncReport {
         lockfiles_scanned,
         unique_packages_queried: targets.len(),
+        skipped_non_public_packages,
         epss_enriched_count,
         kev_enriched_count,
         ssvc_enriched_count,
@@ -1820,7 +1848,7 @@ mod tests {
             }
         });
 
-        let cargo_lock = "[[package]]\nname = \"demo-crate\"\nversion = \"1.5.0\"\n";
+        let cargo_lock = "[[package]]\nname = \"demo-crate\"\nversion = \"1.5.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n";
         let files = vec![mem_file("Cargo.lock", cargo_lock)];
         let url = format!("http://{addr}/v1");
         let res = sync_osv_advisories(&files, Some(&url));
@@ -3040,7 +3068,7 @@ mod tests {
             }
         });
 
-        let cargo_lock = "[[package]]\nname = \"demo-crate\"\nversion = \"1.5.0\"\n";
+        let cargo_lock = "[[package]]\nname = \"demo-crate\"\nversion = \"1.5.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n";
         let files = vec![mem_file("Cargo.lock", cargo_lock)];
         let url = format!("http://{addr}/v1");
         let res = sync_osv_advisories(&files, Some(&url));
@@ -3057,5 +3085,45 @@ mod tests {
                 assert!(entry.aliases.iter().any(|a| a == "RUSTSEC-crit-second"));
             }
         }
+    }
+
+    #[test]
+    fn collect_query_targets_skips_non_public_cargo_sources_and_keeps_pypi() {
+        let cargo_lock = r#"version = 4
+
+[[package]]
+name = "acme-local-member"
+version = "0.1.0"
+
+[[package]]
+name = "acme-private-git"
+version = "0.2.0"
+source = "git+ssh://git.example.com/acme/private.git?rev=abc#abc"
+
+[[package]]
+name = "acme-private-registry"
+version = "0.3.0"
+source = "registry+https://cargo.example.com/index"
+
+[[package]]
+name = "serde"
+version = "1.0.200"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+
+[[package]]
+name = "tokio"
+version = "1.40.0"
+source = "sparse+https://index.crates.io/"
+"#;
+        let poetry_lock = "[[package]]\nname = \"requests\"\nversion = \"2.32.3\"\n";
+        let files = vec![
+            mem_file("Cargo.lock", cargo_lock),
+            mem_file("poetry.lock", poetry_lock),
+        ];
+        let (lockfiles, targets, skipped) = collect_query_targets(&files);
+        assert_eq!(lockfiles, 2);
+        assert_eq!(skipped, 3);
+        let names: Vec<&str> = targets.iter().map(|t| t.osv_name.as_str()).collect();
+        assert_eq!(names, vec!["serde", "tokio", "requests"]);
     }
 }

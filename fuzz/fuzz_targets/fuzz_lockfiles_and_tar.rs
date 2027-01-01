@@ -102,6 +102,8 @@ fuzz_target!(|data: &[u8]| {
             format!("[[package]]\nname = \"a\"\nversion = \"1.0\"\nsource = {{{content}"),
         ),
         ("requirements-dev.txt", format!("--index-url {content}")),
+        ("requirements-dev.txt", format!("--find-links {content}")),
+        ("requirements-dev.txt", format!("--trusted-host {content}")),
     ]
     .into_iter()
     .map(|(name, body)| ScannedFile {

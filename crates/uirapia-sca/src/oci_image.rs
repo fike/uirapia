@@ -99,7 +99,7 @@ struct LayerSummary {
     touched_paths: HashSet<String>,
     whiteouts: HashSet<(String, String)>,
     opaque_dirs: HashSet<String>,
-    os_release_distro: Option<String>,
+    os_releases: BTreeMap<String, String>,
     secret_findings: Vec<Finding>,
     layer_digests: Option<ArtifactDigests>,
     lockfile_digests: BTreeMap<String, ArtifactDigests>,
@@ -278,6 +278,20 @@ impl LayerMemoryBudget {
         self.estimated_bytes = self
             .estimated_bytes
             .saturating_sub(path.len().saturating_add(220));
+    }
+
+    fn os_release_cost(path: &str, distro: &str) -> usize {
+        path.len().saturating_add(distro.len()).saturating_add(48)
+    }
+
+    fn add_os_release(&mut self, path: &str, distro: &str) -> Result<(), String> {
+        self.charge_bytes(Self::os_release_cost(path, distro))
+    }
+
+    fn refund_os_release(&mut self, path: &str, distro: &str) {
+        self.estimated_bytes = self
+            .estimated_bytes
+            .saturating_sub(Self::os_release_cost(path, distro));
     }
 
     fn add_secrets(&mut self, findings: &[Finding]) -> Result<(), String> {
@@ -792,7 +806,11 @@ fn record_layer_packages(
     if is_os_release_path(clean_rel)
         && let Some(distro) = parse_os_release(text)
     {
-        summary.os_release_distro = Some(distro);
+        if let Some(prev) = summary.os_releases.remove(clean_rel) {
+            summary_budget.refund_os_release(clean_rel, &prev);
+        }
+        summary_budget.add_os_release(clean_rel, &distro)?;
+        summary.os_releases.insert(clean_rel.to_string(), distro);
     }
     if is_node_modules_hidden_lockfile(clean_rel) {
         record_npm_hidden_lock(clean_rel, text, summary, summary_budget)?;
@@ -847,6 +865,9 @@ fn refund_overwritten_layer_entry(
     }
     if let Some(prev) = summary.npm_hidden_locks.remove(clean_rel) {
         summary_budget.refund_npm_hidden_lock(clean_rel, &prev);
+    }
+    if let Some(prev) = summary.os_releases.remove(clean_rel) {
+        summary_budget.refund_os_release(clean_rel, &prev);
     }
 }
 
@@ -985,7 +1006,6 @@ fn assemble_image_core(
     let mut ordered_layers: Vec<&LayerSummary> = Vec::with_capacity(resolved.layer_paths.len());
     let mut layer_meta: Vec<OrderedLayerMeta> = Vec::with_capacity(resolved.layer_paths.len());
     let mut seen_secret_layers: HashSet<String> = HashSet::new();
-    let mut os_distro = None;
     let mut secret_findings = Vec::new();
 
     for raw_layer_path in &resolved.layer_paths {
@@ -999,9 +1019,6 @@ fn assemble_image_core(
                 path: target_key.clone(),
                 digests: layer.layer_digests.clone(),
             });
-            if let Some(d) = &layer.os_release_distro {
-                os_distro = Some(d.clone());
-            }
             if seen_secret_layers.insert(target_key) {
                 secret_findings.extend(layer.secret_findings.iter().cloned());
             }
@@ -1014,6 +1031,7 @@ fn assemble_image_core(
         );
     }
 
+    let os_distro = fold_os_distro(&ordered_layers);
     let final_manifests = fold_layer_package_batches(&ordered_layers);
 
     Ok(ScannedArchiveCore {
@@ -1227,6 +1245,21 @@ fn lookup_npm_hidden_lock_provenance<'a>(
         }
     }
     None
+}
+
+fn fold_os_distro(layers: &[&LayerSummary]) -> Option<String> {
+    let mut active_os_releases: BTreeMap<&str, &str> = BTreeMap::new();
+    for (idx, layer) in layers.iter().enumerate() {
+        for (rel_path, distro) in &layer.os_releases {
+            if !is_superseded_or_whiteout(idx, rel_path, layers) {
+                active_os_releases.insert(rel_path.as_str(), distro.as_str());
+            }
+        }
+    }
+    active_os_releases
+        .get("etc/os-release")
+        .or_else(|| active_os_releases.get("usr/lib/os-release"))
+        .map(|&distro| distro.to_string())
 }
 
 fn fold_layer_package_batches(
@@ -4277,6 +4310,220 @@ mod tests {
                 .find(|d| d.name == "big")
                 .map(|d| (d.osv_eligibility, d.registry_url.as_deref())),
             Some((OsvQueryEligibility::NonPublicLocalOrPrivate, None))
+        );
+    }
+
+    fn build_two_layer_os_image(l0: &[u8], l1: &[u8]) -> Vec<u8> {
+        let manifest =
+            br#"[{"Config":"cfg.json","RepoTags":["os-wh:v1"],"Layers":["l0.tar","l1.tar"]}]"#;
+        build_tar_with_magic(
+            &[
+                ("l0.tar", b'0', l0, ""),
+                ("l1.tar", b'0', l1, ""),
+                ("cfg.json", b'0', br"{}", ""),
+                ("manifest.json", b'0', manifest, ""),
+            ],
+            true,
+        )
+    }
+
+    #[test]
+    fn os_release_folding_respects_whiteouts_and_fallback_precedence() {
+        let l0_alpine = build_tar_with_magic(
+            &[(
+                "etc/os-release",
+                b'0',
+                b"ID=alpine\nVERSION_ID=3.20.0\n",
+                "",
+            )],
+            true,
+        );
+        let l1_wh = build_tar_with_magic(&[("etc/.wh.os-release", b'0', b"", "")], true);
+        if let Some(tmp) = write_temp_archive(&build_two_layer_os_image(&l0_alpine, &l1_wh)) {
+            let report =
+                scan_oci_image_archive_with_visitor(tmp.path(), None, |_, _, _| Vec::new());
+            assert!(report.is_ok(), "whiteout os-release failed: {report:?}");
+            if let Ok(rep) = report {
+                assert_eq!(rep.os_distro, None);
+            }
+        }
+
+        let l1_opq = build_tar_with_magic(&[("etc/.wh..wh..opq", b'0', b"", "")], true);
+        if let Some(tmp) = write_temp_archive(&build_two_layer_os_image(&l0_alpine, &l1_opq)) {
+            let report =
+                scan_oci_image_archive_with_visitor(tmp.path(), None, |_, _, _| Vec::new());
+            assert!(report.is_ok(), "opaque os-release failed: {report:?}");
+            if let Ok(rep) = report {
+                assert_eq!(rep.os_distro, None);
+            }
+        }
+
+        let l0_both = build_tar_with_magic(
+            &[
+                (
+                    "etc/os-release",
+                    b'0',
+                    b"ID=alpine\nVERSION_ID=3.20.0\n",
+                    "",
+                ),
+                ("usr/lib/os-release", b'0', b"ID=customcorp\n", ""),
+                (
+                    "lib/apk/db/installed",
+                    b'0',
+                    b"P:acme-base\nV:1.0.0-r0\n\n",
+                    "",
+                ),
+            ],
+            true,
+        );
+        if let Some(tmp) = write_temp_archive(&build_two_layer_os_image(&l0_both, &l1_wh)) {
+            let inv = scan_oci_image_packages_for_sync(tmp.path());
+            assert!(
+                inv.is_ok(),
+                "fallback inventory failed: {:?}",
+                inv.as_ref().err()
+            );
+            if let Ok(inventory) = inv {
+                assert_eq!(inventory.os_distro.as_deref(), Some("customcorp"));
+            }
+            let plan = crate::osv_sync::plan_image_osv_sync(tmp.path(), None);
+            assert!(plan.is_ok(), "fallback plan failed: {plan:?}");
+            if let Ok(p) = plan {
+                assert_eq!(p.unique_packages_queried, 0);
+                assert_eq!(p.skipped_non_public_packages, 1);
+                assert_eq!(p.skipped_reasons.unlisted_os_distro, 1);
+            }
+        }
+
+        let manifest_single =
+            br#"[{"Config":"cfg.json","RepoTags":["os-prec:v1"],"Layers":["l0.tar"]}]"#;
+        let outer_prec = build_tar_with_magic(
+            &[
+                ("l0.tar", b'0', &l0_both, ""),
+                ("cfg.json", b'0', br"{}", ""),
+                ("manifest.json", b'0', manifest_single, ""),
+            ],
+            true,
+        );
+        if let Some(tmp) = write_temp_archive(&outer_prec) {
+            let report =
+                scan_oci_image_archive_with_visitor(tmp.path(), None, |_, _, _| Vec::new());
+            assert!(report.is_ok());
+            if let Ok(rep) = report {
+                assert_eq!(rep.os_distro.as_deref(), Some("Alpine:v3.20"));
+            }
+        }
+    }
+
+    #[test]
+    fn os_release_intra_layer_overwrite_and_budget_refunds() {
+        let intra_overwrite = build_tar_with_magic(
+            &[
+                (
+                    "etc/os-release",
+                    b'0',
+                    b"ID=alpine\nVERSION_ID=3.20.0\n",
+                    "",
+                ),
+                ("etc/os-release", b'0', b"ID=customcorp\n", ""),
+            ],
+            true,
+        );
+        let manifest_single =
+            br#"[{"Config":"cfg.json","RepoTags":["os-intra:v1"],"Layers":["l0.tar"]}]"#;
+        let outer_intra = build_tar_with_magic(
+            &[
+                ("l0.tar", b'0', &intra_overwrite, ""),
+                ("cfg.json", b'0', br"{}", ""),
+                ("manifest.json", b'0', manifest_single, ""),
+            ],
+            true,
+        );
+        if let Some(tmp) = write_temp_archive(&outer_intra) {
+            let report =
+                scan_oci_image_archive_with_visitor(tmp.path(), None, |_, _, _| Vec::new());
+            assert!(report.is_ok());
+            if let Ok(rep) = report {
+                assert_eq!(rep.os_distro.as_deref(), Some("customcorp"));
+            }
+        }
+
+        let mut summary = LayerSummary::default();
+        let touched_cost = "etc/os-release".len() + 32;
+        let first_cost = LayerMemoryBudget::os_release_cost("etc/os-release", "Alpine:v3.20");
+        let second_cost = LayerMemoryBudget::os_release_cost("etc/os-release", "customcorp");
+        let expected_after_second = touched_cost + second_cost;
+        let mut tight_budget = LayerMemoryBudget::with_max_bytes(touched_cost + first_cost);
+        let scanned = scan_inner_layer_tar(
+            "l0",
+            io::Cursor::new(intra_overwrite),
+            StreamBudget::default_limit(),
+            &mut tight_budget,
+            &mut |_, _, _| Vec::new(),
+        );
+        assert!(
+            scanned.is_ok(),
+            "intra-layer overwrite should fit within exact single-entry budget: {scanned:?}"
+        );
+        assert_eq!(tight_budget.estimated_bytes, expected_after_second);
+        if let Ok(mut layer_sum) = scanned {
+            assert_eq!(
+                layer_sum
+                    .os_releases
+                    .get("etc/os-release")
+                    .map(String::as_str),
+                Some("customcorp")
+            );
+            refund_overwritten_layer_entry("etc/os-release", &mut layer_sum, &mut tight_budget);
+            assert!(layer_sum.os_releases.is_empty());
+            assert_eq!(tight_budget.estimated_bytes, touched_cost);
+        }
+
+        let mut unit_budget = LayerMemoryBudget::with_max_bytes(first_cost);
+        assert!(
+            unit_budget
+                .add_os_release("etc/os-release", "Alpine:v3.20")
+                .is_ok()
+        );
+        summary
+            .os_releases
+            .insert("etc/os-release".to_string(), "Alpine:v3.20".to_string());
+        refund_overwritten_layer_entry("etc/os-release", &mut summary, &mut unit_budget);
+        assert_eq!(unit_budget.estimated_bytes, 0);
+        assert!(
+            unit_budget
+                .add_os_release("etc/os-release", "customcorp")
+                .is_ok()
+        );
+        summary
+            .os_releases
+            .insert("etc/os-release".to_string(), "customcorp".to_string());
+        assert_eq!(unit_budget.estimated_bytes, second_cost);
+        refund_overwritten_layer_entry("etc/os-release", &mut summary, &mut unit_budget);
+        assert_eq!(unit_budget.estimated_bytes, 0);
+    }
+
+    #[test]
+    fn layer_memory_budget_charges_and_refunds_os_release_cost() {
+        let expected_cost = "etc/os-release".len() + "Alpine:3.20".len() + 48;
+        let mut budget = LayerMemoryBudget::with_max_bytes(expected_cost);
+        assert!(
+            budget
+                .add_os_release("etc/os-release", "Alpine:3.20")
+                .is_ok()
+        );
+        assert_eq!(budget.estimated_bytes, expected_cost);
+        budget.refund_os_release("etc/os-release", "Alpine:3.20");
+        assert_eq!(budget.estimated_bytes, 0);
+        assert!(
+            budget
+                .add_os_release("etc/os-release", "Alpine:3.20")
+                .is_ok()
+        );
+        assert!(
+            budget
+                .add_os_release("usr/lib/os-release", "Debian:12")
+                .is_err()
         );
     }
 

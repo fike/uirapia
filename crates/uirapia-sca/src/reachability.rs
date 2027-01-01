@@ -2182,4 +2182,67 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn emit_jvm_import_path_applies_tld_stopword_length_and_segment_guards() {
+        let collect = |path: &str| {
+            let mut out = BTreeSet::new();
+            emit_jvm_import_path(path, &mut |tok| {
+                out.insert(tok.to_string());
+            });
+            out
+        };
+
+        let generic = collect("com.acme.guava.util.ImmutableList");
+        for expected in ["acme", "guava", "acme_guava", "guava_util"] {
+            assert!(
+                generic.contains(expected),
+                "missing `{expected}` in {generic:?}"
+            );
+        }
+        for rejected in ["com", "com_acme", "util"] {
+            assert!(
+                !generic.contains(rejected),
+                "unexpected `{rejected}` in {generic:?}"
+            );
+        }
+
+        let short_seg = collect("org.acme.foo.Bar");
+        assert!(short_seg.contains("acme"));
+        assert!(short_seg.contains("acme_foo"));
+        assert!(!short_seg.contains("foo"));
+
+        let commons_pair = collect("org.apache.commons.util.StrUtil");
+        assert!(
+            commons_pair.contains("commons_util"),
+            "got {commons_pair:?}"
+        );
+
+        let mixed_stops = collect("com.acme.client.util.Helper");
+        assert!(mixed_stops.contains("acme_client"), "got {mixed_stops:?}");
+        assert!(!mixed_stops.contains("client_util"), "got {mixed_stops:?}");
+
+        let stop_then_pkg = collect("com.client.acme.Helper");
+        assert!(
+            stop_then_pkg.contains("client_acme"),
+            "got {stop_then_pkg:?}"
+        );
+
+        for stopped in [
+            "org.acme.*.guava.Foo",
+            "org.acme._.guava.Foo",
+            "org.acme..guava.Foo",
+            "org.acme.bad-seg.guava.Foo",
+        ] {
+            let tokens = collect(stopped);
+            assert!(
+                tokens.contains("acme"),
+                "missing `acme` for `{stopped}`: {tokens:?}"
+            );
+            assert!(
+                !tokens.contains("guava"),
+                "leaked `guava` for `{stopped}`: {tokens:?}"
+            );
+        }
+    }
 }

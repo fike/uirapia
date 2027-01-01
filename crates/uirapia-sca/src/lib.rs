@@ -40,7 +40,9 @@ pub use advisories::{
     parse_semver_tuple,
 };
 pub use cvss::parse_cvss_base_score;
-pub use epss_kev_sync::{AdvisorySyncOptions, DEFAULT_EPSS_API_URL, DEFAULT_KEV_FEED_URL};
+pub use epss_kev_sync::{
+    AdvisorySyncOptions, DEFAULT_EPSS_API_URL, DEFAULT_KEV_FEED_URL, EnrichmentFeedStatus,
+};
 pub use lockfiles::is_lockfile_path;
 pub use oci_image::{
     ImageScanReport, scan_oci_image_archive_with_visitor,
@@ -163,7 +165,11 @@ pub(crate) fn build_sca_finding_from_parts(
             "reachability unknown: source reachability not analyzed",
         ),
     };
-    let kev_tag = if adv.kev { " [CISA KEV]" } else { "" };
+    let kev_tag = if adv.kev == Some(true) {
+        " [CISA KEV]"
+    } else {
+        ""
+    };
     let detail = if adv.summary.is_empty() {
         "known vulnerability"
     } else {
@@ -222,9 +228,9 @@ pub(crate) fn build_sca_finding_from_parts(
     finding.end_line = Some(dep.pos.line);
     finding.snippet = snippet;
     finding.reachable = reachable_opt;
-    finding.epss = Some(adv.epss);
+    finding.epss = adv.epss;
     finding.epss_percentile = adv.epss_percentile;
-    finding.kev = Some(adv.kev);
+    finding.kev = adv.kev;
     finding.purl = Some(purl);
     finding.vuln_id = Some(adv.cve.clone());
     finding.aliases.clone_from(&adv.aliases);
@@ -765,8 +771,8 @@ impl ScaWatchPlan {
                         hit.adv.severity,
                         hit.adv.summary.clone(),
                         reachable,
-                        hit.adv.epss,
-                        hit.adv.kev,
+                        hit.adv.epss.unwrap_or(0.0),
+                        hit.adv.kev.unwrap_or(false),
                         finding.fingerprint.clone(),
                     );
                     vuln.aliases.clone_from(&hit.adv.aliases);
@@ -2102,5 +2108,64 @@ end
                 .any(|p| p.name == "uirapia:ai_category" && p.value == "llm-sdk")
         }));
         assert_eq!(comps.get(2).map(|c| c.properties.len()), Some(0));
+    }
+
+    #[test]
+    fn build_sca_finding_from_parts_tags_kev_only_when_some_true() {
+        let dep = ParsedDependency {
+            name: "lodash".to_string(),
+            osv_package: None,
+            version: "4.17.20".to_string(),
+            ecosystem: "npm",
+            pos: uirapia_core::SourcePosition::from_1_based(1, 1),
+            osv_eligibility: crate::lockfiles::OsvQueryEligibility::Public,
+        };
+        let mk_adv = |kev: Option<bool>| AdvisoryEntry {
+            package: "lodash".to_string(),
+            ecosystem: Some("npm".to_string()),
+            fixed_version: Some("4.17.21".to_string()),
+            ranges: Vec::new(),
+            cve: "CVE-2021-23337".to_string(),
+            aliases: Vec::new(),
+            cwe: CweId::new(1321),
+            severity: Severity::High,
+            cvss_vector: None,
+            cvss_score: None,
+            epss: None,
+            epss_percentile: None,
+            kev,
+            kev_date_added: None,
+            kev_due_date: None,
+            kev_ransomware_use: None,
+            ssvc: None,
+            summary: "prototype pollution".to_string(),
+        };
+        let f_true = build_sca_finding_from_parts(
+            Path::new("package-lock.json"),
+            "package-lock.json",
+            None,
+            &dep,
+            &mk_adv(Some(true)),
+            ReachabilityProvenance::Unknown,
+        );
+        let f_false = build_sca_finding_from_parts(
+            Path::new("package-lock.json"),
+            "package-lock.json",
+            None,
+            &dep,
+            &mk_adv(Some(false)),
+            ReachabilityProvenance::Unknown,
+        );
+        let f_none = build_sca_finding_from_parts(
+            Path::new("package-lock.json"),
+            "package-lock.json",
+            None,
+            &dep,
+            &mk_adv(None),
+            ReachabilityProvenance::Unknown,
+        );
+        assert!(f_true.message.contains("[CISA KEV]"));
+        assert!(!f_false.message.contains("[CISA KEV]"));
+        assert!(!f_none.message.contains("[CISA KEV]"));
     }
 }

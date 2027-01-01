@@ -45,6 +45,9 @@ pub struct OsvSyncReport {
     pub epss_enriched_count: usize,
     pub kev_enriched_count: usize,
     pub ssvc_enriched_count: usize,
+    pub epss_status: crate::epss_kev_sync::EnrichmentFeedStatus,
+    pub kev_status: crate::epss_kev_sync::EnrichmentFeedStatus,
+    pub ssvc_status: crate::epss_kev_sync::EnrichmentFeedStatus,
     pub advisories: Vec<AdvisoryEntry>,
 }
 
@@ -1127,9 +1130,9 @@ fn build_advisory_entry(target: &QueryTarget, vuln: &OsvVulnerability) -> Option
         severity: parse_osv_severity_for_affected(vuln, &matched_affected),
         cvss_vector,
         cvss_score,
-        epss: 0.0,
+        epss: None,
         epss_percentile: None,
-        kev: false,
+        kev: None,
         kev_date_added: None,
         kev_due_date: None,
         kev_ransomware_use: None,
@@ -1360,6 +1363,9 @@ fn execute_osv_sync(
             epss_enriched_count: 0,
             kev_enriched_count: 0,
             ssvc_enriched_count: 0,
+            epss_status: urls.status_for_epss(0),
+            kev_status: urls.status_for_kev(0),
+            ssvc_status: urls.status_for_ssvc(0),
             advisories: Vec::new(),
         });
     }
@@ -1376,6 +1382,9 @@ fn execute_osv_sync(
             epss_enriched_count: 0,
             kev_enriched_count: 0,
             ssvc_enriched_count: 0,
+            epss_status: urls.status_for_epss(0),
+            kev_status: urls.status_for_kev(0),
+            ssvc_status: urls.status_for_ssvc(0),
             advisories: Vec::new(),
         });
     }
@@ -1441,12 +1450,15 @@ fn execute_osv_sync(
         epss_enriched_count,
         kev_enriched_count,
         ssvc_enriched_count,
+        epss_status: urls.status_for_epss(epss_enriched_count),
+        kev_status: urls.status_for_kev(kev_enriched_count),
+        ssvc_status: urls.status_for_ssvc(ssvc_enriched_count),
         advisories,
     })
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::io::{Read, Write};
     use std::net::TcpListener;
     use std::path::PathBuf;
@@ -3031,9 +3043,9 @@ mod tests {
             severity,
             cvss_vector: cvss_vector.map(str::to_string),
             cvss_score,
-            epss: 0.0,
+            epss: None,
             epss_percentile: None,
-            kev: false,
+            kev: None,
             kev_date_added: None,
             kev_due_date: None,
             kev_ransomware_use: None,

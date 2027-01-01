@@ -147,10 +147,12 @@ pub struct AdvisoryEntry {
     pub cvss_vector: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cvss_score: Option<f64>,
-    pub epss: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub epss: Option<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub epss_percentile: Option<f64>,
-    pub kev: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kev: Option<bool>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub kev_date_added: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -712,9 +714,9 @@ fn builtin_entry(
         severity: triage.0,
         cvss_vector: None,
         cvss_score: None,
-        epss: triage.1,
+        epss: Some(triage.1),
         epss_percentile: None,
-        kev: triage.2,
+        kev: Some(triage.2),
         kev_date_added: None,
         kev_due_date: None,
         kev_ransomware_use: None,
@@ -1434,10 +1436,10 @@ fn summarize_advisories(entries: &[AdvisoryEntry]) -> AdvisorySummary {
     let mut ssvc_automatable_count = 0usize;
     let mut ecosystems = BTreeMap::new();
     for entry in entries {
-        if entry.kev {
+        if entry.kev == Some(true) {
             kev_count += 1;
         }
-        if entry.epss >= 0.10 {
+        if entry.epss.is_some_and(|p| p >= 0.10) {
             high_epss_count += 1;
         }
         if let Some(ssvc) = entry.ssvc {
@@ -1936,9 +1938,9 @@ mod tests {
             severity: Severity::High,
             cvss_vector: None,
             cvss_score: None,
-            epss: 0.42,
+            epss: Some(0.42),
             epss_percentile: None,
-            kev: true,
+            kev: Some(true),
             kev_date_added: None,
             kev_due_date: None,
             kev_ransomware_use: None,
@@ -1999,9 +2001,9 @@ mod tests {
             severity: Severity::High,
             cvss_vector: None,
             cvss_score: None,
-            epss: 0.1,
+            epss: Some(0.1),
             epss_percentile: None,
-            kev: false,
+            kev: Some(false),
             kev_date_added: None,
             kev_due_date: None,
             kev_ransomware_use: None,
@@ -2128,6 +2130,22 @@ mod tests {
             assert!(entry.matches_version("pypi", "1.2.0"));
             assert!(!entry.matches_version("pypi", "1.2.1"));
         }
+
+        // Unenriched JSON omitting `epss` and `kev` deserializes as `None` (never fabricated 0.0/false).
+        let unenriched_json = r#"[{
+            "package": "demo",
+            "ecosystem": "npm",
+            "fixed_version": "2.0.0",
+            "cve": "CVE-2099-0010",
+            "severity": "medium"
+        }]"#;
+        let unenriched: Vec<AdvisoryEntry> =
+            serde_json::from_str(unenriched_json).unwrap_or_default();
+        assert_eq!(unenriched.first().and_then(|e| e.epss), None);
+        assert_eq!(unenriched.first().and_then(|e| e.kev), None);
+        // Legacy explicit `0.0` / `false` remain readable.
+        assert_eq!(ranged.first().and_then(|e| e.epss), Some(0.0));
+        assert_eq!(ranged.first().and_then(|e| e.kev), Some(false));
     }
 
     #[test]
@@ -2148,9 +2166,9 @@ mod tests {
             severity: Severity::High,
             cvss_vector: None,
             cvss_score: None,
-            epss: 0.0,
+            epss: Some(0.0),
             epss_percentile: None,
-            kev: false,
+            kev: Some(false),
             kev_date_added: None,
             kev_due_date: None,
             kev_ransomware_use: None,
@@ -2644,5 +2662,37 @@ mod tests {
         assert_eq!(st.vulnrichment_status, "fresh");
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn summarize_advisories_counts_exact_kev_and_epss_boundaries() {
+        let mk = |cve: &str, kev: Option<bool>, epss: Option<f64>| AdvisoryEntry {
+            package: "pkg".to_string(),
+            ecosystem: Some("npm".to_string()),
+            fixed_version: Some("2.0.0".to_string()),
+            ranges: Vec::new(),
+            cve: cve.to_string(),
+            aliases: Vec::new(),
+            cwe: CweId::new(1395),
+            severity: Severity::High,
+            cvss_vector: None,
+            cvss_score: None,
+            epss,
+            epss_percentile: None,
+            kev,
+            kev_date_added: None,
+            kev_due_date: None,
+            kev_ransomware_use: None,
+            ssvc: None,
+            summary: "test".to_string(),
+        };
+        let summary = summarize_advisories(&[
+            mk("CVE-2026-0001", Some(true), Some(0.10)),
+            mk("CVE-2026-0002", Some(false), Some(0.09)),
+            mk("CVE-2026-0003", None, None),
+            mk("CVE-2026-0004", Some(false), Some(0.50)),
+        ]);
+        assert_eq!(summary.kev_count, 1);
+        assert_eq!(summary.high_epss_count, 2);
     }
 }

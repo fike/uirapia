@@ -37,12 +37,66 @@ pub struct AdvisorySyncOptions<'a> {
     pub skip_enrichment: bool,
 }
 
+/// Per-feed enrichment outcome reported in [`crate::OsvSyncReport`], distinguishing feeds that
+/// were queried (even with zero matches) from feeds that were intentionally skipped.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum EnrichmentFeedStatus {
+    /// Feed was queried and enriched `n` advisory records (`0` means queried, no matching data).
+    Queried(usize),
+    /// Feed was skipped because `--no-enrich` (`skip_enrichment: true`) was requested.
+    SkippedNoEnrich,
+    /// Feed was skipped because `--api-url` targeted loopback HTTP without explicit feed URLs.
+    SkippedLoopbackDefault,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum EnrichmentSkipReason {
+    NoEnrich,
+    LoopbackDefault,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct ResolvedSyncUrls {
     pub(crate) osv: String,
     pub(crate) epss: Option<String>,
+    pub(crate) epss_skip: Option<EnrichmentSkipReason>,
     pub(crate) kev: Option<String>,
+    pub(crate) kev_skip: Option<EnrichmentSkipReason>,
     pub(crate) vulnrichment: Option<String>,
+    pub(crate) vulnrichment_skip: Option<EnrichmentSkipReason>,
+}
+
+impl ResolvedSyncUrls {
+    pub(crate) fn status_for_epss(&self, count: usize) -> EnrichmentFeedStatus {
+        match self.epss_skip {
+            Some(EnrichmentSkipReason::NoEnrich) => EnrichmentFeedStatus::SkippedNoEnrich,
+            Some(EnrichmentSkipReason::LoopbackDefault) => {
+                EnrichmentFeedStatus::SkippedLoopbackDefault
+            }
+            None => EnrichmentFeedStatus::Queried(count),
+        }
+    }
+
+    pub(crate) fn status_for_kev(&self, count: usize) -> EnrichmentFeedStatus {
+        match self.kev_skip {
+            Some(EnrichmentSkipReason::NoEnrich) => EnrichmentFeedStatus::SkippedNoEnrich,
+            Some(EnrichmentSkipReason::LoopbackDefault) => {
+                EnrichmentFeedStatus::SkippedLoopbackDefault
+            }
+            None => EnrichmentFeedStatus::Queried(count),
+        }
+    }
+
+    pub(crate) fn status_for_ssvc(&self, count: usize) -> EnrichmentFeedStatus {
+        match self.vulnrichment_skip {
+            Some(EnrichmentSkipReason::NoEnrich) => EnrichmentFeedStatus::SkippedNoEnrich,
+            Some(EnrichmentSkipReason::LoopbackDefault) => {
+                EnrichmentFeedStatus::SkippedLoopbackDefault
+            }
+            None => EnrichmentFeedStatus::Queried(count),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -158,33 +212,45 @@ pub(crate) fn resolve_sync_urls(
         return Ok(ResolvedSyncUrls {
             osv: osv_url,
             epss: None,
+            epss_skip: Some(EnrichmentSkipReason::NoEnrich),
             kev: None,
+            kev_skip: Some(EnrichmentSkipReason::NoEnrich),
             vulnrichment: None,
+            vulnrichment_skip: Some(EnrichmentSkipReason::NoEnrich),
         });
     }
 
     let use_loopback_hermetic_default = opts.osv_api_url.is_some_and(is_loopback_http);
-    let epss = match validated_epss {
-        Some(url) => Some(url),
-        None if use_loopback_hermetic_default => None,
-        None => Some(DEFAULT_EPSS_API_URL.to_string()),
+    let (epss, epss_skip) = match validated_epss {
+        Some(url) => (Some(url), None),
+        None if use_loopback_hermetic_default => {
+            (None, Some(EnrichmentSkipReason::LoopbackDefault))
+        }
+        None => (Some(DEFAULT_EPSS_API_URL.to_string()), None),
     };
-    let kev = match validated_kev {
-        Some(url) => Some(url),
-        None if use_loopback_hermetic_default => None,
-        None => Some(DEFAULT_KEV_FEED_URL.to_string()),
+    let (kev, kev_skip) = match validated_kev {
+        Some(url) => (Some(url), None),
+        None if use_loopback_hermetic_default => {
+            (None, Some(EnrichmentSkipReason::LoopbackDefault))
+        }
+        None => (Some(DEFAULT_KEV_FEED_URL.to_string()), None),
     };
-    let vulnrichment = match validated_vulnrichment {
-        Some(url) => Some(url),
-        None if use_loopback_hermetic_default => None,
-        None => Some(DEFAULT_VULNRICHMENT_URL.to_string()),
+    let (vulnrichment, vulnrichment_skip) = match validated_vulnrichment {
+        Some(url) => (Some(url), None),
+        None if use_loopback_hermetic_default => {
+            (None, Some(EnrichmentSkipReason::LoopbackDefault))
+        }
+        None => (Some(DEFAULT_VULNRICHMENT_URL.to_string()), None),
     };
 
     Ok(ResolvedSyncUrls {
         osv: osv_url,
         epss,
+        epss_skip,
         kev,
+        kev_skip,
         vulnrichment,
+        vulnrichment_skip,
     })
 }
 
@@ -359,23 +425,28 @@ pub(crate) fn enrich_advisories_with_epss_and_kev(
         if candidates.is_empty() {
             continue;
         }
-        if let Some(best_scores) = candidates
-            .iter()
-            .filter_map(|cve| epss_map.get(cve).copied())
-            .max_by(|a, b| a.probability.total_cmp(&b.probability))
+        if epss_url.is_some()
+            && let Some(best_scores) = candidates
+                .iter()
+                .filter_map(|cve| epss_map.get(cve).copied())
+                .max_by(|a, b| a.probability.total_cmp(&b.probability))
         {
-            entry.epss = best_scores.probability;
+            entry.epss = Some(best_scores.probability);
             entry.epss_percentile = best_scores.percentile;
             epss_enriched += 1;
         }
-        if let Some(kev_meta) = candidates.iter().find_map(|cve| kev_map.get(cve)) {
-            entry.kev = true;
-            entry.kev_date_added.clone_from(&kev_meta.date_added);
-            entry.kev_due_date.clone_from(&kev_meta.due_date);
-            entry
-                .kev_ransomware_use
-                .clone_from(&kev_meta.ransomware_use);
-            kev_enriched += 1;
+        if kev_url.is_some() {
+            if let Some(kev_meta) = candidates.iter().find_map(|cve| kev_map.get(cve)) {
+                entry.kev = Some(true);
+                entry.kev_date_added.clone_from(&kev_meta.date_added);
+                entry.kev_due_date.clone_from(&kev_meta.due_date);
+                entry
+                    .kev_ransomware_use
+                    .clone_from(&kev_meta.ransomware_use);
+                kev_enriched += 1;
+            } else {
+                entry.kev = Some(false);
+            }
         }
     }
 
@@ -567,12 +638,12 @@ mod tests {
 
         let lodash = report.advisories.iter().find(|a| a.package == "lodash");
         let pillow = report.advisories.iter().find(|a| a.package == "pillow");
-        assert_eq!(lodash.map(|a| a.epss), Some(0.4215));
+        assert_eq!(lodash.and_then(|a| a.epss), Some(0.4215));
         assert_eq!(lodash.and_then(|a| a.epss_percentile), Some(0.9735));
-        assert_eq!(lodash.map(|a| a.kev), Some(false));
-        assert_eq!(pillow.map(|a| a.epss), Some(0.9412));
+        assert_eq!(lodash.and_then(|a| a.kev), Some(false));
+        assert_eq!(pillow.and_then(|a| a.epss), Some(0.9412));
         assert_eq!(pillow.and_then(|a| a.epss_percentile), Some(0.9998));
-        assert_eq!(pillow.map(|a| a.kev), Some(true));
+        assert_eq!(pillow.and_then(|a| a.kev), Some(true));
         assert_eq!(
             pillow.and_then(|a| a.kev_date_added.as_deref()),
             Some("2023-09-14")
@@ -827,5 +898,39 @@ mod tests {
         let entry = map.get("CVE-2024-1111");
         assert!(entry.is_some());
         assert_eq!(entry.and_then(|e| e.percentile), None);
+    }
+
+    #[test]
+    fn resolve_sync_urls_applies_loopback_default_only_for_loopback_osv() {
+        let loopback = resolve_sync_urls(
+            &AdvisorySyncOptions {
+                osv_api_url: Some("http://127.0.0.1:8080/v1"),
+                ..Default::default()
+            },
+            "https://api.osv.dev/v1",
+        );
+        assert!(loopback.is_ok());
+        if let Ok(urls) = loopback {
+            assert_eq!(urls.epss, None);
+            assert_eq!(urls.epss_skip, Some(EnrichmentSkipReason::LoopbackDefault));
+            assert_eq!(urls.kev, None);
+            assert_eq!(urls.kev_skip, Some(EnrichmentSkipReason::LoopbackDefault));
+            assert_eq!(urls.vulnrichment, None);
+            assert_eq!(
+                urls.vulnrichment_skip,
+                Some(EnrichmentSkipReason::LoopbackDefault)
+            );
+        }
+
+        let public = resolve_sync_urls(&AdvisorySyncOptions::default(), "https://api.osv.dev/v1");
+        assert!(public.is_ok());
+        if let Ok(urls) = public {
+            assert_eq!(urls.epss.as_deref(), Some(DEFAULT_EPSS_API_URL));
+            assert_eq!(urls.epss_skip, None);
+            assert_eq!(urls.kev.as_deref(), Some(DEFAULT_KEV_FEED_URL));
+            assert_eq!(urls.kev_skip, None);
+            assert_eq!(urls.vulnrichment.as_deref(), Some(DEFAULT_VULNRICHMENT_URL));
+            assert_eq!(urls.vulnrichment_skip, None);
+        }
     }
 }

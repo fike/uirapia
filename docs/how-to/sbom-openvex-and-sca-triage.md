@@ -23,6 +23,9 @@ uirapia advisories sync . --vulnrichment-url https://mirror.example.org/vulnrich
 # Optional: query OSV.dev only (skip EPSS, KEV & Vulnrichment SSVC enrichment)
 uirapia advisories sync . --no-enrich
 
+# Note: loopback HTTP --api-url skips default public EPSS/KEV/Vulnrichment feeds unless passed explicitly
+uirapia advisories sync . --api-url http://127.0.0.1:8080/v1 --kev-url http://127.0.0.1:8080/kev.json
+
 # Optional: stream synced advisories JSON to stdout instead of writing a file
 uirapia advisories sync . --output - > advisories.json
 ```

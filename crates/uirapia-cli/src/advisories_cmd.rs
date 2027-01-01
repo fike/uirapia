@@ -78,7 +78,7 @@ USAGE:
 OPTIONS:
     --image <ARCHIVE>          Query advisories for an OCI / Docker container archive
     -o, --output <FILE|->      Destination cache path or `-` for stdout (default: .uirapia-advisories.json)
-    --api-url <URL>            Override OSV.dev batch query endpoint
+    --api-url <URL>            Override OSV.dev batch query endpoint (loopback HTTP skips default public EPSS/KEV/Vulnrichment feeds unless explicit feed URLs are passed)
     --epss-url <URL>           Override FIRST.org EPSS endpoint
     --kev-url <URL>            Override CISA KEV JSON catalog endpoint
     --vulnrichment-url <URL>   Override CISA Vulnrichment base URL (CVE 5.1) or compact .json/.json.gz index
@@ -494,6 +494,39 @@ pub(crate) fn cmd_advisories(args: &[String]) -> Result<ExitCode, CliError> {
     }
 }
 
+fn format_enrichment_summary(report: &uirapia_sca::OsvSyncReport) -> String {
+    use uirapia_sca::EnrichmentFeedStatus;
+
+    let statuses = [report.epss_status, report.kev_status, report.ssvc_status];
+    if statuses
+        .iter()
+        .all(|s| matches!(s, EnrichmentFeedStatus::SkippedLoopbackDefault))
+    {
+        return "enrichment skipped: loopback --api-url; pass --epss-url/--kev-url/--vulnrichment-url to enable"
+            .to_string();
+    }
+    if statuses
+        .iter()
+        .all(|s| matches!(s, EnrichmentFeedStatus::SkippedNoEnrich))
+    {
+        return "enrichment skipped: --no-enrich".to_string();
+    }
+    let fmt_one = |label: &str, status: EnrichmentFeedStatus| match status {
+        EnrichmentFeedStatus::Queried(n) => format!("{n} {label}"),
+        EnrichmentFeedStatus::SkippedLoopbackDefault => {
+            format!("{label} skipped (loopback --api-url)")
+        }
+        EnrichmentFeedStatus::SkippedNoEnrich => format!("{label} skipped (--no-enrich)"),
+        _ => format!("{label} skipped"),
+    };
+    format!(
+        "{}, {}, {}",
+        fmt_one("EPSS", report.epss_status),
+        fmt_one("KEV", report.kev_status),
+        fmt_one("SSVC", report.ssvc_status),
+    )
+}
+
 fn write_sync_output(
     output: Option<String>,
     ws_root: &std::path::Path,
@@ -510,19 +543,17 @@ fn write_sync_output(
     } else {
         String::new()
     };
+    let enrich_summary = format_enrichment_summary(report);
 
     if output.as_deref() == Some("-") {
         let mut stdout = io::stdout().lock();
         writeln!(stdout, "{json}").map_err(|e| CliError::Engine(format!("stdout error: {e}")))?;
         let _ = writeln!(
             io::stderr(),
-            "uirapia advisories sync: {} {source_label}, {} package(s){skipped_note} -> {} advisory record(s) ({} EPSS, {} KEV, {} SSVC) written to stdout",
+            "uirapia advisories sync: {} {source_label}, {} package(s){skipped_note} -> {} advisory record(s) ({enrich_summary}) written to stdout",
             report.lockfiles_scanned,
             report.unique_packages_queried,
             report.advisories.len(),
-            report.epss_enriched_count,
-            report.kev_enriched_count,
-            report.ssvc_enriched_count
         );
     } else {
         let is_default_dest = output.is_none();
@@ -546,13 +577,10 @@ fn write_sync_output(
             .map_err(|e| CliError::Engine(format!("failed writing `{}`: {e}", dest.display())))?;
         let _ = writeln!(
             io::stderr(),
-            "uirapia advisories sync: {} {source_label}, {} package(s){skipped_note} -> {} advisory record(s) ({} EPSS, {} KEV, {} SSVC) saved to {}",
+            "uirapia advisories sync: {} {source_label}, {} package(s){skipped_note} -> {} advisory record(s) ({enrich_summary}) saved to {}",
             report.lockfiles_scanned,
             report.unique_packages_queried,
             report.advisories.len(),
-            report.epss_enriched_count,
-            report.kev_enriched_count,
-            report.ssvc_enriched_count,
             dest.display()
         );
     }
@@ -807,6 +835,64 @@ mod tests {
             format_advisory_status_text(&base_status(true, None, true), 168, Path::new("."));
         assert!(
             future.contains("stale (3 cached record(s), unknown age / future mtime, limit 168h)")
+        );
+    }
+
+    #[test]
+    fn format_enrichment_summary_distinguishes_skipped_from_empty() {
+        use uirapia_sca::{EnrichmentFeedStatus, OsvSyncReport};
+
+        let make = |epss, kev, ssvc| OsvSyncReport {
+            lockfiles_scanned: 1,
+            unique_packages_queried: 1,
+            skipped_non_public_packages: 0,
+            epss_enriched_count: 0,
+            kev_enriched_count: 0,
+            ssvc_enriched_count: 0,
+            epss_status: epss,
+            kev_status: kev,
+            ssvc_status: ssvc,
+            advisories: Vec::new(),
+        };
+        assert_eq!(
+            format_enrichment_summary(&make(
+                EnrichmentFeedStatus::SkippedLoopbackDefault,
+                EnrichmentFeedStatus::SkippedLoopbackDefault,
+                EnrichmentFeedStatus::SkippedLoopbackDefault,
+            )),
+            "enrichment skipped: loopback --api-url; pass --epss-url/--kev-url/--vulnrichment-url to enable"
+        );
+        assert_eq!(
+            format_enrichment_summary(&make(
+                EnrichmentFeedStatus::SkippedNoEnrich,
+                EnrichmentFeedStatus::SkippedNoEnrich,
+                EnrichmentFeedStatus::SkippedNoEnrich,
+            )),
+            "enrichment skipped: --no-enrich"
+        );
+        assert_eq!(
+            format_enrichment_summary(&make(
+                EnrichmentFeedStatus::SkippedLoopbackDefault,
+                EnrichmentFeedStatus::Queried(0),
+                EnrichmentFeedStatus::SkippedLoopbackDefault,
+            )),
+            "EPSS skipped (loopback --api-url), 0 KEV, SSVC skipped (loopback --api-url)"
+        );
+        assert_eq!(
+            format_enrichment_summary(&make(
+                EnrichmentFeedStatus::Queried(2),
+                EnrichmentFeedStatus::SkippedNoEnrich,
+                EnrichmentFeedStatus::SkippedLoopbackDefault,
+            )),
+            "2 EPSS, KEV skipped (--no-enrich), SSVC skipped (loopback --api-url)"
+        );
+        assert_eq!(
+            format_enrichment_summary(&make(
+                EnrichmentFeedStatus::Queried(5),
+                EnrichmentFeedStatus::Queried(0),
+                EnrichmentFeedStatus::Queried(3),
+            )),
+            "5 EPSS, 0 KEV, 3 SSVC"
         );
     }
 }

@@ -1027,6 +1027,59 @@ fn query_osv_batches(
     Ok(hits)
 }
 
+fn try_reserve_budget_bytes(total_bytes: &AtomicU64, max_total_bytes: u64, amount: u64) -> bool {
+    let mut current = total_bytes.load(Ordering::Acquire);
+    loop {
+        let Some(next) = current.checked_add(amount) else {
+            return false;
+        };
+        if next > max_total_bytes {
+            return false;
+        }
+        match total_bytes.compare_exchange_weak(current, next, Ordering::AcqRel, Ordering::Acquire)
+        {
+            Ok(_) => return true,
+            Err(observed) => current = observed,
+        }
+    }
+}
+
+fn read_bounded_body_with_shared_budget<R: std::io::Read>(
+    mut reader: R,
+    per_req_cap: u64,
+    total_bytes: &AtomicU64,
+    max_total_bytes: u64,
+    label: &str,
+) -> Result<String, String> {
+    let mut buf = Vec::new();
+    let mut chunk = [0u8; 8192];
+    let mut req_bytes = 0u64;
+    loop {
+        let read_n = match reader.read(&mut chunk) {
+            Ok(0) => break,
+            Ok(n) => n,
+            Err(err) if err.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(err) => return Err(format!("failed reading {label} response: {err}")),
+        };
+        let n_u64 = u64::try_from(read_n).unwrap_or(u64::MAX);
+        req_bytes = req_bytes.saturating_add(n_u64);
+        if req_bytes > per_req_cap {
+            return Err(format!(
+                "{label} response exceeded {per_req_cap} byte safety limit"
+            ));
+        }
+        if !try_reserve_budget_bytes(total_bytes, max_total_bytes, n_u64) {
+            return Err(format!(
+                "cumulative OSV `/vulns` hydration exceeded {max_total_bytes} byte safety limit"
+            ));
+        }
+        if let Some(slice) = chunk.get(..read_n) {
+            buf.extend_from_slice(slice);
+        }
+    }
+    String::from_utf8(buf).map_err(|e| format!("non-UTF-8 {label} response: {e}"))
+}
+
 fn fetch_single_vuln_with_budget(
     agent: &Agent,
     base_url: &str,
@@ -1035,34 +1088,22 @@ fn fetch_single_vuln_with_budget(
     max_total_bytes: u64,
 ) -> Result<OsvVulnerability, String> {
     let valid_id = validate_osv_vuln_id(id)?;
-    let used = total_bytes.load(Ordering::Acquire);
-    if used >= max_total_bytes {
+    if total_bytes.load(Ordering::Acquire) >= max_total_bytes {
         return Err(format!(
             "cumulative OSV `/vulns` hydration exceeded {max_total_bytes} byte safety limit"
         ));
     }
-    let remaining = max_total_bytes.saturating_sub(used);
-    let per_req_cap = MAX_OSV_RESPONSE_BYTES.min(remaining);
     let url = format!("{base_url}/vulns/{valid_id}");
     let label = format!("OSV `/vulns/{valid_id}`");
     let mut resp = send_get(agent, &url, &label)?;
     ensure_http_success(&resp, &label)?;
-    let body = match read_bounded_body(&mut resp, per_req_cap, &label) {
-        Ok(text) => text,
-        Err(err) if per_req_cap < MAX_OSV_RESPONSE_BYTES && err.contains("byte safety limit") => {
-            return Err(format!(
-                "cumulative OSV `/vulns` hydration exceeded {max_total_bytes} byte safety limit"
-            ));
-        }
-        Err(err) => return Err(err),
-    };
-    let body_len = u64::try_from(body.len()).unwrap_or(u64::MAX);
-    let prev = total_bytes.fetch_add(body_len, Ordering::AcqRel);
-    if prev.saturating_add(body_len) > max_total_bytes {
-        return Err(format!(
-            "cumulative OSV `/vulns` hydration exceeded {max_total_bytes} byte safety limit"
-        ));
-    }
+    let body = read_bounded_body_with_shared_budget(
+        resp.body_mut().as_reader(),
+        MAX_OSV_RESPONSE_BYTES,
+        total_bytes,
+        max_total_bytes,
+        &label,
+    )?;
     serde_json::from_str::<OsvVulnerability>(&body)
         .map_err(|e| format!("invalid OSV `/vulns/{valid_id}` JSON: {e}"))
 }
@@ -5434,5 +5475,150 @@ replace github.com/local/mod => C:\\local\\mod
             })
             .is_err()
         );
+    }
+
+    #[test]
+    fn shared_budget_reader_enforces_exact_cap_per_request_cap_and_retries_interrupted() {
+        struct InterruptedOnceReader {
+            data: &'static [u8],
+            interrupted: bool,
+            sent: bool,
+        }
+
+        struct FatalIoReader {
+            failed: bool,
+        }
+
+        impl std::io::Read for FatalIoReader {
+            fn read(&mut self, _buf: &mut [u8]) -> std::io::Result<usize> {
+                if !self.failed {
+                    self.failed = true;
+                    return Err(std::io::Error::from(std::io::ErrorKind::ConnectionReset));
+                }
+                Ok(0)
+            }
+        }
+
+        impl std::io::Read for InterruptedOnceReader {
+            fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+                if !self.interrupted {
+                    self.interrupted = true;
+                    return Err(std::io::Error::from(std::io::ErrorKind::Interrupted));
+                }
+                if self.sent {
+                    return Ok(0);
+                }
+                self.sent = true;
+                let n = self.data.len().min(buf.len());
+                if let (Some(dst), Some(src)) = (buf.get_mut(..n), self.data.get(..n)) {
+                    dst.copy_from_slice(src);
+                }
+                Ok(n)
+            }
+        }
+
+        let budget = AtomicU64::new(0);
+        assert!(try_reserve_budget_bytes(&budget, 10, 6));
+        assert!(try_reserve_budget_bytes(&budget, 10, 4));
+        assert!(!try_reserve_budget_bytes(&budget, 10, 1));
+        assert_eq!(budget.load(Ordering::Acquire), 10);
+
+        let near_max = AtomicU64::new(u64::MAX - 2);
+        assert!(!try_reserve_budget_bytes(&near_max, u64::MAX, 5));
+        assert_eq!(near_max.load(Ordering::Acquire), u64::MAX - 2);
+
+        let shared = AtomicU64::new(0);
+        let reader = InterruptedOnceReader {
+            data: b"hello",
+            interrupted: false,
+            sent: false,
+        };
+        let ok = read_bounded_body_with_shared_budget(reader, 5, &shared, 5, "test-ok");
+        assert_eq!(ok.as_deref(), Ok("hello"));
+        assert_eq!(shared.load(Ordering::Acquire), 5);
+
+        let per_req_err = read_bounded_body_with_shared_budget(
+            std::io::Cursor::new(b"123456"),
+            5,
+            &AtomicU64::new(0),
+            100,
+            "test-req",
+        );
+        assert!(per_req_err.is_err_and(|e| e.contains("exceeded 5 byte safety limit")));
+
+        let utf8_err = read_bounded_body_with_shared_budget(
+            std::io::Cursor::new([0xffu8, 0xfeu8]),
+            16,
+            &AtomicU64::new(0),
+            16,
+            "test-utf8",
+        );
+        assert!(utf8_err.is_err_and(|e| e.contains("non-UTF-8")));
+
+        let io_err = read_bounded_body_with_shared_budget(
+            FatalIoReader { failed: false },
+            16,
+            &AtomicU64::new(0),
+            16,
+            "test-io",
+        );
+        assert!(io_err.is_err_and(|e| e.contains("failed reading test-io response")));
+    }
+
+    #[test]
+    fn concurrent_shared_budget_readers_never_exceed_max_total_bytes() {
+        let max_total_bytes = 64 * 1024u64;
+        let payload_len = 32 * 1024usize;
+        let total_bytes = std::sync::Arc::new(AtomicU64::new(0));
+        let barrier = std::sync::Arc::new(std::sync::Barrier::new(HYDRATE_WORKER_THREADS));
+        let payload = std::sync::Arc::new(vec![b'a'; payload_len]);
+
+        let handles: Vec<_> = (0..HYDRATE_WORKER_THREADS)
+            .map(|_| {
+                let total = std::sync::Arc::clone(&total_bytes);
+                let gate = std::sync::Arc::clone(&barrier);
+                let data = std::sync::Arc::clone(&payload);
+                std::thread::spawn(move || {
+                    gate.wait();
+                    read_bounded_body_with_shared_budget(
+                        std::io::Cursor::new(data.as_slice()),
+                        MAX_OSV_RESPONSE_BYTES,
+                        &total,
+                        max_total_bytes,
+                        "concurrent-osv",
+                    )
+                })
+            })
+            .collect();
+
+        let mut errs = 0usize;
+        let mut oks = 0usize;
+        let mut joined_ok = true;
+        for h in handles {
+            match h.join() {
+                Ok(Ok(body)) => {
+                    assert_eq!(body.len(), payload_len);
+                    oks += 1;
+                }
+                Ok(Err(err)) => {
+                    assert!(
+                        err.contains("cumulative OSV `/vulns` hydration exceeded"),
+                        "unexpected err: {err}"
+                    );
+                    errs += 1;
+                }
+                Err(_) => joined_ok = false,
+            }
+        }
+        assert!(joined_ok, "worker thread panicked");
+        assert!(
+            errs >= 4,
+            "expected at least four workers to hit shared cap"
+        );
+        assert!(
+            oks <= 2,
+            "expected at most 2x32KiB responses within 64KiB cap"
+        );
+        assert!(total_bytes.load(Ordering::Acquire) <= max_total_bytes);
     }
 }

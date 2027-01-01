@@ -2064,4 +2064,46 @@ mod tests {
             }
         }
     }
+
+    #[test]
+    fn generate_vex_workspace_sbom_counts_single_source_file_accurately() {
+        let Ok(tmp_src) = tempfile::TempDir::new() else {
+            return;
+        };
+        let root_src = tmp_src.path();
+        let lock = "version = 3\n\n[[package]]\nname = \"demo\"\nversion = \"1.0.0\"\n";
+        assert!(std::fs::create_dir_all(root_src.join("src")).is_ok());
+        assert!(std::fs::write(root_src.join("Cargo.lock"), lock).is_ok());
+        assert!(std::fs::write(root_src.join("src/lib.rs"), "pub fn ok() {}\n").is_ok());
+        let src_out = generate_workspace_sbom(root_src, true, AibomMode::Exclude, None, None);
+        assert!(
+            src_out.is_ok(),
+            "single-source vex sbom failed: {src_out:?}"
+        );
+        if let Ok(out) = src_out {
+            assert_eq!(out.files_scanned, 2);
+        }
+
+        let Ok(tmp_ai) = tempfile::TempDir::new() else {
+            return;
+        };
+        let root_ai = tmp_ai.path();
+        assert!(std::fs::write(root_ai.join("Cargo.lock"), lock).is_ok());
+        assert!(std::fs::write(root_ai.join("Modelfile"), "FROM llama3.2:latest\n").is_ok());
+        let ai_out = generate_workspace_sbom(root_ai, true, AibomMode::Include, None, None);
+        assert!(ai_out.is_ok(), "single-aibom vex sbom failed: {ai_out:?}");
+        if let Ok(out) = ai_out {
+            assert_eq!(out.files_scanned, 2);
+            assert!(out.report.components.len() >= 2);
+        }
+    }
+
+    #[test]
+    fn ensure_bounded_rayon_pool_caps_global_threads_at_default_limit() {
+        ensure_bounded_rayon_pool();
+        let available = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+        let env_raw = std::env::var("RAYON_NUM_THREADS").ok();
+        let expected = resolve_scan_thread_count(env_raw.as_deref(), available);
+        assert_eq!(rayon::current_num_threads(), expected);
+    }
 }

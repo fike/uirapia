@@ -20,7 +20,8 @@ use crate::cli_args::{
 use crate::io_out::{OutputDest, write_rendered_output};
 use crate::scan_engine::{AibomMode, SbomFormat, generate_workspace_sbom, scrub_sbom_report};
 use crate::workspace_ctx::{
-    ScanError, classify_oci_image_error, resolve_default_advisory_db, resolve_default_baseline,
+    ScanError, classify_oci_image_error, load_image_workspace_config, resolve_default_advisory_db,
+    resolve_default_baseline,
 };
 
 const SBOM_VALUE_FLAGS: &[&str] = &[
@@ -244,6 +245,10 @@ fn load_sbom_source(
                 archive_path.display()
             )));
         }
+        let _repo_cfg = load_image_workspace_config(archive_path).map_err(|err| match err {
+            ScanError::ConfigOrInput(m) => CliError::Usage(m),
+            ScanError::Engine(m) => CliError::Engine(m),
+        })?;
         let resolved_adv = resolve_default_advisory_db(archive_path, parsed.advisory_db.as_deref());
         let resolved_bl = resolve_default_baseline(archive_path, parsed.baseline.as_deref());
         let bl = if let Some(bp) = resolved_bl {
@@ -800,5 +805,82 @@ mod tests {
                 .unwrap_or_default()
                 .contains("\"state\": \"not_affected\"")
         );
+    }
+
+    #[test]
+    fn cmd_sbom_image_fails_closed_on_malformed_or_symlinked_config_and_default_roots() {
+        let Ok(tmp) = TempDir::new() else { return };
+        let bad_toml_dir = tmp.path().join("bad-toml");
+        assert!(fs::create_dir_all(&bad_toml_dir).is_ok());
+        let tar_bad_toml = bad_toml_dir.join("img.tar");
+        write_sample_image(&tar_bad_toml);
+        assert!(
+            fs::write(
+                bad_toml_dir.join("uirapia.toml"),
+                "[scan]\nunknown_key = true\n"
+            )
+            .is_ok()
+        );
+        assert!(matches!(
+            cmd_sbom(
+                &owned(&["--image", tar_bad_toml.to_string_lossy().as_ref()]),
+                "0.4.0"
+            ),
+            Err(CliError::Usage(_))
+        ));
+
+        let dir_cfg_ws = tmp.path().join("dir-cfg");
+        assert!(fs::create_dir_all(&dir_cfg_ws).is_ok());
+        let tar_dir_cfg = dir_cfg_ws.join("img.tar");
+        write_sample_image(&tar_dir_cfg);
+        assert!(fs::create_dir(dir_cfg_ws.join("uirapia.toml")).is_ok());
+        assert!(matches!(
+            cmd_sbom(
+                &owned(&["--image", tar_dir_cfg.to_string_lossy().as_ref()]),
+                "0.4.0"
+            ),
+            Err(CliError::Usage(_))
+        ));
+
+        #[cfg(unix)]
+        {
+            let sym_cfg_ws = tmp.path().join("sym-cfg");
+            assert!(fs::create_dir_all(&sym_cfg_ws).is_ok());
+            let tar_sym_cfg = sym_cfg_ws.join("img.tar");
+            write_sample_image(&tar_sym_cfg);
+            assert!(
+                std::os::unix::fs::symlink(
+                    "/nonexistent-uirapia-sbom-cfg",
+                    sym_cfg_ws.join("uirapia.toml")
+                )
+                .is_ok()
+            );
+            assert!(matches!(
+                cmd_sbom(
+                    &owned(&["--image", tar_sym_cfg.to_string_lossy().as_ref()]),
+                    "0.4.0"
+                ),
+                Err(CliError::Usage(_))
+            ));
+
+            let sym_bl_ws = tmp.path().join("sym-bl");
+            assert!(fs::create_dir_all(&sym_bl_ws).is_ok());
+            let tar_sym_bl = sym_bl_ws.join("img.tar");
+            write_sample_image(&tar_sym_bl);
+            assert!(
+                std::os::unix::fs::symlink(
+                    "/nonexistent-uirapia-sbom-bl",
+                    sym_bl_ws.join(".uirapia-baseline.json")
+                )
+                .is_ok()
+            );
+            assert!(matches!(
+                cmd_sbom(
+                    &owned(&["--image", tar_sym_bl.to_string_lossy().as_ref()]),
+                    "0.4.0"
+                ),
+                Err(CliError::Usage(_))
+            ));
+        }
     }
 }

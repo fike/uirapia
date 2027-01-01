@@ -263,7 +263,13 @@ pub fn discover_workspace_root(start: &Path) -> PathBuf {
     };
     let canonical = absolutize_for_root_discovery(initial);
     for ancestor in canonical.ancestors() {
-        if ancestor.join(".git").exists() || ancestor.join("uirapia.toml").is_file() {
+        let cfg_candidate = ancestor.join("uirapia.toml");
+        if ancestor.join(".git").exists()
+            || !matches!(
+                fs::symlink_metadata(&cfg_candidate),
+                Err(ref err) if err.kind() == std::io::ErrorKind::NotFound
+            )
+        {
             return ancestor.to_path_buf();
         }
     }
@@ -986,6 +992,48 @@ mod tests {
                 let _ = Command::new("kill").args(["-9", &pid.to_string()]).status();
             }
             assert!(!alive, "ChildGuard::drop must kill and reap running child");
+        }
+    }
+
+    #[test]
+    fn discover_workspace_root_stops_at_non_regular_or_broken_symlink_config() {
+        let Ok(tmp) = tempfile::tempdir() else {
+            return;
+        };
+        let outer = tmp
+            .path()
+            .canonicalize()
+            .unwrap_or_else(|_| tmp.path().to_path_buf());
+        assert!(fs::write(outer.join("uirapia.toml"), "[scan]\nfail_on = \"low\"\n").is_ok());
+
+        let dir_case = outer.join("dir_case");
+        let dir_src = dir_case.join("src");
+        assert!(fs::create_dir_all(&dir_src).is_ok());
+        assert!(fs::create_dir(dir_case.join("uirapia.toml")).is_ok());
+        let dir_file = dir_src.join("app.py");
+        assert!(fs::write(&dir_file, "x = 1\n").is_ok());
+        assert_eq!(discover_workspace_root(&dir_file), dir_case);
+        assert!(crate::UirapiaConfig::load_from_root(&dir_case).is_err());
+
+        #[cfg(unix)]
+        {
+            let link_case = outer.join("link_case");
+            let link_src = link_case.join("src");
+            assert!(fs::create_dir_all(&link_src).is_ok());
+            assert!(
+                std::os::unix::fs::symlink(
+                    "/nonexistent-uirapia-broken-config-target",
+                    link_case.join("uirapia.toml")
+                )
+                .is_ok()
+            );
+            let link_file = link_src.join("app.py");
+            assert!(fs::write(&link_file, "x = 1\n").is_ok());
+            assert_eq!(discover_workspace_root(&link_file), link_case);
+            assert!(matches!(
+                crate::UirapiaConfig::load_from_root(&link_case),
+                Err(CoreError::SymlinkRejected(_))
+            ));
         }
     }
 }

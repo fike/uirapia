@@ -91,4 +91,26 @@ fuzz_target!(|data: &[u8]| {
     .collect();
 
     let _ = collect_lockfile_components(&files);
+
+    let prefixed_python: Vec<ScannedFile> = [
+        (
+            "poetry.lock",
+            format!("[[package]]\nname = \"a\"\nversion = \"1.0\"\n[package.source]\n{content}"),
+        ),
+        (
+            "uv.lock",
+            format!("[[package]]\nname = \"a\"\nversion = \"1.0\"\nsource = {{{content}"),
+        ),
+        ("requirements-dev.txt", format!("--index-url {content}")),
+    ]
+    .into_iter()
+    .map(|(name, body)| ScannedFile {
+        abs_path: PathBuf::from(name),
+        rel_path: PathBuf::from(name),
+        content: body,
+        line_index: LineIndex::lazy(),
+    })
+    .collect();
+
+    let _ = collect_lockfile_components(&prefixed_python);
 });

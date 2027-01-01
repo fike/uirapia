@@ -5,6 +5,7 @@
 from __future__ import annotations
 
 import hashlib
+import importlib.util
 import io
 import re
 import sys
@@ -13,8 +14,19 @@ import tempfile
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import run_benchmarks as bench  # noqa: E402
+
+def _load_run_benchmarks():
+    script_path = Path(__file__).resolve().parent / "run_benchmarks.py"
+    spec = importlib.util.spec_from_file_location("run_benchmarks", script_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"failed to load {script_path}")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules[spec.name] = module
+    spec.loader.exec_module(module)
+    return module
+
+
+bench = _load_run_benchmarks()
 
 
 def _make_tar(path: Path, entries: list[tuple[str, bytes, bytes]]) -> None:

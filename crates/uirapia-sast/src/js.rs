@@ -218,10 +218,10 @@ fn unquote_js_key(raw: &str) -> &str {
 fn has_type_keyword_child(node: Node<'_>, src: &str) -> bool {
     let mut cursor = node.walk();
     for child in node.children(&mut cursor) {
-        if child.kind() == "import_clause" || child.kind() == "named_imports" {
+        if child.kind() == "import_clause" {
             break;
         }
-        if child.kind() == "type" || node_text(child, src) == "type" {
+        if node_text(child, src) == "type" {
             return true;
         }
     }
@@ -385,15 +385,7 @@ fn clear_pattern_child_process_aliases(
     }
 }
 
-fn record_object_pattern_child_process(
-    pat: Node<'_>,
-    src: &str,
-    scope: &mut JsScope,
-    depth: usize,
-) {
-    if depth > 32 {
-        return;
-    }
+fn record_object_pattern_child_process(pat: Node<'_>, src: &str, scope: &mut JsScope) {
     let mut cursor = pat.walk();
     for child in pat.named_children(&mut cursor) {
         match child.kind() {
@@ -428,7 +420,7 @@ fn record_object_pattern_child_process(
                 {
                     record_child_process_binding(prop, node_text(t, src), scope);
                 } else {
-                    clear_pattern_child_process_aliases(val, src, scope, depth + 1);
+                    clear_pattern_child_process_aliases(val, src, scope, 0);
                 }
             }
             "rest_pattern" => {
@@ -466,7 +458,7 @@ fn record_js_state(node: Node<'_>, src: &str, scope: &mut JsScope) {
     };
     if lhs.kind() == "object_pattern" && node.kind() != "augmented_assignment_expression" {
         if is_child_process_module_expr(rhs, src, scope) {
-            record_object_pattern_child_process(lhs, src, scope, 0);
+            record_object_pattern_child_process(lhs, src, scope);
         } else {
             clear_pattern_child_process_aliases(lhs, src, scope, 0);
         }
@@ -1154,5 +1146,112 @@ export function h(req: any, shadowedExec: (s: string) => void) {
 ";
         let safe_hits = scan_js("safe.ts", safe_ts);
         assert_eq!(safe_hits.len(), 0, "unexpected FPs: {safe_hits:?}");
+    }
+
+    #[test]
+    fn js_003_destructuring_shadow_and_depth_cap_boundaries() {
+        let count_js003 = |code: &str| {
+            scan_js("case.js", code)
+                .into_iter()
+                .filter(|f| f.rule_id == "UIRAPIA-JS-003")
+                .count()
+        };
+
+        // Shorthand and default-value destructuring from child_process clears stale non-exec alias.
+        assert_eq!(
+            count_js003(
+                "let { exec: fork } = require('child_process'); ({ fork } = require('child_process')); fork(`ls ${u}`);"
+            ),
+            0
+        );
+        assert_eq!(
+            count_js003(
+                "let { exec: fork } = require('child_process'); ({ fork = noop } = require('child_process')); fork(`ls ${u}`);"
+            ),
+            0
+        );
+        // Non-child_process destructuring clears via object_assignment_pattern / assignment_pattern.
+        assert_eq!(
+            count_js003(
+                "let { exec: run } = require('child_process'); ({ run = noop } = other); run(`ls ${u}`);"
+            ),
+            0
+        );
+        assert_eq!(
+            count_js003(
+                "let { exec: run } = require('child_process'); ({ a: run = noop } = other); run(`ls ${u}`);"
+            ),
+            0
+        );
+
+        // Depth cap: 30 nested arrays inside `{ a: ... }` reaches depth 32 (clears alias);
+        // 31 nested arrays reaches depth 33 (> 32, preserves alias).
+        let arr30 = format!("{}{}{}", "[".repeat(30), "run", "]".repeat(30));
+        let arr31 = format!("{}{}{}", "[".repeat(31), "run", "]".repeat(31));
+        assert_eq!(
+            count_js003(&format!(
+                "let {{ exec: run }} = require('child_process'); ({{ a: {arr30} }} = other); run(`ls ${{u}}`);"
+            )),
+            0
+        );
+        assert_eq!(
+            count_js003(&format!(
+                "let {{ exec: run }} = require('child_process'); ({{ a: {arr31} }} = other); run(`ls ${{u}}`);"
+            )),
+            1
+        );
+
+        // 17 nested `{ a: ... }` patterns hit depth 34 via `pair_pattern` recursion.
+        let obj17 = format!("{}{}{}", "{ a: ".repeat(17), "run", " }".repeat(17));
+        assert_eq!(
+            count_js003(&format!(
+                "let {{ exec: run }} = require('child_process'); ({obj17} = other); run(`ls ${{u}}`);"
+            )),
+            1
+        );
+
+        // 16 nested alternating array+assignment patterns inside `{ a: ... }` hit depth 34.
+        let mut assign_pat = "run".to_string();
+        for _ in 0..16 {
+            assign_pat = format!("[{assign_pat} = []]");
+        }
+        assert_eq!(
+            count_js003(&format!(
+                "let {{ exec: run }} = require('child_process'); ({{ a: {assign_pat} }} = other); run(`ls ${{u}}`);"
+            )),
+            1
+        );
+
+        // Parameter defaults, non-child_process modules, namespace imports, and `type` imports.
+        assert_eq!(
+            count_js003(
+                "import { exec as run } from 'child_process'; function f(run = noop) { run(`ls ${u}`); }"
+            ),
+            0
+        );
+        assert_eq!(
+            count_js003(
+                "import { exec as run } from 'child_process'; function f({ run = noop }) { run(`ls ${u}`); }"
+            ),
+            0
+        );
+        assert_eq!(
+            count_js003("let { exec: notCp } = require('not_child_process'); notCp(`ls ${u}`);"),
+            0
+        );
+        assert_eq!(
+            count_js003("import * as cpNs from 'node:child_process'; cpNs.exec(`ls ${u}`);"),
+            1
+        );
+        assert_eq!(
+            scan_js(
+                "types.ts",
+                "import type { exec as tExec } from 'node:child_process';\nimport { type exec as tInline } from 'node:child_process';\ntExec(`ls ${u}`);\ntInline(`ls ${u}`);\n"
+            )
+            .into_iter()
+            .filter(|f| f.rule_id == "UIRAPIA-JS-003")
+            .count(),
+            0
+        );
     }
 }

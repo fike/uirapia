@@ -504,3 +504,49 @@ fn triage_vex_requires_verifiable_fix_evidence_for_status_fixed() {
     }
     assert!(ws.join(".uirapia-baseline.json").is_file());
 }
+
+#[test]
+fn triage_vex_scrubs_secret_tokens_in_baseline_and_openvex_outputs() {
+    let Ok(dir) = TempDir::new() else {
+        return;
+    };
+    let home = dir.path().join("home");
+    let ws = dir.path().join("ws");
+    assert!(fs::create_dir_all(&home).is_ok());
+    assert!(fs::create_dir_all(&ws).is_ok());
+
+    let gh = format!("{}{}", "ghp_", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8");
+    let aws = format!("{}{}", "AKIA", "Q9X7M2L5P3R6K8T4");
+    let fp = "b".repeat(64);
+    let calls = [
+        serde_json::json!({
+            "fingerprint": fp,
+            "rule_id": "UIRAPIA-SEC-001",
+            "status": "under_investigation",
+            "format": "baseline",
+            "baseline_path": ".uirapia-baseline.json",
+            "justification": format!("Rotating leaked token {gh} and {aws}")
+        }),
+        serde_json::json!({
+            "fingerprint": fp,
+            "rule_id": "UIRAPIA-SEC-001",
+            "status": "under_investigation",
+            "format": "openvex",
+            "baseline_path": "triage.openvex.json",
+            "justification": format!("Rotating leaked token {gh} and {aws}")
+        }),
+    ];
+    let Some(resps) = call_mcp_triage(&home, &ws, &calls) else {
+        return;
+    };
+    for resp in &resps {
+        assert!(!is_mcp_tool_error(resp), "{}", tool_text(resp));
+        let txt = tool_text(resp);
+        assert!(!txt.contains(&gh), "{txt}");
+        assert!(!txt.contains(&aws), "{txt}");
+    }
+    let baseline_raw = fs::read_to_string(ws.join(".uirapia-baseline.json")).unwrap_or_default();
+    let vex_raw = fs::read_to_string(ws.join("triage.openvex.json")).unwrap_or_default();
+    assert!(!baseline_raw.contains(&gh) && !baseline_raw.contains(&aws));
+    assert!(!vex_raw.contains(&gh) && !vex_raw.contains(&aws));
+}

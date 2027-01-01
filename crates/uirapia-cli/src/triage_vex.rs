@@ -97,7 +97,10 @@ fn validate_triage_rationale(
         None => None,
     };
 
-    let cleaned = sanitize_snippet(raw).trim().to_string();
+    let scrubbed = uirapia_secrets::scrub_secrets(raw);
+    let mut cleaned = sanitize_snippet(&scrubbed).trim().to_string();
+    uirapia_secrets::scrub_secrets_in_place(&mut cleaned);
+    let cleaned = cleaned.trim().to_string();
     if cleaned.chars().count() < 8 {
         return Err(
             "invalid `justification`: provide at least 8 descriptive non-control characters"
@@ -1169,5 +1172,29 @@ mod tests {
         ] {
             assert!(!is_version_token(invalid), "rejected version `{invalid}`");
         }
+    }
+
+    #[test]
+    fn validate_triage_rationale_scrubs_secrets_and_ansi_split_tokens() {
+        let gh = format!("{}{}", "ghp_", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8");
+        let aws = format!("{}{}", "AKIA", "Q9X7M2L5P3R6K8T4");
+        let ansi_gh = format!(
+            "{}\x1b[0m{}",
+            "ghp_", "z9Y8x7W6v5U4t3S2r1Q0p9O8n7M6l5K4j3I2"
+        );
+        let raw = format!("Rotated credentials {gh}, {aws}, and {ansi_gh} during audit");
+        let (cleaned, vj) = validate_triage_rationale(
+            &raw,
+            "not_affected",
+            Some("inline_mitigations_already_exist"),
+        )
+        .unwrap_or_default();
+        assert_eq!(vj, Some("inline_mitigations_already_exist"));
+        assert!(!cleaned.contains(&gh), "{cleaned}");
+        assert!(!cleaned.contains(&aws), "{cleaned}");
+        assert!(
+            !cleaned.contains("z9Y8x7W6v5U4t3S2r1Q0p9O8n7M6l5K4j3I2"),
+            "{cleaned}"
+        );
     }
 }

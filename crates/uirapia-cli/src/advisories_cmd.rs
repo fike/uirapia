@@ -596,12 +596,6 @@ fn load_sync_lockfiles(
         .into_iter()
         .filter(|(_, rel)| uirapia_sca::is_lockfile_path(rel))
         .collect();
-    if lock_candidates.len() <= 1 {
-        return lock_candidates
-            .into_iter()
-            .filter_map(|(abs, rel)| load_scanned_file(canonical_root, &abs, rel, max_file_bytes))
-            .collect();
-    }
     crate::scan_engine::ensure_bounded_rayon_pool();
     lock_candidates
         .into_par_iter()

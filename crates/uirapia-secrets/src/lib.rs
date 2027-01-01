@@ -211,6 +211,18 @@ impl CompiledScanner {
 pub(crate) static SCANNER: LazyLock<Option<CompiledScanner>> =
     LazyLock::new(CompiledScanner::build);
 
+/// Precompiles the global secret-scanning automata (`Aho-Corasick` and bounded `Regex`es)
+/// so parallel multi-file scans do not contend on first-touch `LazyLock` initialization.
+///
+/// # Examples
+///
+/// ```
+/// uirapia_secrets::warm_up();
+/// ```
+pub fn warm_up() {
+    let _ = SCANNER.as_ref();
+}
+
 #[derive(Debug, Clone)]
 pub(crate) struct RawSecretHit<'a> {
     pub(crate) spec: &'static SecretRuleSpec,
@@ -304,6 +316,14 @@ fn starts_with_ignore_ascii_case(haystack: &str, prefix: &str) -> bool {
         .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
 }
 
+fn ends_with_ignore_ascii_case(haystack: &str, suffix: &str) -> bool {
+    haystack
+        .len()
+        .checked_sub(suffix.len())
+        .and_then(|start| haystack.get(start..))
+        .is_some_and(|tail| tail.eq_ignore_ascii_case(suffix))
+}
+
 fn has_at_least_four_distinct_chars(s: &str) -> bool {
     if s.is_ascii() {
         let mut mask = 0u128;
@@ -356,33 +376,52 @@ pub(crate) fn is_vendor_documented_example_secret(candidate: &str) -> bool {
     VENDOR_EXAMPLE_SECRETS.contains(&candidate.trim())
 }
 
+fn is_doc_or_test_component(seg: &str) -> bool {
+    [
+        "doc",
+        "docs",
+        "test",
+        "tests",
+        "__tests__",
+        "spec",
+        "specs",
+        "fixture",
+        "fixtures",
+        "testdata",
+        "example",
+        "examples",
+        "bench",
+        "benches",
+        "fuzz",
+        "fuzz_targets",
+    ]
+    .iter()
+    .any(|known| seg.eq_ignore_ascii_case(known))
+}
+
 fn is_doc_or_test_path(rel_path: &Path) -> bool {
     if let Some(ext) = rel_path.extension().and_then(|s| s.to_str())
-        && matches!(
-            ext.to_ascii_lowercase().as_str(),
-            "md" | "mdx" | "rst" | "adoc"
-        )
+        && ["md", "mdx", "rst", "adoc"]
+            .iter()
+            .any(|known| ext.eq_ignore_ascii_case(known))
     {
         return true;
     }
-    if let Some(file_name) = rel_path.file_name().and_then(|s| s.to_str()) {
-        let lower_name = file_name.to_ascii_lowercase();
-        if lower_name.starts_with("readme.")
-            || lower_name.starts_with("changelog.")
-            || lower_name.starts_with("contributing.")
-            || lower_name.starts_with("security.")
-        {
-            return true;
-        }
+    if let Some(file_name) = rel_path.file_name().and_then(|s| s.to_str())
+        && (starts_with_ignore_ascii_case(file_name, "readme.")
+            || starts_with_ignore_ascii_case(file_name, "changelog.")
+            || starts_with_ignore_ascii_case(file_name, "contributing.")
+            || starts_with_ignore_ascii_case(file_name, "security."))
+    {
+        return true;
     }
     if let Some(stem) = rel_path.file_stem().and_then(|s| s.to_str()) {
-        let lower_stem = stem.to_ascii_lowercase();
-        let stem_ext = Path::new(&lower_stem).extension();
-        if lower_stem.ends_with("_test")
-            || lower_stem.ends_with("_tests")
-            || stem_ext.is_some_and(|e| e.eq_ignore_ascii_case("test"))
-            || stem_ext.is_some_and(|e| e.eq_ignore_ascii_case("spec"))
-            || lower_stem.starts_with("test_")
+        let stem_ext = Path::new(stem).extension().and_then(|e| e.to_str());
+        if ends_with_ignore_ascii_case(stem, "_test")
+            || ends_with_ignore_ascii_case(stem, "_tests")
+            || stem_ext
+                .is_some_and(|e| e.eq_ignore_ascii_case("test") || e.eq_ignore_ascii_case("spec"))
+            || starts_with_ignore_ascii_case(stem, "test_")
         {
             return true;
         }
@@ -394,25 +433,7 @@ fn is_doc_or_test_path(rel_path: &Path) -> bool {
         let Some(s) = seg.to_str() else {
             continue;
         };
-        if matches!(
-            s.to_ascii_lowercase().as_str(),
-            "doc"
-                | "docs"
-                | "test"
-                | "tests"
-                | "__tests__"
-                | "spec"
-                | "specs"
-                | "fixture"
-                | "fixtures"
-                | "testdata"
-                | "example"
-                | "examples"
-                | "bench"
-                | "benches"
-                | "fuzz"
-                | "fuzz_targets"
-        ) {
+        if is_doc_or_test_component(s) {
             return true;
         }
     }
@@ -2624,5 +2645,33 @@ api_key: projects/my-proj-123/secrets/api-key/versions/latest
         for sample in vendor_examples {
             assert!(is_vendor_documented_example_secret(sample));
         }
+    }
+
+    #[test]
+    fn warm_up_and_zero_alloc_doc_or_test_path_checks() {
+        warm_up();
+        assert!(ends_with_ignore_ascii_case("foo_TEST", "_test"));
+        assert!(!ends_with_ignore_ascii_case("a", "_test"));
+        for doc_or_test in [
+            "README.MD",
+            "CHANGELOG.TXT",
+            "CONTRIBUTING.TXT",
+            "SECURITY.TXT",
+            "FOO_TEST.rs",
+            "bar_TESTS.go",
+            "App.Spec.ts",
+            "Widget.TEST.js",
+            "TEST_auth.py",
+            "Docs/guide.txt",
+            "src/__TESTS__/a.txt",
+            "notes.ADOC",
+        ] {
+            assert!(
+                is_doc_or_test_path(Path::new(doc_or_test)),
+                "expected doc/test path for `{doc_or_test}`"
+            );
+        }
+        assert!(!is_doc_or_test_path(Path::new("src/main.rs")));
+        assert!(!is_doc_or_test_path(Path::new("crates/app/config.toml")));
     }
 }

@@ -798,6 +798,7 @@ fn scan_source_paths(
         return worker;
     }
     ensure_bounded_rayon_pool();
+    uirapia_secrets::warm_up();
     source_paths
         .into_par_iter()
         .fold(StreamAcc::default, |mut worker, (abs_path, rel_path)| {

@@ -70,6 +70,33 @@ pub(crate) fn ends_with_ascii_ci(haystack: &str, suffix: &str) -> bool {
         .is_some_and(|tail| tail.eq_ignore_ascii_case(suffix))
 }
 
+pub(crate) fn contains_ascii_ci(haystack: &str, needle: &str) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    let hay_bytes = haystack.as_bytes();
+    let needle_bytes = needle.as_bytes();
+    let Some(&first) = needle_bytes.first() else {
+        return true;
+    };
+    let Some(max_start) = hay_bytes.len().checked_sub(needle_bytes.len()) else {
+        return false;
+    };
+    let first_lower = first.to_ascii_lowercase();
+    for start in 0..=max_start {
+        if hay_bytes
+            .get(start)
+            .is_some_and(|&b| b.to_ascii_lowercase() == first_lower)
+            && hay_bytes
+                .get(start..start + needle_bytes.len())
+                .is_some_and(|window| window.eq_ignore_ascii_case(needle_bytes))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 pub(crate) fn path_has_parent_segments_ci(path: &Path, segments: &[&str]) -> bool {
     let Some(first) = segments.first() else {
         return false;
@@ -1708,6 +1735,13 @@ jobs:
         assert!(starts_with_ascii_ci("Dockerfile.YAML", "dockerfile."));
         assert!(ends_with_ascii_ci("Team.MCP.JSONC", ".mcp.jsonc"));
         assert!(!ends_with_ascii_ci("foo", ".mcp.json"));
+        assert!(contains_ascii_ci("abc", ""));
+        assert!(contains_ascii_ci("HTTPS://Example.com", "https://"));
+        assert!(contains_ascii_ci("path/to/.SSH/id_rsa", ".ssh"));
+        assert!(contains_ascii_ci("café HTTPS://ok", "https://"));
+        assert!(contains_ascii_ci("ending", "ING"));
+        assert!(!contains_ascii_ci("short", "longer-needle"));
+        assert!(!contains_ascii_ci("plain text", "https://"));
 
         // Non-IaC files short-circuit cleanly with no findings.
         for rel in [

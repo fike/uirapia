@@ -774,6 +774,9 @@ pub(crate) fn execute_verified_plugin(
     plugin_args: &[String],
     timeout_secs: u64,
 ) -> Result<Vec<Finding>, ScanError> {
+    const POST_EXIT_STDERR_DRAIN_MIN: Duration = Duration::from_millis(50);
+    const POST_EXIT_STDERR_DRAIN_CAP: Duration = Duration::from_millis(250);
+
     if timeout_secs == 0 {
         return Err(ScanError::ConfigOrInput(
             "`--timeout-secs` must be >= 1".to_string(),
@@ -819,9 +822,12 @@ pub(crate) fn execute_verified_plugin(
     };
     let mut guard = ChildGuard::new(child);
 
+    let deadline = Instant::now() + Duration::from_secs(timeout_secs);
     let (out_handle, out_rx) = spawn_bounded_reader(stdout_pipe, MAX_PLUGIN_STDOUT_BYTES);
     let (err_handle, err_rx) = spawn_bounded_stderr_reader(stderr_pipe, MAX_PLUGIN_STDERR_BYTES);
 
+    // Write request JSON on a dedicated thread so oversized args (> 64 KiB pipe buffer)
+    // cannot deadlock before the timeout deadline when a plugin ignores stdin.
     if let Some(mut stdin) = stdin_pipe {
         let req = PluginRequestEnvelope {
             protocol_version: "uirapia-plugin/v1",
@@ -829,19 +835,22 @@ pub(crate) fn execute_verified_plugin(
             workspace_root: workspace_root.to_string_lossy().into_owned(),
             args: plugin_args,
         };
-        if let Ok(json_req) = serde_json::to_string(&req) {
-            let _ = writeln!(stdin, "{json_req}");
+        if let Ok(mut json_req) = serde_json::to_string(&req) {
+            json_req.push('\n');
+            thread::spawn(move || {
+                let _ = stdin.write_all(json_req.as_bytes());
+                drop(stdin);
+            });
         }
     }
 
-    let deadline = Instant::now() + Duration::from_secs(timeout_secs);
     let out_bytes =
         read_plugin_stdout_bounded(&out_rx, &mut guard, valid_name, timeout_secs, deadline)?;
     let status = wait_for_plugin_exit(&mut guard, valid_name, timeout_secs, deadline)?;
 
     let err_wait = deadline
         .saturating_duration_since(Instant::now())
-        .max(Duration::from_millis(100));
+        .clamp(POST_EXIT_STDERR_DRAIN_MIN, POST_EXIT_STDERR_DRAIN_CAP);
     let err_bytes = match err_rx.recv_timeout(err_wait) {
         Ok(Ok(bytes)) => bytes,
         Ok(Err(err)) => return Err(ScanError::Engine(err)),
@@ -2757,6 +2766,79 @@ mod tests {
         assert!(
             collect_verified_plugin_tool_components(&child_under_file, false)
                 .is_err_and(|msg| msg.contains("failed inspecting plugin directory"))
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn execute_verified_plugin_avoids_stdin_deadlock_and_caps_post_exit_stderr_drain() {
+        let Ok(dir) = tempfile::tempdir() else {
+            return;
+        };
+        let pdir = dir.path().join("pdir");
+        let ws = dir.path().join("ws");
+        let staging = dir.path().join("staging");
+        assert!(make_owner_only_dir(&ws));
+        assert!(make_owner_only_dir(&staging));
+        let pdir_str = pdir.to_string_lossy().into_owned();
+
+        let trust_script = |name: &str, body: &str| -> bool {
+            let p = staging.join(format!("uirapia-{name}"));
+            fs::write(&p, body).is_ok()
+                && cmd_plugin(&owned(&[
+                    "trust",
+                    &p.to_string_lossy(),
+                    "--name",
+                    name,
+                    "--plugin-dir",
+                    &pdir_str,
+                ]))
+                .is_ok()
+        };
+
+        // 1. Oversized args (> 128 KiB request JSON) against a plugin that ignores stdin must
+        //    time out near the 1s deadline rather than blocking in `stdin.write_all`.
+        let large_args = vec!["a".repeat(40_960); 4];
+        assert!(trust_script("ignore-stdin-hang", "#!/bin/sh\nsleep 10\n"));
+        let start_hang = Instant::now();
+        let hang_res = execute_verified_plugin(&pdir, "ignore-stdin-hang", &ws, &large_args, 1);
+        assert!(
+            matches!(hang_res, Err(ScanError::Engine(ref m)) if m.contains("timed out")),
+            "expected ignore-stdin-hang timeout, got {hang_res:?}"
+        );
+        assert!(
+            start_hang.elapsed() < Duration::from_secs(3),
+            "stdin write delayed timeout beyond 3s: {:?}",
+            start_hang.elapsed()
+        );
+
+        // 2. Detached grandchild holding stderr with `timeout_secs = 10` returns well before 10s
+        //    because post-exit stderr drain is capped at 250ms.
+        assert!(trust_script(
+            "grandchild-stderr-cap",
+            "#!/bin/sh\ncat >/dev/null\n(sleep 10) </dev/null >/dev/null &\nprintf '[]\\n'\nexit 0\n"
+        ));
+        let start_cap = Instant::now();
+        let cap_res = execute_verified_plugin(&pdir, "grandchild-stderr-cap", &ws, &[], 10);
+        assert!(
+            matches!(cap_res, Err(ScanError::Engine(ref m)) if m.contains("timed out")),
+            "expected grandchild-stderr-cap timeout, got {cap_res:?}"
+        );
+        assert!(
+            start_cap.elapsed() < Duration::from_secs(2),
+            "post-exit stderr drain exceeded 2s cap window: {:?}",
+            start_cap.elapsed()
+        );
+
+        // 3. Happy path: plugin reading the full > 128 KiB JSON request succeeds completely.
+        assert!(trust_script(
+            "read-large-stdin",
+            "#!/bin/sh\nbytes=$(wc -c)\ntest \"$bytes\" -gt 131072 || exit 2\nprintf '[]\\n'\n"
+        ));
+        let ok_res = execute_verified_plugin(&pdir, "read-large-stdin", &ws, &large_args, 5);
+        assert!(
+            ok_res.is_ok_and(|findings| findings.is_empty()),
+            "expected read-large-stdin to receive full payload and succeed"
         );
     }
 }

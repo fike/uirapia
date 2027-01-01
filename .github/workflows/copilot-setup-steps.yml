@@ -7,6 +7,10 @@ on:
     paths:
       - .github/workflows/copilot-setup-steps.yml
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' }}
+
 permissions:
   contents: read
 
@@ -22,4 +26,4 @@ jobs:
         with:
           components: rustfmt, clippy
       - name: Warm Cargo workspace build cache
-        run: cargo check --workspace --all-targets
+        run: cargo check --workspace --all-targets --locked

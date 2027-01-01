@@ -441,54 +441,315 @@ fn is_exact_loopback_host(host: &str) -> bool {
     host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "[::1]"
 }
 
+fn decode_hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn has_encoded_backslash(raw: &str) -> bool {
+    raw.as_bytes()
+        .windows(3)
+        .any(|w| matches!(w, [b'%', b'5', b'c' | b'C']))
+}
+
+fn has_encoded_control_byte(raw: &str) -> bool {
+    raw.as_bytes().windows(3).any(|w| {
+        matches!(w, [b'%', h1, h2] if matches!(
+            (decode_hex_nibble(*h1), decode_hex_nibble(*h2)),
+            (Some(hi), Some(lo)) if {
+                let decoded = (hi << 4) | lo;
+                decoded <= 0x1f || decoded == 0x7f
+            }
+        ))
+    })
+}
+
+fn is_dot_traversal_segment(seg: &str) -> bool {
+    seg == "."
+        || seg == ".."
+        || seg.eq_ignore_ascii_case("%2e")
+        || seg.eq_ignore_ascii_case("%2e%2e")
+        || seg.eq_ignore_ascii_case(".%2e")
+        || seg.eq_ignore_ascii_case("%2e.")
+}
+
+fn has_dot_traversal_in_segment(seg: &str) -> bool {
+    seg.to_ascii_lowercase()
+        .split("%2f")
+        .any(is_dot_traversal_segment)
+}
+
+fn has_dot_traversal_in_sync_path(path: &str) -> bool {
+    path.split('/').any(has_dot_traversal_in_segment)
+}
+
+fn rfind_userinfo_marker(authority: &str) -> Option<usize> {
+    let bytes = authority.as_bytes();
+    for idx in (0..bytes.len()).rev() {
+        if matches!(bytes.get(idx..), Some([b'@', ..] | [b'%', b'4', b'0', ..])) {
+            return Some(idx);
+        }
+    }
+    None
+}
+
+fn strip_sync_url_userinfo(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0usize;
+    if !text.contains("://") {
+        let auth_end = text
+            .find(['/', '?', '#', ' ', '\t', '"', '\'', ';', '\r', '\n'])
+            .unwrap_or(text.len());
+        if let Some(authority) = text.get(..auth_end)
+            && let Some(at_idx) = rfind_userinfo_marker(authority)
+        {
+            out.push_str("[REDACTED]");
+            if let Some(tail) = text.get(at_idx..) {
+                out.push_str(tail);
+            }
+            return out;
+        }
+        return text.to_string();
+    }
+
+    while let Some(rel) = text.get(cursor..).and_then(|s| s.find("://")) {
+        let authority_start = cursor + rel + 3;
+        let Some(after) = text.get(authority_start..) else {
+            break;
+        };
+        let auth_end_rel = after
+            .find(['/', '?', '#', ' ', '\t', '"', '\'', ';', '\r', '\n'])
+            .unwrap_or(after.len());
+        if let Some(authority) = after.get(..auth_end_rel)
+            && let Some(at_rel) = rfind_userinfo_marker(authority)
+        {
+            if let Some(prefix) = text.get(cursor..authority_start) {
+                out.push_str(prefix);
+            }
+            out.push_str("[REDACTED]");
+            cursor = authority_start + at_rel;
+            continue;
+        }
+        if let Some(prefix) = text.get(cursor..authority_start) {
+            out.push_str(prefix);
+        }
+        cursor = authority_start;
+    }
+    if cursor < text.len()
+        && let Some(tail) = text.get(cursor..)
+    {
+        out.push_str(tail);
+    }
+    out
+}
+
+fn redact_sync_query_values(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0usize;
+    while let Some(rel_q) = text.get(cursor..).and_then(|s| s.find('?')) {
+        let q_pos = cursor + rel_q + 1;
+        if let Some(prefix) = text.get(cursor..q_pos) {
+            out.push_str(prefix);
+        }
+        let Some(rest) = text.get(q_pos..) else {
+            cursor = text.len();
+            break;
+        };
+        let q_end_rel = rest
+            .find(['#', ' ', '\t', '"', '\'', ';', '\r', '\n'])
+            .unwrap_or(rest.len());
+        if let Some(query) = rest.get(..q_end_rel) {
+            let mut first = true;
+            for pair in query.split('&') {
+                if !first {
+                    out.push('&');
+                }
+                first = false;
+                if let Some((k, v)) = pair.split_once('=') {
+                    out.push_str(k);
+                    out.push('=');
+                    out.push_str(&uirapia_core::redact_secret(v));
+                } else {
+                    out.push_str(pair);
+                }
+            }
+        }
+        cursor = q_pos + q_end_rel;
+    }
+    if cursor < text.len()
+        && let Some(tail) = text.get(cursor..)
+    {
+        out.push_str(tail);
+    }
+    out
+}
+
+fn redact_auth_and_known_tokens(text: &str) -> String {
+    const KNOWN_PREFIXES: &[&str] = &[
+        "github_pat_",
+        "ghp_",
+        "gho_",
+        "ghu_",
+        "ghs_",
+        "ghr_",
+        "glpat-",
+        "xoxb-",
+        "xoxp-",
+        "xoxa-",
+        "AKIA",
+        "ASIA",
+        "npm_",
+        "pypi-",
+        "sk-ant-",
+        "sk-proj-",
+        "sk-live-",
+        "sk-",
+    ];
+    let mut out = String::with_capacity(text.len());
+    let mut cursor = 0usize;
+    let bytes = text.as_bytes();
+    while cursor < bytes.len() {
+        let auth_match = ["bearer", "basic", "token"].iter().find_map(|scheme| {
+            let tail = text.get(cursor..)?;
+            let head = tail.get(..scheme.len())?;
+            if !head.eq_ignore_ascii_case(scheme) {
+                return None;
+            }
+            if cursor > 0
+                && bytes
+                    .get(cursor - 1)
+                    .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
+            {
+                return None;
+            }
+            let after = tail.get(scheme.len()..)?;
+            let ws_len = after
+                .bytes()
+                .take_while(|b| *b == b' ' || *b == b'\t')
+                .count();
+            if ws_len == 0 {
+                return None;
+            }
+            let val_start = cursor + scheme.len() + ws_len;
+            let val_tail = text.get(val_start..)?;
+            let val_len = val_tail
+                .bytes()
+                .take_while(|b| {
+                    !matches!(b, b' ' | b'\t' | b'"' | b'\'' | b',' | b';' | b'\r' | b'\n')
+                })
+                .count();
+            if val_len == 0 {
+                return None;
+            }
+            Some((val_start, val_start + val_len, val_tail.get(..val_len)?))
+        });
+        if let Some((val_start, val_end, val)) = auth_match {
+            if let Some(prefix) = text.get(cursor..val_start) {
+                out.push_str(prefix);
+            }
+            out.push_str(&uirapia_core::redact_secret(val));
+            cursor = val_end;
+            continue;
+        }
+
+        let token_match = KNOWN_PREFIXES.iter().find_map(|pref| {
+            let tail = text.get(cursor..)?;
+            if !tail.starts_with(pref) {
+                return None;
+            }
+            if cursor > 0
+                && bytes
+                    .get(cursor - 1)
+                    .is_some_and(|b| b.is_ascii_alphanumeric() || *b == b'_')
+            {
+                return None;
+            }
+            let tok_len = tail
+                .bytes()
+                .take_while(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
+                .count();
+            if tok_len < pref.len() + 6 {
+                return None;
+            }
+            Some((cursor + tok_len, tail.get(..tok_len)?))
+        });
+        if let Some((tok_end, tok)) = token_match {
+            out.push_str(&uirapia_core::redact_secret(tok));
+            cursor = tok_end;
+            continue;
+        }
+
+        if let Some(ch) = text.get(cursor..).and_then(|s| s.chars().next()) {
+            out.push(ch);
+            cursor += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+pub(crate) fn sanitize_sync_error_text(raw: &str) -> String {
+    let without_userinfo = strip_sync_url_userinfo(raw);
+    let without_query_vals = redact_sync_query_values(&without_userinfo);
+    let without_tokens = redact_auth_and_known_tokens(&without_query_vals);
+    uirapia_core::sanitize_snippet(&without_tokens)
+}
+
 fn validate_sync_authority<'a>(
     authority: &'a ureq::http::uri::Authority,
     raw_url: &str,
 ) -> Result<&'a str, String> {
+    let safe_url = sanitize_sync_error_text(raw_url);
     let auth_str = authority.as_str();
-    if auth_str.contains('@') {
+    if auth_str.contains('@') || auth_str.contains("%40") {
         return Err(format!(
-            "refusing advisory sync URL `{raw_url}` containing userinfo `@`"
+            "refusing advisory sync URL `{safe_url}` containing userinfo `@`"
         ));
     }
     if auth_str.ends_with(':') {
         return Err(format!(
-            "invalid advisory sync URL `{raw_url}` (empty port separator)"
+            "invalid advisory sync URL `{safe_url}` (empty port separator)"
         ));
     }
     let host = authority.host();
     if host.is_empty() {
         return Err(format!(
-            "invalid advisory sync URL `{raw_url}` (missing host)"
+            "invalid advisory sync URL `{safe_url}` (missing host)"
         ));
     }
     let Some(auth_suffix) = auth_str.strip_prefix(host) else {
         return Err(format!(
-            "invalid advisory sync URL `{raw_url}` (malformed authority)"
+            "invalid advisory sync URL `{safe_url}` (malformed authority)"
         ));
     };
     if !auth_suffix.is_empty() {
         let Some(port_str) = auth_suffix.strip_prefix(':') else {
             return Err(format!(
-                "invalid advisory sync URL `{raw_url}` (unexpected trailing authority characters)"
+                "invalid advisory sync URL `{safe_url}` (unexpected trailing authority characters)"
             ));
         };
+        let safe_port = uirapia_core::sanitize_snippet(port_str);
         if port_str.is_empty()
             || port_str.starts_with('0')
             || !port_str.bytes().all(|b| b.is_ascii_digit())
         {
             return Err(format!(
-                "invalid advisory sync URL `{raw_url}` (invalid port `{port_str}`)"
+                "invalid advisory sync URL `{safe_url}` (invalid port `{safe_port}`)"
             ));
         }
         let Ok(port) = port_str.parse::<u16>() else {
             return Err(format!(
-                "invalid advisory sync URL `{raw_url}` (port out of range `{port_str}`)"
+                "invalid advisory sync URL `{safe_url}` (port out of range `{safe_port}`)"
             ));
         };
         if port == 0 || authority.port_u16() != Some(port) {
             return Err(format!(
-                "invalid advisory sync URL `{raw_url}` (unrecognized port `{port_str}`)"
+                "invalid advisory sync URL `{safe_url}` (unrecognized port `{safe_port}`)"
             ));
         }
     }
@@ -499,59 +760,73 @@ pub(crate) fn parse_sync_url(raw_url: &str, allow_query: bool) -> Result<Validat
     if raw_url.chars().any(char::is_control) {
         return Err(format!(
             "invalid advisory sync URL `{}` (control characters are disallowed)",
-            uirapia_core::sanitize_snippet(raw_url)
+            sanitize_sync_error_text(raw_url)
         ));
     }
     let trimmed = raw_url.trim();
     if trimmed.is_empty() {
         return Err("advisory sync URL cannot be empty".to_string());
     }
+    let safe_url = sanitize_sync_error_text(trimmed);
     if trimmed.chars().any(char::is_whitespace) {
         return Err(format!(
-            "invalid advisory sync URL `{}` (whitespace is disallowed)",
-            uirapia_core::sanitize_snippet(trimmed)
+            "invalid advisory sync URL `{safe_url}` (whitespace is disallowed)"
         ));
     }
     if trimmed.contains('#') {
         return Err(format!(
-            "invalid advisory sync URL `{raw_url}` (URL fragments `#` are disallowed)"
+            "invalid advisory sync URL `{safe_url}` (URL fragments `#` are disallowed)"
         ));
     }
-    if trimmed.contains('\\') {
+    if trimmed.contains('\\') || has_encoded_backslash(trimmed) {
         return Err(format!(
-            "invalid advisory sync URL `{raw_url}` (backslashes are disallowed)"
+            "invalid advisory sync URL `{safe_url}` (backslashes are disallowed)"
+        ));
+    }
+    if has_encoded_control_byte(trimmed) {
+        return Err(format!(
+            "invalid advisory sync URL `{safe_url}` (encoded control characters are disallowed)"
         ));
     }
 
-    let uri: ureq::http::Uri = trimmed
-        .parse()
-        .map_err(|err| format!("invalid advisory sync URL `{raw_url}`: {err}"))?;
+    let uri = trimmed.parse::<ureq::http::Uri>().map_err(|err| {
+        format!(
+            "invalid advisory sync URL `{safe_url}`: {}",
+            sanitize_sync_error_text(&err.to_string())
+        )
+    })?;
     let Some(scheme) = uri.scheme_str() else {
         return Err(format!(
-            "invalid advisory sync URL `{raw_url}` (missing scheme)"
+            "invalid advisory sync URL `{safe_url}` (missing scheme)"
         ));
     };
     if !scheme.eq_ignore_ascii_case("https") && !scheme.eq_ignore_ascii_case("http") {
+        let safe_scheme = uirapia_core::sanitize_snippet(scheme);
         return Err(format!(
-            "refusing unsupported advisory sync URL scheme `{scheme}` in `{raw_url}` (expected `https` or loopback `http`)"
+            "refusing unsupported advisory sync URL scheme `{safe_scheme}` in `{safe_url}` (expected `https` or loopback `http`)"
         ));
     }
     let Some(authority) = uri.authority() else {
         return Err(format!(
-            "invalid advisory sync URL `{raw_url}` (missing authority)"
+            "invalid advisory sync URL `{safe_url}` (missing authority)"
         ));
     };
-    let host = validate_sync_authority(authority, raw_url)?;
+    let host = validate_sync_authority(authority, trimmed)?;
+    if has_dot_traversal_in_sync_path(uri.path()) {
+        return Err(format!(
+            "invalid advisory sync URL `{safe_url}` (path traversal segments are disallowed)"
+        ));
+    }
     if !allow_query && uri.query().is_some() {
         return Err(format!(
-            "invalid advisory sync URL `{raw_url}` (query parameters are disallowed on this endpoint)"
+            "invalid advisory sync URL `{safe_url}` (query parameters are disallowed on this endpoint)"
         ));
     }
 
     let is_http = scheme.eq_ignore_ascii_case("http");
     if is_http && !is_exact_loopback_host(host) {
         return Err(format!(
-            "refusing insecure non-HTTPS advisory sync URL `{raw_url}` (use `https://` or loopback `http://127.0.0.1` / `http://localhost` / `http://[::1]`)"
+            "refusing insecure non-HTTPS advisory sync URL `{safe_url}` (use `https://` or loopback `http://127.0.0.1` / `http://localhost` / `http://[::1]`)"
         ));
     }
 
@@ -2767,6 +3042,18 @@ pub(crate) mod tests {
             "https://api.osv.dev/v1\r\n",
             "https://api.osv.dev/v 1",
             "https://api.osv.dev\\v1",
+            "https://user%40api.osv.dev/v1",
+            "https://api.osv.dev/v1%5cadmin",
+            "https://api.osv.dev/v1%5Cadmin",
+            "https://api.osv.dev/v1/%2e%2e/admin",
+            "https://api.osv.dev/v1/%2E%2E%2fadmin",
+            "https://api.osv.dev/v1/..%2fadmin",
+            "https://api.osv.dev/v1/./admin",
+            "https://api.osv.dev/v1/.%2e/admin",
+            "https://api.osv.dev/v1/%2e./admin",
+            "https://api.osv.dev/v1/path%00",
+            "https://api.osv.dev/v1/path%1f",
+            "https://api.osv.dev/v1/path%7f",
             "ftp://api.osv.dev/v1",
             "",
             "   ",
@@ -2776,6 +3063,37 @@ pub(crate) mod tests {
                 "expected validate_api_url to reject `{bad}`"
             );
         }
+
+        let auth_marker = concat!("alice_", "marker_987654");
+        let auth_url = format!("https://op:{auth_marker}@api.osv.dev/v1");
+        let auth_err = validate_api_url(&auth_url).err().unwrap_or_default();
+        assert!(auth_err.starts_with("refusing advisory sync URL"));
+        assert!(auth_err.contains("[REDACTED]@api.osv.dev"));
+        assert!(!auth_err.contains(auth_marker));
+
+        let pct40_url = format!("https://op:{auth_marker}%40api.osv.dev/v1");
+        let pct40_err = validate_api_url(&pct40_url).err().unwrap_or_default();
+        assert!(
+            pct40_err.starts_with("invalid advisory sync URL")
+                || pct40_err.starts_with("refusing advisory sync URL")
+        );
+        assert!(pct40_err.contains("[REDACTED]%40api.osv.dev"));
+        assert!(!pct40_err.contains(auth_marker));
+
+        let q_marker = concat!("qval_", "marker_abcdef123456");
+        let q_url = format!("https://api.osv.dev/v1?k={q_marker}");
+        let q_err = validate_api_url(&q_url).err().unwrap_or_default();
+        assert!(q_err.starts_with("invalid advisory sync URL"));
+        assert!(!q_err.contains(q_marker));
+
+        let raw_transport = format!(
+            "connect error to https://op:{auth_marker}@proxy.example/v1 with Bearer {q_marker}\x1b[31m"
+        );
+        let scrubbed = sanitize_sync_error_text(&raw_transport);
+        assert!(scrubbed.contains("[REDACTED]@proxy.example"));
+        assert!(!scrubbed.contains(auth_marker));
+        assert!(!scrubbed.contains(q_marker));
+        assert!(!scrubbed.contains('\x1b'));
 
         assert_eq!(
             validate_api_url("https://api.osv.dev/v1/").as_deref(),
@@ -2805,6 +3123,33 @@ pub(crate) mod tests {
             validate_epss_api_url("https://api.first.org/data/v1/epss?scope=public").as_deref(),
             Ok("https://api.first.org/data/v1/epss?scope=public")
         );
+    }
+
+    #[test]
+    fn decode_hex_nibble_and_encoded_control_byte_boundaries() {
+        assert_eq!(decode_hex_nibble(b'0'), Some(0));
+        assert_eq!(decode_hex_nibble(b'9'), Some(9));
+        assert_eq!(decode_hex_nibble(b'a'), Some(10));
+        assert_eq!(decode_hex_nibble(b'f'), Some(15));
+        assert_eq!(decode_hex_nibble(b'A'), Some(10));
+        assert_eq!(decode_hex_nibble(b'F'), Some(15));
+        for non_hex in *b"/:@Gg" {
+            assert_eq!(decode_hex_nibble(non_hex), None, "byte={non_hex}");
+        }
+
+        for ctl in ["%00", "%0a", "%0A", "%1f", "%1F", "%7f", "%7F"] {
+            assert!(has_encoded_control_byte(ctl), "{ctl}");
+            let url = format!("https://api.osv.dev/v1/p{ctl}");
+            assert!(parse_sync_url(&url, false).is_err(), "{url}");
+        }
+        assert!(!has_encoded_control_byte("%20%2f%2F%41%7e%7E%80%FF"));
+        assert!(parse_sync_url("https://api.osv.dev/v1/%20%2f%2F%41%7e%7E%80%FF", false).is_ok());
+
+        assert_eq!(rfind_userinfo_marker("user%40host"), Some(4));
+        assert_eq!(rfind_userinfo_marker("user%41host"), None);
+        assert_eq!(rfind_userinfo_marker("u@host"), Some(1));
+        assert_eq!(rfind_userinfo_marker("u:p@a%40h"), Some(5));
+        assert_eq!(rfind_userinfo_marker("plain:443"), None);
     }
 
     #[test]

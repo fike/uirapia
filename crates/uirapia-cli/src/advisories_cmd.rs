@@ -608,9 +608,10 @@ fn format_skipped_note(skipped_non_public: usize, skipped_by_policy: usize) -> S
     }
 }
 
-fn build_privacy_policy(
+fn build_privacy_policy_with_goprivate(
     repo_cfg: &UirapiaConfig,
     parsed: &SyncArgs,
+    goprivate_os: Option<&std::ffi::OsStr>,
 ) -> Result<OsvPrivacyPolicy, CliError> {
     let mut policy = OsvPrivacyPolicy::from_advisories_config(&repo_cfg.advisories)
         .map_err(|e| CliError::Usage(e.to_string()))?;
@@ -621,13 +622,28 @@ fn build_privacy_policy(
         policy.set_only_verified_public(true);
     }
     if (repo_cfg.advisories.respect_goprivate || parsed.respect_goprivate)
-        && let Some(raw_goprivate) = env::var("GOPRIVATE").ok().filter(|v| !v.trim().is_empty())
+        && let Some(os_val) = goprivate_os
     {
-        policy
-            .with_goprivate(&raw_goprivate)
-            .map_err(|e| CliError::Usage(e.to_string()))?;
+        let Some(raw_goprivate) = os_val.to_str() else {
+            return Err(CliError::Usage(
+                "invalid `GOPRIVATE` environment variable: contains non-UTF-8 bytes".to_string(),
+            ));
+        };
+        if !raw_goprivate.trim().is_empty() {
+            policy
+                .with_goprivate(raw_goprivate)
+                .map_err(|e| CliError::Usage(e.to_string()))?;
+        }
     }
     Ok(policy)
+}
+
+fn build_privacy_policy(
+    repo_cfg: &UirapiaConfig,
+    parsed: &SyncArgs,
+) -> Result<OsvPrivacyPolicy, CliError> {
+    let goprivate_os = env::var_os("GOPRIVATE");
+    build_privacy_policy_with_goprivate(repo_cfg, parsed, goprivate_os.as_deref())
 }
 
 fn write_sync_output(
@@ -1275,5 +1291,38 @@ mod tests {
         assert!(pop_text.contains("  npm  lodash  4.17.21  [unknown_origin]\n"));
         assert!(!pop_text.contains('\x1b'));
         assert!(!pop_text.contains('\u{202E}'));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn build_privacy_policy_fails_closed_on_non_utf8_goprivate() {
+        use std::ffi::OsString;
+        use std::os::unix::ffi::OsStringExt;
+
+        let raw_bad = OsString::from_vec(vec![b'g', b'i', b't', b'.', b'i', 0xff]);
+        let mut cfg = UirapiaConfig::default();
+        let mut parsed = SyncArgs::default_args();
+
+        // Ignored when neither config nor CLI opts into GOPRIVATE.
+        assert!(build_privacy_policy_with_goprivate(&cfg, &parsed, Some(&raw_bad)).is_ok());
+
+        // Fails closed with CliError::Usage (exit 2) when CLI opts in.
+        parsed.respect_goprivate = true;
+        let cli_err = build_privacy_policy_with_goprivate(&cfg, &parsed, Some(&raw_bad));
+        assert!(matches!(cli_err, Err(CliError::Usage(ref msg)) if msg.contains("GOPRIVATE")));
+
+        // Fails closed with CliError::Usage (exit 2) when config opts in.
+        parsed.respect_goprivate = false;
+        cfg.advisories.respect_goprivate = true;
+        let cfg_err = build_privacy_policy_with_goprivate(&cfg, &parsed, Some(&raw_bad));
+        assert!(matches!(cfg_err, Err(CliError::Usage(ref msg)) if msg.contains("GOPRIVATE")));
+
+        // Valid UTF-8 GOPRIVATE still compiles rules as expected.
+        let ok_os = OsString::from("github.com/acme");
+        let ok_res = build_privacy_policy_with_goprivate(&cfg, &parsed, Some(&ok_os));
+        assert!(ok_res.is_ok());
+        if let Ok(policy) = ok_res {
+            assert!(policy.is_package_excluded("go", "svc", "github.com/acme/svc"));
+        }
     }
 }

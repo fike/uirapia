@@ -36,6 +36,7 @@ mod release_check;
 mod release_macos;
 mod rules_parity;
 mod scorecard;
+mod security_hygiene;
 mod site_browser;
 mod site_check;
 mod sumex_inputs;
@@ -941,6 +942,7 @@ fn verify(root: &Path) -> Result<(), String> {
     check_spdx_headers(root)?;
     sumex_inputs::check_sumex_pipeline_inputs(root)?;
     release_check::check_fast_repo_parity(root)?;
+    security_hygiene::check_all(root)?;
     run_cmd(root, "cargo", &["fmt", "--all", "--", "--check"])?;
     run_cmd(
         root,

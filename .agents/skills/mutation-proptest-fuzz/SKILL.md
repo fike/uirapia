@@ -30,7 +30,7 @@ license: Apache-2.0
 | :--- | :--- |
 | Core text/paths, UTF-16 LSP `didChange` ranges, unquoted secret matching, `.git` history diff parsing | `fuzz_core_text_and_paths.rs` |
 | Native C/C++ Tree-sitter SAST parsers (all 10 languages / 11 grammars + custom YAML rules + taint tracking) | `fuzz_sast_tree_sitter.rs` |
-| Lockfiles (`bun.lock`, `pnpm`, `yarn`), OSV/CVSS vectors, `AdvisoryEntry` ranges, JS/TS import reachability, tar layers | `fuzz_lockfiles_and_tar.rs` |
+| Lockfiles (`bun.lock`, `pnpm`, `yarn`, `Cargo.lock`, `poetry.lock`, `uv.lock`, `requirements*.txt`, `package-lock.json`, `Gemfile.lock`, `composer.lock`, `pom.xml`, `build.gradle`, `go.mod`), origin/provenance classifiers (`OsvQueryEligibility`), `fuzz_oci_provenance_inputs`, OSV/CVSS vectors, `AdvisoryEntry` ranges, JS/TS import reachability, tar layers | `fuzz_lockfiles_and_tar.rs` |
 | JSONC / MCP manifests, agent markdown (`AGENTS.md`, `CLAUDE.md`, `.cursorrules`, `copilot-instructions.md`), K8s/Helm templates, Terraform IaC, Sumex `.sumex/pipeline.ts`, OCI config | `fuzz_iac_and_oci.rs` |
 | `SARIF 2.1.0` (`merge_sarif_logs`, `level`), `CycloneDX 1.6`, `OpenVEX v0.2.0`, PURL matching | `fuzz_sarif_vex_sbom.rs` |
 | Multi-frame stateful LSP sessions, UTF-16 `didChange`, and MCP JSON-RPC tool dispatch across all 9 tools (`uirapia-lsp`, `uirapia-mcp`) | `fuzz_lsp_and_mcp.rs` |
@@ -40,6 +40,7 @@ license: Apache-2.0
 1. Identify pure/critical functions in target crates (binary classification, UTF-8/UTF-16 line-column mapping, AST fingerprinting, reachability, SARIF deduplication).
 2. Write property tests covering edge cases that broke legacy scanners:
    - `0..=3` byte buffers, missing trailing `\n`, multi-byte UTF-8 runes, UTF-16 LE/BE BOMs, NUL bytes, and symlink cycles.
+   - Use neutral variable/fixture names and avoid interpolating token-shaped test strings or secret-like identifiers directly into `assert!` / `panic!` failure messages to prevent CodeQL `rust/cleartext-logging` false positives.
 3. Run standard workspace tests (includes deterministic stable-Rust replay of curated `fuzz/corpus/<target>/` seeds; scheduled nightly smoke-fuzzing runs in `.github/workflows/fuzz.yml`):
    ```bash
    cargo test --workspace

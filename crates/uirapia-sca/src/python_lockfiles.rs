@@ -527,54 +527,22 @@ struct ReqIndexState {
 }
 
 impl ReqIndexState {
-    fn record_flag_with_arg(tokens: &mut std::str::SplitWhitespace<'_>, rest: &str) -> bool {
-        if let Some(val) = rest.strip_prefix('=') {
-            !val.is_empty()
-        } else if rest.is_empty() {
-            tokens.next().is_some_and(|v| !v.is_empty())
-        } else {
-            false
-        }
+    fn is_flag_token(tok: &str, flag: &str) -> bool {
+        tok.strip_prefix(flag)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('='))
     }
 
     fn record_option(&mut self, line: &str) {
         let mut tokens = line.split_whitespace();
         while let Some(tok) = tokens.next() {
-            if tok == "--no-index" || tok.starts_with("--no-index=") {
-                self.has_no_index = true;
-            } else if let Some(rest) = tok.strip_prefix("--extra-index-url") {
-                if rest.is_empty() || rest.starts_with('=') {
-                    if Self::record_flag_with_arg(&mut tokens, rest) {
-                        self.has_extra_index = true;
-                    } else {
-                        self.has_malformed_index = true;
-                    }
-                }
-            } else if let Some(rest) = tok.strip_prefix("--find-links") {
-                if rest.is_empty() || rest.starts_with('=') {
-                    if Self::record_flag_with_arg(&mut tokens, rest) {
-                        self.has_extra_index = true;
-                    } else {
-                        self.has_malformed_index = true;
-                    }
-                }
-            } else if let Some(rest) = tok.strip_prefix("-f") {
-                let val = rest.strip_prefix('=').unwrap_or(rest);
-                if !val.is_empty()
-                    || (rest.is_empty() && tokens.next().is_some_and(|v| !v.is_empty()))
-                {
-                    self.has_extra_index = true;
-                } else {
-                    self.has_malformed_index = true;
-                }
-            } else if let Some(rest) = tok.strip_prefix("--trusted-host") {
-                if rest.is_empty() || rest.starts_with('=') {
-                    if Self::record_flag_with_arg(&mut tokens, rest) {
-                        self.has_extra_index = true;
-                    } else {
-                        self.has_malformed_index = true;
-                    }
-                }
+            if Self::is_flag_token(tok, "--no-index")
+                || Self::is_flag_token(tok, "--extra-index-url")
+                || Self::is_flag_token(tok, "--find-links")
+                || Self::is_flag_token(tok, "--trusted-host")
+                || tok.starts_with("-f")
+            {
+                self.has_extra_index = true;
+                return;
             } else if let Some(rest) = tok.strip_prefix("--index-url") {
                 if let Some(val) = rest.strip_prefix('=') {
                     self.push_index_url(val);
@@ -1211,6 +1179,18 @@ extra = "bad"
                 "inline-trusted-host-on-req-line",
                 "--index-url https://pypi.org/simple\nacme-secret==1.0.0 --trusted-host=internal.corp.example\n",
             ),
+            (
+                "no-index-eq",
+                "--index-url https://pypi.org/simple\n--no-index=true\nacme-secret==1.0.0\n",
+            ),
+            (
+                "extra-index-url-eq",
+                "--index-url https://pypi.org/simple\n--extra-index-url=https://mirror.example/simple\nacme-secret==1.0.0\n",
+            ),
+            (
+                "extra-index-url-space",
+                "--index-url https://pypi.org/simple\n--extra-index-url https://mirror.example/simple\nacme-secret==1.0.0\n",
+            ),
         ] {
             let deps = parse_requirements_txt(&mem_file("requirements.txt", content));
             assert_eq!(deps.len(), 1, "{label}: {deps:?}");
@@ -1218,6 +1198,38 @@ extra = "bad"
                 deps.first()
                     .map(|d| (d.osv_eligibility, d.registry_url.as_deref())),
                 Some((OsvQueryEligibility::NonPublicLocalOrPrivate, None)),
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
+    fn requirements_txt_ignores_prefix_colliding_unknown_flags() {
+        // Prefix-colliding unknown flags must not trip exact flag matching.
+        for (label, content) in [
+            (
+                "find-links-other",
+                "--index-url https://pypi.org/simple\n--find-links-other foo\npublic-pkg==1.0.0\n",
+            ),
+            (
+                "trusted-host-other",
+                "--index-url https://pypi.org/simple\n--trusted-host-other bar\npublic-pkg==1.0.0\n",
+            ),
+            (
+                "no-index-other",
+                "--index-url https://pypi.org/simple\n--no-index-other\npublic-pkg==1.0.0\n",
+            ),
+            (
+                "extra-index-url-other",
+                "--index-url https://pypi.org/simple\n--extra-index-url-other\npublic-pkg==1.0.0\n",
+            ),
+        ] {
+            let deps = parse_requirements_txt(&mem_file("requirements.txt", content));
+            assert_eq!(deps.len(), 1, "{label}: {deps:?}");
+            assert_eq!(
+                deps.first()
+                    .map(|d| (d.osv_eligibility, d.registry_url.as_deref())),
+                Some((OsvQueryEligibility::VerifiedPublic, None)),
                 "{label}"
             );
         }

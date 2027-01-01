@@ -4503,6 +4503,30 @@ mod tests {
         assert_eq!(unit_budget.estimated_bytes, 0);
     }
 
+    #[test]
+    fn layer_memory_budget_charges_and_refunds_os_release_cost() {
+        let expected_cost = "etc/os-release".len() + "Alpine:3.20".len() + 48;
+        let mut budget = LayerMemoryBudget::with_max_bytes(expected_cost);
+        assert!(
+            budget
+                .add_os_release("etc/os-release", "Alpine:3.20")
+                .is_ok()
+        );
+        assert_eq!(budget.estimated_bytes, expected_cost);
+        budget.refund_os_release("etc/os-release", "Alpine:3.20");
+        assert_eq!(budget.estimated_bytes, 0);
+        assert!(
+            budget
+                .add_os_release("etc/os-release", "Alpine:3.20")
+                .is_ok()
+        );
+        assert!(
+            budget
+                .add_os_release("usr/lib/os-release", "Debian:12")
+                .is_err()
+        );
+    }
+
     proptest::proptest! {
         #[test]
         fn proptest_node_modules_private_always_non_public(url in "https://[a-z0-9.-]{1,24}/[a-z0-9._-]{1,16}") {

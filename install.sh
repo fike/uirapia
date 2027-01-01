@@ -65,6 +65,17 @@ while [ "$#" -gt 0 ]; do
   esac
 done
 
+if ! printf '%s\n' "$REPO" | grep -Eq '^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$'; then
+  echo "error: invalid UIRAPIA_REPO '$REPO' (expected owner/repo)" >&2
+  exit 2
+fi
+case "$REPO" in
+  ./*|../*|*/.|*/..)
+    echo "error: invalid UIRAPIA_REPO '$REPO' (expected owner/repo)" >&2
+    exit 2
+    ;;
+esac
+
 if [ -n "${DESTDIR:-}" ]; then
   TARGET_BIN_DIR="${DESTDIR%/}/${INSTALL_DIR#/}"
 else
@@ -145,8 +156,12 @@ ARCHIVE="${STAGE_NAME}.tar.gz"
 BASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
 
 TMP_DIR="$(mktemp -d)"
+STAGED_BIN=""
 cleanup() {
   rm -rf "$TMP_DIR"
+  if [ -n "$STAGED_BIN" ]; then
+    rm -f "$STAGED_BIN"
+  fi
 }
 trap cleanup EXIT INT TERM
 
@@ -196,8 +211,11 @@ echo "==> Verified SHA-256: ${ACTUAL_SHA}"
 
 tar -xzf "${TMP_DIR}/${ARCHIVE}" -C "$TMP_DIR"
 mkdir -p "$TARGET_BIN_DIR"
-cp "${TMP_DIR}/${STAGE_NAME}/uirapia" "${TARGET_BIN_DIR}/uirapia"
-chmod 755 "${TARGET_BIN_DIR}/uirapia"
+STAGED_BIN="$(mktemp "${TARGET_BIN_DIR}/.uirapia.tmp.XXXXXX")"
+cp "${TMP_DIR}/${STAGE_NAME}/uirapia" "$STAGED_BIN"
+chmod 755 "$STAGED_BIN"
+mv -f "$STAGED_BIN" "${TARGET_BIN_DIR}/uirapia"
+STAGED_BIN=""
 
 INSTALLED_LABEL="$("${TARGET_BIN_DIR}/uirapia" --version 2>/dev/null || echo "uirapia ${VERSION}")"
 echo "==> Installed ${INSTALLED_LABEL} to ${TARGET_BIN_DIR}/uirapia"

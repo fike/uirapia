@@ -3501,4 +3501,200 @@ public_registries = ["https://cargo.corp.example/crates"]
             assert_eq!(pol, 1);
         }
     }
+
+    fn python_privacy_fixtures() -> Vec<ScannedFile> {
+        let poetry = r#"
+[[package]]
+name = "requests"
+version = "2.32.3"
+
+[[package]]
+name = "acme-poetry-priv"
+version = "1.0.0"
+[package.extras]
+cli = ["click"]
+[package.source]
+type = "directory"
+url = "../acme-poetry-priv"
+
+[[package]]
+name = "acme-poetry-mirror"
+version = "2.0.0"
+[package.source]
+type = "legacy"
+url = "https://artifactory.corp.example/api/pypi/pypi-virtual/simple"
+"#;
+        let uv = r#"
+[[package]]
+name = "urllib3"
+version = "2.2.3"
+source = { registry = "https://pypi.org/simple" }
+
+[[package]]
+name = "acme-uv-git"
+version = "0.5.0"
+source = { git = "https://git.corp.example/acme/lib.git#main" }
+
+[[package]]
+name = "acme-uv-mirror"
+version = "0.6.0"
+source = { registry = "https://artifactory.corp.example/api/pypi/pypi-virtual/simple" }
+"#;
+        let reqs_priv = "--index-url https://artifactory.corp.example/api/pypi/pypi-virtual/simple\nacme-req-mirror==1.2.3\n";
+        let reqs_mixed =
+            "flask==3.0.3\n--extra-index-url https://corp.example/simple\nacme-req-mixed==0.9.0\n";
+        let reqs_plain = "click==8.1.7\n";
+        vec![
+            mem_file("poetry.lock", poetry),
+            mem_file("uv.lock", uv),
+            mem_file("requirements-corp.txt", reqs_priv),
+            mem_file("requirements-mixed.txt", reqs_mixed),
+            mem_file("requirements.txt", reqs_plain),
+        ]
+    }
+
+    fn run_python_privacy_mock_osv_server(listener: TcpListener) -> thread::JoinHandle<()> {
+        thread::spawn(move || {
+            let Some(mut stream) = accept_with_timeout(&listener, Duration::from_secs(2)) else {
+                return;
+            };
+            let Ok(cloned) = stream.try_clone() else {
+                return;
+            };
+            let mut reader = std::io::BufReader::new(cloned);
+            let mut content_len = 0usize;
+            loop {
+                let mut line = String::new();
+                if std::io::BufRead::read_line(&mut reader, &mut line).unwrap_or(0) == 0 {
+                    break;
+                }
+                if let Some((k, v)) = line.split_once(':')
+                    && k.trim().eq_ignore_ascii_case("content-length")
+                {
+                    content_len = v.trim().parse::<usize>().unwrap_or(0);
+                }
+                if line == "\r\n" || line == "\n" {
+                    break;
+                }
+            }
+            let mut body_buf = vec![0u8; content_len];
+            if content_len > 0 {
+                let _ = reader.read_exact(&mut body_buf);
+            }
+            let req_body = String::from_utf8_lossy(&body_buf);
+            for expected in [
+                "requests",
+                "urllib3",
+                "acme-poetry-mirror",
+                "acme-uv-mirror",
+                "acme-req-mirror",
+                "click",
+            ] {
+                assert!(
+                    req_body.contains(expected),
+                    "expected `{expected}` in {req_body}"
+                );
+            }
+            for blocked in ["acme-poetry-priv", "acme-uv-git", "acme-req-mixed", "flask"] {
+                assert!(
+                    !req_body.contains(blocked),
+                    "non-public package `{blocked}` leaked in {req_body}"
+                );
+            }
+            let body = r#"{"results":[{},{},{},{},{},{}]}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        })
+    }
+
+    #[test]
+    fn python_lockfiles_withhold_non_public_origins_while_retaining_sbom_inventory() {
+        let files = python_privacy_fixtures();
+
+        // Local SBOM retains all 10 Python packages regardless of OSV origin verdict.
+        let sbom = crate::collect_lockfile_sbom_report(&files);
+        for pkg in [
+            "requests",
+            "acme-poetry-priv",
+            "acme-poetry-mirror",
+            "urllib3",
+            "acme-uv-git",
+            "acme-uv-mirror",
+            "acme-req-mirror",
+            "flask",
+            "acme-req-mixed",
+            "click",
+        ] {
+            assert!(
+                sbom.components.iter().any(|c| c.name == pkg),
+                "SBOM dropped `{pkg}`"
+            );
+        }
+
+        // Without `public_registries`, only canonical PyPI + UnknownOrigin (`click`) are queried.
+        let (_, targets_default, skipped_default, pol_default) =
+            collect_query_targets(&files, None);
+        let default_names: Vec<&str> = targets_default
+            .iter()
+            .map(|t| t.osv_name.as_str())
+            .collect();
+        assert_eq!(default_names, vec!["click", "requests", "urllib3"]);
+        assert_eq!(skipped_default, 7);
+        assert_eq!(pol_default, 0);
+
+        // With `public_registries` allowlisting the corporate mirror, mock OSV receives mirrored
+        // + public packages, and still withholds local/git/mixed-index packages.
+        let cfg = uirapia_core::parse_uirapia_config_toml(
+            "[advisories]\npublic_registries = [\"https://artifactory.corp.example/api/pypi/pypi-virtual/simple\"]\n",
+        )
+        .map(|c| c.advisories)
+        .unwrap_or_default();
+        let Ok(mirror_policy) = uirapia_core::OsvPrivacyPolicy::from_advisories_config(&cfg) else {
+            return;
+        };
+        let Ok(listener) = TcpListener::bind("127.0.0.1:0") else {
+            return;
+        };
+        let Ok(addr) = listener.local_addr() else {
+            return;
+        };
+        let handle = run_python_privacy_mock_osv_server(listener);
+        let osv_url = format!("http://{addr}/v1");
+        let report = sync_osv_advisories_with_options(
+            &files,
+            &crate::AdvisorySyncOptions {
+                osv_api_url: Some(&osv_url),
+                skip_enrichment: true,
+                privacy_policy: Some(&mirror_policy),
+                ..Default::default()
+            },
+        );
+        let _ = handle.join();
+        assert!(report.is_ok(), "{report:?}");
+        if let Ok(rep) = report {
+            assert_eq!(rep.unique_packages_queried, 6);
+            assert_eq!(rep.skipped_non_public_packages, 4);
+        }
+
+        // With `only_verified_public = true`, `UnknownOrigin` (`click`) is also withheld.
+        let mut strict_policy = mirror_policy;
+        strict_policy.set_only_verified_public(true);
+        let (_, strict_targets, strict_skipped, _) =
+            collect_query_targets(&files, Some(&strict_policy));
+        let strict_names: Vec<&str> = strict_targets.iter().map(|t| t.osv_name.as_str()).collect();
+        assert_eq!(
+            strict_names,
+            vec![
+                "acme-poetry-mirror",
+                "acme-req-mirror",
+                "acme-uv-mirror",
+                "requests",
+                "urllib3",
+            ]
+        );
+        assert_eq!(strict_skipped, 5);
+    }
 }

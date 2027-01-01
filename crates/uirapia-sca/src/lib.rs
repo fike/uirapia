@@ -11,6 +11,7 @@ mod js_lockfiles;
 mod lockfiles;
 mod oci_image;
 mod osv_sync;
+mod python_lockfiles;
 mod reachability;
 mod tar_stream;
 mod vulnrichment_sync;

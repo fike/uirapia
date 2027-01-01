@@ -181,9 +181,11 @@ pub(crate) fn parse_lockfile_graph(file: &ScannedFile) -> ParsedLockfile {
     };
     let lower = name.to_ascii_lowercase();
     if lower == "cargo.lock" {
-        parse_toml_pkg_lock_graph(file, "cargo")
-    } else if lower == "poetry.lock" || lower == "uv.lock" {
-        parse_toml_pkg_lock_graph(file, "pypi")
+        parse_cargo_lock_graph(file)
+    } else if lower == "poetry.lock" {
+        crate::python_lockfiles::parse_poetry_lock_graph(file)
+    } else if lower == "uv.lock" {
+        crate::python_lockfiles::parse_uv_lock_graph(file)
     } else if lower == "package-lock.json" {
         parse_package_lock_json_graph(file)
     } else if lower == "pnpm-lock.yaml" {
@@ -213,7 +215,7 @@ pub(crate) fn parse_lockfile_graph(file: &ScannedFile) -> ParsedLockfile {
                     .extension_lower()
                     .is_some_and(|ext| ext.eq_ignore_ascii_case("txt")))
         {
-            parse_requirements_txt(file)
+            crate::python_lockfiles::parse_requirements_txt(file)
         } else {
             Vec::new()
         };
@@ -245,46 +247,18 @@ fn is_crates_io_source(source: &str) -> bool {
         || trimmed == "sparse+https://index.crates.io"
 }
 
-fn extract_toml_dep_names_from_array_chunk(
-    chunk: &str,
-    ecosystem: &'static str,
-    pending_deps: &mut Vec<String>,
-) {
-    if ecosystem == "cargo" {
-        let mut rest = chunk;
-        while let Some((_, after_open)) = rest.split_once('"') {
-            let Some((item, after_close)) = after_open.split_once('"') else {
-                break;
-            };
-            if let Some(name) = item.split_ascii_whitespace().next()
-                && !name.is_empty()
-            {
-                pending_deps.push(name.to_string());
-            }
-            rest = after_close;
+fn extract_cargo_dep_names_from_array_chunk(chunk: &str, pending_deps: &mut Vec<String>) {
+    let mut rest = chunk;
+    while let Some((_, after_open)) = rest.split_once('"') {
+        let Some((item, after_close)) = after_open.split_once('"') else {
+            break;
+        };
+        if let Some(name) = item.split_ascii_whitespace().next()
+            && !name.is_empty()
+        {
+            pending_deps.push(name.to_string());
         }
-    } else {
-        let mut rest = chunk;
-        while let Some((_, after_name)) = rest.split_once("name") {
-            let after_eq = after_name.trim_start();
-            let Some(after_eq) = after_eq.strip_prefix('=') else {
-                rest = after_name;
-                continue;
-            };
-            let val = after_eq.trim_start();
-            let quote = val.chars().next().filter(|&c| c == '"' || c == '\'');
-            if let Some(q) = quote
-                && let Some(inner) = val.get(1..)
-                && let Some((name, after_close)) = inner.split_once(q)
-            {
-                if !name.is_empty() {
-                    pending_deps.push(name.to_string());
-                }
-                rest = after_close;
-            } else {
-                rest = val;
-            }
-        }
+        rest = after_close;
     }
 }
 
@@ -297,9 +271,8 @@ fn extract_cargo_registry_url(source: &str) -> Option<String> {
     Some(raw_url.to_string())
 }
 
-fn flush_toml_pkg_graph(
+fn flush_cargo_pkg_graph(
     graph: &mut ParsedLockfile,
-    ecosystem: &'static str,
     pkg_name: &mut Option<String>,
     pkg_ver: &mut Option<(String, usize)>,
     pkg_source: &mut Option<String>,
@@ -316,7 +289,7 @@ fn flush_toml_pkg_graph(
     let has_source = source.is_some();
     let deps_list = std::mem::take(pkg_deps);
     if let (Some(name), Some((version, line))) = (pkg_name.take(), pkg_ver.take()) {
-        if ecosystem == "cargo" && !has_source {
+        if !has_source {
             // Workspace/path members without `source` are direct roots for transitive edges.
             for child in &deps_list {
                 graph.direct_roots.insert(child.clone());
@@ -325,25 +298,20 @@ fn flush_toml_pkg_graph(
         for child in &deps_list {
             push_edge(&mut graph.edges, &name, child);
         }
-        // Cargo.lock records `source` for registry/git crates while workspace/path members omit it.
-        // Non-cargo TOML lockfiles are classified in dedicated parsers (`#512`).
-        let (osv_eligibility, registry_url) = if ecosystem == "cargo" {
-            if source.as_deref().is_some_and(is_crates_io_source) {
-                (OsvQueryEligibility::VerifiedPublic, None)
-            } else {
-                (
-                    OsvQueryEligibility::NonPublicLocalOrPrivate,
-                    source.as_deref().and_then(extract_cargo_registry_url),
-                )
-            }
+        let (osv_eligibility, registry_url) = if source.as_deref().is_some_and(is_crates_io_source)
+        {
+            (OsvQueryEligibility::VerifiedPublic, None)
         } else {
-            (OsvQueryEligibility::UnknownOrigin, None)
+            (
+                OsvQueryEligibility::NonPublicLocalOrPrivate,
+                source.as_deref().and_then(extract_cargo_registry_url),
+            )
         };
         graph.deps.push(ParsedDependency {
             name,
             osv_package: None,
             version,
-            ecosystem,
+            ecosystem: "cargo",
             pos: SourcePosition::from_1_based(line, 1),
             osv_eligibility,
             registry_url,
@@ -354,10 +322,9 @@ fn flush_toml_pkg_graph(
     }
 }
 
-fn parse_toml_pkg_lock_graph(file: &ScannedFile, ecosystem: &'static str) -> ParsedLockfile {
+fn parse_cargo_lock_graph(file: &ScannedFile) -> ParsedLockfile {
     let mut graph = ParsedLockfile::default();
     let mut in_pkg = false;
-    let mut in_poetry_deps = false;
     let mut in_deps_array = false;
     let mut pkg_name: Option<String> = None;
     let mut pkg_ver: Option<(String, usize)> = None;
@@ -371,41 +338,30 @@ fn parse_toml_pkg_lock_graph(file: &ScannedFile, ecosystem: &'static str) -> Par
         let line_no = idx + 1;
         let trimmed = raw_line.split('#').next().unwrap_or("").trim();
         if in_deps_array {
-            extract_toml_dep_names_from_array_chunk(trimmed, ecosystem, &mut pkg_deps);
+            extract_cargo_dep_names_from_array_chunk(trimmed, &mut pkg_deps);
             if trimmed.contains(']') {
                 in_deps_array = false;
             }
             continue;
         }
         if trimmed == "[[package]]" {
-            flush_toml_pkg_graph(
+            flush_cargo_pkg_graph(
                 &mut graph,
-                ecosystem,
                 &mut pkg_name,
                 &mut pkg_ver,
                 &mut pkg_source,
                 &mut pkg_deps,
             );
             in_pkg = true;
-            in_poetry_deps = false;
-        } else if trimmed == "[package.dependencies]" {
-            in_poetry_deps = in_pkg;
         } else if trimmed.starts_with('[') {
-            flush_toml_pkg_graph(
+            flush_cargo_pkg_graph(
                 &mut graph,
-                ecosystem,
                 &mut pkg_name,
                 &mut pkg_ver,
                 &mut pkg_source,
                 &mut pkg_deps,
             );
             in_pkg = false;
-            in_poetry_deps = false;
-        } else if in_poetry_deps && let Some((lhs, _)) = trimmed.split_once('=') {
-            let dep_name = strip_toml_quotes(lhs);
-            if !dep_name.is_empty() {
-                pkg_deps.push(dep_name.to_string());
-            }
         } else if in_pkg && let Some((lhs, rhs)) = trimmed.split_once('=') {
             let key = lhs.trim();
             let val = strip_toml_quotes(rhs);
@@ -418,7 +374,7 @@ fn parse_toml_pkg_lock_graph(file: &ScannedFile, ecosystem: &'static str) -> Par
             } else if key == "dependencies" {
                 let rhs_trim = rhs.trim();
                 if rhs_trim.starts_with('[') {
-                    extract_toml_dep_names_from_array_chunk(rhs_trim, ecosystem, &mut pkg_deps);
+                    extract_cargo_dep_names_from_array_chunk(rhs_trim, &mut pkg_deps);
                     if !rhs_trim.contains(']') {
                         in_deps_array = true;
                     }
@@ -426,9 +382,8 @@ fn parse_toml_pkg_lock_graph(file: &ScannedFile, ecosystem: &'static str) -> Par
             }
         }
     }
-    flush_toml_pkg_graph(
+    flush_cargo_pkg_graph(
         &mut graph,
-        ecosystem,
         &mut pkg_name,
         &mut pkg_ver,
         &mut pkg_source,
@@ -713,44 +668,6 @@ fn parse_package_lock_json_graph(file: &ScannedFile) -> ParsedLockfile {
         collect_npm_deps_tree(file, &offsets, deps, None, &mut seen, &mut graph, 0);
     }
     graph
-}
-
-fn parse_requirements_txt(file: &ScannedFile) -> Vec<ParsedDependency> {
-    let mut out = Vec::new();
-    for (idx, raw_line) in file.content.lines().enumerate() {
-        if out.len() >= MAX_LOCKFILE_DEPENDENCIES {
-            break;
-        }
-        let line_no = idx + 1;
-        let without_comment = raw_line.split('#').next().unwrap_or("").trim();
-        if without_comment.is_empty() || without_comment.starts_with('-') {
-            continue;
-        }
-        let spec = without_comment.split(';').next().unwrap_or("").trim();
-        let Some((raw_pkg, raw_ver)) = spec.split_once("===").or_else(|| spec.split_once("=="))
-        else {
-            continue;
-        };
-        let pkg = raw_pkg.split('[').next().unwrap_or(raw_pkg).trim();
-        let cleaned_ver = raw_ver.trim_end_matches('\\').trim();
-        let ver = cleaned_ver
-            .split(|c: char| c == ',' || c.is_ascii_whitespace())
-            .next()
-            .unwrap_or(cleaned_ver)
-            .trim();
-        if !pkg.is_empty() && !ver.is_empty() {
-            out.push(ParsedDependency {
-                name: pkg.to_string(),
-                osv_package: None,
-                version: ver.to_string(),
-                ecosystem: "pypi",
-                pos: SourcePosition::from_1_based(line_no, 1),
-                osv_eligibility: OsvQueryEligibility::UnknownOrigin,
-                registry_url: None,
-            });
-        }
-    }
-    out
 }
 
 fn go_short_name(mod_path: &str) -> String {
@@ -1476,8 +1393,8 @@ fn parse_gemfile_lock_graph(file: &ScannedFile) -> ParsedLockfile {
 }
 
 #[cfg(test)]
-fn parse_toml_pkg_lock(file: &ScannedFile, ecosystem: &'static str) -> Vec<ParsedDependency> {
-    parse_toml_pkg_lock_graph(file, ecosystem).deps
+fn parse_cargo_lock(file: &ScannedFile) -> Vec<ParsedDependency> {
+    parse_cargo_lock_graph(file).deps
 }
 
 #[cfg(test)]
@@ -1653,7 +1570,7 @@ replace (
         );
 
         let cargo_single = "[[package]]\nname = 'openssl'\nversion = '0.10.50'\n";
-        let cargo_deps = parse_toml_pkg_lock(&mem_file("Cargo.lock", cargo_single), "cargo");
+        let cargo_deps = parse_cargo_lock(&mem_file("Cargo.lock", cargo_single));
         assert_eq!(cargo_deps.len(), 1);
         assert_eq!(cargo_deps.first().map(|d| d.name.as_str()), Some("openssl"));
         assert_eq!(
@@ -1665,7 +1582,7 @@ replace (
             Some(OsvQueryEligibility::NonPublicLocalOrPrivate)
         );
         let cargo_public = "[[package]]\nname = 'serde'\nversion = '1.0.200'\nsource = 'registry+https://github.com/rust-lang/crates.io-index'\nchecksum = 'deadbeef'\n";
-        let pub_deps = parse_toml_pkg_lock(&mem_file("Cargo.lock", cargo_public), "cargo");
+        let pub_deps = parse_cargo_lock(&mem_file("Cargo.lock", cargo_public));
         assert_eq!(
             pub_deps.first().map(|d| d.osv_eligibility),
             Some(OsvQueryEligibility::VerifiedPublic)

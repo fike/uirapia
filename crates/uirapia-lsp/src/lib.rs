@@ -623,16 +623,27 @@ enum ConfinedDocRead {
     OutOfScopeOrInvalid,
 }
 
+fn has_config_entry(dir: &Path) -> bool {
+    !matches!(
+        fs::symlink_metadata(dir.join("uirapia.toml")),
+        Err(ref err) if err.kind() == std::io::ErrorKind::NotFound
+    )
+}
+
 fn resolve_config_root(canonical_file: &Path, matching_root: &Path) -> PathBuf {
     let discovered = discover_workspace_root(canonical_file);
-    if discovered.starts_with(matching_root) && discovered.join("uirapia.toml").is_file() {
+    if discovered.starts_with(matching_root) && has_config_entry(&discovered) {
         return discovered;
     }
-    for ancestor in canonical_file.ancestors() {
+    for ancestor in canonical_file
+        .parent()
+        .into_iter()
+        .flat_map(Path::ancestors)
+    {
         if !ancestor.starts_with(matching_root) {
             break;
         }
-        if ancestor.join("uirapia.toml").is_file() {
+        if has_config_entry(ancestor) {
             return ancestor.to_path_buf();
         }
         if ancestor == matching_root {
@@ -2476,5 +2487,85 @@ mod tests {
             let dangling_child_uri = path_to_file_uri(&dangling_dir.join("new.rs"));
             assert_eq!(state.resolve_open_target(&dangling_child_uri), None);
         }
+    }
+
+    #[test]
+    fn resolve_config_root_stops_at_non_regular_or_broken_symlink_config() {
+        let Some(ws) = TestTempDir::new("resolve-config-root-failclosed") else {
+            return;
+        };
+        let root = ws.path.canonicalize().unwrap_or_else(|_| ws.path.clone());
+        assert!(fs::write(root.join("uirapia.toml"), "[scan]\nmax_file_bytes = 64\n").is_ok());
+
+        let dir_sub = root.join("dir_sub");
+        let dir_nested = dir_sub.join("nested");
+        assert!(fs::create_dir_all(&dir_nested).is_ok());
+        assert!(fs::create_dir(dir_sub.join("uirapia.toml")).is_ok());
+        let dir_file = dir_nested.join("app.py");
+        assert!(fs::write(&dir_file, "x = 1\n").is_ok());
+        assert_eq!(resolve_config_root(&dir_file, &root), dir_sub);
+        assert_eq!(
+            ConfigFileStamp::capture(&dir_sub),
+            ConfigFileStamp::MissingOrInvalid
+        );
+
+        #[cfg(unix)]
+        {
+            let link_sub = root.join("link_sub");
+            let link_nested = link_sub.join("nested");
+            assert!(fs::create_dir_all(&link_nested).is_ok());
+            assert!(
+                std::os::unix::fs::symlink(
+                    "/nonexistent-uirapia-lsp-broken-config",
+                    link_sub.join("uirapia.toml")
+                )
+                .is_ok()
+            );
+            let link_file = link_nested.join("app.py");
+            assert!(fs::write(&link_file, "x = 1\n").is_ok());
+            assert_eq!(resolve_config_root(&link_file, &root), link_sub);
+            assert_eq!(
+                ConfigFileStamp::capture(&link_sub),
+                ConfigFileStamp::MissingOrInvalid
+            );
+        }
+    }
+
+    #[test]
+    fn resolve_config_root_fallback_skips_file_and_stays_confined_to_workspace() {
+        let Some(ws) = TestTempDir::new("resolve-config-root-fallback") else {
+            return;
+        };
+        let root = ws.path.canonicalize().unwrap_or_else(|_| ws.path.clone());
+
+        // Scenario A: nested `.git` without `uirapia.toml` falls back across directories
+        // (never probing `app.py/uirapia.toml` -> ENOTDIR) to `outer_cfg`, distinct from both
+        // `root` and `git_sub`.
+        let outer_cfg = root.join("outer_cfg");
+        let git_sub = outer_cfg.join("git_sub");
+        let nested = git_sub.join("nested");
+        assert!(fs::create_dir_all(git_sub.join(".git")).is_ok());
+        assert!(fs::create_dir_all(&nested).is_ok());
+        assert!(
+            fs::write(
+                outer_cfg.join("uirapia.toml"),
+                "[scan]\nmax_file_bytes = 128\n"
+            )
+            .is_ok()
+        );
+        let nested_file = nested.join("app.py");
+        assert!(fs::write(&nested_file, "x = 1\n").is_ok());
+        assert_eq!(resolve_config_root(&nested_file, &root), outer_cfg);
+
+        // Scenario B: `discovered` lies outside `matching_root` even though it has `uirapia.toml`;
+        // confinement must reject it and fall back to `matching_root`.
+        let outer = root.join("outer_parent");
+        let workspace = outer.join("workspace");
+        let ws_nested = workspace.join("nested");
+        assert!(fs::create_dir_all(&ws_nested).is_ok());
+        assert!(fs::write(outer.join("uirapia.toml"), "[scan]\nmax_file_bytes = 64\n").is_ok());
+        let ws_file = ws_nested.join("app.py");
+        assert!(fs::write(&ws_file, "x = 1\n").is_ok());
+        assert_eq!(resolve_config_root(&ws_file, &workspace), workspace);
     }
 }

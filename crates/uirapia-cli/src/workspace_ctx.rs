@@ -68,6 +68,13 @@ pub(crate) fn resolve_custom_rules(
     Ok((custom, active_rules))
 }
 
+fn root_file_present(path: &Path) -> bool {
+    !matches!(
+        fs::symlink_metadata(path),
+        Err(ref err) if err.kind() == std::io::ErrorKind::NotFound
+    )
+}
+
 fn resolve_default_root_file(
     anchor: &Path,
     filename: &str,
@@ -77,14 +84,14 @@ fn resolve_default_root_file(
         let parent_root = anchor.parent().map(discover_workspace_root);
         if let Some(root) = parent_root {
             let p = root.join(filename);
-            if p.is_file() {
+            if root_file_present(&p) {
                 return Some(p);
             }
         }
         env::current_dir()
             .ok()
             .map(|cwd| cwd.join(filename))
-            .filter(|p| p.is_file())
+            .filter(|p| root_file_present(p))
     })
 }
 
@@ -279,11 +286,11 @@ pub(crate) fn prepare_target(
         })?;
     let resolved_advisory_db = advisory_db_path.map(Path::to_path_buf).or_else(|| {
         let candidate = ws_root.join(DEFAULT_ADVISORY_CACHE_FILENAME);
-        candidate.is_file().then_some(candidate)
+        root_file_present(&candidate).then_some(candidate)
     });
     let resolved_baseline = baseline_path.map(Path::to_path_buf).or_else(|| {
         let candidate = ws_root.join(DEFAULT_BASELINE_FILENAME);
-        candidate.is_file().then_some(candidate)
+        root_file_present(&candidate).then_some(candidate)
     });
 
     Ok(PreparedTarget {
@@ -386,5 +393,99 @@ mod tests {
             classify_oci_image_error("OSV response exceeded 16 MiB byte safety limit".to_string()),
             ScanError::Engine(_)
         ));
+    }
+
+    #[test]
+    fn default_root_files_and_image_config_fail_closed_on_non_regular_and_broken_symlinks() {
+        let Ok(tmp) = tempfile::tempdir() else {
+            return;
+        };
+        let root = tmp
+            .path()
+            .canonicalize()
+            .unwrap_or_else(|_| tmp.path().to_path_buf());
+        let anchor = root.join("image.tar");
+        assert!(fs::write(&anchor, b"placeholder").is_ok());
+
+        // Directories named as default root files must still be returned and rejected downstream.
+        let adv_dir = root.join(DEFAULT_ADVISORY_CACHE_FILENAME);
+        let bl_dir = root.join(DEFAULT_BASELINE_FILENAME);
+        assert!(fs::create_dir(&adv_dir).is_ok());
+        assert!(fs::create_dir(&bl_dir).is_ok());
+        assert_eq!(
+            resolve_default_advisory_db(&anchor, None),
+            Some(adv_dir.clone())
+        );
+        assert_eq!(
+            resolve_default_baseline(&anchor, None),
+            Some(bl_dir.clone())
+        );
+        let prep_dir = prepare_target(&root, None, None, None);
+        assert!(prep_dir.is_ok());
+        if let Ok(prep) = prep_dir {
+            assert_eq!(prep.resolved_advisory_db, Some(adv_dir.clone()));
+            assert_eq!(prep.resolved_baseline, Some(bl_dir.clone()));
+        }
+        assert!(uirapia_core::Baseline::load(&bl_dir).is_err());
+
+        // Non-regular uirapia.toml directory must fail closed in load_image_workspace_config & prepare_target.
+        let cfg_dir = root.join("uirapia.toml");
+        assert!(fs::create_dir(&cfg_dir).is_ok());
+        assert!(matches!(
+            load_image_workspace_config(&anchor),
+            Err(ScanError::ConfigOrInput(_))
+        ));
+        assert!(matches!(
+            prepare_target(&root, None, None, None),
+            Err(ScanError::ConfigOrInput(_))
+        ));
+
+        #[cfg(unix)]
+        {
+            let Ok(tmp_sym) = tempfile::tempdir() else {
+                return;
+            };
+            let sym_root = tmp_sym
+                .path()
+                .canonicalize()
+                .unwrap_or_else(|_| tmp_sym.path().to_path_buf());
+            let sym_anchor = sym_root.join("image.tar");
+            assert!(fs::write(&sym_anchor, b"placeholder").is_ok());
+
+            let adv_link = sym_root.join(DEFAULT_ADVISORY_CACHE_FILENAME);
+            let bl_link = sym_root.join(DEFAULT_BASELINE_FILENAME);
+            assert!(
+                std::os::unix::fs::symlink("/nonexistent-uirapia-adv-target", &adv_link).is_ok()
+            );
+            assert!(std::os::unix::fs::symlink("/nonexistent-uirapia-bl-target", &bl_link).is_ok());
+            assert_eq!(
+                resolve_default_advisory_db(&sym_anchor, None),
+                Some(adv_link.clone())
+            );
+            assert_eq!(
+                resolve_default_baseline(&sym_anchor, None),
+                Some(bl_link.clone())
+            );
+            let prep_sym = prepare_target(&sym_root, None, None, None);
+            assert!(prep_sym.is_ok());
+            if let Ok(prep) = prep_sym {
+                assert_eq!(prep.resolved_advisory_db, Some(adv_link));
+                assert_eq!(prep.resolved_baseline, Some(bl_link.clone()));
+            }
+            assert!(uirapia_core::Baseline::load(&bl_link).is_err());
+
+            let cfg_link = sym_root.join("uirapia.toml");
+            assert!(
+                std::os::unix::fs::symlink("/nonexistent-uirapia-cfg-target", &cfg_link).is_ok()
+            );
+            assert!(matches!(
+                load_image_workspace_config(&sym_anchor),
+                Err(ScanError::ConfigOrInput(_))
+            ));
+            assert!(matches!(
+                prepare_target(&sym_root, None, None, None),
+                Err(ScanError::ConfigOrInput(_))
+            ));
+        }
     }
 }

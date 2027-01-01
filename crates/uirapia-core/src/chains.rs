@@ -1553,7 +1553,10 @@ mod tests {
                 Some((2, expected))
             );
         }
+    }
 
+    #[test]
+    fn chain_003_credential_severity_and_confidence_gates() {
         // Low-confidence doc/test credentials must not trigger CHAIN-003.
         let low_conf_cred = mk(
             "UIRAPIA-SEC-001",
@@ -1573,8 +1576,35 @@ mod tests {
             "pkg/ui/c.js",
             11,
         );
-        let mut doc_pair = vec![low_conf_cred, dom_xss];
+        let mut doc_pair = vec![low_conf_cred, dom_xss.clone()];
         assert_eq!(run_priority(&mut doc_pair, "UIRAPIA-CHAIN-003"), None);
+
+        let low_sev_cred = mk(
+            "UIRAPIA-SEC-001",
+            EngineKind::Secrets,
+            Severity::Low,
+            Confidence::High,
+            Some(798),
+            "pkg/src/a.rs",
+            12,
+        );
+        let mut low_sev_pair = vec![low_sev_cred, dom_xss.clone()];
+        assert_eq!(run_priority(&mut low_sev_pair, "UIRAPIA-CHAIN-003"), None);
+
+        let med_med_cred = mk(
+            "UIRAPIA-SEC-001",
+            EngineKind::Secrets,
+            Severity::Medium,
+            Confidence::Medium,
+            Some(798),
+            "pkg/src/a.rs",
+            13,
+        );
+        let mut med_med_pair = vec![med_med_cred, dom_xss];
+        assert_eq!(
+            run_priority(&mut med_med_pair, "UIRAPIA-CHAIN-003"),
+            Some((2, Severity::Critical))
+        );
     }
 
     #[test]

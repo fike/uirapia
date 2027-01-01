@@ -437,75 +437,77 @@ fn is_cfg_test_attribute(attr_inner: &str) -> bool {
 }
 
 fn skip_rust_comment_or_literal(bytes: &[u8], i: usize, limit: usize) -> Option<usize> {
-    let b = bytes.get(i).copied()?;
-    if b == b'/' && bytes.get(i + 1) == Some(&b'/') {
-        let mut j = i + 2;
-        while j < limit && bytes.get(j) != Some(&b'\n') {
-            j += 1;
-        }
-        return Some(j);
+    let slice = bytes.get(i..limit)?;
+    if slice.starts_with(b"//") {
+        let len = slice
+            .iter()
+            .position(|&b| b == b'\n')
+            .unwrap_or(slice.len());
+        return Some(i + len);
     }
-    if b == b'/' && bytes.get(i + 1) == Some(&b'*') {
-        let mut j = i + 2;
+    if slice.starts_with(b"/*") {
         let mut cdepth = 1usize;
-        while j < limit && cdepth > 0 {
-            if bytes.get(j) == Some(&b'/') && bytes.get(j + 1) == Some(&b'*') {
+        let mut skip_next = false;
+        let mut end = slice.len();
+        for (offset, pair) in slice.get(2..)?.windows(2).enumerate() {
+            if skip_next {
+                skip_next = false;
+                continue;
+            }
+            if pair == b"/*" {
                 cdepth += 1;
-                j += 2;
-            } else if bytes.get(j) == Some(&b'*') && bytes.get(j + 1) == Some(&b'/') {
+                skip_next = true;
+            } else if pair == b"*/" {
                 cdepth -= 1;
-                j += 2;
-            } else {
-                j += 1;
-            }
-        }
-        return Some(j);
-    }
-    if b == b'r' {
-        let mut j = i + 1;
-        let mut hashes = 0usize;
-        while bytes.get(j) == Some(&b'#') {
-            hashes += 1;
-            j += 1;
-        }
-        if bytes.get(j) == Some(&b'"') {
-            j += 1;
-            while j < limit {
-                if bytes.get(j) == Some(&b'"') {
-                    let mut matched = 0usize;
-                    while matched < hashes && bytes.get(j + 1 + matched) == Some(&b'#') {
-                        matched += 1;
-                    }
-                    if matched == hashes {
-                        return Some(j + 1 + hashes);
-                    }
+                skip_next = true;
+                if cdepth == 0 {
+                    end = offset + 4;
+                    break;
                 }
-                j += 1;
-            }
-            return Some(j);
-        }
-    }
-    if b == b'"' {
-        let mut j = i + 1;
-        while j < limit {
-            match bytes.get(j).copied().unwrap_or(0) {
-                b'\\' => j = j.saturating_add(2),
-                b'"' => return Some(j + 1),
-                _ => j += 1,
             }
         }
-        return Some(j);
+        return Some(i + end);
     }
-    if b == b'\'' {
-        if bytes.get(i + 1) == Some(&b'\\') {
-            let mut j = i + 2;
-            while j < limit && j < i + 10 && bytes.get(j) != Some(&b'\'') {
-                j += 1;
+    if slice.starts_with(b"r") {
+        let after_r = slice.get(1..)?;
+        let hashes = after_r.iter().take_while(|&&b| b == b'#').count();
+        if after_r.get(hashes) == Some(&b'"') {
+            let body_start = 2 + hashes;
+            let body = slice.get(body_start..).unwrap_or_default();
+            for (pos, &b) in body.iter().enumerate() {
+                if b == b'"'
+                    && body
+                        .get(pos + 1..pos + 1 + hashes)
+                        .is_some_and(|tail| tail.iter().all(|&h| h == b'#'))
+                {
+                    return Some(i + body_start + pos + 1 + hashes);
+                }
             }
-            if bytes.get(j) == Some(&b'\'') {
-                return Some(j + 1);
+            return Some(limit);
+        }
+    }
+    if slice.starts_with(b"\"") {
+        let mut escaped = false;
+        for (offset, &b) in slice.get(1..).unwrap_or_default().iter().enumerate() {
+            if escaped {
+                escaped = false;
+            } else if b == b'\\' {
+                escaped = true;
+            } else if b == b'"' {
+                return Some(i + offset + 2);
             }
-        } else if bytes.get(i + 2) == Some(&b'\'') {
+        }
+        return Some(limit);
+    }
+    if slice.starts_with(b"'") {
+        if slice.get(1) == Some(&b'\\') {
+            let window_end = slice.len().min(11);
+            if let Some(tail) = slice.get(3..window_end)
+                && let Some(pos) = tail.iter().position(|&b| b == b'\'')
+            {
+                return Some(i + 3 + pos + 1);
+            }
+        } else if slice.get(2) == Some(&b'\'') {
             return Some(i + 3);
         }
     }
@@ -515,36 +517,43 @@ fn skip_rust_comment_or_literal(bytes: &[u8], i: usize, limit: usize) -> Option<
 fn is_inside_rust_cfg_test(content: &str, target_byte: usize) -> bool {
     let bytes = content.as_bytes();
     let limit = target_byte.min(bytes.len());
-    let mut i = 0usize;
+    let mut skip_until = 0usize;
     let mut depth = 0usize;
     let mut pending_cfg_test = false;
     let mut cfg_test_depths: Vec<usize> = Vec::new();
 
-    while i < limit {
-        if let Some(next) = skip_rust_comment_or_literal(bytes, i, limit) {
-            i = next;
+    for (i, &b) in bytes.get(..limit).unwrap_or_default().iter().enumerate() {
+        if i < skip_until {
             continue;
         }
-        let b = bytes.get(i).copied().unwrap_or(0);
+        if let Some(next) = skip_rust_comment_or_literal(bytes, i, limit) {
+            skip_until = next;
+            continue;
+        }
         if b == b'#' && bytes.get(i + 1) == Some(&b'[') {
             let start = i + 2;
-            let mut j = start;
             let mut bracket_depth = 1usize;
-            while j < bytes.len() && bracket_depth > 0 {
-                match bytes.get(j).copied().unwrap_or(0) {
+            let mut end = bytes.len();
+            for (rel, &ab) in bytes.get(start..).unwrap_or_default().iter().enumerate() {
+                match ab {
                     b'[' => bracket_depth += 1,
-                    b']' => bracket_depth -= 1,
+                    b']' => {
+                        bracket_depth -= 1;
+                        if bracket_depth == 0 {
+                            end = start + rel + 1;
+                            break;
+                        }
+                    }
                     _ => {}
                 }
-                j += 1;
             }
             if bracket_depth == 0
-                && let Some(inner) = content.get(start..j.saturating_sub(1))
+                && let Some(inner) = content.get(start..end - 1)
                 && is_cfg_test_attribute(inner)
             {
                 pending_cfg_test = true;
             }
-            i = j;
+            skip_until = end;
             continue;
         }
         if b == b'{' {
@@ -561,7 +570,6 @@ fn is_inside_rust_cfg_test(content: &str, target_byte: usize) -> bool {
         } else if b == b';' {
             pending_cfg_test = false;
         }
-        i += 1;
     }
 
     !cfg_test_depths.is_empty()
@@ -2468,5 +2476,153 @@ api_key: projects/my-proj-123/secrets/api-key/versions/latest
             prod_findings.first().map(|f| (f.severity, f.confidence)),
             Some((Severity::Critical, Confidence::High))
         );
+    }
+
+    #[test]
+    fn skip_rust_comment_or_literal_and_cfg_test_helpers_cover_all_branches() {
+        let skip = |s: &str| skip_rust_comment_or_literal(s.as_bytes(), 0, s.len());
+        assert_eq!(skip("// abc\nx"), Some(6));
+        assert_eq!(skip("// abc"), Some(6));
+        assert_eq!(skip("/ x"), None);
+        assert_eq!(skip("/* a */x"), Some(7));
+        assert_eq!(skip("/* a /* b */ c */x"), Some(17));
+        assert_eq!(skip("/* a /* bb */ c */x"), Some(18));
+        assert_eq!(skip("/*/**/"), Some(6));
+        assert_eq!(skip("/*/"), Some(3));
+        assert_eq!(skip("/* a"), Some(4));
+        assert_eq!(skip("/ *"), None);
+        assert_eq!(skip("r\"a\"x"), Some(4));
+        assert_eq!(skip("r#\"a\"b\"#x"), Some(8));
+        assert_eq!(skip("r#\"#\"#x"), Some(6));
+        assert_eq!(skip("r#\"a\"##x"), Some(6));
+        assert_eq!(skip("r##\"a\"#b\"##x"), Some(11));
+        assert_eq!(skip("r#\"abc"), Some(6));
+        assert_eq!(skip("r#ident"), None);
+        assert_eq!(skip_rust_comment_or_literal(b"r", 0, 1), None);
+        assert_eq!(skip_rust_comment_or_literal(b"r##\"x\"##", 0, 2), None);
+        assert_eq!(skip("\"a\"x"), Some(3));
+        assert_eq!(skip("\"a\\\"b\\\\\"x"), Some(8));
+        assert_eq!(skip("\"abc"), Some(4));
+        assert_eq!(skip("'a'x"), Some(3));
+        assert_eq!(skip("'\\''x"), Some(4));
+        assert_eq!(skip("'\\u{1f600}'x"), Some(11));
+        assert_eq!(skip("'a "), None);
+        assert_eq!(skip("'\\123456789'x"), None);
+        assert_eq!(skip("'\\"), None);
+        assert_eq!(skip_rust_comment_or_literal(b"'\\a'", 0, 3), None);
+
+        let skip_at_2 = |s: &str| skip_rust_comment_or_literal(s.as_bytes(), 2, s.len());
+        assert_eq!(skip_at_2("  // abc\nx"), Some(8));
+        assert_eq!(skip_at_2("  /* a */x"), Some(9));
+        assert_eq!(skip_at_2("  r#\"a\"#x"), Some(8));
+        assert_eq!(skip_at_2("  \"a\"x"), Some(5));
+        assert_eq!(skip_at_2("  'a'x"), Some(5));
+        assert_eq!(skip_at_2("  '\\''x"), Some(6));
+    }
+
+    #[test]
+    fn cfg_test_and_doc_path_helpers_cover_all_branches() {
+        assert!(is_cfg_test_attribute("cfg(test)"));
+        assert!(is_cfg_test_attribute(" cfg ( test ) "));
+        assert!(is_cfg_test_attribute("cfg(all(unix, test))"));
+        assert!(!is_cfg_test_attribute("cfg(all(unix, not(test)))"));
+        assert!(!is_cfg_test_attribute("cfg(feature = \"test\")"));
+
+        for doc_path in [
+            "a.md",
+            "a.mdx",
+            "a.rst",
+            "a.adoc",
+            "README.txt",
+            "CHANGELOG.txt",
+            "CONTRIBUTING.txt",
+            "SECURITY.txt",
+            "foo_test.rs",
+            "foo_tests.rs",
+            "foo.test.ts",
+            "foo.spec.js",
+            "test_foo.py",
+            "doc/x.rs",
+            "docs/x.rs",
+            "test/x.rs",
+            "tests/x.rs",
+            "__tests__/x.js",
+            "spec/x.rb",
+            "specs/x.rb",
+            "fixture/x.json",
+            "fixtures/x.json",
+            "testdata/x.env",
+            "example/x.rs",
+            "examples/x.rs",
+            "bench/x.rs",
+            "benches/x.rs",
+            "fuzz/x.rs",
+            "fuzz_targets/x.rs",
+        ] {
+            assert!(is_doc_or_test_path(Path::new(doc_path)), "{doc_path}");
+        }
+        for prod_path in ["src/main.rs", "src/testing.rs"] {
+            assert!(!is_doc_or_test_path(Path::new(prod_path)), "{prod_path}");
+        }
+
+        let ext_mod = "#[cfg(test)]\nmod external;\npub fn prod() { let x = 1; }\n";
+        let prod_idx = ext_mod.find("let x").unwrap_or(0);
+        assert!(!is_inside_rust_cfg_test(ext_mod, prod_idx));
+
+        let nested =
+            "#[cfg(all(unix, test))]\nmod t { fn f() { if true { let s = 1; } } }\nlet after = 2;";
+        let in_idx = nested.find("let s").unwrap_or(0);
+        let after_idx = nested.find("let after").unwrap_or(0);
+        assert!(is_inside_rust_cfg_test(nested, in_idx));
+        assert!(!is_inside_rust_cfg_test(nested, after_idx));
+        assert!(!is_inside_rust_cfg_test(nested, nested.len() + 50));
+
+        let attr_brackets = "#[doc = \"[a]\"]\n#[cfg(test)]\nmod t { /* { */ // {\n let b = r#\"{\"#; let c = '{'; let k = 1; }";
+        let k_idx = attr_brackets.find("let k").unwrap_or(0);
+        assert!(is_inside_rust_cfg_test(attr_brackets, k_idx));
+        assert!(!is_inside_rust_cfg_test(attr_brackets, attr_brackets.len()));
+
+        let non_attr_bracket = "let a = [cfg(test)] { let k = 1; }";
+        let non_attr_idx = non_attr_bracket.find("let k").unwrap_or(0);
+        assert!(!is_inside_rust_cfg_test(non_attr_bracket, non_attr_idx));
+
+        let tight_comment = "#[cfg(test)] mod t /* c */{ let k = 1; }";
+        let tight_idx = tight_comment.find("let k").unwrap_or(0);
+        assert!(is_inside_rust_cfg_test(tight_comment, tight_idx));
+
+        let after_inner = "#[cfg(test)] mod t { fn f() { let a = 1; } let after_inner = 2; }";
+        let after_inner_idx = after_inner.find("let after_inner").unwrap_or(0);
+        assert!(is_inside_rust_cfg_test(after_inner, after_inner_idx));
+
+        assert!(!is_inside_rust_cfg_test("#[cfg(test", 10));
+
+        assert_eq!(
+            effective_secret_confidence(Confidence::High, Path::new("src/APP.RS"), nested, in_idx),
+            Confidence::Low
+        );
+        assert_eq!(
+            effective_secret_confidence(
+                Confidence::High,
+                Path::new("src/APP.RS"),
+                nested,
+                after_idx
+            ),
+            Confidence::High
+        );
+        assert_eq!(
+            effective_secret_confidence(Confidence::High, Path::new("docs/a.md"), "", 0),
+            Confidence::Low
+        );
+
+        let vendor_examples = [
+            concat!("AKIA", "IOSFODNN7EXAMPLE"),
+            concat!("AKIA", "I44QH8DHBEXAMPLE"),
+            concat!("ASIA", "IOSFODNN7EXAMPLE"),
+            concat!("wJalrXUtnFEMI/K7MDENG/", "bPxRfiCYEXAMPLEKEY"),
+            concat!("je7MtGbClwBF/2Zp9Utk/", "h3yCo8nvbEXAMPLEKEY"),
+        ];
+        for sample in vendor_examples {
+            assert!(is_vendor_documented_example_secret(sample));
+        }
     }
 }

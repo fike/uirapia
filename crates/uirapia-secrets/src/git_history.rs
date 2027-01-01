@@ -1569,4 +1569,66 @@ diff --cc \"a/dir\\303\\251/secret.env\"\n\
         super::fuzz_git_history_diff(b"");
         super::fuzz_git_history_diff(&vec![b'a'; 256 * 1024 + 1]);
     }
+
+    #[cfg(unix)]
+    #[test]
+    fn scan_git_history_skips_vendor_example_and_lowers_doc_confidence() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let repo = std::env::temp_dir().join(format!(
+            "uirapia-git-vendor-doc-{}-{nanos}",
+            std::process::id()
+        ));
+        let _guard = TempRepoGuard(repo.clone());
+        assert!(fs::create_dir_all(&repo).is_ok());
+        assert!(run_isolated_git(&repo, &["init", "-q"]).is_some_and(|o| o.status.success()));
+
+        let vendor_example = concat!("AKIA", "IOSFODNN7EXAMPLE");
+        let synth_real = format!("{}{}", "AKIA", "Q9X7M2L5P3R6K8T4");
+        commit_repo_file(
+            &repo,
+            "docs/vendor.md",
+            &format!("example = {vendor_example}\n"),
+            "vendor example",
+        );
+        commit_repo_file(
+            &repo,
+            "docs/guide.md",
+            &format!("leaked = {synth_real}\n"),
+            "doc real",
+        );
+        commit_repo_file(
+            &repo,
+            "src/app.rs",
+            &format!("const K: &str = \"{synth_real}\";\n"),
+            "prod real",
+        );
+
+        let report = scan_git_history(&repo, &GitHistoryScanConfig::default());
+        assert!(report.is_ok(), "scan failed: {report:?}");
+        if let Ok(rep) = report {
+            assert!(
+                !rep.findings
+                    .iter()
+                    .any(|f| f.path == std::path::Path::new("docs/vendor.md"))
+            );
+            let doc_finding = rep
+                .findings
+                .iter()
+                .find(|f| f.path == std::path::Path::new("docs/guide.md"));
+            let prod_finding = rep
+                .findings
+                .iter()
+                .find(|f| f.path == std::path::Path::new("src/app.rs"));
+            assert_eq!(
+                doc_finding.map(|f| f.confidence),
+                Some(uirapia_core::Confidence::Low)
+            );
+            assert_eq!(
+                prod_finding.map(|f| f.confidence),
+                Some(uirapia_core::Confidence::High)
+            );
+        }
+    }
 }

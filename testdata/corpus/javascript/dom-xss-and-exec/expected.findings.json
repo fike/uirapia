@@ -25,6 +25,30 @@
       "column": 18,
       "cwe": "CWE-78",
       "severity": "high"
+    },
+    {
+      "file": "unsafe.js",
+      "rule_id": "UIRAPIA-JS-003",
+      "line": 17,
+      "column": 13,
+      "cwe": "CWE-78",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe.js",
+      "rule_id": "UIRAPIA-JS-003",
+      "line": 18,
+      "column": 13,
+      "cwe": "CWE-78",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe.js",
+      "rule_id": "UIRAPIA-JS-003",
+      "line": 19,
+      "column": 13,
+      "cwe": "CWE-78",
+      "severity": "high"
     }
   ],
   "must_be_clean_files": [

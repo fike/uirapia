@@ -12,3 +12,8 @@ export function renderAndPingSafe(container, userBio, userHost) {
   const output = execFileSync("ping", ["-c", "1", "--", userHost]);
   return { docHint, hostMatch, output };
 }
+
+export function runAliasedSafe(userHost) {
+  const { execFile } = require("child_process");
+  return execFile("ls", [userHost], { shell: false });
+}

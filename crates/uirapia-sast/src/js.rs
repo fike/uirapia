@@ -132,6 +132,8 @@ struct JsScope {
     safe_html_vars: HashSet<String>,
     static_str_vars: HashSet<String>,
     child_process_aliases: HashSet<String>,
+    child_process_exec_aliases: HashSet<String>,
+    child_process_spawn_aliases: HashSet<String>,
 }
 
 fn walk_js(
@@ -190,23 +192,60 @@ fn remove_js_fn_params(fn_node: Node<'_>, src: &str, scope: &mut JsScope) {
     }
 }
 
+fn remove_child_process_alias(name: &str, scope: &mut JsScope) {
+    scope.child_process_aliases.remove(name);
+    scope.child_process_exec_aliases.remove(name);
+    scope.child_process_spawn_aliases.remove(name);
+}
+
+fn record_child_process_binding(prop: &str, local: &str, scope: &mut JsScope) {
+    remove_child_process_alias(local, scope);
+    match prop {
+        "exec" | "execSync" => {
+            scope.child_process_exec_aliases.insert(local.to_string());
+        }
+        "spawn" | "spawnSync" | "execFile" | "execFileSync" => {
+            scope.child_process_spawn_aliases.insert(local.to_string());
+        }
+        _ => {}
+    }
+}
+
+fn unquote_js_key(raw: &str) -> &str {
+    raw.trim_matches(['"', '\''])
+}
+
+fn has_type_keyword_child(node: Node<'_>, src: &str) -> bool {
+    let mut cursor = node.walk();
+    for child in node.children(&mut cursor) {
+        if child.kind() == "import_clause" || child.kind() == "named_imports" {
+            break;
+        }
+        if child.kind() == "type" || node_text(child, src) == "type" {
+            return true;
+        }
+    }
+    false
+}
+
 fn remove_pattern_idents(node: Node<'_>, src: &str, scope: &mut JsScope, depth: usize) {
     if depth > 32 {
         return;
     }
     match node.kind() {
-        "identifier" => {
+        "identifier" | "shorthand_property_identifier_pattern" => {
             let name = node_text(node, src);
             scope.tainted_cmd_vars.remove(name);
             scope.safe_html_vars.remove(name);
             scope.static_str_vars.remove(name);
+            remove_child_process_alias(name, scope);
         }
         "required_parameter" | "optional_parameter" => {
             if let Some(pat) = node.child_by_field_name("pattern") {
                 remove_pattern_idents(pat, src, scope, depth + 1);
             }
         }
-        "assignment_pattern" => {
+        "assignment_pattern" | "object_assignment_pattern" => {
             if let Some(left) = node.child_by_field_name("left") {
                 remove_pattern_idents(left, src, scope, depth + 1);
             }
@@ -227,11 +266,31 @@ fn remove_pattern_idents(node: Node<'_>, src: &str, scope: &mut JsScope, depth: 
 }
 
 fn is_child_process_module_name(raw: &str) -> bool {
-    let trimmed = raw.trim_matches(['"', '\'']);
+    let trimmed = unquote_js_key(raw);
     matches!(trimmed, "child_process" | "node:child_process")
 }
 
-fn record_child_process_import(node: Node<'_>, src: &str, aliases: &mut HashSet<String>) {
+fn record_named_child_process_imports(named_imports: Node<'_>, src: &str, scope: &mut JsScope) {
+    let mut nc = named_imports.walk();
+    for spec in named_imports.named_children(&mut nc) {
+        if spec.kind() != "import_specifier" || has_type_keyword_child(spec, src) {
+            continue;
+        }
+        let Some(name_node) = spec.child_by_field_name("name") else {
+            continue;
+        };
+        let prop = unquote_js_key(node_text(name_node, src));
+        let local = spec
+            .child_by_field_name("alias")
+            .map_or(prop, |a| node_text(a, src));
+        record_child_process_binding(prop, local, scope);
+    }
+}
+
+fn record_child_process_import(node: Node<'_>, src: &str, scope: &mut JsScope) {
+    if has_type_keyword_child(node, src) {
+        return;
+    }
     let Some(source) = node.child_by_field_name("source") else {
         return;
     };
@@ -247,7 +306,9 @@ fn record_child_process_import(node: Node<'_>, src: &str, aliases: &mut HashSet<
         for part in child.named_children(&mut ic) {
             match part.kind() {
                 "identifier" => {
-                    aliases.insert(node_text(part, src).to_string());
+                    let local = node_text(part, src);
+                    remove_child_process_alias(local, scope);
+                    scope.child_process_aliases.insert(local.to_string());
                 }
                 "namespace_import" => {
                     let mut nc = part.walk();
@@ -255,9 +316,12 @@ fn record_child_process_import(node: Node<'_>, src: &str, aliases: &mut HashSet<
                         .named_children(&mut nc)
                         .find(|n| n.kind() == "identifier")
                     {
-                        aliases.insert(node_text(id, src).to_string());
+                        let local = node_text(id, src);
+                        remove_child_process_alias(local, scope);
+                        scope.child_process_aliases.insert(local.to_string());
                     }
                 }
+                "named_imports" => record_named_child_process_imports(part, src, scope),
                 _ => {}
             }
         }
@@ -281,9 +345,111 @@ fn is_require_child_process(node: Node<'_>, src: &str) -> bool {
         .is_some_and(|arg| is_child_process_module_name(node_text(arg, src)))
 }
 
+fn is_child_process_module_expr(node: Node<'_>, src: &str, scope: &JsScope) -> bool {
+    let target = unwrap_ts_expr(node);
+    is_require_child_process(target, src)
+        || (target.kind() == "identifier"
+            && scope.child_process_aliases.contains(node_text(target, src)))
+}
+
+fn clear_pattern_child_process_aliases(
+    pat: Node<'_>,
+    src: &str,
+    scope: &mut JsScope,
+    depth: usize,
+) {
+    if depth > 32 {
+        return;
+    }
+    match pat.kind() {
+        "identifier" | "shorthand_property_identifier_pattern" => {
+            remove_child_process_alias(node_text(pat, src), scope);
+        }
+        "assignment_pattern" | "object_assignment_pattern" => {
+            if let Some(left) = pat.child_by_field_name("left") {
+                clear_pattern_child_process_aliases(left, src, scope, depth + 1);
+            }
+        }
+        "pair_pattern" => {
+            if let Some(val) = pat.child_by_field_name("value") {
+                clear_pattern_child_process_aliases(val, src, scope, depth + 1);
+            }
+        }
+        "object_pattern" | "array_pattern" | "rest_pattern" => {
+            let mut cursor = pat.walk();
+            for child in pat.named_children(&mut cursor) {
+                clear_pattern_child_process_aliases(child, src, scope, depth + 1);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn record_object_pattern_child_process(
+    pat: Node<'_>,
+    src: &str,
+    scope: &mut JsScope,
+    depth: usize,
+) {
+    if depth > 32 {
+        return;
+    }
+    let mut cursor = pat.walk();
+    for child in pat.named_children(&mut cursor) {
+        match child.kind() {
+            "shorthand_property_identifier_pattern" => {
+                let ident = node_text(child, src);
+                record_child_process_binding(ident, ident, scope);
+            }
+            "object_assignment_pattern" => {
+                if let Some(left) = child.child_by_field_name("left") {
+                    let ident = node_text(left, src);
+                    record_child_process_binding(ident, ident, scope);
+                }
+            }
+            "pair_pattern" => {
+                let (Some(key), Some(val)) = (
+                    child.child_by_field_name("key"),
+                    child.child_by_field_name("value"),
+                ) else {
+                    continue;
+                };
+                let prop = unquote_js_key(node_text(key, src));
+                let target = if val.kind() == "assignment_pattern" {
+                    val.child_by_field_name("left")
+                } else {
+                    Some(val)
+                };
+                if let Some(t) = target
+                    && matches!(
+                        t.kind(),
+                        "identifier" | "shorthand_property_identifier_pattern"
+                    )
+                {
+                    record_child_process_binding(prop, node_text(t, src), scope);
+                } else {
+                    clear_pattern_child_process_aliases(val, src, scope, depth + 1);
+                }
+            }
+            "rest_pattern" => {
+                let mut rc = child.walk();
+                if let Some(id) = child
+                    .named_children(&mut rc)
+                    .find(|n| n.kind() == "identifier")
+                {
+                    let local = node_text(id, src);
+                    remove_child_process_alias(local, scope);
+                    scope.child_process_aliases.insert(local.to_string());
+                }
+            }
+            _ => {}
+        }
+    }
+}
+
 fn record_js_state(node: Node<'_>, src: &str, scope: &mut JsScope) {
     if node.kind() == "import_statement" {
-        record_child_process_import(node, src, &mut scope.child_process_aliases);
+        record_child_process_import(node, src, scope);
         return;
     }
     let pair = match node.kind() {
@@ -298,6 +464,14 @@ fn record_js_state(node: Node<'_>, src: &str, scope: &mut JsScope) {
     let Some((lhs, rhs)) = pair else {
         return;
     };
+    if lhs.kind() == "object_pattern" && node.kind() != "augmented_assignment_expression" {
+        if is_child_process_module_expr(rhs, src, scope) {
+            record_object_pattern_child_process(lhs, src, scope, 0);
+        } else {
+            clear_pattern_child_process_aliases(lhs, src, scope, 0);
+        }
+        return;
+    }
     if lhs.kind() != "identifier" {
         return;
     }
@@ -312,10 +486,19 @@ fn record_js_state(node: Node<'_>, src: &str, scope: &mut JsScope) {
         }
         return;
     }
-    if is_require_child_process(rhs, src) {
+    let rhs_unwrapped = unwrap_ts_expr(rhs);
+    if is_child_process_module_expr(rhs_unwrapped, src, scope) {
+        remove_child_process_alias(name, scope);
         scope.child_process_aliases.insert(name.to_string());
+    } else if rhs_unwrapped.kind() == "member_expression"
+        && rhs_unwrapped
+            .child_by_field_name("object")
+            .is_some_and(|obj| is_child_process_module_expr(obj, src, scope))
+        && let Some(prop) = rhs_unwrapped.child_by_field_name("property")
+    {
+        record_child_process_binding(node_text(prop, src), name, scope);
     } else {
-        scope.child_process_aliases.remove(name);
+        remove_child_process_alias(name, scope);
     }
     if is_dynamic_js_cmd(rhs, src, &scope.tainted_cmd_vars, 0) {
         scope.tainted_cmd_vars.insert(name.to_string());
@@ -671,7 +854,10 @@ fn check_exec_call(
         return;
     };
     let is_shell_exec = match func.kind() {
-        "identifier" => matches!(node_text(func, src), "exec" | "execSync"),
+        "identifier" => {
+            let name = node_text(func, src);
+            matches!(name, "exec" | "execSync") || scope.child_process_exec_aliases.contains(name)
+        }
         "member_expression" => {
             let obj = func
                 .child_by_field_name("object")
@@ -743,10 +929,11 @@ fn check_spawn_shell_call(
         return;
     };
     let is_spawn_fn = match func.kind() {
-        "identifier" => matches!(
-            node_text(func, src),
-            "spawn" | "spawnSync" | "execFile" | "execFileSync"
-        ),
+        "identifier" => {
+            let name = node_text(func, src);
+            matches!(name, "spawn" | "spawnSync" | "execFile" | "execFileSync")
+                || scope.child_process_spawn_aliases.contains(name)
+        }
         "member_expression" => func.child_by_field_name("property").is_some_and(|p| {
             matches!(
                 node_text(p, src),
@@ -901,6 +1088,71 @@ export function safe(dir, host) {
 }
 "#;
         let safe_hits = scan_js("safe.js", safe_js);
+        assert_eq!(safe_hits.len(), 0, "unexpected FPs: {safe_hits:?}");
+    }
+
+    #[test]
+    fn tracks_destructured_require_and_named_esm_child_process_aliases() {
+        let unsafe_cjs = r"
+const { exec: runExec, execSync: runSync = () => {}, spawn: runSpawn, execFile: runFile, ...cpRest } = require('child_process');
+const cp = require('node:child_process');
+const { exec: cpExec } = cp;
+const directExec = require('child_process').exec;
+export function handle(req) {
+  runExec('ls ' + req.query.dir);
+  runSync(`id ${req.query.user}`);
+  runSpawn('ls', [req.query.dir], { shell: true });
+  runFile('ping', [req.query.host], { shell: '/bin/sh' });
+  cpRest.exec('cat ' + req.query.file);
+  cpExec('stat ' + req.query.file);
+  directExec('echo ' + req.query.msg);
+}
+";
+        let cjs_hits = scan_js("cjs.js", unsafe_cjs);
+        assert_eq!(
+            cjs_hits
+                .iter()
+                .filter(|f| f.rule_id == "UIRAPIA-JS-003")
+                .count(),
+            7,
+            "expected 7 CJS JS-003 hits, got: {cjs_hits:?}"
+        );
+
+        let unsafe_esm = r"
+import { exec as esmExec, execSync as esmSync, spawn as esmSpawn, execFile as esmFile } from 'node:child_process';
+export function handle(cmd, host) {
+  esmExec(`sh -c ${cmd}`);
+  esmSync('ls ' + cmd);
+  esmSpawn('ping', [host], { shell: true });
+  esmFile('id', [host], { shell: '/bin/sh' });
+}
+";
+        let esm_hits = scan_js("esm.js", unsafe_esm);
+        assert_eq!(
+            esm_hits
+                .iter()
+                .filter(|f| f.rule_id == "UIRAPIA-JS-003")
+                .count(),
+            4,
+            "expected 4 ESM JS-003 hits, got: {esm_hits:?}"
+        );
+
+        let safe_ts = r"
+import type { exec as TypeOnlyExec } from 'node:child_process';
+import { exec as shadowedExec, execFile as safeFile } from 'child_process';
+const { execFile } = require('child_process');
+let { exec: reExec } = require('child_process');
+({ exec: reExec } = { exec: () => {} });
+export function h(req: any, shadowedExec: (s: string) => void) {
+  execFile('ls', [req.query.cmd], { shell: false });
+  safeFile('ls', [req.query.cmd]);
+  shadowedExec(`ls ${req.query.cmd}`);
+  reExec(`ls ${req.query.cmd}`);
+  const _t: typeof TypeOnlyExec | null = null;
+  return _t;
+}
+";
+        let safe_hits = scan_js("safe.ts", safe_ts);
         assert_eq!(safe_hits.len(), 0, "unexpected FPs: {safe_hits:?}");
     }
 }

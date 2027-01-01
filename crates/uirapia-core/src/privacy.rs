@@ -392,23 +392,15 @@ fn decode_hex_nibble(b: u8) -> Option<u8> {
 }
 
 fn has_disallowed_percent_encoding(raw: &str) -> bool {
-    let bytes = raw.as_bytes();
-    let mut i = 0usize;
-    while let Some(&b) = bytes.get(i) {
-        if b == b'%'
-            && let (Some(&h1), Some(&h2)) = (bytes.get(i + 1), bytes.get(i + 2))
-            && let (Some(hi), Some(lo)) = (decode_hex_nibble(h1), decode_hex_nibble(h2))
-        {
-            let decoded = (hi << 4) | lo;
-            if decoded == b'\\' || decoded <= 0x1f || decoded == 0x7f {
-                return true;
+    raw.as_bytes().windows(3).any(|w| {
+        matches!(w, [b'%', h1, h2] if matches!(
+            (decode_hex_nibble(*h1), decode_hex_nibble(*h2)),
+            (Some(hi), Some(lo)) if {
+                let decoded = (hi << 4) | lo;
+                decoded == b'\\' || decoded <= 0x1f || decoded == 0x7f
             }
-            i += 3;
-            continue;
-        }
-        i += 1;
-    }
-    false
+        ))
+    })
 }
 
 fn is_dot_traversal_segment(seg: &str) -> bool {
@@ -421,25 +413,9 @@ fn is_dot_traversal_segment(seg: &str) -> bool {
 }
 
 fn has_dot_traversal_in_segment(seg: &str) -> bool {
-    let bytes = seg.as_bytes();
-    let mut start = 0usize;
-    let mut i = 0usize;
-    while let Some(&b) = bytes.get(i) {
-        if b == b'%'
-            && let (Some(&h1), Some(&h2)) = (bytes.get(i + 1), bytes.get(i + 2))
-            && h1 == b'2'
-            && matches!(h2, b'f' | b'F')
-        {
-            if seg.get(start..i).is_some_and(is_dot_traversal_segment) {
-                return true;
-            }
-            i += 3;
-            start = i;
-            continue;
-        }
-        i += 1;
-    }
-    seg.get(start..).is_some_and(is_dot_traversal_segment)
+    seg.to_ascii_lowercase()
+        .split("%2f")
+        .any(is_dot_traversal_segment)
 }
 
 fn normalize_registry_path(raw_path: &str) -> Option<String> {
@@ -1107,6 +1083,41 @@ mod tests {
                 "expected PublicRegistryPrefix::parse to reject `{traversal_or_smuggled}`"
             );
         }
+    }
+
+    #[test]
+    fn decode_hex_nibble_and_query_fragment_percent_encoding_guards() {
+        assert_eq!(decode_hex_nibble(b'0'), Some(0));
+        assert_eq!(decode_hex_nibble(b'9'), Some(9));
+        assert_eq!(decode_hex_nibble(b'a'), Some(10));
+        assert_eq!(decode_hex_nibble(b'f'), Some(15));
+        assert_eq!(decode_hex_nibble(b'A'), Some(10));
+        assert_eq!(decode_hex_nibble(b'F'), Some(15));
+        for non_hex in *b"/:@Gg" {
+            assert_eq!(decode_hex_nibble(non_hex), None, "byte={non_hex}");
+        }
+
+        for bad in [
+            "https://registry.npmjs.org/?q=%00",
+            "https://registry.npmjs.org/?q=%1F",
+            "https://registry.npmjs.org/#%7F",
+            "https://registry.npmjs.org/?q=%5c",
+            "https://registry.npmjs.org/#%5C",
+            "https://registry.npmjs.org/a\\b",
+        ] {
+            assert_eq!(parse_https_url_host_port_path(bad), None, "{bad}");
+        }
+
+        assert_eq!(
+            parse_https_url_host_port_path(
+                "https://registry.npmjs.org/@scope%2fpkg?q=%20%2F%41%7E%FF"
+            ),
+            Some((
+                "registry.npmjs.org".to_string(),
+                None,
+                "/@scope%2fpkg".to_string()
+            ))
+        );
     }
 
     proptest::proptest! {

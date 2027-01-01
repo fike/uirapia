@@ -451,51 +451,21 @@ fn decode_hex_nibble(b: u8) -> Option<u8> {
 }
 
 fn has_encoded_backslash(raw: &str) -> bool {
-    let bytes = raw.as_bytes();
-    let mut i = 0usize;
-    while let Some(&b) = bytes.get(i) {
-        if b == b'%'
-            && let (Some(&h1), Some(&h2)) = (bytes.get(i + 1), bytes.get(i + 2))
-            && h1 == b'5'
-            && matches!(h2, b'c' | b'C')
-        {
-            return true;
-        }
-        i += 1;
-    }
-    false
+    raw.as_bytes()
+        .windows(3)
+        .any(|w| matches!(w, [b'%', b'5', b'c' | b'C']))
 }
 
 fn has_encoded_control_byte(raw: &str) -> bool {
-    let bytes = raw.as_bytes();
-    let mut i = 0usize;
-    while let Some(&b) = bytes.get(i) {
-        if b == b'%'
-            && let (Some(&h1), Some(&h2)) = (bytes.get(i + 1), bytes.get(i + 2))
-            && let (Some(hi), Some(lo)) = (decode_hex_nibble(h1), decode_hex_nibble(h2))
-        {
-            let decoded = (hi << 4) | lo;
-            if decoded <= 0x1f || decoded == 0x7f {
-                return true;
+    raw.as_bytes().windows(3).any(|w| {
+        matches!(w, [b'%', h1, h2] if matches!(
+            (decode_hex_nibble(*h1), decode_hex_nibble(*h2)),
+            (Some(hi), Some(lo)) if {
+                let decoded = (hi << 4) | lo;
+                decoded <= 0x1f || decoded == 0x7f
             }
-            i += 3;
-            continue;
-        }
-        i += 1;
-    }
-    false
-}
-
-fn contains_pct40_ignore_ascii_case(raw: &str) -> bool {
-    let bytes = raw.as_bytes();
-    let mut i = 0usize;
-    while let Some(&b) = bytes.get(i) {
-        if b == b'%' && bytes.get(i + 1) == Some(&b'4') && bytes.get(i + 2) == Some(&b'0') {
-            return true;
-        }
-        i += 1;
-    }
-    false
+        ))
+    })
 }
 
 fn is_dot_traversal_segment(seg: &str) -> bool {
@@ -508,25 +478,9 @@ fn is_dot_traversal_segment(seg: &str) -> bool {
 }
 
 fn has_dot_traversal_in_segment(seg: &str) -> bool {
-    let bytes = seg.as_bytes();
-    let mut start = 0usize;
-    let mut i = 0usize;
-    while let Some(&b) = bytes.get(i) {
-        if b == b'%'
-            && let (Some(&h1), Some(&h2)) = (bytes.get(i + 1), bytes.get(i + 2))
-            && h1 == b'2'
-            && matches!(h2, b'f' | b'F')
-        {
-            if seg.get(start..i).is_some_and(is_dot_traversal_segment) {
-                return true;
-            }
-            i += 3;
-            start = i;
-            continue;
-        }
-        i += 1;
-    }
-    seg.get(start..).is_some_and(is_dot_traversal_segment)
+    seg.to_ascii_lowercase()
+        .split("%2f")
+        .any(is_dot_traversal_segment)
 }
 
 fn has_dot_traversal_in_sync_path(path: &str) -> bool {
@@ -535,16 +489,8 @@ fn has_dot_traversal_in_sync_path(path: &str) -> bool {
 
 fn rfind_userinfo_marker(authority: &str) -> Option<usize> {
     let bytes = authority.as_bytes();
-    let mut idx = bytes.len();
-    while idx > 0 {
-        idx -= 1;
-        if bytes.get(idx) == Some(&b'@') {
-            return Some(idx);
-        }
-        if bytes.get(idx) == Some(&b'%')
-            && bytes.get(idx + 1) == Some(&b'4')
-            && bytes.get(idx + 2) == Some(&b'0')
-        {
+    for idx in (0..bytes.len()).rev() {
+        if matches!(bytes.get(idx..), Some([b'@', ..] | [b'%', b'4', b'0', ..])) {
             return Some(idx);
         }
     }
@@ -760,7 +706,7 @@ fn validate_sync_authority<'a>(
 ) -> Result<&'a str, String> {
     let safe_url = sanitize_sync_error_text(raw_url);
     let auth_str = authority.as_str();
-    if auth_str.contains('@') || contains_pct40_ignore_ascii_case(auth_str) {
+    if auth_str.contains('@') || auth_str.contains("%40") {
         return Err(format!(
             "refusing advisory sync URL `{safe_url}` containing userinfo `@`"
         ));
@@ -3177,6 +3123,33 @@ pub(crate) mod tests {
             validate_epss_api_url("https://api.first.org/data/v1/epss?scope=public").as_deref(),
             Ok("https://api.first.org/data/v1/epss?scope=public")
         );
+    }
+
+    #[test]
+    fn decode_hex_nibble_and_encoded_control_byte_boundaries() {
+        assert_eq!(decode_hex_nibble(b'0'), Some(0));
+        assert_eq!(decode_hex_nibble(b'9'), Some(9));
+        assert_eq!(decode_hex_nibble(b'a'), Some(10));
+        assert_eq!(decode_hex_nibble(b'f'), Some(15));
+        assert_eq!(decode_hex_nibble(b'A'), Some(10));
+        assert_eq!(decode_hex_nibble(b'F'), Some(15));
+        for non_hex in *b"/:@Gg" {
+            assert_eq!(decode_hex_nibble(non_hex), None, "byte={non_hex}");
+        }
+
+        for ctl in ["%00", "%0a", "%0A", "%1f", "%1F", "%7f", "%7F"] {
+            assert!(has_encoded_control_byte(ctl), "{ctl}");
+            let url = format!("https://api.osv.dev/v1/p{ctl}");
+            assert!(parse_sync_url(&url, false).is_err(), "{url}");
+        }
+        assert!(!has_encoded_control_byte("%20%2f%2F%41%7e%7E%80%FF"));
+        assert!(parse_sync_url("https://api.osv.dev/v1/%20%2f%2F%41%7e%7E%80%FF", false).is_ok());
+
+        assert_eq!(rfind_userinfo_marker("user%40host"), Some(4));
+        assert_eq!(rfind_userinfo_marker("user%41host"), None);
+        assert_eq!(rfind_userinfo_marker("u@host"), Some(1));
+        assert_eq!(rfind_userinfo_marker("u:p@a%40h"), Some(5));
+        assert_eq!(rfind_userinfo_marker("plain:443"), None);
     }
 
     #[test]

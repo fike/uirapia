@@ -20,11 +20,14 @@ changelog.d/<issue-or-slug>.<category>.md
   - `removed`
   - `fixed`
   - `security`
+- **SPDX Header:** Start every fragment with `<!-- SPDX-License-Identifier: Apache-2.0 -->` within its first 5 lines (automatically stripped when compiled into `CHANGELOG.md`; enforced by `cargo xtask changelog --check`).
 - **Body:** One or more Keep a Changelog bullet lines starting with `- ` (and optional two-space indented sub-bullets/continuations). Do not include `### Category` headings inside fragments.
 
 ### Example (`changelog.d/85.fixed.md`)
 
 ```markdown
+<!-- SPDX-License-Identifier: Apache-2.0 -->
+
 - **CycloneDX 1.6 `--with-vex` Triage Overrides (`#85`):** Apply Baseline and OpenVEX suppression status overrides when emitting CycloneDX VEX documents.
 ```
 

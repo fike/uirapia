@@ -27,3 +27,6 @@ uirapia.sarif
 /.site-dist/
 /.sumex-data*/
 /mutants.out*/
+
+# Local presentation decks (excluded from Git & Sumex walks; protected from build-site --out)
+/presentations/

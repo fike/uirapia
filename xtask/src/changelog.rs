@@ -414,6 +414,12 @@ fn load_fragment_entry(entry: &fs::DirEntry) -> Result<Option<Fragment>, String>
     }
     let raw = fs::read_to_string(&path)
         .map_err(|err| format!("failed reading {}: {err}", path.display()))?;
+    let first_lines: String = raw.lines().take(5).collect::<Vec<_>>().join("\n");
+    if !first_lines.contains("SPDX-License-Identifier: Apache-2.0") {
+        return Err(format!(
+            "{CHANGELOG_DIR}/{file_name}: missing `<!-- SPDX-License-Identifier: Apache-2.0 -->` header in its first 5 lines"
+        ));
+    }
     let body = normalize_and_validate_fragment_body(&raw, &path)?;
     let sort_key = parse_sort_key(id, &file_name);
     Ok(Some(Fragment {
@@ -929,22 +935,38 @@ mod tests {
 
         // Invalid filenames / categories / contents.
         let invalid_cases = [
-            ("85.bugfix.md", "- **Fix (`#85`):** Bad category.\n"),
-            ("bad.txt", "- **Fix:** Not markdown.\n"),
-            ("missingcat.md", "- **Fix:** Missing category segment.\n"),
+            (
+                "85.bugfix.md",
+                "<!-- SPDX-License-Identifier: Apache-2.0 -->\n- **Fix (`#85`):** Bad category.\n",
+            ),
+            (
+                "bad.txt",
+                "<!-- SPDX-License-Identifier: Apache-2.0 -->\n- **Fix:** Not markdown.\n",
+            ),
+            (
+                "missingcat.md",
+                "<!-- SPDX-License-Identifier: Apache-2.0 -->\n- **Fix:** Missing category segment.\n",
+            ),
+            (
+                "85.added.md",
+                "- **Missing SPDX (`#85`):** Must be rejected.\n",
+            ),
             ("85.added.md", ""),
             (
                 "85.added.md",
                 "<!-- SPDX-License-Identifier: Apache-2.0 -->\n\n",
             ),
-            ("85.added.md", "Not a bullet.\n"),
             (
                 "85.added.md",
-                "### Added\n- **Bad:** Heading inside fragment.\n",
+                "<!-- SPDX-License-Identifier: Apache-2.0 -->\nNot a bullet.\n",
             ),
             (
                 "85.added.md",
-                "<<<<<<< HEAD\n- **Conflict:** Bad.\n>>>>>>> branch\n",
+                "<!-- SPDX-License-Identifier: Apache-2.0 -->\n### Added\n- **Bad:** Heading inside fragment.\n",
+            ),
+            (
+                "85.added.md",
+                "<!-- SPDX-License-Identifier: Apache-2.0 -->\n<<<<<<< HEAD\n- **Conflict:** Bad.\n>>>>>>> branch\n",
             ),
         ];
         for (name, body) in invalid_cases {
@@ -955,7 +977,7 @@ mod tests {
             assert!(res.is_err(), "expected `{name}` to be rejected");
         }
 
-        // Valid fragments (with and without leading SPDX comment), sorted numerically.
+        // Valid fragments (all carrying leading SPDX comment), sorted numerically.
         fs::write(
             dir.join("108.added.md"),
             "<!-- SPDX-License-Identifier: Apache-2.0 -->\n\n- **Later ID (`#108`):** Added compiler.\n",
@@ -963,12 +985,12 @@ mod tests {
         .map_err(|e| e.to_string())?;
         fs::write(
             dir.join("58.added.md"),
-            "- **Earlier ID (`#58`):** Added Sumex rules.\n  With indented detail line.\n",
+            "<!-- SPDX-License-Identifier: Apache-2.0 -->\n\n- **Earlier ID (`#58`):** Added Sumex rules.\n  With indented detail line.\n",
         )
         .map_err(|e| e.to_string())?;
         fs::write(
             dir.join("85.fixed.md"),
-            "- **Fix SBOM (`#85`):** Fixed override.\n",
+            "<!-- SPDX-License-Identifier: Apache-2.0 -->\n\n- **Fix SBOM (`#85`):** Fixed override.\n",
         )
         .map_err(|e| e.to_string())?;
 
@@ -991,12 +1013,12 @@ mod tests {
         let dir = root.join(CHANGELOG_DIR);
         fs::write(
             dir.join("58.added.md"),
-            "- **Sumex Rules (`#58`):** Added rules.\n  With extra detail.\n",
+            "<!-- SPDX-License-Identifier: Apache-2.0 -->\n\n- **Sumex Rules (`#58`):** Added rules.\n  With extra detail.\n",
         )
         .map_err(|e| e.to_string())?;
         fs::write(
             dir.join("99.security.md"),
-            "- **Hardening (`#99`):** Security fix.\n",
+            "<!-- SPDX-License-Identifier: Apache-2.0 -->\n\n- **Hardening (`#99`):** Security fix.\n",
         )
         .map_err(|e| e.to_string())?;
 
@@ -1041,7 +1063,7 @@ mod tests {
         let dir = root.join(CHANGELOG_DIR);
         fs::write(
             dir.join("85.fixed.md"),
-            "- **CycloneDX VEX (`#85`):** Apply overrides.\n",
+            "<!-- SPDX-License-Identifier: Apache-2.0 -->\n\n- **CycloneDX VEX (`#85`):** Apply overrides.\n",
         )
         .map_err(|e| e.to_string())?;
 
@@ -1091,7 +1113,7 @@ mod tests {
         let frag = dir.join("108.added.md");
         fs::write(
             &frag,
-            "- **Changelog Fragments (`#108`):** Added compiler.\n",
+            "<!-- SPDX-License-Identifier: Apache-2.0 -->\n\n- **Changelog Fragments (`#108`):** Added compiler.\n",
         )
         .map_err(|e| e.to_string())?;
 

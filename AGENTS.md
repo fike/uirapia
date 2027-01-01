@@ -29,7 +29,7 @@ Uirapia is a single-binary, zero-Docker Application Security (AppSec) engine in 
 
 ## 2. Workspace Architecture & Boundaries
 
-- `crates/uirapia-core`: Shared domain types (`Finding`, `Severity`, `Confidence`, `CweId`, `SourcePosition`), safe binary inspection, fingerprints. Zero heavy I/O dependencies.
+- `crates/uirapia-core`: Shared domain types (`Finding`, `Severity`, `Confidence`, `CweId`, `SourcePosition`), bounded/no-symlink filesystem helpers, parallel repository walker (`ignore` + `rayon`), `uirapia.toml`/baseline loaders (`toml` + `serde_json`), binary inspection, and fingerprints (`sha2`). Zero networking or parser-grammar dependencies.
 - `crates/uirapia-sast`: Tree-sitter CST/AST pattern matching, intraprocedural taint tracking, and declarative YAML custom rule packs (`--rules`, `[rules].dirs`, `ADR 0011`).
 - `crates/uirapia-secrets`: `AhoCorasick` SIMD prefiltering + bounded `regex` DFA + Shannon entropy + native `.git` history inspection (no `tree-sitter` dependency).
 - `crates/uirapia-sca`: 16 lockfile parsers, OSV.dev + EPSS/KEV enrichment, lexical workspace import reachability, and streaming OCI container image inspection (`uirapia image`, `ADR 0008`).

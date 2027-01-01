@@ -23,7 +23,7 @@ const DEFAULT_DEPLOYMENT_TARGET: &str = "11.0";
 const MANIFEST_FILENAME: &str = "SHA256SUMS.macos.txt";
 const SIGSTORE_FILENAME: &str = "SHA256SUMS.macos.txt.sigstore.json";
 
-const USAGE: &str = "usage: cargo xtask release-macos [--tag vX.Y.Z] [--target <aarch64-apple-darwin|x86_64-apple-darwin|all>] [--osxcross-root <DIR>] [--sdk-root <DIR>] [--out-dir <DIR>] [--deployment-target <VER>] [--upload | --upload-only] [--sign] [--dry-run]";
+const USAGE: &str = "usage: cargo xtask release-macos [--tag vX.Y.Z] [--repo <owner/name>] [--target <aarch64-apple-darwin|x86_64-apple-darwin|all>] [--osxcross-root <DIR>] [--sdk-root <DIR>] [--out-dir <DIR>] [--deployment-target <VER>] [--upload | --upload-only] [--sign] [--dry-run]";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MacosTarget {
@@ -84,6 +84,7 @@ enum ReleaseAction {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct ReleaseMacosOptions {
     tag: Option<String>,
+    repo: Option<String>,
     targets: Vec<MacosTarget>,
     osxcross_root: Option<PathBuf>,
     sdk_root: Option<PathBuf>,
@@ -146,9 +147,11 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Result<(), String> {
     };
 
     if opts.action == ReleaseAction::BuildAndUpload {
+        let gh_repo = resolve_github_repo(root, opts.repo.as_deref())?;
         upload_macos_assets(
             root,
             &tag,
+            gh_repo.as_deref(),
             &packaged,
             &manifest_path,
             sigstore_path.as_deref(),
@@ -158,9 +161,20 @@ pub(crate) fn run(root: &Path, args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn next_non_empty_path_arg(rest: &[String], idx: usize, flag: &str) -> Result<PathBuf, String> {
+    let val = rest
+        .get(idx + 1)
+        .ok_or_else(|| format!("missing directory after `{flag}`"))?;
+    if val.is_empty() {
+        return Err(format!("`{flag}` path cannot be empty"));
+    }
+    Ok(PathBuf::from(val))
+}
+
 fn parse_args(rest: &[String]) -> Result<ReleaseMacosOptions, String> {
     let mut opts = ReleaseMacosOptions {
         tag: None,
+        repo: None,
         targets: MacosTarget::ALL.to_vec(),
         osxcross_root: None,
         sdk_root: None,
@@ -183,6 +197,13 @@ fn parse_args(rest: &[String]) -> Result<ReleaseMacosOptions, String> {
                 opts.tag = Some(validate_semver_tag(val)?);
                 idx += 2;
             }
+            "--repo" => {
+                let val = rest
+                    .get(idx + 1)
+                    .ok_or_else(|| "missing repository slug after `--repo`".to_string())?;
+                opts.repo = Some(validate_github_repo_slug(val)?);
+                idx += 2;
+            }
             "--target" => {
                 let val = rest
                     .get(idx + 1)
@@ -191,33 +212,15 @@ fn parse_args(rest: &[String]) -> Result<ReleaseMacosOptions, String> {
                 idx += 2;
             }
             "--osxcross-root" => {
-                let val = rest
-                    .get(idx + 1)
-                    .ok_or_else(|| "missing directory after `--osxcross-root`".to_string())?;
-                if val.is_empty() {
-                    return Err("`--osxcross-root` path cannot be empty".to_string());
-                }
-                opts.osxcross_root = Some(PathBuf::from(val));
+                opts.osxcross_root = Some(next_non_empty_path_arg(rest, idx, "--osxcross-root")?);
                 idx += 2;
             }
             "--sdk-root" => {
-                let val = rest
-                    .get(idx + 1)
-                    .ok_or_else(|| "missing directory after `--sdk-root`".to_string())?;
-                if val.is_empty() {
-                    return Err("`--sdk-root` path cannot be empty".to_string());
-                }
-                opts.sdk_root = Some(PathBuf::from(val));
+                opts.sdk_root = Some(next_non_empty_path_arg(rest, idx, "--sdk-root")?);
                 idx += 2;
             }
             "--out-dir" => {
-                let val = rest
-                    .get(idx + 1)
-                    .ok_or_else(|| "missing directory after `--out-dir`".to_string())?;
-                if val.is_empty() {
-                    return Err("`--out-dir` path cannot be empty".to_string());
-                }
-                opts.out_dir = Some(PathBuf::from(val));
+                opts.out_dir = Some(next_non_empty_path_arg(rest, idx, "--out-dir")?);
                 idx += 2;
             }
             "--deployment-target" => {
@@ -914,12 +917,77 @@ fn verify_upload_only_artifacts(
     Ok(())
 }
 
+fn validate_github_repo_slug(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    let Some((owner, name)) = trimmed.split_once('/') else {
+        return Err(format!(
+            "invalid GitHub repository slug `{raw}` (expected `owner/name`)"
+        ));
+    };
+    let valid_part = |part: &str| {
+        !part.is_empty()
+            && !part.starts_with('-')
+            && part != "."
+            && part != ".."
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    };
+    if !valid_part(owner) || !valid_part(name) || name.contains('/') {
+        return Err(format!(
+            "invalid GitHub repository slug `{raw}` (expected `owner/name`)"
+        ));
+    }
+    Ok(format!("{owner}/{name}"))
+}
+
+fn parse_github_repo_from_url(url: &str) -> Option<String> {
+    let stripped = url
+        .trim()
+        .strip_prefix("https://github.com/")
+        .or_else(|| url.trim().strip_prefix("http://github.com/"))
+        .or_else(|| url.trim().strip_prefix("git@github.com:"))?;
+    let trimmed = stripped
+        .trim_end_matches('/')
+        .strip_suffix(".git")
+        .unwrap_or(stripped.trim_end_matches('/'));
+    validate_github_repo_slug(trimmed).ok()
+}
+
+fn resolve_github_repo_with_env(
+    root: &Path,
+    explicit_repo: Option<&str>,
+    env_gh_repo: Option<&str>,
+) -> Result<Option<String>, String> {
+    if let Some(raw) = explicit_repo {
+        return validate_github_repo_slug(raw).map(Some);
+    }
+    if let Some(raw) = env_gh_repo.map(str::trim).filter(|s| !s.is_empty()) {
+        return validate_github_repo_slug(raw).map(Some);
+    }
+    if !root.join(".git").exists()
+        && let Ok(cargo_toml) = fs::read_to_string(root.join("Cargo.toml"))
+        && let Some(repo_url) =
+            extract_section_value(&cargo_toml, "[workspace.package]", "repository")
+        && let Some(slug) = parse_github_repo_from_url(&repo_url)
+    {
+        return Ok(Some(slug));
+    }
+    Ok(None)
+}
+
+fn resolve_github_repo(root: &Path, explicit_repo: Option<&str>) -> Result<Option<String>, String> {
+    let env_repo = env::var("GH_REPO").ok();
+    resolve_github_repo_with_env(root, explicit_repo, env_repo.as_deref())
+}
+
 fn run_upload_only(
     root: &Path,
     opts: &ReleaseMacosOptions,
     tag: &str,
     out_dir: &Path,
 ) -> Result<(), String> {
+    let gh_repo = resolve_github_repo(root, opts.repo.as_deref())?;
     let mut archives = Vec::with_capacity(opts.targets.len());
     for &target in &opts.targets {
         archives.push(out_dir.join(format!("uirapia-{tag}-{}.tar.gz", target.triple())));
@@ -930,7 +998,8 @@ fn run_upload_only(
     if opts.dry_run {
         let _ = writeln!(
             io::stdout(),
-            "xtask release-macos --dry-run --upload-only tag={tag} out_dir={}",
+            "xtask release-macos --dry-run --upload-only tag={tag} repo={} out_dir={}",
+            gh_repo.as_deref().unwrap_or("<git-default>"),
             out_dir.display()
         );
         for a in &archives {
@@ -956,6 +1025,7 @@ fn run_upload_only(
     upload_macos_assets(
         root,
         tag,
+        gh_repo.as_deref(),
         &archives,
         &manifest_path,
         sigstore_path.as_deref(),
@@ -986,6 +1056,7 @@ where
 fn upload_macos_assets(
     root: &Path,
     tag: &str,
+    gh_repo: Option<&str>,
     archives: &[PathBuf],
     manifest_path: &Path,
     sigstore_path: Option<&Path>,
@@ -997,8 +1068,12 @@ fn upload_macos_assets(
     }
 
     let view = || {
-        Ok(Command::new("gh")
-            .args(["release", "view", tag])
+        let mut cmd = Command::new("gh");
+        cmd.args(["release", "view", tag]);
+        if let Some(repo) = gh_repo {
+            cmd.args(["--repo", repo]);
+        }
+        Ok(cmd
             .current_dir(root)
             .output()
             .map_err(|err| format!("failed spawning `gh release view`: {err}"))?
@@ -1007,8 +1082,11 @@ fn upload_macos_assets(
     };
     let upload = || {
         let mut cmd = Command::new("gh");
-        cmd.args(["release", "upload", tag, "--clobber"])
-            .current_dir(root);
+        cmd.args(["release", "upload", tag, "--clobber"]);
+        if let Some(repo) = gh_repo {
+            cmd.args(["--repo", repo]);
+        }
+        cmd.current_dir(root);
         for asset in &asset_args {
             cmd.arg(asset);
         }
@@ -1032,8 +1110,11 @@ fn upload_macos_assets(
             "--title",
             &format!("Uirapia {tag}"),
             "--generate-notes",
-        ])
-        .current_dir(root);
+        ]);
+        if let Some(repo) = gh_repo {
+            cmd.args(["--repo", repo]);
+        }
+        cmd.current_dir(root);
         for asset in &asset_args {
             cmd.arg(asset);
         }
@@ -1100,9 +1181,10 @@ mod tests {
     use super::{
         MacosTarget, ReleaseAction, build_prefixed_path, compute_sha256_hex,
         coordinate_release_upload, format_sha256sums_manifest, parse_args, parse_sha256_line,
-        parse_sha256sums_manifest, resolve_confined_out_dir, resolve_osxcross_root,
-        resolve_osxcross_toolchain, resolve_release_tag, resolve_sdk_root, run,
-        validate_macho_release_binary, verify_upload_only_artifacts, write_sha256_manifest,
+        parse_sha256sums_manifest, resolve_confined_out_dir, resolve_github_repo_with_env,
+        resolve_osxcross_root, resolve_osxcross_toolchain, resolve_release_tag, resolve_sdk_root,
+        run, validate_github_repo_slug, validate_macho_release_binary,
+        verify_upload_only_artifacts, write_sha256_manifest,
     };
     use std::cell::Cell;
     use std::collections::BTreeMap;
@@ -1484,6 +1566,45 @@ mod tests {
                 parse_sha256sums_manifest(&bad).is_err(),
                 "expected error for `{bad}`"
             );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn resolve_github_repo_supports_flag_env_cargo_fallback_and_validation() -> Result<(), String> {
+        let (root, _cleanup) = temp_dir_case("gh-repo-fallback")?;
+        fs::write(
+            root.join("Cargo.toml"),
+            "[workspace.package]\nversion = \"0.4.0\"\nrepository = \"https://github.com/fike/uirapia.git\"\n",
+        )
+        .map_err(|e| e.to_string())?;
+
+        // Without `.git`, Cargo.toml fallback resolves owner/name cleanly.
+        assert_eq!(
+            resolve_github_repo_with_env(&root, None, None)?,
+            Some("fike/uirapia".to_string())
+        );
+        // GH_REPO overrides Cargo.toml fallback.
+        assert_eq!(
+            resolve_github_repo_with_env(&root, None, Some("acme/override"))?,
+            Some("acme/override".to_string())
+        );
+        // Explicit --repo overrides GH_REPO and Cargo.toml.
+        assert_eq!(
+            resolve_github_repo_with_env(&root, Some("org/explicit"), Some("acme/override"))?,
+            Some("org/explicit".to_string())
+        );
+        // When `.git` exists and neither flag nor env is set, preserve gh default behavior.
+        fs::create_dir_all(root.join(".git")).map_err(|e| e.to_string())?;
+        assert_eq!(resolve_github_repo_with_env(&root, None, None)?, None);
+
+        // Invalid slugs fail closed.
+        for bad in ["", "no-slash", "-bad/repo", "owner/-bad", "a/b/c", "a/../b"] {
+            assert!(
+                validate_github_repo_slug(bad).is_err(),
+                "expected invalid repo slug `{bad}`"
+            );
+            assert!(resolve_github_repo_with_env(&root, Some(bad), None).is_err());
         }
         Ok(())
     }

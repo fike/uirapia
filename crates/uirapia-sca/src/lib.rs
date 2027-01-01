@@ -55,8 +55,10 @@ pub use oci_image::{
 #[doc(hidden)]
 pub use osv_sync::fuzz_osv_vuln_json;
 pub use osv_sync::{
-    DEFAULT_OSV_API_URL, OsvSyncReport, sync_image_osv_advisories,
+    DEFAULT_OSV_API_URL, OsvPlannedQuery, OsvQueryPlan, OsvQueryProvenance, OsvSkippedReasons,
+    OsvSyncReport, plan_image_osv_sync, plan_osv_sync, sync_image_osv_advisories,
     sync_image_osv_advisories_with_options, sync_osv_advisories, sync_osv_advisories_with_options,
+    validate_advisory_sync_urls,
 };
 #[doc(hidden)]
 pub use reachability::fuzz_js_ts_imports;

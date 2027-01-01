@@ -1048,6 +1048,406 @@ fn cli_advisories_sync_image_loads_config_and_fails_closed_on_symlink() {
     }
 }
 
+struct DryRunTrapServer {
+    addr: std::net::SocketAddr,
+    stop: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    hit: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    handle: std::thread::JoinHandle<()>,
+}
+
+fn spawn_dry_run_trap_server() -> Option<DryRunTrapServer> {
+    use std::io::{Read as _, Write as _};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").ok()?;
+    let _ = listener.set_nonblocking(true);
+    let addr = listener.local_addr().ok()?;
+    let stop = Arc::new(AtomicBool::new(false));
+    let hit = Arc::new(AtomicBool::new(false));
+    let stop_srv = Arc::clone(&stop);
+    let hit_srv = Arc::clone(&hit);
+    let handle = std::thread::spawn(move || {
+        while !stop_srv.load(Ordering::Relaxed) {
+            match listener.accept() {
+                Ok((mut stream, _)) => {
+                    hit_srv.store(true, Ordering::Relaxed);
+                    let mut buf = [0u8; 4096];
+                    let _ = stream.read(&mut buf);
+                    let body = r#"{"results":[]}"#;
+                    let resp = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(_) => break,
+            }
+        }
+    });
+    Some(DryRunTrapServer {
+        addr,
+        stop,
+        hit,
+        handle,
+    })
+}
+
+fn assert_dry_run_workspace_json(j1: &[u8], j2: &[u8], st: &[u8]) {
+    assert_eq!(j1, j2);
+    let parsed: serde_json::Value = serde_json::from_slice(j1).unwrap_or_default();
+    assert_eq!(
+        parsed
+            .pointer("/dry_run")
+            .and_then(serde_json::Value::as_bool),
+        Some(true)
+    );
+    assert_eq!(
+        parsed
+            .pointer("/source_kind")
+            .and_then(serde_json::Value::as_str),
+        Some("workspace")
+    );
+    assert_eq!(
+        parsed
+            .pointer("/unique_packages_queried")
+            .and_then(serde_json::Value::as_u64),
+        Some(3)
+    );
+    assert_eq!(
+        parsed
+            .pointer("/skipped_reasons/non_public_origin")
+            .and_then(serde_json::Value::as_u64),
+        Some(1)
+    );
+    assert_eq!(
+        parsed
+            .pointer("/skipped_reasons/excluded_by_policy")
+            .and_then(serde_json::Value::as_u64),
+        Some(3)
+    );
+
+    let st_val: serde_json::Value = serde_json::from_slice(st).unwrap_or_default();
+    assert_eq!(
+        st_val
+            .pointer("/only_verified_public")
+            .and_then(serde_json::Value::as_bool),
+        Some(true)
+    );
+    assert_eq!(
+        st_val
+            .pointer("/unique_packages_queried")
+            .and_then(serde_json::Value::as_u64),
+        Some(2)
+    );
+    assert_eq!(
+        st_val
+            .pointer("/skipped_reasons/unknown_origin_only_verified_public")
+            .and_then(serde_json::Value::as_u64),
+        Some(2)
+    );
+}
+
+#[test]
+fn cli_advisories_sync_dry_run_workspace_makes_zero_requests_and_writes_no_files() {
+    use std::sync::atomic::Ordering;
+
+    let Ok(dir) = TempDir::new() else {
+        return;
+    };
+    write_privacy_policy_fixture(dir.path());
+    let default_cache = dir.path().join(".uirapia-advisories.json");
+    let custom_out = dir.path().join("never-created.json");
+    assert!(fs::write(&default_cache, "sentinel-unchanged\n").is_ok());
+
+    let Some(trap) = spawn_dry_run_trap_server() else {
+        return;
+    };
+    let api_url = format!("http://{}/v1", trap.addr);
+    let run = |fmt: &str, extra: &[&str]| {
+        Command::new(uirapia_bin())
+            .args(["advisories", "sync", "--dry-run", "--format", fmt])
+            .args(["--api-url", &api_url, "--output"])
+            .arg(&custom_out)
+            .args(extra)
+            .env("GOPRIVATE", "github.com/acme")
+            .arg(dir.path())
+            .output()
+    };
+
+    let text1 = run(
+        "text",
+        &["--exclude-package", "npm:lodash", "--respect-goprivate"],
+    );
+    let text2 = run(
+        "text",
+        &["--exclude-package", "npm:lodash", "--respect-goprivate"],
+    );
+    let json1 = run(
+        "json",
+        &["--exclude-package", "npm:lodash", "--respect-goprivate"],
+    );
+    let json2 = run(
+        "json",
+        &["--exclude-package", "npm:lodash", "--respect-goprivate"],
+    );
+    let strict = run("json", &["--only-verified-public", "--respect-goprivate"]);
+    trap.stop.store(true, Ordering::Relaxed);
+    let _ = trap.handle.join();
+
+    assert!(
+        !trap.hit.load(Ordering::Relaxed),
+        "dry-run must make zero HTTP requests"
+    );
+    assert!(
+        !custom_out.exists(),
+        "dry-run must not create --output file"
+    );
+    assert_eq!(
+        fs::read_to_string(&default_cache).ok().as_deref(),
+        Some("sentinel-unchanged\n")
+    );
+
+    let (Ok(t1), Ok(t2), Ok(j1), Ok(j2), Ok(st)) = (text1, text2, json1, json2, strict) else {
+        return;
+    };
+    assert_eq!(t1.status.code(), Some(0));
+    assert_eq!(t1.stdout, t2.stdout);
+    let t_out = String::from_utf8_lossy(&t1.stdout);
+    let t_err = String::from_utf8_lossy(&t1.stderr);
+    assert!(
+        t_out.contains("Would query OSV.dev: 3 unique package(s)"),
+        "{t_out}"
+    );
+    assert!(t_out.contains("Skipped non-public: 1 (non_public_origin=1, unlisted_os_distro=0, unknown_origin_only_verified_public=0)"), "{t_out}");
+    assert!(
+        t_out.contains("Skipped by policy: 3 (excluded_by_policy=3)"),
+        "{t_out}"
+    );
+    assert!(
+        !t_err.contains("[advisories].public_registries"),
+        "unexpected mirror hint when some packages were queried: {t_err}"
+    );
+    for blocked in ["acme-internal", "github.com/acme/svc", "priv-git", "lodash"] {
+        assert!(
+            !t_out.contains(blocked),
+            "stdout leaked `{blocked}`: {t_out}"
+        );
+        assert!(
+            !t_err.contains(blocked),
+            "stderr leaked `{blocked}`: {t_err}"
+        );
+    }
+    assert_eq!(j1.status.code(), Some(0));
+    assert_eq!(st.status.code(), Some(0));
+    assert_dry_run_workspace_json(&j1.stdout, &j2.stdout, &st.stdout);
+}
+
+fn write_dry_run_image_fixture(root: &std::path::Path) -> std::path::PathBuf {
+    let layer = build_ustar_tar(&[
+        ("etc/os-release", b"ID=acme-linux\nVERSION_ID=2026\n"),
+        ("lib/apk/db/installed", b"P:acme-os\nV:1.0.0\n\n"),
+        (
+            "app/node_modules/priv-nm/package.json",
+            br#"{"name":"priv-nm","version":"1.0.0","private":true}"#,
+        ),
+        (
+            "app/Cargo.lock",
+            b"[[package]]\nname = \"serde\"\nversion = \"1.0.200\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n[[package]]\nname = \"blocked-rs\"\nversion = \"0.1.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n",
+        ),
+    ]);
+    let manifest = br#"[{"Config":"cfg.json","RepoTags":["dry:1"],"Layers":["l1.tar"]}]"#;
+    let outer = build_ustar_tar(&[
+        ("l1.tar", &layer),
+        ("cfg.json", br"{}"),
+        ("manifest.json", manifest),
+    ]);
+    let archive = root.join("dry.tar");
+    assert!(fs::write(&archive, outer).is_ok());
+    assert!(
+        fs::write(
+            root.join("uirapia.toml"),
+            "[advisories]\nexclude_packages = [\"cargo:blocked-rs\"]\n"
+        )
+        .is_ok()
+    );
+    archive
+}
+
+#[test]
+fn cli_advisories_sync_dry_run_image_and_mirror_hint() {
+    use std::sync::atomic::Ordering;
+
+    let Ok(dir) = TempDir::new() else {
+        return;
+    };
+    let archive = write_dry_run_image_fixture(dir.path());
+    let Some(trap) = spawn_dry_run_trap_server() else {
+        return;
+    };
+    let api_url = format!("http://{}/v1", trap.addr);
+    let img_json = Command::new(uirapia_bin())
+        .args(["advisories", "sync", "--image"])
+        .arg(&archive)
+        .args(["--dry-run", "--format", "json", "--api-url", &api_url])
+        .output();
+    let img_text = Command::new(uirapia_bin())
+        .args(["advisories", "sync", "--image"])
+        .arg(&archive)
+        .args(["--dry-run", "--format", "text", "--api-url", &api_url])
+        .output();
+    trap.stop.store(true, Ordering::Relaxed);
+    let _ = trap.handle.join();
+    assert!(!trap.hit.load(Ordering::Relaxed));
+    if let Ok(out) = img_json {
+        assert_eq!(out.status.code(), Some(0));
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let parsed: serde_json::Value = serde_json::from_str(&stdout).unwrap_or_default();
+        assert_eq!(
+            parsed
+                .pointer("/dry_run")
+                .and_then(serde_json::Value::as_bool),
+            Some(true)
+        );
+        assert_eq!(
+            parsed
+                .pointer("/source_kind")
+                .and_then(serde_json::Value::as_str),
+            Some("image")
+        );
+        assert_eq!(
+            parsed
+                .pointer("/unique_packages_queried")
+                .and_then(serde_json::Value::as_u64),
+            Some(1)
+        );
+        assert_eq!(
+            parsed
+                .pointer("/skipped_reasons/unlisted_os_distro")
+                .and_then(serde_json::Value::as_u64),
+            Some(1)
+        );
+        assert_eq!(
+            parsed
+                .pointer("/skipped_reasons/non_public_origin")
+                .and_then(serde_json::Value::as_u64),
+            Some(1)
+        );
+        assert_eq!(
+            parsed
+                .pointer("/skipped_reasons/excluded_by_policy")
+                .and_then(serde_json::Value::as_u64),
+            Some(1)
+        );
+        for blocked in ["acme-linux", "acme-os", "priv-nm", "blocked-rs"] {
+            assert!(!stdout.contains(blocked), "leaked `{blocked}`: {stdout}");
+        }
+    }
+    if let Ok(out) = img_text {
+        assert_eq!(out.status.code(), Some(0));
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(stdout.contains("Dry run: 1 layer(s)"), "{stdout}");
+        assert!(stdout.contains("unlisted_os_distro=1"), "{stdout}");
+        assert!(
+            stdout.contains("crates.io  serde  1.0.200  [verified_public]"),
+            "{stdout}"
+        );
+    }
+}
+
+#[test]
+fn cli_advisories_sync_dry_run_mirror_hint_boundaries() {
+    let Ok(mirror_dir) = TempDir::new() else {
+        return;
+    };
+    assert!(
+        fs::write(
+            mirror_dir.path().join("Cargo.lock"),
+            "[[package]]\nname = \"mirrored\"\nversion = \"1.0.0\"\nsource = \"registry+https://proxy.corp.example/index\"\n"
+        )
+        .is_ok()
+    );
+    let mirror_out = Command::new(uirapia_bin())
+        .args(["advisories", "sync", "--dry-run", "--format", "json"])
+        .arg(mirror_dir.path())
+        .output();
+    if let Ok(out) = mirror_out {
+        assert_eq!(out.status.code(), Some(0));
+        assert!(serde_json::from_slice::<serde_json::Value>(&out.stdout).is_ok());
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains("[advisories].public_registries"));
+        assert!(!stderr.contains("mirrored"));
+    }
+
+    let Ok(empty_dir) = TempDir::new() else {
+        return;
+    };
+    let empty_out = Command::new(uirapia_bin())
+        .args(["advisories", "sync", "--dry-run", "--format", "json"])
+        .arg(empty_dir.path())
+        .output();
+    if let Ok(out) = empty_out {
+        assert_eq!(out.status.code(), Some(0));
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !stderr.contains("[advisories].public_registries"),
+            "unexpected mirror hint on empty workspace: {stderr}"
+        );
+    }
+}
+
+#[test]
+fn cli_advisories_sync_dry_run_fails_closed_on_invalid_inputs() {
+    for bad_args in [
+        vec!["advisories", "sync", "--format", "json"],
+        vec![
+            "advisories",
+            "sync",
+            "--dry-run",
+            "--api-url",
+            "http://evil.example/v1",
+        ],
+        vec![
+            "advisories",
+            "sync",
+            "--dry-run",
+            "--exclude-package",
+            "bad:foo",
+        ],
+    ] {
+        let out = Command::new(uirapia_bin()).args(bad_args).output();
+        assert!(out.is_ok_and(|o| o.status.code() == Some(2) && o.stdout.is_empty()));
+    }
+    #[cfg(unix)]
+    {
+        let Ok(sym_dir) = TempDir::new() else {
+            return;
+        };
+        let Ok(src_dir) = TempDir::new() else {
+            return;
+        };
+        let archive = write_dry_run_image_fixture(src_dir.path());
+        let sym_archive = sym_dir.path().join("dry.tar");
+        assert!(fs::copy(&archive, &sym_archive).is_ok());
+        assert!(
+            std::os::unix::fs::symlink(
+                sym_dir.path().join("missing.toml"),
+                sym_dir.path().join("uirapia.toml")
+            )
+            .is_ok()
+        );
+        let out = Command::new(uirapia_bin())
+            .args(["advisories", "sync", "--image"])
+            .arg(&sym_archive)
+            .arg("--dry-run")
+            .output();
+        assert!(out.is_ok_and(|o| o.status.code() == Some(2) && o.stdout.is_empty()));
+    }
+}
+
 #[test]
 fn cli_sbom_cyclonedx_and_openvex_bidirectional_baseline_work_end_to_end() {
     let Ok(dir) = TempDir::new() else {

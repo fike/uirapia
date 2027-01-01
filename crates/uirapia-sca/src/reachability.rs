@@ -1224,6 +1224,274 @@ fn scan_go_imports<F: FnMut(&str)>(content: &str, emit: &mut F) {
     }
 }
 
+fn jvm_matches_pkg(lower: &str, prefix: &str) -> bool {
+    lower
+        .strip_prefix(prefix)
+        .is_some_and(|rest| rest.is_empty() || rest.starts_with('.'))
+}
+
+fn is_jvm_stdlib_prefix(no_alias: &str) -> bool {
+    [
+        "java.", "javax.", "jakarta.", "kotlin.", "scala.", "sun.", "com.sun.",
+    ]
+    .iter()
+    .any(|prefix| no_alias.starts_with(prefix))
+}
+
+fn emit_jvm_explicit_mappings<F: FnMut(&str)>(lower: &str, emit: &mut F) {
+    const MAPPINGS: &[(&str, &[&str])] = &[
+        ("org.apache.logging.log4j", &["log4j_core", "log4j_api"]),
+        ("org.yaml.snakeyaml", &["snakeyaml"]),
+        ("com.fasterxml.jackson.databind", &["jackson_databind"]),
+        ("com.fasterxml.jackson.core", &["jackson_core"]),
+        ("org.apache.commons.text", &["commons_text"]),
+        ("org.apache.commons.io", &["commons_io"]),
+        ("org.apache.commons.lang3", &["commons_lang3"]),
+        ("org.apache.commons.collections4", &["commons_collections4"]),
+        ("org.apache.commons.collections", &["commons_collections"]),
+        ("org.apache.commons.compress", &["commons_compress"]),
+        (
+            "org.springframework.web",
+            &["spring_webmvc", "spring_web", "spring_beans"],
+        ),
+        (
+            "org.springframework.http",
+            &["spring_webmvc", "spring_web", "spring_beans"],
+        ),
+        (
+            "org.springframework.stereotype",
+            &["spring_webmvc", "spring_web", "spring_beans"],
+        ),
+        ("org.springframework.beans", &["spring_beans"]),
+        ("org.springframework.context", &["spring_beans"]),
+        ("org.springframework.core", &["spring_core"]),
+        (
+            "org.springframework.security",
+            &["spring_security_core", "spring_security_web"],
+        ),
+        (
+            "org.springframework.boot",
+            &["spring_boot", "spring_boot_starter_web"],
+        ),
+    ];
+    for &(prefix, idents) in MAPPINGS {
+        if jvm_matches_pkg(lower, prefix) {
+            for &ident in idents {
+                emit(ident);
+            }
+        }
+    }
+}
+
+fn is_jvm_tld_or_vendor(seg: &str) -> bool {
+    matches!(
+        seg,
+        "com"
+            | "org"
+            | "net"
+            | "io"
+            | "br"
+            | "de"
+            | "uk"
+            | "fr"
+            | "jp"
+            | "edu"
+            | "gov"
+            | "dev"
+            | "app"
+            | "www"
+            | "apache"
+            | "google"
+            | "github"
+            | "eclipse"
+            | "redhat"
+            | "jboss"
+            | "oracle"
+            | "sun"
+            | "ibm"
+            | "microsoft"
+            | "amazon"
+            | "springframework"
+            | "fasterxml"
+            | "codehaus"
+            | "sonatype"
+    )
+}
+
+const JVM_GENERIC_STOPWORDS: &[&str] = &[
+    "adapter",
+    "annotation",
+    "annotations",
+    "api",
+    "async",
+    "auth",
+    "base",
+    "batch",
+    "beans",
+    "boot",
+    "buffer",
+    "builder",
+    "cache",
+    "cert",
+    "channel",
+    "cipher",
+    "client",
+    "cloud",
+    "codec",
+    "common",
+    "commons",
+    "component",
+    "components",
+    "concurrent",
+    "config",
+    "configuration",
+    "connection",
+    "connector",
+    "console",
+    "context",
+    "converter",
+    "cookie",
+    "core",
+    "crypto",
+    "cursor",
+    "data",
+    "date",
+    "decode",
+    "deserializer",
+    "digest",
+    "domain",
+    "driver",
+    "email",
+    "encode",
+    "encoding",
+    "engine",
+    "entities",
+    "entity",
+    "error",
+    "errors",
+    "event",
+    "events",
+    "exception",
+    "exceptions",
+    "extension",
+    "extensions",
+    "factory",
+    "file",
+    "files",
+    "filter",
+    "format",
+    "formatter",
+    "frame",
+    "framework",
+    "graphql",
+    "handler",
+    "helper",
+    "helpers",
+    "html",
+    "http",
+    "https",
+    "impl",
+    "index",
+    "internal",
+    "jdbc",
+    "json",
+    "lang",
+    "library",
+    "libs",
+    "log",
+    "logger",
+    "logging",
+    "mail",
+    "manager",
+    "mapper",
+    "math",
+    "message",
+    "messages",
+    "messaging",
+    "metrics",
+    "mock",
+    "model",
+    "models",
+    "module",
+    "modules",
+    "network",
+    "packet",
+    "parser",
+    "path",
+    "platform",
+    "plugin",
+    "plugins",
+    "pool",
+    "protocol",
+    "provider",
+    "proxy",
+    "query",
+    "queue",
+    "reader",
+    "reflect",
+    "reflection",
+    "registry",
+    "render",
+    "repo",
+    "repository",
+    "resolver",
+    "rest",
+    "runtime",
+    "schedule",
+    "scheduler",
+    "schema",
+    "search",
+    "security",
+    "serializer",
+    "server",
+    "service",
+    "services",
+    "servlet",
+    "session",
+    "shared",
+    "soap",
+    "socket",
+    "spi",
+    "sql",
+    "starter",
+    "storage",
+    "store",
+    "stream",
+    "streams",
+    "support",
+    "task",
+    "tasks",
+    "telemetry",
+    "template",
+    "templates",
+    "test",
+    "testing",
+    "text",
+    "time",
+    "tool",
+    "tools",
+    "trace",
+    "tracing",
+    "transport",
+    "type",
+    "types",
+    "util",
+    "utils",
+    "validation",
+    "validator",
+    "value",
+    "values",
+    "view",
+    "web",
+    "writer",
+    "xml",
+    "yaml",
+];
+
+fn is_jvm_generic_stopword(seg: &str) -> bool {
+    JVM_GENERIC_STOPWORDS.binary_search(&seg).is_ok()
+}
+
 fn emit_jvm_import_path<F: FnMut(&str)>(raw_path: &str, emit: &mut F) {
     let no_alias = raw_path
         .split(" as ")
@@ -1231,32 +1499,33 @@ fn emit_jvm_import_path<F: FnMut(&str)>(raw_path: &str, emit: &mut F) {
         .unwrap_or(raw_path)
         .trim_end_matches(';')
         .trim();
-    if no_alias.is_empty() || no_alias.starts_with("java.") || no_alias.starts_with("javax.") {
+    if no_alias.is_empty() || is_jvm_stdlib_prefix(no_alias) {
         return;
     }
     let lower = no_alias.to_ascii_lowercase();
-    if lower.contains("org.apache.logging.log4j") {
-        emit("log4j_core");
-        emit("log4j_api");
-    }
-    if lower.contains("org.yaml.snakeyaml") {
-        emit("snakeyaml");
-    }
-    if lower.contains("com.fasterxml.jackson.databind") {
-        emit("jackson_databind");
-    }
-    if lower.contains("org.apache.commons.text") {
-        emit("commons_text");
-    }
-    if lower.contains("org.springframework") {
-        emit("spring_beans");
-        emit("spring_webmvc");
-    }
-    for seg in lower.split('.') {
-        if !seg.is_empty()
-            && !matches!(seg, "com" | "org" | "net" | "io" | "br" | "*" | "_")
-            && seg.chars().all(is_ident_char)
+    emit_jvm_explicit_mappings(&lower, emit);
+
+    let mut pkg_segs: Vec<String> = Vec::new();
+    for seg in no_alias.split('.') {
+        if seg.is_empty()
+            || matches!(seg, "*" | "_")
+            || seg.as_bytes().first().is_some_and(u8::is_ascii_uppercase)
+            || !seg.chars().all(is_ident_char)
         {
+            break;
+        }
+        pkg_segs.push(seg.to_ascii_lowercase());
+    }
+    for pair in pkg_segs.windows(2) {
+        if let [a, b] = pair
+            && !is_jvm_tld_or_vendor(a)
+            && (a == "commons" || !is_jvm_generic_stopword(a) || !is_jvm_generic_stopword(b))
+        {
+            emit_joined_normalized(a, "_", b, emit);
+        }
+    }
+    for seg in &pkg_segs {
+        if seg.len() >= 4 && !is_jvm_tld_or_vendor(seg) && !is_jvm_generic_stopword(seg) {
             emit_normalized(seg, emit);
         }
     }
@@ -1816,5 +2085,101 @@ mod tests {
         let findings = crate::scan_workspace(&files, None).unwrap_or_default();
         assert_eq!(findings.len(), 1);
         assert_eq!(findings.first().and_then(|f| f.reachable), Some(false));
+    }
+
+    #[test]
+    fn java_import_reachability_filters_generic_segments_and_keeps_real_artifacts() {
+        let mut imps = BTreeSet::new();
+        for stmt in [
+            "import org.apache.logging.log4j.LogManager;\n",
+            "import org.apache.commons.text.StringSubstitutor;\n",
+            "import com.fasterxml.jackson.databind.ObjectMapper;\n",
+            "import org.yaml.snakeyaml.{Yaml, DumperOptions};\n",
+            "import org.springframework.web.servlet.DispatcherServlet;\n",
+            "import org.apache.commons.util.Foo;\n",
+            "import jakarta.servlet.http.HttpServlet;\n",
+            "import kotlin.collections.List;\n",
+        ] {
+            scan_java_imports(stmt, &mut |s| {
+                imps.insert(s.to_string());
+            });
+        }
+        for expected in [
+            "log4j_core",
+            "commons_text",
+            "jackson_databind",
+            "snakeyaml",
+            "spring_webmvc",
+        ] {
+            assert!(imps.contains(expected), "expected `{expected}` in {imps:?}");
+        }
+        for noise in [
+            "apache",
+            "logging",
+            "util",
+            "core",
+            "client",
+            "api",
+            "common",
+            "commons",
+            "internal",
+            "logmanager",
+            "foo",
+            "servlet",
+            "jakarta",
+            "kotlin",
+        ] {
+            assert!(
+                !imps.contains(noise),
+                "generic token `{noise}` must not be emitted: {imps:?}"
+            );
+        }
+
+        let adv_json = r#"[
+            {"package":"apache","ecosystem":"maven","fixed_version":"2.0.0","cve":"CVE-2026-0001","severity":"high","epss":0.1,"kev":false,"summary":"test"},
+            {"package":"util","ecosystem":"maven","fixed_version":"2.0.0","cve":"CVE-2026-0002","severity":"high","epss":0.1,"kev":false,"summary":"test"},
+            {"package":"core","ecosystem":"maven","fixed_version":"2.0.0","cve":"CVE-2026-0003","severity":"high","epss":0.1,"kev":false,"summary":"test"},
+            {"package":"client","ecosystem":"maven","fixed_version":"2.0.0","cve":"CVE-2026-0004","severity":"high","epss":0.1,"kev":false,"summary":"test"},
+            {"package":"commons-text","ecosystem":"maven","fixed_version":"1.10.0","cve":"CVE-2022-42889","severity":"critical","epss":0.1,"kev":false,"summary":"test"}
+        ]"#;
+        let Ok(mut tmp) = tempfile::NamedTempFile::new() else {
+            return;
+        };
+        assert!(std::io::Write::write_all(&mut tmp, adv_json.as_bytes()).is_ok());
+
+        let pom = r"
+<project><dependencies>
+  <dependency><groupId>com.example</groupId><artifactId>apache</artifactId><version>1.0.0</version></dependency>
+  <dependency><groupId>com.example</groupId><artifactId>util</artifactId><version>1.0.0</version></dependency>
+  <dependency><groupId>com.example</groupId><artifactId>core</artifactId><version>1.0.0</version></dependency>
+  <dependency><groupId>com.example</groupId><artifactId>client</artifactId><version>1.0.0</version></dependency>
+  <dependency><groupId>org.apache.commons</groupId><artifactId>commons-text</artifactId><version>1.9</version></dependency>
+</dependencies></project>
+";
+        let files = vec![
+            ScannedFile {
+                abs_path: PathBuf::from("pom.xml"),
+                rel_path: PathBuf::from("pom.xml"),
+                content: pom.to_string(),
+                line_index: LineIndex::lazy(),
+            },
+            ScannedFile {
+                abs_path: PathBuf::from("App.java"),
+                rel_path: PathBuf::from("App.java"),
+                content: "import org.apache.commons.util.Foo;\n".to_string(),
+                line_index: LineIndex::lazy(),
+            },
+        ];
+        let res = crate::scan_workspace(&files, Some(tmp.path()));
+        assert!(res.is_ok(), "scan_workspace failed: {res:?}");
+        let findings = res.unwrap_or_default();
+        assert_eq!(findings.len(), 5, "got: {findings:?}");
+        for f in &findings {
+            assert_eq!(
+                f.reachable,
+                Some(false),
+                "unrelated artifact must not be marked reachable: {f:?}"
+            );
+        }
     }
 }

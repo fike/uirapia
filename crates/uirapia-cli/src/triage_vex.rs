@@ -1098,4 +1098,76 @@ mod tests {
             assert!(!baseline_path.exists());
         }
     }
+
+    #[test]
+    fn fix_evidence_token_matchers_cover_all_boundaries() {
+        let max_sha = "a1".repeat(20);
+        let too_long_sha = "a".repeat(40) + "1";
+        for valid in [
+            "deadbe0",
+            "a1b2c3d",
+            "ABCDEF0",
+            "sha:deadbe0",
+            "rev:012345a",
+            max_sha.as_str(),
+        ] {
+            assert!(is_hex_sha_token(valid), "expected sha `{valid}`");
+        }
+        for invalid in [
+            "1234567",
+            "abcdefa",
+            "abc123",
+            too_long_sha.as_str(),
+            "xyz1234",
+            "123456z",
+        ] {
+            assert!(!is_hex_sha_token(invalid), "rejected sha `{invalid}`");
+        }
+
+        for valid in [
+            "#1",
+            "#422",
+            "CVE-2025-1234",
+            "cve-2025-12345",
+            "GHSA-abcd",
+            "GHSA-abcd-1234-ef56",
+            "AB-1",
+            "SEC-42",
+            "ABCDEFGHIJ-99",
+        ] {
+            assert!(is_issue_or_advisory_ref(valid), "expected ref `{valid}`");
+        }
+        for invalid in [
+            "#",
+            "#12a",
+            "CVE-2025",
+            "CVE-2025-1234-1",
+            "CVE-202-1234",
+            "CVE-202a-1234",
+            "CVE-2025-123",
+            "CVE-2025-123a",
+            "GHSA-abc",
+            "GHSA-ab_d-1234",
+            "A-1",
+            "ABCDEFGHIJK-1",
+            "A1-1",
+            "SEC-",
+            "SEC-12a",
+        ] {
+            assert!(
+                !is_issue_or_advisory_ref(invalid),
+                "rejected ref `{invalid}`"
+            );
+        }
+
+        for valid in ["1.2.3", "v1.2", "V2.0", "1.2.3-rc1", "v2.0.0+build"] {
+            assert!(is_version_token(valid), "expected version `{valid}`");
+        }
+        for invalid in [
+            "1.2", "v1", "1.2.", ".1.2", "v.2", "v1.", "1..2", "1a.2.3", "v1a.2", "1.2b.3",
+            "v1.2b", "1.2.a", "1.2.3.4", "v1.2.3.4",
+        ] {
+            assert!(!is_version_token(invalid), "rejected version `{invalid}`");
+        }
+    }
 }

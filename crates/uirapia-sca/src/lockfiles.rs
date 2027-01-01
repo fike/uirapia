@@ -11,8 +11,11 @@ use serde_json::{Map, Value};
 use uirapia_core::{ScannedFile, SourcePosition};
 
 use crate::js_lockfiles::{
-    parse_bun_lock_graph, parse_pnpm_lock_yaml_graph, parse_yarn_lock_graph,
+    classify_npm_registry_url, is_non_public_npm_protocol, parse_bun_lock_graph,
+    parse_pnpm_lock_yaml_graph, parse_yarn_lock_graph, upsert_parsed_dep,
 };
+
+const MAX_BUNDLE_PARENT_DEPTH: usize = 32;
 
 pub(crate) const MAX_LOCKFILE_DEPENDENCIES: usize = 100_000;
 pub(crate) const MAX_LOCKFILE_EDGES: usize = 65_536;
@@ -540,54 +543,170 @@ fn record_json_dep_edges(
     }
 }
 
+fn is_npm_bundled(entry: &Value) -> bool {
+    entry.get("inBundle").and_then(Value::as_bool) == Some(true)
+        || entry.get("bundled").and_then(Value::as_bool) == Some(true)
+}
+
+fn is_npm_entry_explicitly_private(entry: &Value) -> bool {
+    entry.get("private").and_then(Value::as_bool) == Some(true)
+        || entry
+            .get("version")
+            .and_then(Value::as_str)
+            .is_some_and(is_non_public_npm_protocol)
+        || entry
+            .get("from")
+            .and_then(Value::as_str)
+            .is_some_and(is_non_public_npm_protocol)
+}
+
+fn resolve_bundled_parent_origin(
+    key: &str,
+    packages: &Map<String, Value>,
+) -> (OsvQueryEligibility, Option<String>) {
+    let mut cur_key = key;
+    for _ in 0..MAX_BUNDLE_PARENT_DEPTH {
+        let Some((prefix, _)) = cur_key.rsplit_once("node_modules/") else {
+            return (OsvQueryEligibility::NonPublicLocalOrPrivate, None);
+        };
+        let parent_key = prefix.trim_end_matches('/');
+        if parent_key.is_empty() || !parent_key.contains("node_modules/") {
+            return (OsvQueryEligibility::NonPublicLocalOrPrivate, None);
+        }
+        let Some(parent_entry) = packages.get(parent_key) else {
+            return (OsvQueryEligibility::UnknownOrigin, None);
+        };
+        if parent_entry.get("link").and_then(Value::as_bool) == Some(true)
+            || is_npm_entry_explicitly_private(parent_entry)
+        {
+            return (OsvQueryEligibility::NonPublicLocalOrPrivate, None);
+        }
+        match parent_entry.get("resolved") {
+            Some(Value::String(url)) => return classify_npm_registry_url(url),
+            Some(_) if !is_npm_bundled(parent_entry) => {
+                return (OsvQueryEligibility::NonPublicLocalOrPrivate, None);
+            }
+            None if !is_npm_bundled(parent_entry) => {
+                return (OsvQueryEligibility::UnknownOrigin, None);
+            }
+            _ => cur_key = parent_key,
+        }
+    }
+    (OsvQueryEligibility::NonPublicLocalOrPrivate, None)
+}
+
+fn classify_npm_package_entry(
+    key: &str,
+    entry: &Value,
+    packages: &Map<String, Value>,
+) -> (OsvQueryEligibility, Option<String>) {
+    if is_npm_entry_explicitly_private(entry) {
+        return (OsvQueryEligibility::NonPublicLocalOrPrivate, None);
+    }
+    match entry.get("resolved") {
+        Some(Value::String(url)) => classify_npm_registry_url(url),
+        Some(_) => {
+            if is_npm_bundled(entry) {
+                resolve_bundled_parent_origin(key, packages)
+            } else {
+                (OsvQueryEligibility::NonPublicLocalOrPrivate, None)
+            }
+        }
+        None => {
+            if is_npm_bundled(entry) {
+                resolve_bundled_parent_origin(key, packages)
+            } else {
+                (OsvQueryEligibility::UnknownOrigin, None)
+            }
+        }
+    }
+}
+
+fn classify_npm_v1_entry(
+    entry: &Value,
+    parent_origin: Option<&(OsvQueryEligibility, Option<String>)>,
+) -> (OsvQueryEligibility, Option<String>) {
+    if is_npm_entry_explicitly_private(entry) {
+        return (OsvQueryEligibility::NonPublicLocalOrPrivate, None);
+    }
+    match entry.get("resolved") {
+        Some(Value::String(url)) => classify_npm_registry_url(url),
+        Some(_) => {
+            if is_npm_bundled(entry) {
+                parent_origin
+                    .cloned()
+                    .unwrap_or((OsvQueryEligibility::NonPublicLocalOrPrivate, None))
+            } else {
+                (OsvQueryEligibility::NonPublicLocalOrPrivate, None)
+            }
+        }
+        None => {
+            if is_npm_bundled(entry) {
+                parent_origin
+                    .cloned()
+                    .unwrap_or((OsvQueryEligibility::NonPublicLocalOrPrivate, None))
+            } else {
+                (OsvQueryEligibility::UnknownOrigin, None)
+            }
+        }
+    }
+}
+
+struct NpmV1Ctx<'a> {
+    file: &'a ScannedFile,
+    offsets: &'a HashMap<String, Vec<(Option<String>, usize)>>,
+    seen: &'a mut HashMap<(String, String), usize>,
+    graph: &'a mut ParsedLockfile,
+}
+
 fn collect_npm_deps_tree(
-    file: &ScannedFile,
-    offsets: &HashMap<String, Vec<(Option<String>, usize)>>,
+    ctx: &mut NpmV1Ctx<'_>,
     deps_map: &Map<String, Value>,
     parent_pkg: Option<&str>,
-    seen: &mut BTreeSet<(String, String)>,
-    graph: &mut ParsedLockfile,
+    parent_origin: Option<&(OsvQueryEligibility, Option<String>)>,
     depth: usize,
 ) {
-    if depth > 16 || graph.deps.len() >= MAX_LOCKFILE_DEPENDENCIES {
+    if depth > 16 || ctx.graph.deps.len() >= MAX_LOCKFILE_DEPENDENCIES {
         return;
     }
     for (pkg_name, entry) in deps_map {
-        if graph.deps.len() >= MAX_LOCKFILE_DEPENDENCIES {
+        if ctx.graph.deps.len() >= MAX_LOCKFILE_DEPENDENCIES {
             break;
         }
         match parent_pkg {
             None => {
-                graph.direct_roots.insert(pkg_name.clone());
+                ctx.graph.direct_roots.insert(pkg_name.clone());
             }
             Some(parent) => {
-                push_edge(&mut graph.edges, parent, pkg_name);
+                push_edge(&mut ctx.graph.edges, parent, pkg_name);
             }
         }
-        record_json_dep_edges(entry, pkg_name, &["requires"], &mut graph.edges);
+        record_json_dep_edges(entry, pkg_name, &["requires"], &mut ctx.graph.edges);
+        let origin = classify_npm_v1_entry(entry, parent_origin);
         if let Some(ver) = entry.get("version").and_then(Value::as_str)
             && !pkg_name.is_empty()
             && !ver.is_empty()
-            && seen.insert((pkg_name.clone(), ver.to_string()))
         {
-            graph.deps.push(ParsedDependency {
-                name: pkg_name.clone(),
-                osv_package: None,
-                version: ver.to_string(),
-                ecosystem: "npm",
-                pos: lookup_indexed_pos(file, offsets, pkg_name, ver),
-                osv_eligibility: OsvQueryEligibility::UnknownOrigin,
-                registry_url: None,
-            });
+            upsert_parsed_dep(
+                ctx.seen,
+                &mut ctx.graph.deps,
+                ParsedDependency {
+                    name: pkg_name.clone(),
+                    osv_package: None,
+                    version: ver.to_string(),
+                    ecosystem: "npm",
+                    pos: lookup_indexed_pos(ctx.file, ctx.offsets, pkg_name, ver),
+                    osv_eligibility: origin.0,
+                    registry_url: origin.1.clone(),
+                },
+            );
         }
         if let Some(nested) = entry.get("dependencies").and_then(Value::as_object) {
             collect_npm_deps_tree(
-                file,
-                offsets,
+                ctx,
                 nested,
                 Some(pkg_name.as_str()),
-                seen,
-                graph,
+                Some(&origin),
                 depth + 1,
             );
         }
@@ -600,7 +719,11 @@ fn parse_package_lock_json_graph(file: &ScannedFile) -> ParsedLockfile {
     };
     let offsets = index_json_version_offsets(&file.content);
     let mut graph = ParsedLockfile::default();
-    let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut seen: HashMap<(String, String), usize> = HashMap::new();
+    let has_packages = root
+        .get("packages")
+        .and_then(Value::as_object)
+        .is_some_and(|p| !p.is_empty());
 
     if let Some(packages) = root.get("packages").and_then(Value::as_object) {
         if let Some(root_entry) = packages.get("") {
@@ -618,9 +741,6 @@ fn parse_package_lock_json_graph(file: &ScannedFile) -> ParsedLockfile {
             }
         }
         for (key, entry) in packages {
-            if graph.deps.len() >= MAX_LOCKFILE_DEPENDENCIES {
-                break;
-            }
             if key.is_empty() || entry.get("link").and_then(Value::as_bool) == Some(true) {
                 continue;
             }
@@ -648,24 +768,33 @@ fn parse_package_lock_json_graph(file: &ScannedFile) -> ParsedLockfile {
                 &["dependencies", "optionalDependencies", "peerDependencies"],
                 &mut graph.edges,
             );
-            if !pkg_name.is_empty()
-                && !ver.is_empty()
-                && seen.insert((pkg_name.to_string(), ver.to_string()))
-            {
-                graph.deps.push(ParsedDependency {
-                    name: pkg_name.to_string(),
-                    osv_package: None,
-                    version: ver.to_string(),
-                    ecosystem: "npm",
-                    pos: lookup_indexed_pos(file, &offsets, key, ver),
-                    osv_eligibility: OsvQueryEligibility::UnknownOrigin,
-                    registry_url: None,
-                });
+            if !pkg_name.is_empty() && !ver.is_empty() {
+                let (osv_eligibility, registry_url) =
+                    classify_npm_package_entry(key, entry, packages);
+                upsert_parsed_dep(
+                    &mut seen,
+                    &mut graph.deps,
+                    ParsedDependency {
+                        name: pkg_name.to_string(),
+                        osv_package: None,
+                        version: ver.to_string(),
+                        ecosystem: "npm",
+                        pos: lookup_indexed_pos(file, &offsets, key, ver),
+                        osv_eligibility,
+                        registry_url,
+                    },
+                );
             }
         }
     }
-    if let Some(deps) = root.get("dependencies").and_then(Value::as_object) {
-        collect_npm_deps_tree(file, &offsets, deps, None, &mut seen, &mut graph, 0);
+    if !has_packages && let Some(deps) = root.get("dependencies").and_then(Value::as_object) {
+        let mut ctx = NpmV1Ctx {
+            file,
+            offsets: &offsets,
+            seen: &mut seen,
+            graph: &mut graph,
+        };
+        collect_npm_deps_tree(&mut ctx, deps, None, None, 0);
     }
     graph
 }
@@ -1666,5 +1795,294 @@ replace (
             go_deps.first().and_then(|d| d.osv_package.as_deref()),
             Some("golang.org/x/crypto")
         );
+    }
+
+    #[test]
+    fn package_lock_v2_classifies_resolved_private_protocols_and_blocks_dual_section_leak() {
+        let lock = r#"{
+  "lockfileVersion": 2,
+  "packages": {
+    "": { "name": "app", "version": "1.0.0" },
+    "packages/local-ws": { "name": "ws-pkg", "version": "1.0.0" },
+    "node_modules/ws-pkg": { "version": "1.0.0", "link": true, "resolved": "packages/local-ws" },
+    "node_modules/empty-ver": { "version": "" },
+    "node_modules/pub-npm": { "version": "1.0.0", "resolved": "https://REGISTRY.NPMJS.ORG:443/pub-npm/-/pub-npm-1.0.0.tgz" },
+    "node_modules/pub-yarn": { "version": "1.0.0", "resolved": "https://registry.yarnpkg.com/pub-yarn/-/pub-yarn-1.0.0.tgz" },
+    "node_modules/mirror-pkg": { "version": "1.0.0", "resolved": "https://artifactory.corp.example/api/npm/npm-virtual/mirror-pkg.tgz" },
+    "node_modules/spoof-host": { "version": "1.0.0", "resolved": "https://registry.npmjs.org.evil.example/spoof.tgz" },
+    "node_modules/bad-port": { "version": "1.0.0", "resolved": "https://registry.npmjs.org:8443/pkg.tgz" },
+    "node_modules/userinfo-url": { "version": "1.0.0", "resolved": "https://user:pass@registry.npmjs.org/pkg.tgz" },
+    "node_modules/http-url": { "version": "1.0.0", "resolved": "http://registry.npmjs.org/pkg.tgz" },
+    "node_modules/git-url": { "version": "1.0.0", "resolved": "git+ssh://git@corp.example/repo.git#abc" },
+    "node_modules/non-str-resolved": { "version": "1.0.0", "resolved": false },
+    "node_modules/priv-flag": { "version": "1.0.0", "private": true, "resolved": "https://registry.npmjs.org/priv-flag/-/priv-flag-1.0.0.tgz" },
+    "node_modules/proto-ver": { "version": "file:../local" },
+    "node_modules/from-proto": { "version": "1.0.0", "from": "git+https://corp.example/repo.git" },
+    "node_modules/unknown-pkg": { "version": "1.0.0" }
+  },
+  "dependencies": {
+    "ws-pkg": { "version": "1.0.0" },
+    "priv-flag": { "version": "1.0.0" },
+    "proto-ver": { "version": "file:../local" }
+  }
+}"#;
+        let deps = parse_package_lock_json(&mem_file("package-lock.json", lock));
+        let find = |name: &str| deps.iter().find(|d| d.name == name);
+        assert!(find("ws-pkg").is_none(), "v2 link leaked: {deps:?}");
+        assert!(
+            find("empty-ver").is_none(),
+            "empty version leaked: {deps:?}"
+        );
+        assert_eq!(
+            find("pub-npm").map(|d| d.osv_eligibility),
+            Some(OsvQueryEligibility::VerifiedPublic)
+        );
+        assert_eq!(
+            find("pub-yarn").map(|d| d.osv_eligibility),
+            Some(OsvQueryEligibility::VerifiedPublic)
+        );
+        let mirror = find("mirror-pkg");
+        assert_eq!(
+            mirror.map(|d| d.osv_eligibility),
+            Some(OsvQueryEligibility::NonPublicLocalOrPrivate)
+        );
+        assert_eq!(
+            mirror.and_then(|d| d.registry_url.as_deref()),
+            Some("https://artifactory.corp.example/api/npm/npm-virtual/mirror-pkg.tgz")
+        );
+        for (host_case, expected_url) in [
+            (
+                "spoof-host",
+                "https://registry.npmjs.org.evil.example/spoof.tgz",
+            ),
+            ("bad-port", "https://registry.npmjs.org:8443/pkg.tgz"),
+        ] {
+            let entry = find(host_case);
+            assert_eq!(
+                entry.map(|d| d.osv_eligibility),
+                Some(OsvQueryEligibility::NonPublicLocalOrPrivate),
+                "expected NonPublicLocalOrPrivate for `{host_case}`: {entry:?}"
+            );
+            assert_eq!(
+                entry.and_then(|d| d.registry_url.as_deref()),
+                Some(expected_url)
+            );
+        }
+        for blocked in [
+            "userinfo-url",
+            "http-url",
+            "git-url",
+            "non-str-resolved",
+            "priv-flag",
+            "proto-ver",
+            "from-proto",
+        ] {
+            let entry = find(blocked);
+            assert_eq!(
+                entry.map(|d| d.osv_eligibility),
+                Some(OsvQueryEligibility::NonPublicLocalOrPrivate),
+                "expected NonPublicLocalOrPrivate for `{blocked}`: {entry:?}"
+            );
+            assert_eq!(entry.and_then(|d| d.registry_url.as_deref()), None);
+        }
+        assert_eq!(
+            find("unknown-pkg").map(|d| d.osv_eligibility),
+            Some(OsvQueryEligibility::UnknownOrigin)
+        );
+    }
+
+    #[test]
+    fn package_lock_v2_inbundle_inherits_parent_eligibility() {
+        let lock_v2 = r#"{
+  "lockfileVersion": 3,
+  "packages": {
+    "node_modules/pub-parent": {
+      "version": "1.0.0",
+      "resolved": "https://registry.npmjs.org/pub-parent/-/pub-parent-1.0.0.tgz"
+    },
+    "node_modules/pub-parent/node_modules/mid-bundle": {
+      "version": "1.0.0",
+      "inBundle": true
+    },
+    "node_modules/pub-parent/node_modules/mid-bundle/node_modules/deep-bundle": {
+      "version": "1.0.0",
+      "bundled": true,
+      "resolved": false
+    },
+    "node_modules/priv-parent": {
+      "version": "1.0.0",
+      "resolved": "https://artifactory.corp.example/api/npm/priv-parent.tgz"
+    },
+    "node_modules/priv-parent/node_modules/priv-child": {
+      "version": "1.0.0",
+      "inBundle": true
+    },
+    "node_modules/priv-parent/node_modules/override-child": {
+      "version": "1.0.0",
+      "inBundle": true,
+      "private": true
+    },
+    "node_modules/unknown-parent": { "version": "1.0.0" },
+    "node_modules/unknown-parent/node_modules/unknown-child": {
+      "version": "1.0.0",
+      "inBundle": true
+    },
+    "node_modules/root-bundle": { "version": "1.0.0", "inBundle": true },
+    "node_modules/orphan/node_modules/orphan-child": {
+      "version": "1.0.0",
+      "inBundle": true
+    },
+    "packages/ws/node_modules/ws-child": { "version": "1.0.0", "inBundle": true }
+  }
+}"#;
+        let deps = parse_package_lock_json(&mem_file("package-lock.json", lock_v2));
+        let find = |name: &str| deps.iter().find(|d| d.name == name);
+        assert_eq!(
+            find("mid-bundle").map(|d| d.osv_eligibility),
+            Some(OsvQueryEligibility::VerifiedPublic)
+        );
+        assert_eq!(
+            find("deep-bundle").map(|d| d.osv_eligibility),
+            Some(OsvQueryEligibility::VerifiedPublic)
+        );
+        assert_eq!(
+            find("priv-child").and_then(|d| d.registry_url.as_deref()),
+            Some("https://artifactory.corp.example/api/npm/priv-parent.tgz")
+        );
+        assert_eq!(
+            find("override-child").map(|d| d.osv_eligibility),
+            Some(OsvQueryEligibility::NonPublicLocalOrPrivate)
+        );
+        assert_eq!(
+            find("override-child").and_then(|d| d.registry_url.as_deref()),
+            None
+        );
+        assert_eq!(
+            find("unknown-child").map(|d| d.osv_eligibility),
+            Some(OsvQueryEligibility::UnknownOrigin)
+        );
+        assert_eq!(
+            find("orphan-child").map(|d| d.osv_eligibility),
+            Some(OsvQueryEligibility::UnknownOrigin)
+        );
+        assert_eq!(
+            find("root-bundle").map(|d| d.osv_eligibility),
+            Some(OsvQueryEligibility::NonPublicLocalOrPrivate)
+        );
+        assert_eq!(
+            find("ws-child").map(|d| d.osv_eligibility),
+            Some(OsvQueryEligibility::NonPublicLocalOrPrivate)
+        );
+    }
+
+    #[test]
+    fn package_lock_v1_tree_classifies_origins() {
+        let lock_v1 = r#"{
+  "lockfileVersion": 1,
+  "packages": {},
+  "dependencies": {
+    "pub-v1": {
+      "version": "1.0.0",
+      "resolved": "https://registry.npmjs.org/pub-v1/-/pub-v1-1.0.0.tgz",
+      "dependencies": {
+        "b-v1": { "version": "1.0.0", "bundled": true },
+        "b-false": { "version": "1.0.0", "bundled": true, "resolved": false }
+      }
+    },
+    "non-str-v1": { "version": "1.0.0", "resolved": 42 },
+    "top-bundled-v1": { "version": "1.0.0", "bundled": true },
+    "priv-v1": { "version": "1.0.0", "private": true },
+    "plain-v1": { "version": "1.0.0" }
+  }
+}"#;
+        let v1 = parse_package_lock_json(&mem_file("package-lock.json", lock_v1));
+        let fv1 = |name: &str| v1.iter().find(|d| d.name == name);
+        assert_eq!(
+            fv1("b-v1").map(|d| d.osv_eligibility),
+            Some(OsvQueryEligibility::VerifiedPublic)
+        );
+        assert_eq!(
+            fv1("b-false").map(|d| d.osv_eligibility),
+            Some(OsvQueryEligibility::VerifiedPublic)
+        );
+        assert_eq!(
+            fv1("non-str-v1").map(|d| d.osv_eligibility),
+            Some(OsvQueryEligibility::NonPublicLocalOrPrivate)
+        );
+        assert_eq!(
+            fv1("top-bundled-v1").map(|d| d.osv_eligibility),
+            Some(OsvQueryEligibility::NonPublicLocalOrPrivate)
+        );
+        assert_eq!(
+            fv1("priv-v1").map(|d| d.osv_eligibility),
+            Some(OsvQueryEligibility::NonPublicLocalOrPrivate)
+        );
+        assert_eq!(
+            fv1("plain-v1").map(|d| d.osv_eligibility),
+            Some(OsvQueryEligibility::UnknownOrigin)
+        );
+    }
+
+    #[test]
+    fn package_lock_bundled_parent_handles_link_non_str_and_max_depth() {
+        use std::fmt::Write as _;
+
+        let mut pkgs = String::from(
+            r#""node_modules/lnk":{"version":"1.0.0","link":true,"resolved":"https://registry.npmjs.org/x.tgz"},
+"node_modules/lnk/node_modules/lnk-child":{"version":"1.0.0","inBundle":true},
+"node_modules/pw":{"version":"1.0.0","resolved":"https://registry.npmjs.org/pw.tgz"},
+"node_modules/pw/node_modules/bad":{"version":"1.0.0","resolved":false},
+"node_modules/pw/node_modules/bad/node_modules/bad-child":{"version":"1.0.0","inBundle":true}"#,
+        );
+        let mut path = String::from("node_modules/d0");
+        let _ = write!(
+            pkgs,
+            ",\n\"{path}\":{{\"version\":\"1.0.0\",\"resolved\":\"https://registry.npmjs.org/d0.tgz\"}}"
+        );
+        for i in 1..=(MAX_BUNDLE_PARENT_DEPTH + 2) {
+            let _ = write!(path, "/node_modules/d{i}");
+            let _ = write!(
+                pkgs,
+                ",\n\"{path}\":{{\"version\":\"1.0.0\",\"inBundle\":true}}"
+            );
+        }
+        let json = format!("{{\"packages\":{{{pkgs}}}}}");
+        let deps = parse_package_lock_json(&mem_file("package-lock.json", &json));
+        let find = |name: &str| deps.iter().find(|d| d.name == name);
+        assert_eq!(
+            find("lnk-child").map(|d| d.osv_eligibility),
+            Some(OsvQueryEligibility::NonPublicLocalOrPrivate)
+        );
+        assert_eq!(
+            find("bad-child").map(|d| d.osv_eligibility),
+            Some(OsvQueryEligibility::NonPublicLocalOrPrivate)
+        );
+        let deep_name = format!("d{}", MAX_BUNDLE_PARENT_DEPTH + 2);
+        assert_eq!(
+            find(&deep_name).map(|d| d.osv_eligibility),
+            Some(OsvQueryEligibility::NonPublicLocalOrPrivate)
+        );
+
+        let false_bundled = r#"{"packages":{
+"node_modules/pub":{"version":"1.0.0","resolved":"https://registry.npmjs.org/pub.tgz"},
+"node_modules/pub/node_modules/mid":{"version":"1.0.0","inBundle":true,"resolved":false},
+"node_modules/pub/node_modules/mid/node_modules/leaf":{"version":"1.0.0","inBundle":true}}}"#;
+        let fb = parse_package_lock_json(&mem_file("package-lock.json", false_bundled));
+        assert_eq!(
+            fb.iter()
+                .find(|d| d.name == "leaf")
+                .map(|d| d.osv_eligibility),
+            Some(OsvQueryEligibility::VerifiedPublic)
+        );
+
+        // Verify v1 `collect_npm_deps_tree` depth boundary (depth 16 / `d17` accepted, depth 17 / `d18` skipped).
+        let mut tree = String::from(r#"{"d18":{"version":"1.0.0"}}"#);
+        for d in (1..=17).rev() {
+            tree = format!("{{\"d{d}\":{{\"version\":\"1.0.0\",\"dependencies\":{tree}}}}}");
+        }
+        let v1_deep = format!("{{\"lockfileVersion\":1,\"dependencies\":{tree}}}");
+        let deep_deps = parse_package_lock_json(&mem_file("package-lock.json", &v1_deep));
+        assert!(deep_deps.iter().any(|d| d.name == "d17"));
+        assert!(!deep_deps.iter().any(|d| d.name == "d18"));
     }
 }

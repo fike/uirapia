@@ -113,4 +113,39 @@ fuzz_target!(|data: &[u8]| {
     .collect();
 
     let _ = collect_lockfile_components(&prefixed_python);
+
+    let prefixed_js: Vec<ScannedFile> = [
+        (
+            "package-lock.json",
+            format!(
+                "{{\"packages\":{{\"node_modules/a\":{{\"version\":\"1.0.0\",\"resolved\":\"{content}\"}},\"node_modules/a/node_modules/b\":{{\"version\":\"1.0.0\",\"inBundle\":true}}}}}}"
+            ),
+        ),
+        (
+            "pnpm-lock.yaml",
+            format!("packages:\n  a@1.0.0:\n    resolution: {{{content}}}\n"),
+        ),
+        (
+            "pnpm-lock.yaml",
+            format!("packages:\n  a@1.0.0:\n    resolution:\n      {content}\n"),
+        ),
+        (
+            "yarn.lock",
+            format!("\"a@patch:a@{content}#p\":\n  version: 1.0.0\n  resolution: \"a@patch:a@{content}#p\"\n"),
+        ),
+        (
+            "bun.lock",
+            format!("{{\"packages\":{{\"a\":[\"a@1.0.0\",\"{content}\",{{}},\"\"]}}}}"),
+        ),
+    ]
+    .into_iter()
+    .map(|(name, body)| ScannedFile {
+        abs_path: PathBuf::from(name),
+        rel_path: PathBuf::from(name),
+        content: body,
+        line_index: LineIndex::lazy(),
+    })
+    .collect();
+
+    let _ = collect_lockfile_components(&prefixed_js);
 });

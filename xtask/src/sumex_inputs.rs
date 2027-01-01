@@ -736,6 +736,7 @@ fn push_docs_parity_inputs(inv: &WorkspaceInventory, req: &mut BTreeSet<String>)
         "README.md",
         "CHANGELOG.md",
         ".github/workflows/scorecard.yml",
+        ".github/workflows/fuzz.yml",
         "fuzz/Cargo.toml",
         "docs/README.md",
         "docs/SUMMARY.md",
@@ -1171,6 +1172,7 @@ mod tests {
         write_file(root, ".sumex/pipeline.ts", "")?;
         write_file(root, "uirapia.toml", "")?;
         write_file(root, ".github/workflows/ci.yml", "")?;
+        write_file(root, ".github/workflows/fuzz.yml", "")?;
         write_file(root, "AGENTS.md", "")?;
         write_file(root, "rules/r.yaml", "")?;
         write_file(root, "testdata/corpus/c.py", "")?;
@@ -1434,7 +1436,7 @@ step("check", {
         let pipeline = r#"
 step("changelog-check", { command: ["cargo", "xtask", "changelog", "--check"], inputs: ["Cargo.toml", "Cargo.lock", ".cargo/config.toml", "xtask/Cargo.toml", "xtask/**/*.rs", "CHANGELOG.md", "changelog.d/**/*"] });
 step("sync-agents-check", { command: ["cargo", "xtask", "sync-agents", "--check"], inputs: ["Cargo.toml", "Cargo.lock", ".cargo/config.toml", "xtask/Cargo.toml", "xtask/**/*.rs", "AGENTS.md", "crates/AGENTS.md", "rules/AGENTS.md", "CLAUDE.md", ".mcp.json", ".agents/**/*", ".cursor/**/*", ".vscode/**/*", ".github/agents/**/*", ".github/copilot-instructions.md", "integrations/**/*", "crates/uirapia-cli/src/init_cmd.rs", "crates/uirapia-cli/assets/**/*"] });
-step("docs-parity", { command: ["cargo", "xtask", "check-docs"], inputs: ["Cargo.toml", "Cargo.lock", ".cargo/config.toml", "xtask/Cargo.toml", "xtask/**/*.rs", "README.md", "CHANGELOG.md", "changelog.d/**/*", ".github/workflows/scorecard.yml", "fuzz/Cargo.toml", "docs/**/*", "site/**/*", "rules/**/*"] });
+step("docs-parity", { command: ["cargo", "xtask", "check-docs"], inputs: ["Cargo.toml", "Cargo.lock", ".cargo/config.toml", "xtask/Cargo.toml", "xtask/**/*.rs", "README.md", "CHANGELOG.md", "changelog.d/**/*", ".github/workflows/scorecard.yml", ".github/workflows/fuzz.yml", "fuzz/Cargo.toml", "docs/**/*", "site/**/*", "rules/**/*"] });
 step("fmt", { command: ["cargo", "fmt", "--all", "--", "--check"], inputs: ["Cargo.toml", "Cargo.lock", "crates/**/Cargo.toml", "crates/**/*.rs", "xtask/Cargo.toml", "xtask/**/*.rs", "fuzz/Cargo.toml", "fuzz/fuzz_targets/**/*.rs"] });
 step("deny", { command: ["cargo", "deny", "check"], inputs: ["Cargo.toml", "Cargo.lock", "deny.toml", "crates/**/Cargo.toml", "crates/**/*.rs", "crates/**/*.md", "crates/**/assets/**/*", "xtask/Cargo.toml", "xtask/**/*.rs"] });
 step("test-unit", { command: ["cargo", "test", "--workspace", "--lib"], inputs: ["Cargo.toml", "Cargo.lock", "uirapia.toml", ".github/workflows/ci.yml", "AGENTS.md", "crates/**/Cargo.toml", "crates/**/*.rs", "crates/**/*.md", "crates/**/assets/**/*", "xtask/Cargo.toml", "xtask/**/*.rs", "rules/**/*", "testdata/**/*"] });

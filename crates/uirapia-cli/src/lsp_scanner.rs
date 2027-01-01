@@ -10,9 +10,9 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::time::SystemTime;
 
 use uirapia_core::{
-    Baseline, DEFAULT_MAX_FILE_BYTES, LineIndex, MAX_BASELINE_BYTES, RuleMetadata, ScannedFile,
-    UirapiaConfig, first_line_exceeding_bytes, normalize_rel_path, read_bounded_regular_file,
-    sanitize_terminal_text,
+    Baseline, CoreError, DEFAULT_MAX_FILE_BYTES, LineIndex, MAX_BASELINE_BYTES, RuleMetadata,
+    ScannedFile, UirapiaConfig, first_line_exceeding_bytes, normalize_rel_path,
+    read_bounded_regular_file, sanitize_terminal_text,
 };
 #[cfg(test)]
 use uirapia_core::{Finding, discover_workspace_root};
@@ -71,9 +71,13 @@ impl EntryStamp {
         } else if meta.is_file() {
             let len = meta.len();
             let content_hash = if len <= MAX_STAMP_HASH_BYTES {
-                read_bounded_regular_file(path, MAX_STAMP_HASH_BYTES, false)
-                    .ok()
-                    .map(|bytes| fnv1a_bytes(&bytes))
+                match read_bounded_regular_file(path, MAX_STAMP_HASH_BYTES, true) {
+                    Ok(bytes) => Some(fnv1a_bytes(&bytes)),
+                    Err(CoreError::SymlinkRejected(_) | CoreError::PathPolicy(_)) => {
+                        return Self::Other;
+                    }
+                    Err(_) => None,
+                }
             } else {
                 None
             };

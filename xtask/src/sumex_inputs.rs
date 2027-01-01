@@ -1022,22 +1022,43 @@ fn validate_verify_step_covers_all_step_globs(
         if !runs_xtask_validation {
             continue;
         }
-        let sandbox_files: Vec<&String> = inv
+        let sandbox_set: BTreeSet<&str> = inv
             .files
             .iter()
             .filter(|f| inputs_cover_path(&verify_step.inputs, f))
+            .map(String::as_str)
             .collect();
         for other in steps {
             for pat in &other.inputs {
                 if declared_outputs.contains(pat.as_str()) {
                     continue;
                 }
-                if !inv.files.iter().any(|f| glob_matches(pat, f)) {
+                let matched: Vec<&str> = inv
+                    .files
+                    .iter()
+                    .filter(|f| glob_matches(pat, f))
+                    .map(String::as_str)
+                    .collect();
+                if matched.is_empty() {
                     continue;
                 }
-                if !sandbox_files.iter().any(|f| glob_matches(pat, f)) {
+                let missing: Vec<&str> = matched
+                    .into_iter()
+                    .filter(|f| !sandbox_set.contains(f))
+                    .collect();
+                if !missing.is_empty() {
+                    let mut sample = missing
+                        .iter()
+                        .take(5)
+                        .copied()
+                        .collect::<Vec<_>>()
+                        .join(", ");
+                    if missing.len() > 5 {
+                        use std::fmt::Write as _;
+                        let _ = write!(sample, " (+{} more)", missing.len() - 5);
+                    }
                     errors.push(format!(
-                        "step `{}` runs xtask pipeline validation but its CAS inputs omit files matched by step `{}` input glob `{pat}`",
+                        "step `{}` runs xtask pipeline validation but its CAS inputs omit files matched by step `{}` input glob `{pat}`: {sample}",
                         verify_step.name, other.name
                     ));
                 }
@@ -1522,6 +1543,42 @@ step("ossf-scorecard", { stage: "scheduled", command: ["cargo", "xtask", "scorec
                 .contains("step `ossf-scorecard` missing required CAS input covering `deny.toml`"),
             "unexpected ossf-scorecard error: {sc_err}"
         );
+        Ok(())
+    }
+
+    #[test]
+    fn validate_verify_step_rejects_partial_glob_overlap_and_lists_missing_files()
+    -> Result<(), String> {
+        let root = temp_dir("uirapia-xtask-sumex-partial-glob")?;
+        let _cleanup = Cleanup(root.clone());
+        seed_full_workspace(&root)?;
+        write_file(&root, "scripts/a.md", "# doc\n")?;
+        write_file(&root, "scripts/b.py", "x = 1\n")?;
+
+        let partial = r#"
+step("custom", { command: ["tool"], inputs: ["scripts/**/*"] });
+step("verify-all", { command: ["cargo", "xtask", "verify"], inputs: ["Cargo.toml", "Cargo.lock", ".cargo/config.toml", "xtask/Cargo.toml", "xtask/**/*.rs", "scripts/a.md"] });
+"#;
+        let err = validate_sumex_pipeline(&root, partial)
+            .err()
+            .unwrap_or_default();
+        assert!(
+            err.contains(
+                "step `verify-all` runs xtask pipeline validation but its CAS inputs omit files matched by step `custom` input glob `scripts/**/*`: scripts/b.py"
+            ),
+            "expected partial overlap error naming scripts/b.py, got: {err}"
+        );
+
+        let full_glob = r#"
+step("custom", { command: ["tool"], inputs: ["scripts/**/*"] });
+step("verify-all", { command: ["cargo", "xtask", "verify"], inputs: ["Cargo.toml", "Cargo.lock", ".cargo/config.toml", "xtask/Cargo.toml", "xtask/**/*.rs", "scripts/**/*"] });
+"#;
+        validate_sumex_pipeline(&root, full_glob)?;
+        let full_explicit = r#"
+step("custom", { command: ["tool"], inputs: ["scripts/**/*"] });
+step("verify-all", { command: ["cargo", "xtask", "verify"], inputs: ["Cargo.toml", "Cargo.lock", ".cargo/config.toml", "xtask/Cargo.toml", "xtask/**/*.rs", "scripts/a.md", "scripts/b.py"] });
+"#;
+        validate_sumex_pipeline(&root, full_explicit)?;
         Ok(())
     }
 }

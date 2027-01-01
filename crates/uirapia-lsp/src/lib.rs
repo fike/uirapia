@@ -2425,6 +2425,34 @@ mod tests {
             Some((virtual_path.clone(), virtual_path))
         );
 
+        let Some(cfg_a) = TestTempDir::new("lsp-stamp-hash-a") else {
+            return;
+        };
+        let Some(cfg_b) = TestTempDir::new("lsp-stamp-hash-b") else {
+            return;
+        };
+        let body_a = "fail_on = \"high\"\n";
+        let body_b = "fail_on = \"none\"\n";
+        assert_eq!(body_a.len(), body_b.len());
+        assert!(fs::write(cfg_a.path.join("uirapia.toml"), body_a).is_ok());
+        assert!(fs::write(cfg_b.path.join("uirapia.toml"), body_b).is_ok());
+        let (stamp_a, stamp_b) = (
+            ConfigFileStamp::capture(&cfg_a.path),
+            ConfigFileStamp::capture(&cfg_b.path),
+        );
+        let hash_of = |stamp: &ConfigFileStamp| match stamp {
+            ConfigFileStamp::File { content_hash, .. } => *content_hash,
+            ConfigFileStamp::MissingOrInvalid => None,
+        };
+        let (Some(hash_a), Some(hash_b)) = (hash_of(&stamp_a), hash_of(&stamp_b)) else {
+            assert!(
+                hash_of(&stamp_a).is_some() && hash_of(&stamp_b).is_some(),
+                "expected Some(content_hash) for small configs"
+            );
+            return;
+        };
+        assert_ne!(hash_a, hash_b);
+
         #[cfg(unix)]
         {
             let Some(tmp) = TestTempDir::new("lsp-stamp-symlink") else {
@@ -2438,6 +2466,15 @@ mod tests {
                 ConfigFileStamp::capture(&tmp.path),
                 ConfigFileStamp::MissingOrInvalid
             );
+            let dangling_dir = tmp.path.join("dangling_dir");
+            assert!(
+                std::os::unix::fs::symlink("/nonexistent-uirapia-dangling-target", &dangling_dir)
+                    .is_ok()
+            );
+            assert!(!dangling_dir.exists());
+            assert!(fs::symlink_metadata(&dangling_dir).is_ok());
+            let dangling_child_uri = path_to_file_uri(&dangling_dir.join("new.rs"));
+            assert_eq!(state.resolve_open_target(&dangling_child_uri), None);
         }
     }
 }

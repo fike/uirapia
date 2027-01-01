@@ -4,6 +4,7 @@
 //! a normalized JSON advisory bundle for offline `uirapia scan` execution.
 
 use std::env;
+use std::fmt::Write as _;
 use std::io::{self, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -15,8 +16,10 @@ use uirapia_core::{
     discover_workspace_root, load_scanned_file, safe_write_file_atomic_no_symlink,
 };
 use uirapia_sca::{
-    AdvisoryDbStatus, AdvisorySyncOptions, inspect_advisory_cache_with_max_age,
+    AdvisoryDbStatus, AdvisorySyncOptions, OsvQueryPlan, OsvQueryProvenance,
+    inspect_advisory_cache_with_max_age, plan_image_osv_sync, plan_osv_sync,
     sync_image_osv_advisories_with_options, sync_osv_advisories_with_options,
+    validate_advisory_sync_urls,
 };
 
 use crate::CliError;
@@ -33,6 +36,8 @@ const ADVISORIES_SYNC_VALUE_FLAGS: &[&str] = &[
     "--image",
     "--output",
     "-o",
+    "--format",
+    "-f",
     "--api-url",
     "--epss-url",
     "--kev-url",
@@ -44,6 +49,9 @@ const ADVISORIES_SYNC_KNOWN_FLAGS: &[&str] = &[
     "--image",
     "--output",
     "-o",
+    "--format",
+    "-f",
+    "--dry-run",
     "--api-url",
     "--epss-url",
     "--kev-url",
@@ -90,6 +98,8 @@ OPTIONS:
     --exclude-package <PAT>    Exclude `<ecosystem>:<glob>` from OSV.dev queries (repeatable)
     --only-verified-public     Send only packages with verified public-registry provenance to OSV.dev
     --respect-goprivate        Opt into excluding module prefixes listed in the GOPRIVATE env var
+    --dry-run                  Print the offline OSV.dev query plan without network calls or cache writes
+    -f, --format <FORMAT>      Output format for --dry-run: text or json (default: text)
     --no-enrich                Skip EPSS, CISA KEV, and CISA Vulnrichment SSVC enrichment
     -h, --help                 Print this help message
 ";
@@ -106,6 +116,12 @@ OPTIONS:
     -h, --help                 Print this help message
 ";
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum SyncRunMode {
+    Live,
+    DryRun,
+}
+
 #[derive(Debug)]
 struct SyncArgs {
     target: PathBuf,
@@ -119,6 +135,8 @@ struct SyncArgs {
     only_verified_public: bool,
     respect_goprivate: bool,
     no_enrich: bool,
+    run_mode: SyncRunMode,
+    format: Option<TextOrJsonFormat>,
 }
 
 impl SyncArgs {
@@ -135,6 +153,8 @@ impl SyncArgs {
             only_verified_public: false,
             respect_goprivate: false,
             no_enrich: false,
+            run_mode: SyncRunMode::Live,
+            format: None,
         }
     }
 }
@@ -192,6 +212,14 @@ fn apply_sync_flag(
             reject_inline_value(flag, inline)?;
             parsed.respect_goprivate = true;
         }
+        "--dry-run" => {
+            reject_inline_value(flag, inline)?;
+            parsed.run_mode = SyncRunMode::DryRun;
+        }
+        "--format" | "-f" => {
+            let val = take_value(args, idx, inline, "--format", "text or json")?;
+            parsed.format = Some(TextOrJsonFormat::parse("--format", val)?);
+        }
         "--no-enrich" => {
             reject_inline_value(flag, inline)?;
             parsed.no_enrich = true;
@@ -242,6 +270,11 @@ fn parse_sync_args(args: &[String]) -> Result<SyncArgs, CliError> {
     if target_set && parsed.image.is_some() {
         return Err(CliError::Usage(
             "cannot combine positional `[PATH]` with `--image <ARCHIVE>`".to_string(),
+        ));
+    }
+    if parsed.format.is_some() && parsed.run_mode != SyncRunMode::DryRun {
+        return Err(CliError::Usage(
+            "`--format` on `uirapia advisories sync` requires `--dry-run`".to_string(),
         ));
     }
 
@@ -651,10 +684,7 @@ fn write_sync_output(
         );
     }
     if report.unique_packages_queried == 0 && report.skipped_non_public_packages > 0 {
-        let _ = writeln!(
-            io::stderr(),
-            "uirapia advisories sync: note: all candidate packages were skipped as non-public; if using a corporate proxy/mirror for public packages, configure `[advisories].public_registries` in uirapia.toml"
-        );
+        let _ = writeln!(io::stderr(), "{MIRROR_HINT_MSG}");
     }
     Ok(())
 }
@@ -675,95 +705,193 @@ fn load_sync_lockfiles(
         .collect()
 }
 
+const MIRROR_HINT_MSG: &str = "uirapia advisories sync: note: all candidate packages were skipped as non-public; if using a corporate proxy/mirror for public packages, configure `[advisories].public_registries` in uirapia.toml";
+
+fn format_dry_run_plan_text(plan: &OsvQueryPlan) -> String {
+    let unit = if plan.source_kind == "image" {
+        "layer(s)"
+    } else {
+        "lockfile(s)"
+    };
+    let mut out = String::new();
+    let _ = writeln!(
+        out,
+        "Dry run: {} {unit} (only_verified_public: {})",
+        plan.sources_scanned, plan.only_verified_public
+    );
+    let _ = writeln!(
+        out,
+        "Would query OSV.dev: {} unique package(s) ({} verified_public, {} unknown_origin)",
+        plan.unique_packages_queried, plan.verified_public_queried, plan.unknown_origin_queried
+    );
+    let _ = writeln!(
+        out,
+        "Skipped non-public: {} (non_public_origin={}, unlisted_os_distro={}, unknown_origin_only_verified_public={})",
+        plan.skipped_non_public_packages,
+        plan.skipped_reasons.non_public_origin,
+        plan.skipped_reasons.unlisted_os_distro,
+        plan.skipped_reasons.unknown_origin_only_verified_public
+    );
+    let _ = writeln!(
+        out,
+        "Skipped by policy: {} (excluded_by_policy={})",
+        plan.skipped_by_policy_packages, plan.skipped_reasons.excluded_by_policy
+    );
+    let _ = writeln!(out, "Planned OSV.dev queries:");
+    if plan.queries.is_empty() {
+        let _ = writeln!(out, "  (none)");
+    } else {
+        for q in &plan.queries {
+            let eco = uirapia_core::sanitize_terminal_text(&q.ecosystem);
+            let name = uirapia_core::sanitize_terminal_text(&q.name);
+            let ver = uirapia_core::sanitize_terminal_text(&q.version);
+            let prov = match q.provenance {
+                OsvQueryProvenance::VerifiedPublic => "verified_public",
+                OsvQueryProvenance::UnknownOrigin => "unknown_origin",
+            };
+            let _ = writeln!(out, "  {eco}  {name}  {ver}  [{prov}]");
+        }
+    }
+    out
+}
+
+fn write_dry_run_output(plan: &OsvQueryPlan, format: TextOrJsonFormat) -> Result<(), CliError> {
+    let rendered = match format {
+        TextOrJsonFormat::Json => {
+            let mut json = serde_json::to_string_pretty(plan)
+                .map_err(|e| CliError::Engine(format!("failed serializing dry-run plan: {e}")))?;
+            json.push('\n');
+            json
+        }
+        TextOrJsonFormat::Text => format_dry_run_plan_text(plan),
+    };
+    let mut stdout = io::stdout().lock();
+    stdout
+        .write_all(rendered.as_bytes())
+        .map_err(|e| CliError::Engine(format!("stdout error: {e}")))?;
+    if plan.unique_packages_queried == 0 && plan.skipped_non_public_packages > 0 {
+        let _ = writeln!(io::stderr(), "{MIRROR_HINT_MSG}");
+    }
+    Ok(())
+}
+
+fn make_sync_options<'a>(
+    parsed: &'a SyncArgs,
+    privacy_policy: &'a OsvPrivacyPolicy,
+) -> AdvisorySyncOptions<'a> {
+    AdvisorySyncOptions {
+        osv_api_url: parsed.api_url.as_deref(),
+        epss_api_url: parsed.epss_url.as_deref(),
+        kev_feed_url: parsed.kev_url.as_deref(),
+        vulnrichment_url: parsed.vulnrichment_url.as_deref(),
+        skip_enrichment: parsed.no_enrich,
+        privacy_policy: Some(privacy_policy),
+    }
+}
+
+fn load_image_sync_context(
+    archive_path: &std::path::Path,
+    parsed: &SyncArgs,
+) -> Result<(PathBuf, OsvPrivacyPolicy), CliError> {
+    if !archive_path.is_file() {
+        return Err(CliError::Usage(format!(
+            "container image archive does not exist: {}",
+            archive_path.display()
+        )));
+    }
+    let repo_cfg = load_image_workspace_config(archive_path).map_err(|err| match err {
+        ScanError::ConfigOrInput(m) => CliError::Usage(m),
+        ScanError::Engine(m) => CliError::Engine(m),
+    })?;
+    let privacy_policy = build_privacy_policy(&repo_cfg, parsed)?;
+    let ws_root = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
+    Ok((ws_root, privacy_policy))
+}
+
+fn load_workspace_sync_context(
+    parsed: &SyncArgs,
+) -> Result<(PathBuf, OsvPrivacyPolicy, Vec<ScannedFile>), CliError> {
+    if !parsed.target.exists() {
+        return Err(CliError::Usage(format!(
+            "advisories sync path does not exist: {}",
+            parsed.target.display()
+        )));
+    }
+    let ws_root = discover_workspace_root(&parsed.target);
+    let repo_cfg =
+        UirapiaConfig::load_from_root(&ws_root).map_err(|e| CliError::Usage(e.to_string()))?;
+    let privacy_policy = build_privacy_policy(&repo_cfg, parsed)?;
+    let max_file_bytes = repo_cfg
+        .scan
+        .max_file_bytes
+        .unwrap_or(DEFAULT_MAX_FILE_BYTES);
+    let mut walk_cfg = WalkConfig::new();
+    walk_cfg.max_file_bytes = max_file_bytes;
+    walk_cfg.exclude_prefixes = if parsed.target.is_file() {
+        Vec::new()
+    } else {
+        let canonical_target = std::fs::canonicalize(&parsed.target).ok();
+        rebase_exclude_prefixes(
+            &ws_root,
+            canonical_target.as_deref().unwrap_or(&ws_root),
+            &repo_cfg.scan.exclude,
+        )
+    };
+    let (canonical_root, candidates) = discover_workspace_candidates(&parsed.target, &walk_cfg)
+        .map_err(|e| {
+            if e.is_config_or_input() {
+                CliError::Usage(e.to_string())
+            } else {
+                CliError::Engine(e.to_string())
+            }
+        })?;
+    let files = load_sync_lockfiles(&canonical_root, candidates, max_file_bytes);
+    Ok((ws_root, privacy_policy, files))
+}
+
+fn classify_image_sync_err(err: String) -> CliError {
+    match classify_sync_error(err) {
+        CliError::Usage(m) => CliError::Usage(m),
+        CliError::Engine(m) => match classify_oci_image_error(m) {
+            ScanError::ConfigOrInput(msg) => CliError::Usage(msg),
+            ScanError::Engine(msg) => CliError::Engine(msg),
+        },
+    }
+}
+
 fn cmd_advisories_sync(args: &[String]) -> Result<ExitCode, CliError> {
     if has_help_flag(args, ADVISORIES_SYNC_VALUE_FLAGS) {
         return crate::write_help(ADVISORIES_SYNC_USAGE);
     }
     let parsed = parse_sync_args(args)?;
 
-    let (ws_root, report, source_label) = if let Some(archive_path) = &parsed.image {
-        if !archive_path.is_file() {
-            return Err(CliError::Usage(format!(
-                "container image archive does not exist: {}",
-                archive_path.display()
-            )));
+    if let Some(archive_path) = &parsed.image {
+        let (ws_root, privacy_policy) = load_image_sync_context(archive_path, &parsed)?;
+        let sync_opts = make_sync_options(&parsed, &privacy_policy);
+        if parsed.run_mode == SyncRunMode::DryRun {
+            validate_advisory_sync_urls(&sync_opts).map_err(classify_sync_error)?;
+            let plan = plan_image_osv_sync(archive_path, Some(&privacy_policy))
+                .map_err(classify_image_sync_err)?;
+            write_dry_run_output(&plan, parsed.format.unwrap_or(TextOrJsonFormat::Text))?;
+            return Ok(ExitCode::SUCCESS);
         }
-        let repo_cfg = load_image_workspace_config(archive_path).map_err(|err| match err {
-            ScanError::ConfigOrInput(m) => CliError::Usage(m),
-            ScanError::Engine(m) => CliError::Engine(m),
-        })?;
-        let privacy_policy = build_privacy_policy(&repo_cfg, &parsed)?;
-        let sync_opts = AdvisorySyncOptions {
-            osv_api_url: parsed.api_url.as_deref(),
-            epss_api_url: parsed.epss_url.as_deref(),
-            kev_feed_url: parsed.kev_url.as_deref(),
-            vulnrichment_url: parsed.vulnrichment_url.as_deref(),
-            skip_enrichment: parsed.no_enrich,
-            privacy_policy: Some(&privacy_policy),
-        };
-        let ws_root = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        let report =
-            sync_image_osv_advisories_with_options(archive_path, &sync_opts).map_err(|err| {
-                match classify_sync_error(err) {
-                    CliError::Usage(m) => CliError::Usage(m),
-                    CliError::Engine(m) => match classify_oci_image_error(m) {
-                        ScanError::ConfigOrInput(msg) => CliError::Usage(msg),
-                        ScanError::Engine(msg) => CliError::Engine(msg),
-                    },
-                }
-            })?;
-        (ws_root, report, "layer(s)")
-    } else {
-        if !parsed.target.exists() {
-            return Err(CliError::Usage(format!(
-                "advisories sync path does not exist: {}",
-                parsed.target.display()
-            )));
-        }
-        let ws_root = discover_workspace_root(&parsed.target);
-        let repo_cfg =
-            UirapiaConfig::load_from_root(&ws_root).map_err(|e| CliError::Usage(e.to_string()))?;
-        let privacy_policy = build_privacy_policy(&repo_cfg, &parsed)?;
-        let sync_opts = AdvisorySyncOptions {
-            osv_api_url: parsed.api_url.as_deref(),
-            epss_api_url: parsed.epss_url.as_deref(),
-            kev_feed_url: parsed.kev_url.as_deref(),
-            vulnrichment_url: parsed.vulnrichment_url.as_deref(),
-            skip_enrichment: parsed.no_enrich,
-            privacy_policy: Some(&privacy_policy),
-        };
-        let max_file_bytes = repo_cfg
-            .scan
-            .max_file_bytes
-            .unwrap_or(DEFAULT_MAX_FILE_BYTES);
-        let mut walk_cfg = WalkConfig::new();
-        walk_cfg.max_file_bytes = max_file_bytes;
-        walk_cfg.exclude_prefixes = if parsed.target.is_file() {
-            Vec::new()
-        } else {
-            let canonical_target = std::fs::canonicalize(&parsed.target).ok();
-            rebase_exclude_prefixes(
-                &ws_root,
-                canonical_target.as_deref().unwrap_or(&ws_root),
-                &repo_cfg.scan.exclude,
-            )
-        };
-        let (canonical_root, candidates) = discover_workspace_candidates(&parsed.target, &walk_cfg)
-            .map_err(|e| {
-                if e.is_config_or_input() {
-                    CliError::Usage(e.to_string())
-                } else {
-                    CliError::Engine(e.to_string())
-                }
-            })?;
-        let files = load_sync_lockfiles(&canonical_root, candidates, max_file_bytes);
+        let report = sync_image_osv_advisories_with_options(archive_path, &sync_opts)
+            .map_err(classify_image_sync_err)?;
+        write_sync_output(parsed.output, &ws_root, &report, "layer(s)")?;
+        return Ok(ExitCode::SUCCESS);
+    }
 
-        let report =
-            sync_osv_advisories_with_options(&files, &sync_opts).map_err(classify_sync_error)?;
-        (ws_root, report, "lockfile(s)")
-    };
-
-    write_sync_output(parsed.output, &ws_root, &report, source_label)?;
+    let (ws_root, privacy_policy, files) = load_workspace_sync_context(&parsed)?;
+    let sync_opts = make_sync_options(&parsed, &privacy_policy);
+    if parsed.run_mode == SyncRunMode::DryRun {
+        validate_advisory_sync_urls(&sync_opts).map_err(classify_sync_error)?;
+        let plan = plan_osv_sync(&files, Some(&privacy_policy));
+        write_dry_run_output(&plan, parsed.format.unwrap_or(TextOrJsonFormat::Text))?;
+        return Ok(ExitCode::SUCCESS);
+    }
+    let report =
+        sync_osv_advisories_with_options(&files, &sync_opts).map_err(classify_sync_error)?;
+    write_sync_output(parsed.output, &ws_root, &report, "lockfile(s)")?;
     Ok(ExitCode::SUCCESS)
 }
 
@@ -787,6 +915,8 @@ mod tests {
             "go:github.com/acme/*",
             "--only-verified-public",
             "--respect-goprivate",
+            "--dry-run",
+            "--format=JSON",
             "--no-enrich",
         ]
         .into_iter()
@@ -807,15 +937,31 @@ mod tests {
             );
             assert!(ok.only_verified_public);
             assert!(ok.respect_goprivate);
+            assert_eq!(ok.run_mode, SyncRunMode::DryRun);
+            assert_eq!(ok.format, Some(TextOrJsonFormat::Json));
             assert!(ok.no_enrich);
             assert_eq!(ok.target, PathBuf::from("."));
         }
+
+        let short_fmt: Vec<String> = ["--dry-run", "-f", "text"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        assert!(parse_sync_args(&short_fmt).is_ok_and(|s| {
+            s.run_mode == SyncRunMode::DryRun && s.format == Some(TextOrJsonFormat::Text)
+        }));
+        let help_val: Vec<String> = ["--format", "-h"].into_iter().map(String::from).collect();
+        assert!(!has_help_flag(&help_val, ADVISORIES_SYNC_VALUE_FLAGS));
 
         for bad in [
             vec!["--image"],
             vec!["--image", "a.tar", "repo"],
             vec!["--output"],
             vec!["--output="],
+            vec!["--format"],
+            vec!["--format", "json"],
+            vec!["--dry-run", "--format", "yaml"],
+            vec!["--dry-run=true"],
             vec!["--api-url"],
             vec!["--epss-url"],
             vec!["--kev-url"],
@@ -1058,5 +1204,76 @@ mod tests {
             "rayon pool threads ({}) exceeded cap ({expected_cap})",
             rayon::current_num_threads()
         );
+    }
+
+    #[test]
+    fn format_dry_run_plan_text_renders_sanitized_deterministic_output() {
+        use uirapia_sca::{OsvPlannedQuery, OsvSkippedReasons};
+
+        let empty = OsvQueryPlan {
+            dry_run: true,
+            source_kind: "workspace",
+            sources_scanned: 1,
+            only_verified_public: true,
+            unique_packages_queried: 0,
+            verified_public_queried: 0,
+            unknown_origin_queried: 0,
+            skipped_non_public_packages: 2,
+            skipped_by_policy_packages: 1,
+            skipped_reasons: OsvSkippedReasons {
+                non_public_origin: 1,
+                unlisted_os_distro: 0,
+                unknown_origin_only_verified_public: 1,
+                excluded_by_policy: 1,
+            },
+            queries: Vec::new(),
+        };
+        let empty_text = format_dry_run_plan_text(&empty);
+        assert!(empty_text.contains("Dry run: 1 lockfile(s) (only_verified_public: true)"));
+        assert!(empty_text.contains(
+            "Would query OSV.dev: 0 unique package(s) (0 verified_public, 0 unknown_origin)"
+        ));
+        assert!(empty_text.contains("Skipped non-public: 2 (non_public_origin=1, unlisted_os_distro=0, unknown_origin_only_verified_public=1)"));
+        assert!(empty_text.contains("Skipped by policy: 1 (excluded_by_policy=1)"));
+        assert!(empty_text.contains("Planned OSV.dev queries:\n  (none)\n"));
+
+        let populated = OsvQueryPlan {
+            dry_run: true,
+            source_kind: "image",
+            sources_scanned: 3,
+            only_verified_public: false,
+            unique_packages_queried: 2,
+            verified_public_queried: 1,
+            unknown_origin_queried: 1,
+            skipped_non_public_packages: 1,
+            skipped_by_policy_packages: 0,
+            skipped_reasons: OsvSkippedReasons {
+                non_public_origin: 0,
+                unlisted_os_distro: 1,
+                unknown_origin_only_verified_public: 0,
+                excluded_by_policy: 0,
+            },
+            queries: vec![
+                OsvPlannedQuery {
+                    ecosystem: "crates.io".to_string(),
+                    name: "serde\x1b[31m".to_string(),
+                    version: "1.0.200".to_string(),
+                    provenance: OsvQueryProvenance::VerifiedPublic,
+                },
+                OsvPlannedQuery {
+                    ecosystem: "npm".to_string(),
+                    name: "lodash\u{202E}".to_string(),
+                    version: "4.17.21".to_string(),
+                    provenance: OsvQueryProvenance::UnknownOrigin,
+                },
+            ],
+        };
+        let pop_text = format_dry_run_plan_text(&populated);
+        assert!(pop_text.contains("Dry run: 3 layer(s) (only_verified_public: false)"));
+        assert!(pop_text.contains("unlisted_os_distro=1"));
+        assert!(pop_text.contains("  crates.io  serde  1.0.200  [verified_public]\n"));
+        assert!(pop_text.contains("  npm  lodash  4.17.21  [unknown_origin]\n"));
+        assert!(!pop_text.contains('\x1b'));
+        assert!(!pop_text.contains('\u{202E}'));
     }
 }

@@ -52,12 +52,85 @@ pub struct OsvSyncReport {
     pub advisories: Vec<AdvisoryEntry>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+/// Provenance state recorded for a dependency included in an outbound `OSV.dev` query plan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OsvQueryProvenance {
+    /// Positive proof of an official public registry or declared `public_registries` HTTPS mirror.
+    VerifiedPublic,
+    /// Origin metadata absent; queried unless `only_verified_public` is enabled.
+    UnknownOrigin,
+}
+
+/// Exact normalized `(ecosystem, name, version)` tuple planned for `POST /v1/querybatch`.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+pub struct OsvPlannedQuery {
+    pub ecosystem: String,
+    pub name: String,
+    pub version: String,
+    pub provenance: OsvQueryProvenance,
+}
+
+/// Aggregate skip counts grouped by safe reason category (never containing private package names).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
+pub struct OsvSkippedReasons {
+    pub non_public_origin: usize,
+    pub unlisted_os_distro: usize,
+    pub unknown_origin_only_verified_public: usize,
+    pub excluded_by_policy: usize,
+}
+
+/// Deterministic offline audit plan describing what `uirapia advisories sync` would send to
+/// `OSV.dev` without making any network requests or writing cache files.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OsvQueryPlan {
+    pub dry_run: bool,
+    pub source_kind: &'static str,
+    pub sources_scanned: usize,
+    pub only_verified_public: bool,
+    pub unique_packages_queried: usize,
+    pub verified_public_queried: usize,
+    pub unknown_origin_queried: usize,
+    pub skipped_non_public_packages: usize,
+    pub skipped_by_policy_packages: usize,
+    pub skipped_reasons: OsvSkippedReasons,
+    pub queries: Vec<OsvPlannedQuery>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ResolvedTargetState {
     UnknownOrigin,
-    NonPublicLocalOrPrivate,
+    NonPublicLocalOrPrivate { unlisted_os_distro: bool },
     VerifiedPublic,
     PolicyExcluded,
+}
+
+impl ResolvedTargetState {
+    const fn rank(self) -> u8 {
+        match self {
+            Self::UnknownOrigin => 0,
+            Self::NonPublicLocalOrPrivate { .. } => 1,
+            Self::VerifiedPublic => 2,
+            Self::PolicyExcluded => 3,
+        }
+    }
+
+    fn merge(self, incoming: Self) -> Self {
+        match (self, incoming) {
+            (
+                Self::NonPublicLocalOrPrivate {
+                    unlisted_os_distro: a,
+                },
+                Self::NonPublicLocalOrPrivate {
+                    unlisted_os_distro: b,
+                },
+            ) => Self::NonPublicLocalOrPrivate {
+                unlisted_os_distro: a || b,
+            },
+            _ if incoming.rank() > self.rank() => incoming,
+            _ => self,
+        }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -70,6 +143,17 @@ struct TargetOrigin<'a> {
     eligibility: crate::lockfiles::OsvQueryEligibility,
     registry_url: Option<&'a str>,
     extra_registry_urls: &'a [String],
+    unlisted_os_distro: bool,
+}
+
+struct CollectedQueryPlan {
+    targets: Vec<QueryTarget>,
+    planned_queries: Vec<OsvPlannedQuery>,
+    verified_public_queried: usize,
+    unknown_origin_queried: usize,
+    skipped_non_public: usize,
+    skipped_by_policy: usize,
+    skipped_reasons: OsvSkippedReasons,
 }
 
 impl QueryTargetCollector {
@@ -107,35 +191,98 @@ impl QueryTargetCollector {
                     ResolvedTargetState::UnknownOrigin
                 }
                 crate::lockfiles::OsvQueryEligibility::NonPublicLocalOrPrivate => {
-                    ResolvedTargetState::NonPublicLocalOrPrivate
+                    ResolvedTargetState::NonPublicLocalOrPrivate {
+                        unlisted_os_distro: origin.unlisted_os_distro,
+                    }
                 }
             }
         };
         self.states
             .entry(target)
-            .and_modify(|existing| *existing = (*existing).max(state))
+            .and_modify(|existing| *existing = existing.merge(state))
             .or_insert(state);
     }
 
-    fn finish(self, only_verified_public: bool) -> (Vec<QueryTarget>, usize, usize) {
+    fn finish(self, only_verified_public: bool) -> CollectedQueryPlan {
         let mut targets = Vec::new();
+        let mut planned_queries = Vec::new();
+        let mut verified_public_queried = 0usize;
+        let mut unknown_origin_queried = 0usize;
         let mut skipped_non_public = 0usize;
         let mut skipped_by_policy = 0usize;
+        let mut skipped_reasons = OsvSkippedReasons::default();
         for (target, state) in self.states {
             match state {
-                ResolvedTargetState::VerifiedPublic => targets.push(target),
+                ResolvedTargetState::VerifiedPublic => {
+                    planned_queries.push(OsvPlannedQuery {
+                        ecosystem: target.osv_ecosystem.clone(),
+                        name: target.osv_name.clone(),
+                        version: target.osv_version.clone(),
+                        provenance: OsvQueryProvenance::VerifiedPublic,
+                    });
+                    verified_public_queried += 1;
+                    targets.push(target);
+                }
                 ResolvedTargetState::UnknownOrigin => {
                     if only_verified_public {
                         skipped_non_public += 1;
+                        skipped_reasons.unknown_origin_only_verified_public += 1;
                     } else {
+                        planned_queries.push(OsvPlannedQuery {
+                            ecosystem: target.osv_ecosystem.clone(),
+                            name: target.osv_name.clone(),
+                            version: target.osv_version.clone(),
+                            provenance: OsvQueryProvenance::UnknownOrigin,
+                        });
+                        unknown_origin_queried += 1;
                         targets.push(target);
                     }
                 }
-                ResolvedTargetState::NonPublicLocalOrPrivate => skipped_non_public += 1,
-                ResolvedTargetState::PolicyExcluded => skipped_by_policy += 1,
+                ResolvedTargetState::NonPublicLocalOrPrivate { unlisted_os_distro } => {
+                    skipped_non_public += 1;
+                    if unlisted_os_distro {
+                        skipped_reasons.unlisted_os_distro += 1;
+                    } else {
+                        skipped_reasons.non_public_origin += 1;
+                    }
+                }
+                ResolvedTargetState::PolicyExcluded => {
+                    skipped_by_policy += 1;
+                    skipped_reasons.excluded_by_policy += 1;
+                }
             }
         }
-        (targets, skipped_non_public, skipped_by_policy)
+        planned_queries.sort();
+        CollectedQueryPlan {
+            targets,
+            planned_queries,
+            verified_public_queried,
+            unknown_origin_queried,
+            skipped_non_public,
+            skipped_by_policy,
+            skipped_reasons,
+        }
+    }
+}
+
+fn build_osv_query_plan(
+    source_kind: &'static str,
+    sources_scanned: usize,
+    only_verified_public: bool,
+    collected: CollectedQueryPlan,
+) -> OsvQueryPlan {
+    OsvQueryPlan {
+        dry_run: true,
+        source_kind,
+        sources_scanned,
+        only_verified_public,
+        unique_packages_queried: collected.targets.len(),
+        verified_public_queried: collected.verified_public_queried,
+        unknown_origin_queried: collected.unknown_origin_queried,
+        skipped_non_public_packages: collected.skipped_non_public,
+        skipped_by_policy_packages: collected.skipped_by_policy,
+        skipped_reasons: collected.skipped_reasons,
+        queries: collected.planned_queries,
     }
 }
 
@@ -490,10 +637,10 @@ fn build_http_agent() -> Agent {
         .into()
 }
 
-fn collect_query_targets(
+fn collect_workspace_query_plan(
     files: &[ScannedFile],
     policy: Option<&uirapia_core::OsvPrivacyPolicy>,
-) -> (usize, Vec<QueryTarget>, usize, usize) {
+) -> (usize, CollectedQueryPlan) {
     let mut lockfiles_scanned = 0usize;
     let mut collector = QueryTargetCollector::default();
 
@@ -534,6 +681,7 @@ fn collect_query_targets(
                     eligibility: dep.osv_eligibility,
                     registry_url: dep.registry_url.as_deref(),
                     extra_registry_urls: &dep.extra_registry_urls,
+                    unlisted_os_distro: false,
                 },
                 policy,
             );
@@ -541,12 +689,20 @@ fn collect_query_targets(
     }
 
     let only_verified = policy.is_some_and(uirapia_core::OsvPrivacyPolicy::only_verified_public);
-    let (targets, skipped_non_public, skipped_by_policy) = collector.finish(only_verified);
+    (lockfiles_scanned, collector.finish(only_verified))
+}
+
+#[cfg(test)]
+fn collect_query_targets(
+    files: &[ScannedFile],
+    policy: Option<&uirapia_core::OsvPrivacyPolicy>,
+) -> (usize, Vec<QueryTarget>, usize, usize) {
+    let (lockfiles_scanned, collected) = collect_workspace_query_plan(files, policy);
     (
         lockfiles_scanned,
-        targets,
-        skipped_non_public,
-        skipped_by_policy,
+        collected.targets,
+        collected.skipped_non_public,
+        collected.skipped_by_policy,
     )
 }
 
@@ -1284,19 +1440,57 @@ pub fn fuzz_osv_vuln_json(raw_json: &str) {
     }
 }
 
+/// Validates configured `OSV.dev`, `EPSS`, `KEV`, and `Vulnrichment` sync URLs offline without
+/// issuing any network requests.
+pub fn validate_advisory_sync_urls(opts: &AdvisorySyncOptions<'_>) -> Result<(), String> {
+    resolve_sync_urls(opts, DEFAULT_OSV_API_URL).map(|_| ())
+}
+
+/// Computes the deterministic offline `OSV.dev` query plan for workspace lockfiles without making
+/// any network requests.
+///
+/// # Examples
+///
+/// ```
+/// use std::path::PathBuf;
+/// use uirapia_core::{LineIndex, ScannedFile};
+/// use uirapia_sca::{OsvQueryProvenance, plan_osv_sync};
+///
+/// let cargo = "[[package]]\nname = \"serde\"\nversion = \"1.0.200\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n";
+/// let files = vec![ScannedFile {
+///     abs_path: PathBuf::from("Cargo.lock"),
+///     rel_path: PathBuf::from("Cargo.lock"),
+///     line_index: LineIndex::new(cargo),
+///     content: cargo.to_string(),
+/// }];
+/// let plan = plan_osv_sync(&files, None);
+/// assert!(plan.dry_run);
+/// assert_eq!(plan.unique_packages_queried, 1);
+/// assert_eq!(plan.queries[0].provenance, OsvQueryProvenance::VerifiedPublic);
+/// ```
+#[must_use]
+pub fn plan_osv_sync(
+    files: &[ScannedFile],
+    privacy_policy: Option<&uirapia_core::OsvPrivacyPolicy>,
+) -> OsvQueryPlan {
+    let only_verified =
+        privacy_policy.is_some_and(uirapia_core::OsvPrivacyPolicy::only_verified_public);
+    let (lockfiles_scanned, collected) = collect_workspace_query_plan(files, privacy_policy);
+    build_osv_query_plan("workspace", lockfiles_scanned, only_verified, collected)
+}
+
 /// Queries `OSV.dev` (or a custom `OSV` v1 mirror) for all lockfile dependencies in `files`,
 /// enriching matched `CVE`s with `FIRST.org` `EPSS` and `CISA KEV` telemetry when enabled.
 pub fn sync_osv_advisories_with_options(
     files: &[ScannedFile],
     opts: &AdvisorySyncOptions<'_>,
 ) -> Result<OsvSyncReport, String> {
-    let (lockfiles_scanned, targets, skipped_non_public, skipped_by_policy) =
-        collect_query_targets(files, opts.privacy_policy);
+    let (lockfiles_scanned, collected) = collect_workspace_query_plan(files, opts.privacy_policy);
     execute_osv_sync(
         lockfiles_scanned,
-        &targets,
-        skipped_non_public,
-        skipped_by_policy,
+        &collected.targets,
+        collected.skipped_non_public,
+        collected.skipped_by_policy,
         opts,
     )
 }
@@ -1337,18 +1531,10 @@ pub(crate) fn is_allowed_osv_os_distro(distro: &str) -> bool {
         .is_some_and(is_valid_os_version_suffix)
 }
 
-/// Inventories packages from an OCI / `docker save` container archive and queries `OSV.dev`
-/// plus optional `EPSS`/`KEV` feeds for allowlisted OS (`Alpine`, `Alpine:v*`, `Wolfi`,
-/// `Chainguard`, `Debian`, `Debian:*`, `Ubuntu`, `Ubuntu:*`) and application dependencies.
-///
-/// Packages from unknown/custom `/etc/os-release` `ID=` values and non-public container package
-/// origins (`node_modules/*/package.json`, `node_modules/.package-lock.json`, PEP 610
-/// `*.dist-info/direct_url.json`) are classified as non-public and withheld from `OSV.dev` while
-/// remaining in local `CycloneDX` SBOMs and offline scans.
-pub fn sync_image_osv_advisories_with_options(
+fn collect_image_query_plan(
     archive_path: &Path,
-    opts: &AdvisorySyncOptions<'_>,
-) -> Result<OsvSyncReport, String> {
+    privacy_policy: Option<&uirapia_core::OsvPrivacyPolicy>,
+) -> Result<(usize, CollectedQueryPlan), String> {
     let inventory = crate::oci_image::scan_oci_image_packages_for_sync(archive_path)?;
     let mut collector = QueryTargetCollector::default();
     for dep in inventory.packages {
@@ -1356,6 +1542,7 @@ pub fn sync_image_osv_advisories_with_options(
         let mut dep_elig = dep.osv_eligibility;
         let mut dep_reg_url = dep.registry_url;
         let mut dep_extra_urls = dep.extra_registry_urls;
+        let mut unlisted_os_distro = false;
         let (local_ecosystem, osv_ecosystem, version_ecosystem, local_name, osv_name) =
             if matches!(dep.ecosystem, "apk" | "deb") {
                 let distro = inventory.os_distro.clone().unwrap_or_else(|| {
@@ -1369,6 +1556,7 @@ pub fn sync_image_osv_advisories_with_options(
                     dep_elig = crate::lockfiles::OsvQueryEligibility::NonPublicLocalOrPrivate;
                     dep_reg_url = None;
                     dep_extra_urls.clear();
+                    unlisted_os_distro = true;
                 }
                 let ver_eco = if crate::advisories::is_os_ecosystem(&distro) {
                     distro.clone()
@@ -1421,19 +1609,51 @@ pub fn sync_image_osv_advisories_with_options(
                 eligibility: dep_elig,
                 registry_url: dep_reg_url.as_deref(),
                 extra_registry_urls: &dep_extra_urls,
+                unlisted_os_distro,
             },
-            opts.privacy_policy,
+            privacy_policy,
         );
     }
-    let only_verified = opts
-        .privacy_policy
-        .is_some_and(uirapia_core::OsvPrivacyPolicy::only_verified_public);
-    let (collected, skipped_non_public, skipped_by_policy) = collector.finish(only_verified);
+    let only_verified =
+        privacy_policy.is_some_and(uirapia_core::OsvPrivacyPolicy::only_verified_public);
+    Ok((inventory.layers_scanned, collector.finish(only_verified)))
+}
+
+/// Computes the deterministic offline `OSV.dev` query plan for an OCI / `docker save` container
+/// archive without making any network requests.
+pub fn plan_image_osv_sync(
+    archive_path: &Path,
+    privacy_policy: Option<&uirapia_core::OsvPrivacyPolicy>,
+) -> Result<OsvQueryPlan, String> {
+    let only_verified =
+        privacy_policy.is_some_and(uirapia_core::OsvPrivacyPolicy::only_verified_public);
+    let (layers_scanned, collected) = collect_image_query_plan(archive_path, privacy_policy)?;
+    Ok(build_osv_query_plan(
+        "image",
+        layers_scanned,
+        only_verified,
+        collected,
+    ))
+}
+
+/// Inventories packages from an OCI / `docker save` container archive and queries `OSV.dev`
+/// plus optional `EPSS`/`KEV` feeds for allowlisted OS (`Alpine`, `Alpine:v*`, `Wolfi`,
+/// `Chainguard`, `Debian`, `Debian:*`, `Ubuntu`, `Ubuntu:*`) and application dependencies.
+///
+/// Packages from unknown/custom `/etc/os-release` `ID=` values and non-public container package
+/// origins (`node_modules/*/package.json`, `node_modules/.package-lock.json`, PEP 610
+/// `*.dist-info/direct_url.json`) are classified as non-public and withheld from `OSV.dev` while
+/// remaining in local `CycloneDX` SBOMs and offline scans.
+pub fn sync_image_osv_advisories_with_options(
+    archive_path: &Path,
+    opts: &AdvisorySyncOptions<'_>,
+) -> Result<OsvSyncReport, String> {
+    let (layers_scanned, collected) = collect_image_query_plan(archive_path, opts.privacy_policy)?;
     execute_osv_sync(
-        inventory.layers_scanned,
-        &collected,
-        skipped_non_public,
-        skipped_by_policy,
+        layers_scanned,
+        &collected.targets,
+        collected.skipped_non_public,
+        collected.skipped_by_policy,
         opts,
     )
 }
@@ -3607,6 +3827,7 @@ public_registries = ["https://cargo.corp.example/crates"]
                 eligibility: crate::lockfiles::OsvQueryEligibility::NonPublicLocalOrPrivate,
                 registry_url: None,
                 extra_registry_urls: &[],
+                unlisted_os_distro: false,
             },
             None,
         );
@@ -3618,13 +3839,14 @@ public_registries = ["https://cargo.corp.example/crates"]
                 eligibility: crate::lockfiles::OsvQueryEligibility::UnknownOrigin,
                 registry_url: None,
                 extra_registry_urls: &[],
+                unlisted_os_distro: false,
             },
             None,
         );
-        let (dual_targets, dual_np, dual_pol) = collector.finish(false);
-        assert_eq!(dual_targets, Vec::new());
-        assert_eq!(dual_np, 1);
-        assert_eq!(dual_pol, 0);
+        let dual_plan = collector.finish(false);
+        assert_eq!(dual_plan.targets, Vec::new());
+        assert_eq!(dual_plan.skipped_non_public, 1);
+        assert_eq!(dual_plan.skipped_by_policy, 0);
 
         // OCI `apk` dual-name exclusion matches `raw_name` even when `osv_name` is an origin pkg.
         let mut oci_collector = QueryTargetCollector::default();
@@ -3654,13 +3876,14 @@ public_registries = ["https://cargo.corp.example/crates"]
                     eligibility: crate::lockfiles::OsvQueryEligibility::UnknownOrigin,
                     registry_url: None,
                     extra_registry_urls: &[],
+                    unlisted_os_distro: false,
                 },
                 Some(&p),
             );
-            let (out, np, pol) = oci_collector.finish(false);
-            assert_eq!(out, Vec::new());
-            assert_eq!(np, 0);
-            assert_eq!(pol, 1);
+            let oci_plan = oci_collector.finish(false);
+            assert_eq!(oci_plan.targets, Vec::new());
+            assert_eq!(oci_plan.skipped_non_public, 0);
+            assert_eq!(oci_plan.skipped_by_policy, 1);
         }
     }
 
@@ -4684,5 +4907,187 @@ replace github.com/local/mod => C:\\local\\mod
             let deb_custom = format!("Debian:{suffix}x");
             proptest::prop_assert!(!is_allowed_osv_os_distro(&deb_custom));
         }
+    }
+
+    #[test]
+    fn resolved_target_state_merge_preserves_lattice_and_unlisted_flag() {
+        let non_pub = ResolvedTargetState::NonPublicLocalOrPrivate {
+            unlisted_os_distro: false,
+        };
+        let unlisted = ResolvedTargetState::NonPublicLocalOrPrivate {
+            unlisted_os_distro: true,
+        };
+        assert_eq!(non_pub.merge(unlisted), unlisted);
+        assert_eq!(unlisted.merge(non_pub), unlisted);
+        assert_eq!(ResolvedTargetState::UnknownOrigin.merge(non_pub), non_pub);
+        assert_eq!(
+            unlisted.merge(ResolvedTargetState::VerifiedPublic),
+            ResolvedTargetState::VerifiedPublic
+        );
+        assert_eq!(
+            ResolvedTargetState::VerifiedPublic.merge(ResolvedTargetState::PolicyExcluded),
+            ResolvedTargetState::PolicyExcluded
+        );
+        assert_eq!(
+            ResolvedTargetState::PolicyExcluded.merge(ResolvedTargetState::VerifiedPublic),
+            ResolvedTargetState::PolicyExcluded
+        );
+    }
+
+    #[test]
+    fn plan_osv_sync_matches_live_targets_and_counts_skip_reasons() {
+        let cargo = "\
+[[package]]\nname = \"serde\"\nversion = \"1.0.200\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n\
+[[package]]\nname = \"acme-local\"\nversion = \"0.1.0\"\n\
+[[package]]\nname = \"acme-blocked\"\nversion = \"0.2.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n";
+        let go_mod = "module demo\nrequire golang.org/x/crypto v0.21.0\n";
+        let files = vec![mem_file("Cargo.lock", cargo), mem_file("go.mod", go_mod)];
+        let cfg = uirapia_core::parse_uirapia_config_toml(
+            "[advisories]\nexclude_packages = [\"cargo:acme-blocked\"]\n",
+        )
+        .map(|c| c.advisories)
+        .unwrap_or_default();
+        let Ok(mut policy) = uirapia_core::OsvPrivacyPolicy::from_advisories_config(&cfg) else {
+            return;
+        };
+
+        let plan_a = plan_osv_sync(&files, Some(&policy));
+        let plan_b = plan_osv_sync(&files, Some(&policy));
+        assert_eq!(plan_a, plan_b);
+        assert!(plan_a.dry_run);
+        assert_eq!(plan_a.source_kind, "workspace");
+        assert_eq!(plan_a.sources_scanned, 2);
+        assert!(!plan_a.only_verified_public);
+        assert_eq!(plan_a.unique_packages_queried, 2);
+        assert_eq!(plan_a.verified_public_queried, 1);
+        assert_eq!(plan_a.unknown_origin_queried, 1);
+        assert_eq!(plan_a.skipped_non_public_packages, 1);
+        assert_eq!(plan_a.skipped_by_policy_packages, 1);
+        assert_eq!(
+            plan_a.skipped_reasons,
+            OsvSkippedReasons {
+                non_public_origin: 1,
+                unlisted_os_distro: 0,
+                unknown_origin_only_verified_public: 0,
+                excluded_by_policy: 1,
+            }
+        );
+        assert_eq!(
+            plan_a.queries,
+            vec![
+                OsvPlannedQuery {
+                    ecosystem: "Go".to_string(),
+                    name: "golang.org/x/crypto".to_string(),
+                    version: "0.21.0".to_string(),
+                    provenance: OsvQueryProvenance::UnknownOrigin,
+                },
+                OsvPlannedQuery {
+                    ecosystem: "crates.io".to_string(),
+                    name: "serde".to_string(),
+                    version: "1.0.200".to_string(),
+                    provenance: OsvQueryProvenance::VerifiedPublic,
+                },
+            ]
+        );
+        let serialized = serde_json::to_string(&plan_a).unwrap_or_default();
+        assert!(!serialized.contains("acme-local"));
+        assert!(!serialized.contains("acme-blocked"));
+
+        policy.set_only_verified_public(true);
+        let strict = plan_osv_sync(&files, Some(&policy));
+        assert!(strict.only_verified_public);
+        assert_eq!(strict.unique_packages_queried, 1);
+        assert_eq!(strict.verified_public_queried, 1);
+        assert_eq!(strict.unknown_origin_queried, 0);
+        assert_eq!(strict.skipped_non_public_packages, 2);
+        assert_eq!(
+            strict.skipped_reasons,
+            OsvSkippedReasons {
+                non_public_origin: 1,
+                unlisted_os_distro: 0,
+                unknown_origin_only_verified_public: 1,
+                excluded_by_policy: 1,
+            }
+        );
+    }
+
+    #[test]
+    fn plan_image_osv_sync_tracks_unlisted_distro_and_container_provenance() {
+        let Ok(archive_tmp) = tempfile::NamedTempFile::new() else {
+            return;
+        };
+        assert!(std::fs::write(archive_tmp.path(), build_oci_provenance_e2e_archive()).is_ok());
+        let cfg = uirapia_core::parse_uirapia_config_toml(
+            "[advisories]\npublic_registries = [\"https://mirror.corp.example/npm\"]\nexclude_packages = [\"npm:legacy-pub\"]\n",
+        )
+        .map(|c| c.advisories)
+        .unwrap_or_default();
+        let Ok(policy) = uirapia_core::OsvPrivacyPolicy::from_advisories_config(&cfg) else {
+            return;
+        };
+        let plan_res = plan_image_osv_sync(archive_tmp.path(), Some(&policy));
+        assert!(plan_res.is_ok(), "{plan_res:?}");
+        let Ok(plan) = plan_res else { return };
+        assert!(plan.dry_run);
+        assert_eq!(plan.source_kind, "image");
+        assert_eq!(plan.sources_scanned, 2);
+        assert_eq!(plan.unique_packages_queried, 5);
+        assert_eq!(plan.verified_public_queried, 3);
+        assert_eq!(plan.unknown_origin_queried, 2);
+        assert_eq!(plan.skipped_non_public_packages, 10);
+        assert_eq!(plan.skipped_by_policy_packages, 1);
+        assert_eq!(
+            plan.skipped_reasons,
+            OsvSkippedReasons {
+                non_public_origin: 9,
+                unlisted_os_distro: 1,
+                unknown_origin_only_verified_public: 0,
+                excluded_by_policy: 1,
+            }
+        );
+        let serialized = serde_json::to_string(&plan).unwrap_or_default();
+        for blocked in [
+            "acme-os-pkg",
+            "acme-linux",
+            "nm-priv",
+            "nm-corp-reg",
+            "legacy-pub",
+            "dual-priv",
+            "py-dir",
+            "py-vcs",
+        ] {
+            assert!(
+                !serialized.contains(blocked),
+                "plan leaked `{blocked}`: {serialized}"
+            );
+        }
+    }
+
+    #[test]
+    fn validate_advisory_sync_urls_accepts_https_and_loopback_and_rejects_insecure() {
+        assert!(
+            validate_advisory_sync_urls(&crate::AdvisorySyncOptions {
+                osv_api_url: Some("https://api.osv.dev/v1"),
+                skip_enrichment: true,
+                ..Default::default()
+            })
+            .is_ok()
+        );
+        assert!(
+            validate_advisory_sync_urls(&crate::AdvisorySyncOptions {
+                osv_api_url: Some("http://127.0.0.1:8080/v1"),
+                skip_enrichment: true,
+                ..Default::default()
+            })
+            .is_ok()
+        );
+        assert!(
+            validate_advisory_sync_urls(&crate::AdvisorySyncOptions {
+                osv_api_url: Some("http://evil.example/v1"),
+                skip_enrichment: true,
+                ..Default::default()
+            })
+            .is_err()
+        );
     }
 }

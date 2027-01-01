@@ -10,6 +10,7 @@ mod epss_kev_sync;
 mod js_lockfiles;
 mod lockfiles;
 mod oci_image;
+mod origin_classifiers;
 mod osv_sync;
 mod python_lockfiles;
 mod reachability;
@@ -2300,6 +2301,7 @@ end
             pos: uirapia_core::SourcePosition::from_1_based(1, 1),
             osv_eligibility: crate::lockfiles::OsvQueryEligibility::VerifiedPublic,
             registry_url: None,
+            extra_registry_urls: Vec::new(),
         };
         let mk_adv = |kev: Option<bool>| AdvisoryEntry {
             package: "lodash".to_string(),

@@ -15,7 +15,7 @@ const MAX_REQ_VERSION_BYTES: usize = 128;
 const MAX_REQ_LOGICAL_LINE_BYTES: usize = 16_384;
 
 /// Strips a trailing TOML `#` comment while preserving `#` inside double- or single-quoted strings.
-fn strip_toml_comment(line: &str) -> &str {
+pub(crate) fn strip_toml_comment(line: &str) -> &str {
     let mut quote: Option<u8> = None;
     let mut escaped = false;
     for (idx, &b) in line.as_bytes().iter().enumerate() {
@@ -245,6 +245,7 @@ fn flush_poetry_pkg(graph: &mut ParsedLockfile, pending: &mut PendingPoetryPkg) 
         pos: SourcePosition::from_1_based(line, 1),
         osv_eligibility,
         registry_url,
+        extra_registry_urls: Vec::new(),
     });
 }
 
@@ -412,6 +413,7 @@ fn flush_uv_pkg(graph: &mut ParsedLockfile, pending: &mut PendingUvPkg) {
         pos: SourcePosition::from_1_based(line, 1),
         osv_eligibility,
         registry_url,
+        extra_registry_urls: Vec::new(),
     });
 }
 
@@ -716,6 +718,7 @@ pub(crate) fn parse_requirements_txt(file: &ScannedFile) -> Vec<ParsedDependency
             pos: SourcePosition::from_1_based(line_no, 1),
             osv_eligibility,
             registry_url: registry_url.clone(),
+            extra_registry_urls: Vec::new(),
         })
         .collect()
 }

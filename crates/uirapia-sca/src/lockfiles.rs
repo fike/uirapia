@@ -14,6 +14,11 @@ use crate::js_lockfiles::{
     classify_npm_registry_url, is_non_public_npm_protocol, parse_bun_lock_graph,
     parse_pnpm_lock_yaml_graph, parse_yarn_lock_graph, upsert_parsed_dep,
 };
+use crate::origin_classifiers::{
+    MAX_GEM_REMOTES_PER_BLOCK, classify_cargo_source, classify_composer_package_origin,
+    classify_gemfile_remotes, classify_go_module_origin, classify_maven_gradle_origin,
+    is_local_go_replace,
+};
 
 const MAX_BUNDLE_PARENT_DEPTH: usize = 32;
 
@@ -133,6 +138,7 @@ pub(crate) struct ParsedDependency {
     pub(crate) pos: SourcePosition,
     pub(crate) osv_eligibility: OsvQueryEligibility,
     pub(crate) registry_url: Option<String>,
+    pub(crate) extra_registry_urls: Vec<String>,
 }
 
 /// Returns `true` when `rel_path` matches a supported lockfile or dependency manifest filename.
@@ -244,12 +250,6 @@ fn strip_toml_quotes(raw: &str) -> &str {
     trimmed
 }
 
-fn is_crates_io_source(source: &str) -> bool {
-    let trimmed = source.trim().trim_end_matches('/');
-    trimmed == "registry+https://github.com/rust-lang/crates.io-index"
-        || trimmed == "sparse+https://index.crates.io"
-}
-
 fn extract_cargo_dep_names_from_array_chunk(chunk: &str, pending_deps: &mut Vec<String>) {
     let mut rest = chunk;
     while let Some((_, after_open)) = rest.split_once('"') {
@@ -263,15 +263,6 @@ fn extract_cargo_dep_names_from_array_chunk(chunk: &str, pending_deps: &mut Vec<
         }
         rest = after_close;
     }
-}
-
-fn extract_cargo_registry_url(source: &str) -> Option<String> {
-    let trimmed = source.trim();
-    let raw_url = trimmed
-        .strip_prefix("registry+")
-        .or_else(|| trimmed.strip_prefix("sparse+"))?;
-    uirapia_core::parse_https_url_host_port_path(raw_url)?;
-    Some(raw_url.to_string())
 }
 
 fn flush_cargo_pkg_graph(
@@ -301,15 +292,7 @@ fn flush_cargo_pkg_graph(
         for child in &deps_list {
             push_edge(&mut graph.edges, &name, child);
         }
-        let (osv_eligibility, registry_url) = if source.as_deref().is_some_and(is_crates_io_source)
-        {
-            (OsvQueryEligibility::VerifiedPublic, None)
-        } else {
-            (
-                OsvQueryEligibility::NonPublicLocalOrPrivate,
-                source.as_deref().and_then(extract_cargo_registry_url),
-            )
-        };
+        let (osv_eligibility, registry_url) = classify_cargo_source(source.as_deref());
         graph.deps.push(ParsedDependency {
             name,
             osv_package: None,
@@ -318,6 +301,7 @@ fn flush_cargo_pkg_graph(
             pos: SourcePosition::from_1_based(line, 1),
             osv_eligibility,
             registry_url,
+            extra_registry_urls: Vec::new(),
         });
     } else {
         *pkg_name = None;
@@ -339,7 +323,7 @@ fn parse_cargo_lock_graph(file: &ScannedFile) -> ParsedLockfile {
             break;
         }
         let line_no = idx + 1;
-        let trimmed = raw_line.split('#').next().unwrap_or("").trim();
+        let trimmed = crate::python_lockfiles::strip_toml_comment(raw_line).trim();
         if in_deps_array {
             extract_cargo_dep_names_from_array_chunk(trimmed, &mut pkg_deps);
             if trimmed.contains(']') {
@@ -698,6 +682,7 @@ fn collect_npm_deps_tree(
                     pos: lookup_indexed_pos(ctx.file, ctx.offsets, pkg_name, ver),
                     osv_eligibility: origin.0,
                     registry_url: origin.1.clone(),
+                    extra_registry_urls: Vec::new(),
                 },
             );
         }
@@ -782,6 +767,7 @@ fn parse_package_lock_json_graph(file: &ScannedFile) -> ParsedLockfile {
                         pos: lookup_indexed_pos(file, &offsets, key, ver),
                         osv_eligibility,
                         registry_url,
+                        extra_registry_urls: Vec::new(),
                     },
                 );
             }
@@ -814,13 +800,6 @@ fn go_short_name(mod_path: &str) -> String {
 
 fn clean_go_token(tok: &str) -> &str {
     tok.trim_matches('"')
-}
-
-fn is_local_go_replace(target: &str) -> bool {
-    target.starts_with("./")
-        || target.starts_with("../")
-        || target.starts_with('/')
-        || target.contains('\\')
 }
 
 type GoReplaceTarget = Option<(String, String, SourcePosition)>;
@@ -944,14 +923,16 @@ fn parse_go_mod(file: &ScannedFile) -> Vec<ParsedDependency> {
             Some(Some((nm, nv, np))) => (nm.clone(), nv.clone(), *np),
             None => (mod_path, ver, pos),
         };
+        let osv_eligibility = classify_go_module_origin(&final_mod);
         out.push(ParsedDependency {
             name: go_short_name(&final_mod),
             osv_package: Some(final_mod),
             version: final_ver,
             ecosystem: "go",
             pos: final_pos,
-            osv_eligibility: OsvQueryEligibility::UnknownOrigin,
+            osv_eligibility,
             registry_url: None,
+            extra_registry_urls: Vec::new(),
         });
     }
     out
@@ -1089,6 +1070,52 @@ fn collect_pom_properties(tokens: &[XmlToken<'_>]) -> BTreeMap<String, String> {
     props
 }
 
+#[derive(Default)]
+struct PendingPomDep {
+    group: Option<String>,
+    artifact: Option<String>,
+    version: Option<(String, usize)>,
+    scope: Option<String>,
+    has_system_path: bool,
+}
+
+fn flush_pom_dep(
+    pending: &mut PendingPomDep,
+    props: &BTreeMap<String, String>,
+    file: &ScannedFile,
+    out: &mut Vec<ParsedDependency>,
+) {
+    let dep = std::mem::take(pending);
+    if out.len() >= MAX_LOCKFILE_DEPENDENCIES {
+        return;
+    }
+    let (Some(raw_art), Some((raw_ver, ver_off))) = (dep.artifact, dep.version) else {
+        return;
+    };
+    let resolved_grp = dep.group.map(|g| resolve_maven_prop(&g, props));
+    let resolved_art = resolve_maven_prop(&raw_art, props);
+    let resolved_ver = resolve_maven_prop(&raw_ver, props);
+    let resolved_scope = dep.scope.map(|s| resolve_maven_prop(&s, props));
+    let osv_eligibility = classify_maven_gradle_origin(
+        resolved_grp.as_deref(),
+        &resolved_art,
+        &resolved_ver,
+        resolved_scope.as_deref(),
+        dep.has_system_path,
+    );
+    let osv_package = resolved_grp.map(|grp| format!("{grp}:{resolved_art}"));
+    out.push(ParsedDependency {
+        name: resolved_art,
+        osv_package,
+        version: resolved_ver,
+        ecosystem: "maven",
+        pos: file.line_index.position_at_byte(&file.content, ver_off),
+        osv_eligibility,
+        registry_url: None,
+        extra_registry_urls: Vec::new(),
+    });
+}
+
 fn parse_maven_pom_xml(file: &ScannedFile) -> Vec<ParsedDependency> {
     let tokens = scan_xml_tokens(&file.content);
     let props = collect_pom_properties(&tokens);
@@ -1098,9 +1125,7 @@ fn parse_maven_pom_xml(file: &ScannedFile) -> Vec<ParsedDependency> {
     let mut in_dep = false;
     let mut dep_field: Option<&str> = None;
     let mut dep_child_depth = 0usize;
-    let mut group: Option<String> = None;
-    let mut artifact: Option<String> = None;
-    let mut version: Option<(String, usize)> = None;
+    let mut pending = PendingPomDep::default();
 
     for tok in &tokens {
         match tok {
@@ -1115,18 +1140,22 @@ fn parse_maven_pom_xml(file: &ScannedFile) -> Vec<ParsedDependency> {
                         dep_field = None;
                         dep_child_depth = 0;
                         exclusions_depth = 0;
-                        group = None;
-                        artifact = None;
-                        version = None;
+                        pending = PendingPomDep::default();
                     }
                 } else if *name == "exclusions" || *name == "exclusion" {
                     if !*self_closing {
                         exclusions_depth += 1;
                     }
+                } else if exclusions_depth == 0 && dep_child_depth == 0 && *name == "systemPath" {
+                    pending.has_system_path = true;
+                    if !*self_closing {
+                        dep_child_depth = 1;
+                        dep_field = None;
+                    }
                 } else if exclusions_depth == 0 && dep_child_depth == 0 && !*self_closing {
                     dep_child_depth = 1;
                     dep_field = match *name {
-                        "groupId" | "artifactId" | "version" => Some(*name),
+                        "groupId" | "artifactId" | "version" | "scope" => Some(*name),
                         _ => None,
                     };
                 } else if !*self_closing {
@@ -1139,23 +1168,7 @@ fn parse_maven_pom_xml(file: &ScannedFile) -> Vec<ParsedDependency> {
                 } else if in_dep && (*name == "exclusions" || *name == "exclusion") {
                     exclusions_depth = exclusions_depth.saturating_sub(1);
                 } else if in_dep && *name == "dependency" && exclusions_depth == 0 {
-                    if out.len() < MAX_LOCKFILE_DEPENDENCIES
-                        && let (Some(art), Some((raw_ver, ver_off))) =
-                            (artifact.take(), version.take())
-                    {
-                        let resolved_grp = group.take().map(|g| resolve_maven_prop(&g, &props));
-                        let resolved_ver = resolve_maven_prop(&raw_ver, &props);
-                        let osv_package = resolved_grp.map(|grp| format!("{grp}:{art}"));
-                        out.push(ParsedDependency {
-                            name: art,
-                            osv_package,
-                            version: resolved_ver,
-                            ecosystem: "maven",
-                            pos: file.line_index.position_at_byte(&file.content, ver_off),
-                            osv_eligibility: OsvQueryEligibility::UnknownOrigin,
-                            registry_url: None,
-                        });
-                    }
+                    flush_pom_dep(&mut pending, &props, file, &mut out);
                     in_dep = false;
                     dep_field = None;
                     dep_child_depth = 0;
@@ -1170,15 +1183,10 @@ fn parse_maven_pom_xml(file: &ScannedFile) -> Vec<ParsedDependency> {
                 if in_dep && exclusions_depth == 0 && dep_child_depth == 1 {
                     let val = text.trim();
                     match dep_field {
-                        Some("groupId") => {
-                            group = Some(val.to_string());
-                        }
-                        Some("artifactId") => {
-                            artifact = Some(val.to_string());
-                        }
-                        Some("version") => {
-                            version = Some((val.to_string(), *offset));
-                        }
+                        Some("groupId") => pending.group = Some(val.to_string()),
+                        Some("artifactId") => pending.artifact = Some(val.to_string()),
+                        Some("version") => pending.version = Some((val.to_string(), *offset)),
+                        Some("scope") => pending.scope = Some(val.to_string()),
                         _ => {}
                     }
                 }
@@ -1189,6 +1197,10 @@ fn parse_maven_pom_xml(file: &ScannedFile) -> Vec<ParsedDependency> {
 }
 
 fn parse_gradle_build(file: &ScannedFile) -> Vec<ParsedDependency> {
+    parse_gradle_build_with_cap(file, MAX_LOCKFILE_DEPENDENCIES)
+}
+
+fn parse_gradle_build_with_cap(file: &ScannedFile, max_deps: usize) -> Vec<ParsedDependency> {
     let mut out = Vec::new();
     for (idx, raw_line) in file.content.lines().enumerate() {
         let line_no = idx + 1;
@@ -1206,16 +1218,22 @@ fn parse_gradle_build(file: &ScannedFile) -> Vec<ParsedDependency> {
                     && grp.contains('.')
                     && !art.is_empty()
                     && !ver.is_empty()
-                    && !ver.starts_with('$')
+                    && out.len() < max_deps
                 {
+                    let grp_t = grp.trim();
+                    let art_t = art.trim();
+                    let ver_t = ver.trim();
+                    let osv_eligibility =
+                        classify_maven_gradle_origin(Some(grp_t), art_t, ver_t, None, false);
                     out.push(ParsedDependency {
-                        name: art.trim().to_string(),
-                        osv_package: Some(format!("{}:{}", grp.trim(), art.trim())),
-                        version: ver.trim().to_string(),
+                        name: art_t.to_string(),
+                        osv_package: Some(format!("{grp_t}:{art_t}")),
+                        version: ver_t.to_string(),
                         ecosystem: "maven",
                         pos: SourcePosition::from_1_based(line_no, 1),
-                        osv_eligibility: OsvQueryEligibility::UnknownOrigin,
+                        osv_eligibility,
                         registry_url: None,
+                        extra_registry_urls: Vec::new(),
                     });
                 }
                 let _ = parts.next();
@@ -1230,6 +1248,7 @@ fn parse_composer_lock_graph(file: &ScannedFile) -> ParsedLockfile {
         return ParsedLockfile::default();
     };
     let mut graph = ParsedLockfile::default();
+    let mut seen: HashMap<(String, String), usize> = HashMap::new();
     let mut cursor_byte = 0usize;
     for section in ["packages", "packages-dev"] {
         let Some(arr) = root.get(section).and_then(Value::as_array) else {
@@ -1276,15 +1295,21 @@ fn parse_composer_lock_graph(file: &ScannedFile) -> ParsedLockfile {
                 cursor_byte = npos.saturating_add(needle.len()).min(file.content.len());
             }
             let pos = file.line_index.position_at_byte(&file.content, ver_off);
-            graph.deps.push(ParsedDependency {
-                name: name.to_string(),
-                osv_package: None,
-                version: ver.to_string(),
-                ecosystem: "packagist",
-                pos,
-                osv_eligibility: OsvQueryEligibility::UnknownOrigin,
-                registry_url: None,
-            });
+            let (osv_eligibility, registry_url) = classify_composer_package_origin(obj);
+            upsert_parsed_dep(
+                &mut seen,
+                &mut graph.deps,
+                ParsedDependency {
+                    name: name.to_string(),
+                    osv_package: None,
+                    version: ver.to_string(),
+                    ecosystem: "packagist",
+                    pos,
+                    osv_eligibility,
+                    registry_url,
+                    extra_registry_urls: Vec::new(),
+                },
+            );
         }
     }
     graph
@@ -1324,6 +1349,7 @@ fn parse_conanfile_txt(file: &ScannedFile) -> Vec<ParsedDependency> {
                     pos: SourcePosition::from_1_based(line_no, 1),
                     osv_eligibility: OsvQueryEligibility::UnknownOrigin,
                     registry_url: None,
+                    extra_registry_urls: Vec::new(),
                 });
             }
         }
@@ -1420,6 +1446,7 @@ fn parse_vcpkg_json(file: &ScannedFile) -> Vec<ParsedDependency> {
                     pos: *ovr_pos,
                     osv_eligibility: OsvQueryEligibility::UnknownOrigin,
                     registry_url: None,
+                    extra_registry_urls: Vec::new(),
                 });
             } else if let Some(ver) = declared_ver {
                 emitted.insert(name.to_string());
@@ -1431,6 +1458,7 @@ fn parse_vcpkg_json(file: &ScannedFile) -> Vec<ParsedDependency> {
                     pos,
                     osv_eligibility: OsvQueryEligibility::UnknownOrigin,
                     registry_url: None,
+                    extra_registry_urls: Vec::new(),
                 });
             }
         }
@@ -1448,15 +1476,25 @@ fn parse_vcpkg_json(file: &ScannedFile) -> Vec<ParsedDependency> {
                 pos,
                 osv_eligibility: OsvQueryEligibility::UnknownOrigin,
                 registry_url: None,
+                extra_registry_urls: Vec::new(),
             });
         }
     }
     out
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum GemfileSection {
+    None,
+    Gem,
+    NonPublicSource,
+}
+
 fn parse_gemfile_lock_graph(file: &ScannedFile) -> ParsedLockfile {
     let mut graph = ParsedLockfile::default();
-    let mut seen = BTreeSet::new();
+    let mut seen: HashMap<(String, String), usize> = HashMap::new();
+    let mut section = GemfileSection::None;
+    let mut remotes: Vec<String> = Vec::new();
     let mut in_specs = false;
     let mut current_gem: Option<String> = None;
     for (idx, raw_line) in file.content.lines().enumerate() {
@@ -1468,14 +1506,31 @@ fn parse_gemfile_lock_graph(file: &ScannedFile) -> ParsedLockfile {
         if !trimmed_end.starts_with(' ') {
             in_specs = false;
             current_gem = None;
+            remotes.clear();
+            section = match trimmed_end {
+                "GEM" => GemfileSection::Gem,
+                "PATH" | "GIT" | "PLUGIN SOURCE" => GemfileSection::NonPublicSource,
+                _ => GemfileSection::None,
+            };
             continue;
         }
         if trimmed_end == "  specs:" {
-            in_specs = true;
+            in_specs = matches!(
+                section,
+                GemfileSection::Gem | GemfileSection::NonPublicSource
+            );
             current_gem = None;
             continue;
         }
         if !in_specs {
+            if section == GemfileSection::Gem
+                && let Some(raw_remote) = trimmed_end.strip_prefix("  remote:")
+            {
+                let clean_remote = raw_remote.trim();
+                if !clean_remote.is_empty() && remotes.len() <= MAX_GEM_REMOTES_PER_BLOCK {
+                    remotes.push(clean_remote.to_string());
+                }
+            }
             continue;
         }
         let Some(after_indent) = trimmed_end.strip_prefix("    ") else {
@@ -1503,19 +1558,23 @@ fn parse_gemfile_lock_graph(file: &ScannedFile) -> ParsedLockfile {
         if !clean_name.is_empty() {
             current_gem = Some(clean_name.to_string());
         }
-        if !clean_name.is_empty()
-            && !clean_ver.is_empty()
-            && seen.insert((clean_name.to_string(), clean_ver.to_string()))
-        {
-            graph.deps.push(ParsedDependency {
-                name: clean_name.to_string(),
-                osv_package: None,
-                version: clean_ver.to_string(),
-                ecosystem: "rubygems",
-                pos: SourcePosition::from_1_based(line_no, 1),
-                osv_eligibility: OsvQueryEligibility::UnknownOrigin,
-                registry_url: None,
-            });
+        if !clean_name.is_empty() && !clean_ver.is_empty() {
+            let (osv_eligibility, registry_url, extra_registry_urls) =
+                classify_gemfile_remotes(section == GemfileSection::Gem, &remotes);
+            upsert_parsed_dep(
+                &mut seen,
+                &mut graph.deps,
+                ParsedDependency {
+                    name: clean_name.to_string(),
+                    osv_package: None,
+                    version: clean_ver.to_string(),
+                    ecosystem: "rubygems",
+                    pos: SourcePosition::from_1_based(line_no, 1),
+                    osv_eligibility,
+                    registry_url,
+                    extra_registry_urls,
+                },
+            );
         }
     }
     graph
@@ -2084,5 +2143,143 @@ replace (
         let deep_deps = parse_package_lock_json(&mem_file("package-lock.json", &v1_deep));
         assert!(deep_deps.iter().any(|d| d.name == "d17"));
         assert!(!deep_deps.iter().any(|d| d.name == "d18"));
+    }
+
+    #[test]
+    fn cargo_gem_and_composer_parsers_wire_origin_classifiers() {
+        let cargo = "\
+[[package]]
+name = \"serde\"
+version = \"1.0.200\"
+source = \"REGISTRY+HTTPS://GITHUB.COM/rust-lang/crates.io-index\"
+[[package]]
+name = \"git-hash\"
+version = \"0.1.0\"
+source = \"git+https://git.corp.example/acme/lib.git#deadbeef\" # trailing comment
+";
+        let cdeps = parse_cargo_lock(&mem_file("Cargo.lock", cargo));
+        assert_eq!(
+            cdeps.first().map(|d| d.osv_eligibility),
+            Some(OsvQueryEligibility::VerifiedPublic)
+        );
+        assert_eq!(
+            cdeps.get(1).map(|d| d.osv_eligibility),
+            Some(OsvQueryEligibility::NonPublicLocalOrPrivate)
+        );
+
+        let gemfile = "\
+GEM
+  remote:
+  remote: https://rubygems.org/
+  specs:
+    rack (2.2.8)
+    empty-ver ()
+GEM
+  remote: https://gem-a.corp.example/
+  remote: https://gem-b.corp.example/
+  specs:
+    dual-gem (1.0.0)
+PATH
+  remote: ../local
+  specs:
+    local-gem (0.1.0)
+";
+        let gem_deps = parse_gemfile_lock_graph(&mem_file("Gemfile.lock", gemfile)).deps;
+        let gf = |n: &str| gem_deps.iter().find(|d| d.name == n);
+        assert!(gf("empty-ver").is_none());
+        assert_eq!(
+            gf("rack").map(|d| d.osv_eligibility),
+            Some(OsvQueryEligibility::VerifiedPublic)
+        );
+        assert_eq!(
+            gf("dual-gem").and_then(|d| d.registry_url.as_deref()),
+            Some("https://gem-a.corp.example/")
+        );
+        assert_eq!(
+            gf("dual-gem").map(|d| d.extra_registry_urls.as_slice()),
+            Some(&["https://gem-b.corp.example/".to_string()][..])
+        );
+        assert_eq!(
+            gf("local-gem").map(|d| d.osv_eligibility),
+            Some(OsvQueryEligibility::NonPublicLocalOrPrivate)
+        );
+
+        let composer = r#"{"packages":[
+{"name":"v/dup","version":"1.0.0","dist":{"type":"zip","url":"https://api.github.com/repos/v/dup/zipball/1"}},
+{"name":"v/dup","version":"1.0.0","notification-url":"https://packagist.org/downloads/"},
+{"name":"v/priv","version":"1.0.0","dist":{"type":"path","url":"../priv"}}
+]}"#;
+        let php_deps = parse_composer_lock(&mem_file("composer.lock", composer));
+        assert_eq!(
+            php_deps
+                .iter()
+                .find(|d| d.name == "v/dup")
+                .map(|d| d.osv_eligibility),
+            Some(OsvQueryEligibility::VerifiedPublic)
+        );
+        assert_eq!(
+            php_deps
+                .iter()
+                .find(|d| d.name == "v/priv")
+                .map(|d| d.osv_eligibility),
+            Some(OsvQueryEligibility::NonPublicLocalOrPrivate)
+        );
+    }
+
+    #[test]
+    fn maven_gradle_and_go_parsers_wire_origin_classifiers() {
+        let pom = "\
+<project><properties><myver>1.0.0-SNAPSHOT</myver></properties><dependencies>
+  <dependency><groupId>com.acme</groupId><artifactId>snap</artifactId><version>${myver}</version></dependency>
+  <dependency><groupId>com.acme</groupId><artifactId>sys</artifactId><version>1.0.0</version><scope>system</scope><systemPath>/lib/a.jar</systemPath></dependency>
+  <dependency><systemPath/><groupId>com.acme</groupId><artifactId>sc</artifactId><version>1.0.0</version></dependency>
+  <dependency><groupId>org.slf4j</groupId><artifactId>slf4j-api</artifactId><version>2.0.12</version></dependency>
+</dependencies></project>";
+        let mvn_deps = parse_maven_pom_xml(&mem_file("pom.xml", pom));
+        let mf = |n: &str| mvn_deps.iter().find(|d| d.name == n);
+        assert_eq!(
+            mf("snap").map(|d| d.osv_eligibility),
+            Some(OsvQueryEligibility::NonPublicLocalOrPrivate)
+        );
+        assert_eq!(
+            mf("sys").map(|d| d.osv_eligibility),
+            Some(OsvQueryEligibility::NonPublicLocalOrPrivate)
+        );
+        assert_eq!(
+            mf("sc").map(|d| d.osv_eligibility),
+            Some(OsvQueryEligibility::NonPublicLocalOrPrivate)
+        );
+        assert_eq!(
+            mf("slf4j-api").map(|d| d.osv_eligibility),
+            Some(OsvQueryEligibility::UnknownOrigin)
+        );
+
+        let gradle = "dependencies {\n  implementation 'com.acme:lib:$ver'\n  implementation 'org.slf4j:slf4j-api:2.0.12'\n}\n";
+        let gradle_deps = parse_gradle_build(&mem_file("build.gradle.kts", gradle));
+        assert_eq!(gradle_deps.len(), 2);
+        assert_eq!(
+            parse_gradle_build_with_cap(&mem_file("build.gradle.kts", gradle), 1).len(),
+            1
+        );
+        assert_eq!(
+            gradle_deps.first().map(|d| d.osv_eligibility),
+            Some(OsvQueryEligibility::NonPublicLocalOrPrivate)
+        );
+        assert_eq!(
+            gradle_deps.get(1).map(|d| d.osv_eligibility),
+            Some(OsvQueryEligibility::UnknownOrigin)
+        );
+
+        let go_mod = "module demo\nrequire (\n  corp.internal/svc v1.0.0\n  github.com/org/local v1.0.0\n  github.com/org/pub v1.0.0\n)\nreplace github.com/org/local => C:\\local\\mod\n";
+        let go_deps = parse_go_mod(&mem_file("go.mod", go_mod));
+        assert_eq!(go_deps.len(), 2);
+        assert_eq!(
+            go_deps.first().map(|d| d.osv_eligibility),
+            Some(OsvQueryEligibility::NonPublicLocalOrPrivate)
+        );
+        assert_eq!(
+            go_deps.get(1).map(|d| d.osv_eligibility),
+            Some(OsvQueryEligibility::UnknownOrigin)
+        );
     }
 }

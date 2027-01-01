@@ -25,6 +25,7 @@ use crate::advisories::AdvisoryEntry;
 use crate::epss_kev_sync::{
     ensure_http_success, entry_cves, is_loopback_http, normalize_valid_cve, send_get,
 };
+use crate::osv_sync::sanitize_sync_error_text;
 
 /// Default `CISA Vulnrichment` raw CVE 5.1 ADP base URL (Option A targeted lookup).
 pub const DEFAULT_VULNRICHMENT_URL: &str =
@@ -883,10 +884,12 @@ fn send_get_allow_not_found(
         .config()
         .http_status_as_error(false)
         .https_only(!is_loopback_http(url));
-    builder
-        .build()
-        .call()
-        .map_err(|e| format!("{label} request failed: {e}"))
+    builder.build().call().map_err(|e| {
+        format!(
+            "{label} request failed: {}",
+            sanitize_sync_error_text(&e.to_string())
+        )
+    })
 }
 
 fn fetch_single_cve_ssvc(
@@ -1914,5 +1917,30 @@ mod tests {
             ordered,
             vec!["CVE-2024-0001", "CVE-2024-0003", "CVE-2024-0002"]
         );
+    }
+
+    #[test]
+    fn send_get_allow_not_found_scrubs_transport_error_credentials() {
+        let Ok(ephemeral) = TcpListener::bind("127.0.0.1:0") else {
+            return;
+        };
+        let Ok(closed_addr) = ephemeral.local_addr() else {
+            return;
+        };
+        drop(ephemeral);
+
+        let agent: Agent = Agent::config_builder()
+            .timeout_global(Some(std::time::Duration::from_secs(2)))
+            .build()
+            .into();
+        let auth_marker = concat!("probe_user_", "marker_987654");
+        let query_marker = concat!("probe_q_", "marker_abcdef1234");
+        let url = format!("https://op:{auth_marker}@{closed_addr}/cve.json?scope={query_marker}");
+        let err_msg = send_get_allow_not_found(&agent, &url, "CISA Vulnrichment CVE")
+            .err()
+            .unwrap_or_default();
+        assert!(err_msg.starts_with("CISA Vulnrichment CVE request failed:"));
+        assert!(!err_msg.contains(auth_marker));
+        assert!(!err_msg.contains(query_marker));
     }
 }

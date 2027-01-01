@@ -382,14 +382,77 @@ fn parse_non_default_port(port_str: &str) -> Result<Option<u16>, ()> {
     Ok((port != 443).then_some(port))
 }
 
+fn decode_hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn has_disallowed_percent_encoding(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    let mut i = 0usize;
+    while let Some(&b) = bytes.get(i) {
+        if b == b'%'
+            && let (Some(&h1), Some(&h2)) = (bytes.get(i + 1), bytes.get(i + 2))
+            && let (Some(hi), Some(lo)) = (decode_hex_nibble(h1), decode_hex_nibble(h2))
+        {
+            let decoded = (hi << 4) | lo;
+            if decoded == b'\\' || decoded <= 0x1f || decoded == 0x7f {
+                return true;
+            }
+            i += 3;
+            continue;
+        }
+        i += 1;
+    }
+    false
+}
+
+fn is_dot_traversal_segment(seg: &str) -> bool {
+    seg == "."
+        || seg == ".."
+        || seg.eq_ignore_ascii_case("%2e")
+        || seg.eq_ignore_ascii_case("%2e%2e")
+        || seg.eq_ignore_ascii_case(".%2e")
+        || seg.eq_ignore_ascii_case("%2e.")
+}
+
+fn has_dot_traversal_in_segment(seg: &str) -> bool {
+    let bytes = seg.as_bytes();
+    let mut start = 0usize;
+    let mut i = 0usize;
+    while let Some(&b) = bytes.get(i) {
+        if b == b'%'
+            && let (Some(&h1), Some(&h2)) = (bytes.get(i + 1), bytes.get(i + 2))
+            && h1 == b'2'
+            && matches!(h2, b'f' | b'F')
+        {
+            if seg.get(start..i).is_some_and(is_dot_traversal_segment) {
+                return true;
+            }
+            i += 3;
+            start = i;
+            continue;
+        }
+        i += 1;
+    }
+    seg.get(start..).is_some_and(is_dot_traversal_segment)
+}
+
 fn normalize_registry_path(raw_path: &str) -> Option<String> {
+    if has_disallowed_percent_encoding(raw_path) {
+        return None;
+    }
     let trimmed = raw_path.trim_end_matches('/');
     if trimmed.is_empty() {
         return Some(String::new());
     }
     let rest = trimmed.strip_prefix('/')?;
     for seg in rest.split('/') {
-        if seg.is_empty() || seg == "." || seg == ".." {
+        if seg.is_empty() || has_dot_traversal_in_segment(seg) {
             return None;
         }
     }
@@ -397,9 +460,10 @@ fn normalize_registry_path(raw_path: &str) -> Option<String> {
 }
 
 /// Strictly parses an `https://` URL into `(lowercase_host, non_default_port, normalized_path)`,
-/// rejecting non-`https://` schemes, userinfo `@`, whitespace, control chars, backslashes, and
-/// ambiguous `.` / `..` / empty path segments. Optional `?query` / `#fragment` suffixes are
-/// stripped after the path for candidate lockfile URL comparison.
+/// rejecting non-`https://` schemes, userinfo `@`, whitespace, control chars, backslashes,
+/// percent-encoded backslashes (`%5c`) / control bytes (`%00`..`%1f`, `%7f`), and ambiguous `.` /
+/// `..` / `%2e` / `%2f`-split traversal or empty path segments. Optional `?query` / `#fragment`
+/// suffixes are stripped after the path for candidate lockfile URL comparison.
 ///
 /// # Examples
 ///
@@ -419,7 +483,10 @@ pub fn parse_https_url_host_port_path(raw: &str) -> Option<(String, Option<u16>,
         return None;
     }
     let trimmed = raw.trim();
-    if trimmed.chars().any(char::is_whitespace) || trimmed.contains('\\') {
+    if trimmed.chars().any(char::is_whitespace)
+        || trimmed.contains('\\')
+        || has_disallowed_percent_encoding(trimmed)
+    {
         return None;
     }
     let scheme = trimmed.get(..8)?;
@@ -983,5 +1050,92 @@ mod tests {
         assert!(policy.with_goprivate("git.internal/core").is_ok());
         assert_eq!(policy.exclude_rule_count(), 3);
         assert!(policy.is_package_excluded("go", "core", "git.internal/core/v2"));
+    }
+
+    #[test]
+    fn registry_prefix_blocks_encoded_traversal_backslash_and_control_bytes_while_allowing_scoped()
+    {
+        let prefix = PublicRegistryPrefix::parse("https://artifactory.corp/api/npm/npm-virtual");
+        assert!(prefix.is_ok());
+        let Ok(prefix) = prefix else { return };
+
+        for allowed in [
+            "https://artifactory.corp/api/npm/npm-virtual/@scope%2fpkg/-/pkg-1.0.0.tgz",
+            "https://artifactory.corp/api/npm/npm-virtual/@scope%2Fpkg/-/pkg-1.0.0.tgz",
+            "https://artifactory.corp/api/npm/npm-virtual/@corp.io%2fpkg/-/pkg-1.0.0.tgz",
+            "https://artifactory.corp/api/npm/npm-virtual/pkg.1.0.0.tgz",
+            "https://artifactory.corp/api/npm/npm-virtual/.hidden/pkg.tgz",
+        ] {
+            assert!(
+                prefix.matches_url(allowed),
+                "expected legitimate scoped/dotted URL to match: `{allowed}`"
+            );
+        }
+
+        for traversal_or_smuggled in [
+            "https://artifactory.corp/api/npm/npm-virtual/%2e/pkg.tgz",
+            "https://artifactory.corp/api/npm/npm-virtual/%2E/pkg.tgz",
+            "https://artifactory.corp/api/npm/npm-virtual/%2e%2e/npm-private/pkg.tgz",
+            "https://artifactory.corp/api/npm/npm-virtual/%2E%2E/npm-private/pkg.tgz",
+            "https://artifactory.corp/api/npm/npm-virtual/.%2e/npm-private/pkg.tgz",
+            "https://artifactory.corp/api/npm/npm-virtual/%2e./npm-private/pkg.tgz",
+            "https://artifactory.corp/api/npm/npm-virtual/%2e%2e%2fnpm-private/pkg.tgz",
+            "https://artifactory.corp/api/npm/npm-virtual/%2E%2e%2Fnpm-private/pkg.tgz",
+            "https://artifactory.corp/api/npm/npm-virtual/..%2fnpm-private/pkg.tgz",
+            "https://artifactory.corp/api/npm/npm-virtual/.%2e%2fnpm-private/pkg.tgz",
+            "https://artifactory.corp/api/npm/npm-virtual/%2e.%2fnpm-private/pkg.tgz",
+            "https://artifactory.corp/api/npm/npm-virtual/sub%2f..%2fnpm-private/pkg.tgz",
+            "https://artifactory.corp/api/npm/npm-virtual/%5c..%5cnpm-private/pkg.tgz",
+            "https://artifactory.corp/api/npm/npm-virtual/%5Cnpm-private/pkg.tgz",
+            "https://artifactory.corp/api/npm/npm-virtual/pkg%00.tgz",
+            "https://artifactory.corp/api/npm/npm-virtual/pkg%0a.tgz",
+            "https://artifactory.corp/api/npm/npm-virtual/pkg%1f.tgz",
+            "https://artifactory.corp/api/npm/npm-virtual/pkg%7f.tgz",
+            "https://artifactory.corp/api/npm/npm-virtual/pkg%7F.tgz",
+        ] {
+            assert_eq!(
+                parse_https_url_host_port_path(traversal_or_smuggled),
+                None,
+                "expected parser to reject `{traversal_or_smuggled}`"
+            );
+            assert!(
+                !prefix.matches_url(traversal_or_smuggled),
+                "expected prefix to reject `{traversal_or_smuggled}`"
+            );
+            assert!(
+                PublicRegistryPrefix::parse(traversal_or_smuggled).is_err(),
+                "expected PublicRegistryPrefix::parse to reject `{traversal_or_smuggled}`"
+            );
+        }
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn proptest_registry_prefix_rejects_encoded_dot_traversal_backslash_and_controls(
+            host in "[a-z]([a-z0-9-]{0,8}[a-z0-9])?\\.[a-z]{2,5}",
+            seg in "[a-z0-9_-]{1,10}",
+            scope in "[a-z0-9_-]{1,10}",
+            pkg in "[a-z0-9_.-]{1,10}",
+            ctl_byte in proptest::prop_oneof![0u8..=0x1f, proptest::strategy::Just(0x7fu8)],
+            dot_tok in proptest::sample::select(&[".", "..", "%2e", "%2E", "%2e%2e", "%2E%2E", ".%2e", "%2e."]),
+            slash_tok in proptest::sample::select(&["/", "%2f", "%2F"]),
+        ) {
+            let base = format!("https://{host}/{seg}");
+            let prefix = PublicRegistryPrefix::parse(&base);
+            proptest::prop_assert!(prefix.is_ok());
+            if let Ok(p) = prefix {
+                let scoped_ok = format!("{base}/@{scope}%2f{pkg}.tgz");
+                proptest::prop_assert!(p.matches_url(&scoped_ok));
+
+                let dot_attack = format!("{base}/{dot_tok}{slash_tok}private/{pkg}.tgz");
+                proptest::prop_assert!(!p.matches_url(&dot_attack));
+
+                let backslash_attack = format!("{base}/%5cprivate/{pkg}.tgz");
+                proptest::prop_assert!(!p.matches_url(&backslash_attack));
+
+                let ctl_attack = format!("{base}/{pkg}%{ctl_byte:02x}.tgz");
+                proptest::prop_assert!(!p.matches_url(&ctl_attack));
+            }
+        }
     }
 }

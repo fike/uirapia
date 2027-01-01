@@ -11,7 +11,9 @@ use serde_json::Value;
 use ureq::Agent;
 
 use crate::advisories::AdvisoryEntry;
-use crate::osv_sync::{parse_sync_url, validate_api_url, validate_epss_api_url};
+use crate::osv_sync::{
+    parse_sync_url, sanitize_sync_error_text, validate_api_url, validate_epss_api_url,
+};
 use crate::vulnrichment_sync::DEFAULT_VULNRICHMENT_URL;
 
 /// Default `FIRST.org` `EPSS` v1 `HTTPS` API endpoint.
@@ -160,20 +162,17 @@ pub(crate) fn send_get(
     url: &str,
     label: &str,
 ) -> Result<ureq::http::Response<ureq::Body>, String> {
-    if is_loopback_http(url) {
-        agent
-            .get(url)
-            .config()
-            .https_only(false)
-            .build()
-            .call()
-            .map_err(|e| format!("{label} request failed: {e}"))
+    let result = if is_loopback_http(url) {
+        agent.get(url).config().https_only(false).build().call()
     } else {
-        agent
-            .get(url)
-            .call()
-            .map_err(|e| format!("{label} request failed: {e}"))
-    }
+        agent.get(url).call()
+    };
+    result.map_err(|e| {
+        format!(
+            "{label} request failed: {}",
+            sanitize_sync_error_text(&e.to_string())
+        )
+    })
 }
 
 pub(crate) fn send_post_json(
@@ -182,7 +181,7 @@ pub(crate) fn send_post_json(
     body_json: &str,
     label: &str,
 ) -> Result<ureq::http::Response<ureq::Body>, String> {
-    if is_loopback_http(url) {
+    let result = if is_loopback_http(url) {
         agent
             .post(url)
             .header("Content-Type", "application/json")
@@ -190,14 +189,18 @@ pub(crate) fn send_post_json(
             .https_only(false)
             .build()
             .send(body_json)
-            .map_err(|e| format!("{label} request failed: {e}"))
     } else {
         agent
             .post(url)
             .header("Content-Type", "application/json")
             .send(body_json)
-            .map_err(|e| format!("{label} request failed: {e}"))
-    }
+    };
+    result.map_err(|e| {
+        format!(
+            "{label} request failed: {}",
+            sanitize_sync_error_text(&e.to_string())
+        )
+    })
 }
 
 pub(crate) fn resolve_sync_urls(
@@ -940,5 +943,38 @@ mod tests {
             assert_eq!(urls.vulnrichment.as_deref(), Some(DEFAULT_VULNRICHMENT_URL));
             assert_eq!(urls.vulnrichment_skip, None);
         }
+    }
+
+    #[test]
+    fn send_get_and_post_scrub_transport_error_credentials_and_tokens() {
+        let Ok(ephemeral) = TcpListener::bind("127.0.0.1:0") else {
+            return;
+        };
+        let Ok(closed_addr) = ephemeral.local_addr() else {
+            return;
+        };
+        drop(ephemeral);
+
+        let agent: Agent = Agent::config_builder()
+            .timeout_global(Some(std::time::Duration::from_secs(2)))
+            .build()
+            .into();
+        let auth_marker = concat!("probe_user_", "marker_987654");
+        let query_marker = concat!("probe_q_", "marker_abcdef1234");
+        let loopback_url =
+            format!("http://op:{auth_marker}@{closed_addr}/epss?scope={query_marker}");
+        let get_err = send_get(&agent, &loopback_url, "EPSS test")
+            .err()
+            .unwrap_or_default();
+        assert!(get_err.starts_with("EPSS test request failed:"));
+        assert!(!get_err.contains(auth_marker));
+        assert!(!get_err.contains(query_marker));
+
+        let post_err = send_post_json(&agent, &loopback_url, "{}", "OSV test")
+            .err()
+            .unwrap_or_default();
+        assert!(post_err.starts_with("OSV test request failed:"));
+        assert!(!post_err.contains(auth_marker));
+        assert!(!post_err.contains(query_marker));
     }
 }

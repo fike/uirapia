@@ -5,7 +5,6 @@
 use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::fs;
-use std::io::Read;
 use std::ops::ControlFlow;
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -15,7 +14,8 @@ use tree_sitter::{
     Language, Node, Query, QueryCursor, QueryCursorOptions, QueryCursorState, StreamingIterator,
 };
 use uirapia_core::{
-    Confidence, CweId, EngineKind, Finding, RuleMetadata, ScannedFile, Severity, sanitize_snippet,
+    Confidence, CoreError, CweId, EngineKind, Finding, RuleMetadata, ScannedFile, Severity,
+    read_bounded_regular_file, sanitize_snippet,
 };
 
 use crate::common::{build_prefilter, compute_node_fingerprints, prefilter_matches};
@@ -708,149 +708,19 @@ fn collect_yaml_rule_files(
     Ok(yaml_files)
 }
 
-#[cfg(unix)]
-const fn unix_o_nofollow_flag() -> i32 {
-    #[cfg(all(
-        target_os = "linux",
-        any(
-            target_arch = "x86",
-            target_arch = "x86_64",
-            target_arch = "mips64",
-            target_arch = "riscv64",
-            target_arch = "s390x",
-            target_arch = "loongarch64"
-        )
-    ))]
-    {
-        0x20000
-    }
-    #[cfg(all(
-        target_os = "linux",
-        any(
-            target_arch = "aarch64",
-            target_arch = "arm",
-            target_arch = "powerpc",
-            target_arch = "powerpc64"
-        )
-    ))]
-    {
-        0x8000
-    }
-    #[cfg(any(
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "dragonfly"
-    ))]
-    {
-        0x0100
-    }
-    #[cfg(not(any(
-        all(
-            target_os = "linux",
-            any(
-                target_arch = "x86",
-                target_arch = "x86_64",
-                target_arch = "mips64",
-                target_arch = "riscv64",
-                target_arch = "s390x",
-                target_arch = "loongarch64",
-                target_arch = "aarch64",
-                target_arch = "arm",
-                target_arch = "powerpc",
-                target_arch = "powerpc64"
-            )
-        ),
-        target_os = "macos",
-        target_os = "ios",
-        target_os = "freebsd",
-        target_os = "openbsd",
-        target_os = "netbsd",
-        target_os = "dragonfly"
-    )))]
-    {
-        0
-    }
-}
-
 fn read_bounded_regular_rule_file(path: &Path) -> Result<String, String> {
-    let lstat = fs::symlink_metadata(path)
-        .map_err(|err| format!("failed inspecting rule file `{}`: {err}", path.display()))?;
-    if lstat.file_type().is_symlink() {
-        return Err(format!(
-            "custom rules path `{}` refuses symlinked entry",
-            path.display()
-        ));
-    }
-    if !lstat.file_type().is_file() {
-        return Err(format!(
-            "custom rules path `{}` is not a regular file",
-            path.display()
-        ));
-    }
     let max_bytes_u64 = u64::try_from(MAX_RULE_FILE_BYTES).unwrap_or(u64::MAX);
-    if lstat.len() > max_bytes_u64 {
-        return Err(format!(
-            "{}: rule file exceeds {MAX_RULE_FILE_BYTES} byte limit",
-            path.display()
-        ));
-    }
-
-    let mut opts = fs::OpenOptions::new();
-    opts.read(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        let flags = unix_o_nofollow_flag();
-        if flags != 0 {
-            opts.custom_flags(flags);
-        }
-    }
-    let file = opts
-        .open(path)
-        .map_err(|err| format!("failed reading rule file `{}`: {err}", path.display()))?;
-    let fd_meta = file
-        .metadata()
-        .map_err(|err| format!("failed inspecting rule file `{}`: {err}", path.display()))?;
-    if !fd_meta.file_type().is_file() {
-        return Err(format!(
-            "custom rules path `{}` is not a regular file",
-            path.display()
-        ));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if (fd_meta.dev(), fd_meta.ino()) != (lstat.dev(), lstat.ino()) {
-            return Err(format!(
-                "custom rules path `{}` changed during open",
+    let buf = read_bounded_regular_file(path, max_bytes_u64, true).map_err(|err| match err {
+        CoreError::SymlinkRejected(_) => {
+            format!(
+                "custom rules path `{}` refuses symlinked entry",
                 path.display()
-            ));
+            )
         }
-    }
-    if fd_meta.len() > max_bytes_u64 {
-        return Err(format!(
-            "{}: rule file exceeds {MAX_RULE_FILE_BYTES} byte limit",
-            path.display()
-        ));
-    }
-
-    let cap = usize::try_from(fd_meta.len())
-        .unwrap_or(0)
-        .min(MAX_RULE_FILE_BYTES);
-    let mut buf = Vec::with_capacity(cap);
-    let limit_u64 = u64::try_from(MAX_RULE_FILE_BYTES.saturating_add(1)).unwrap_or(u64::MAX);
-    file.take(limit_u64)
-        .read_to_end(&mut buf)
-        .map_err(|err| format!("failed reading rule file `{}`: {err}", path.display()))?;
-    if buf.len() > MAX_RULE_FILE_BYTES {
-        return Err(format!(
-            "{}: rule file exceeds {MAX_RULE_FILE_BYTES} byte limit",
-            path.display()
-        ));
-    }
+        CoreError::PathPolicy(msg) => format!("{}: {msg}", path.display()),
+        CoreError::Io(msg) => format!("failed reading rule file `{}`: {msg}", path.display()),
+        other => format!("{}: {other}", path.display()),
+    })?;
     String::from_utf8(buf).map_err(|err| {
         format!(
             "failed reading rule file `{}` as UTF-8: {err}",
@@ -1477,6 +1347,25 @@ query: |
                     .is_err_and(|e| e.contains("refuses symlinked entry"))
             );
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn custom_rules_reject_fifo_without_blocking() {
+        let Ok(tmp) = TempDirGuard::new("fifo") else {
+            return;
+        };
+        let fifo = tmp.path().join("rule.yaml");
+        let Ok(out) = std::process::Command::new("mkfifo").arg(&fifo).output() else {
+            return;
+        };
+        if !out.status.success() {
+            return;
+        }
+        assert!(
+            read_bounded_regular_rule_file(&fifo).is_err_and(|e| e.contains("not a regular file"))
+        );
+        assert!(CustomRuleSet::load_combined(None, &[], &[fifo]).is_err());
     }
 
     #[test]

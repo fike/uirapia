@@ -78,7 +78,7 @@ All `v0.4.0` measurements were reproduced on the **same host** (`AMD Ryzen AI Ma
 
 - **`nest` & `prometheus` speedups vs `v0.1.0`:** `nest` dropped `429 ms` → **`51.5 ms`** (`8.3×` faster) and `prometheus` dropped `199 ms` → **`48.0 ms`** (`4.1×` faster).
 - **`uv` note (`51 ms` → `165.8 ms`):** Driven by deep Tree-sitter Rust AST inspection for the two new `v0.4.0` Rust rules (`UIRAPIA-RS-002` TLS bypass and `UIRAPIA-RS-003` hardcoded crypto keys/nonces), still `4.2×` faster than Trivy and `33.0×` faster than OpenGrep.
-- **`bitcoin` note:** `771 ms` (`v0.1.0`) → **`518.0 ms`** (`v0.4.0`, **`32.8%` faster**); Qt XML locale files (`src/qt/locale/*.ts`) are parsed under the `.ts` grammar extension, accounting for the `463.2 MiB` peak RSS.
+- **`bitcoin` note:** `771 ms` (`v0.1.0`) → **`518.0 ms`** (`v0.4.0`, **`32.8%` faster**); `uirapia-sast` skips Qt XML locale files (`src/qt/locale/*.ts` starting with `<?xml` or `<!DOCTYPE TS`, see `crates/uirapia-sast/src/js.rs`) before TypeScript parsing. The `463.2 MiB` peak RSS recorded in `v0.4.0` (prior to `#418`'s bounded Rayon pool) reflects large C++ translation units across `2,731` files and multi-megabyte locale files passing through file I/O and secrets scanning.
 
 ### 3.1. Mega-Repository Scale Stress Test (`v0.2.0` vs `v0.4.0` vs `main / #418`)
 

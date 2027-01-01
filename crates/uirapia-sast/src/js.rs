@@ -1254,4 +1254,14 @@ export function h(req: any, shadowedExec: (s: string) => void) {
             0
         );
     }
+
+    #[test]
+    fn skips_qt_xml_ts_translation_files_before_typescript_parsing() {
+        let xml_ts = "<?xml version=\"1.0\" encoding=\"utf-8\"?><TS><message><source>eval(userInput)</source></message></TS>";
+        let bom_xml = format!("\u{feff}  {xml_ts}");
+        let doctype_ts = "<!DOCTYPE TS><TS><context><message><source>eval(userInput)</source></message></context></TS>";
+        assert_eq!(scan_js("bitcoin_en.ts", xml_ts), []);
+        assert_eq!(scan_js("bitcoin_pt.ts", &bom_xml), []);
+        assert_eq!(scan_js("legacy.ts", doctype_ts), []);
+    }
 }

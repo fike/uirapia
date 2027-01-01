@@ -144,16 +144,11 @@ pub fn builtin_rules() -> Vec<RuleMetadata> {
     }]
 }
 
-pub(crate) fn build_sca_finding_from_parts(
-    rel_path: &Path,
-    rel_path_str: &str,
-    snippet: Option<String>,
-    dep: &ParsedDependency,
-    adv: &AdvisoryEntry,
+fn sca_reachability_details(
     reachability: ReachabilityProvenance,
     via_parent: Option<&str>,
-) -> Finding {
-    let (confidence, reachable_opt, reach_note) = match reachability {
+) -> (Confidence, Option<bool>, String) {
+    match reachability {
         ReachabilityProvenance::DirectImport => (
             Confidence::High,
             Some(true),
@@ -185,7 +180,20 @@ pub(crate) fn build_sca_finding_from_parts(
             None,
             "reachability unknown: source reachability not analyzed".to_string(),
         ),
-    };
+    }
+}
+
+pub(crate) fn build_sca_finding_from_parts(
+    rel_path: &Path,
+    rel_path_str: &str,
+    snippet: Option<String>,
+    dep: &ParsedDependency,
+    adv: &AdvisoryEntry,
+    reachability: ReachabilityProvenance,
+    via_parent: Option<&str>,
+) -> Finding {
+    let (confidence, reachable_opt, reach_note) =
+        sca_reachability_details(reachability, via_parent);
     let kev_tag = if adv.kev == Some(true) {
         " [CISA KEV]"
     } else {
@@ -2318,6 +2326,7 @@ end
             &dep,
             &mk_adv(Some(true)),
             ReachabilityProvenance::Unknown,
+            None,
         );
         let f_false = build_sca_finding_from_parts(
             Path::new("package-lock.json"),
@@ -2326,6 +2335,7 @@ end
             &dep,
             &mk_adv(Some(false)),
             ReachabilityProvenance::Unknown,
+            None,
         );
         let f_none = build_sca_finding_from_parts(
             Path::new("package-lock.json"),
@@ -2334,6 +2344,7 @@ end
             &dep,
             &mk_adv(None),
             ReachabilityProvenance::Unknown,
+            None,
         );
         assert!(f_true.message.contains("[CISA KEV]"));
         assert!(!f_false.message.contains("[CISA KEV]"));

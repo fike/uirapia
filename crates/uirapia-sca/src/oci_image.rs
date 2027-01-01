@@ -1501,6 +1501,7 @@ fn parse_apk_installed(content: &str) -> Vec<ParsedDependency> {
                 version: std::mem::take(ver),
                 ecosystem: "apk",
                 pos: SourcePosition::from_1_based(line_no.max(1), 1),
+                osv_eligibility: crate::lockfiles::OsvQueryEligibility::Public,
             });
         } else {
             name.clear();
@@ -1568,6 +1569,7 @@ fn parse_dpkg_status(content: &str) -> Vec<ParsedDependency> {
                 version: std::mem::take(ver),
                 ecosystem: "deb",
                 pos: SourcePosition::from_1_based(line_no.max(1), 1),
+                osv_eligibility: crate::lockfiles::OsvQueryEligibility::Public,
             });
         }
         name.clear();
@@ -1644,6 +1646,7 @@ fn parse_python_dist_info_metadata(content: &str) -> Option<ParsedDependency> {
         version: version?,
         ecosystem: "pypi",
         pos: SourcePosition::from_1_based(1, 1),
+        osv_eligibility: crate::lockfiles::OsvQueryEligibility::Public,
     })
 }
 
@@ -1660,6 +1663,7 @@ fn parse_node_modules_package_json(content: &str) -> Option<ParsedDependency> {
         version: version.to_string(),
         ecosystem: "npm",
         pos: SourcePosition::from_1_based(1, 1),
+        osv_eligibility: crate::lockfiles::OsvQueryEligibility::Public,
     })
 }
 
@@ -2684,6 +2688,7 @@ mod tests {
             version: "1.0.0".to_string(),
             ecosystem: "npm",
             pos: SourcePosition::from_1_based(1, 1),
+            osv_eligibility: crate::lockfiles::OsvQueryEligibility::Public,
         };
         assert!(
             pkg_cap
@@ -3010,6 +3015,29 @@ mod tests {
                 Some(["GHSA-img-alias-9999".to_string()].as_slice())
             );
             assert_eq!(beta.and_then(|v| v.cwe), CweId::new(787));
+        }
+    }
+
+    #[test]
+    fn parse_node_modules_package_json_extracts_valid_npm_dep_and_rejects_blank() {
+        let parsed = parse_node_modules_package_json(r#"{"name":"lodash","version":"4.17.21"}"#);
+        assert!(parsed.is_some());
+        if let Some(dep) = parsed {
+            assert_eq!(dep.name, "lodash");
+            assert_eq!(dep.version, "4.17.21");
+            assert_eq!(dep.ecosystem, "npm");
+            assert_eq!(
+                dep.osv_eligibility,
+                crate::lockfiles::OsvQueryEligibility::Public
+            );
+        }
+        for invalid in [
+            "not-json",
+            r#"{"name":"","version":"1.0.0"}"#,
+            r#"{"name":"pkg","version":"   "}"#,
+            r#"{"name":"pkg"}"#,
+        ] {
+            assert!(parse_node_modules_package_json(invalid).is_none());
         }
     }
 }

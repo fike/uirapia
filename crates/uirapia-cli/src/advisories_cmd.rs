@@ -502,13 +502,21 @@ fn write_sync_output(
 ) -> Result<(), CliError> {
     let json = serde_json::to_string_pretty(&report.advisories)
         .map_err(|e| CliError::Engine(format!("failed serializing advisories JSON: {e}")))?;
+    let skipped_note = if report.skipped_non_public_packages > 0 {
+        format!(
+            " ({} non-public skipped)",
+            report.skipped_non_public_packages
+        )
+    } else {
+        String::new()
+    };
 
     if output.as_deref() == Some("-") {
         let mut stdout = io::stdout().lock();
         writeln!(stdout, "{json}").map_err(|e| CliError::Engine(format!("stdout error: {e}")))?;
         let _ = writeln!(
             io::stderr(),
-            "uirapia advisories sync: {} {source_label}, {} package(s) -> {} advisory record(s) ({} EPSS, {} KEV, {} SSVC) written to stdout",
+            "uirapia advisories sync: {} {source_label}, {} package(s){skipped_note} -> {} advisory record(s) ({} EPSS, {} KEV, {} SSVC) written to stdout",
             report.lockfiles_scanned,
             report.unique_packages_queried,
             report.advisories.len(),
@@ -538,7 +546,7 @@ fn write_sync_output(
             .map_err(|e| CliError::Engine(format!("failed writing `{}`: {e}", dest.display())))?;
         let _ = writeln!(
             io::stderr(),
-            "uirapia advisories sync: {} {source_label}, {} package(s) -> {} advisory record(s) ({} EPSS, {} KEV, {} SSVC) saved to {}",
+            "uirapia advisories sync: {} {source_label}, {} package(s){skipped_note} -> {} advisory record(s) ({} EPSS, {} KEV, {} SSVC) saved to {}",
             report.lockfiles_scanned,
             report.unique_packages_queried,
             report.advisories.len(),

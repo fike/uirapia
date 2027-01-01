@@ -41,6 +41,7 @@ pub(crate) const MAX_TOTAL_HYDRATED_BYTES: u64 = 128 * 1024 * 1024;
 pub struct OsvSyncReport {
     pub lockfiles_scanned: usize,
     pub unique_packages_queried: usize,
+    pub skipped_non_public_packages: usize,
     pub epss_enriched_count: usize,
     pub kev_enriched_count: usize,
     pub ssvc_enriched_count: usize,
@@ -398,9 +399,10 @@ fn build_http_agent() -> Agent {
         .into()
 }
 
-fn collect_query_targets(files: &[ScannedFile]) -> (usize, Vec<QueryTarget>) {
+fn collect_query_targets(files: &[ScannedFile]) -> (usize, Vec<QueryTarget>, usize) {
     let mut lockfiles_scanned = 0usize;
     let mut set = BTreeSet::new();
+    let mut skipped_non_public = BTreeSet::new();
 
     for file in files {
         if !is_lockfile(file) {
@@ -421,7 +423,7 @@ fn collect_query_targets(files: &[ScannedFile]) -> (usize, Vec<QueryTarget>) {
             if osv_name.is_empty() || osv_version.is_empty() {
                 continue;
             }
-            set.insert(QueryTarget {
+            let target = QueryTarget {
                 local_ecosystem: dep.ecosystem.to_string(),
                 osv_ecosystem: osv_eco.to_string(),
                 version_ecosystem: dep.ecosystem.to_string(),
@@ -429,11 +431,21 @@ fn collect_query_targets(files: &[ScannedFile]) -> (usize, Vec<QueryTarget>) {
                 osv_name,
                 local_version: dep.version,
                 osv_version,
-            });
+            };
+            if dep.osv_eligibility == crate::lockfiles::OsvQueryEligibility::NonPublicLocalOrPrivate
+            {
+                skipped_non_public.insert(target);
+            } else {
+                set.insert(target);
+            }
         }
     }
 
-    (lockfiles_scanned, set.into_iter().collect())
+    let skipped_count = skipped_non_public
+        .into_iter()
+        .filter(|target| !set.contains(target))
+        .count();
+    (lockfiles_scanned, set.into_iter().collect(), skipped_count)
 }
 
 fn query_osv_batches(
@@ -1176,8 +1188,8 @@ pub fn sync_osv_advisories_with_options(
     files: &[ScannedFile],
     opts: &AdvisorySyncOptions<'_>,
 ) -> Result<OsvSyncReport, String> {
-    let (lockfiles_scanned, targets) = collect_query_targets(files);
-    execute_osv_sync(lockfiles_scanned, &targets, opts)
+    let (lockfiles_scanned, targets, skipped_non_public) = collect_query_targets(files);
+    execute_osv_sync(lockfiles_scanned, &targets, skipped_non_public, opts)
 }
 
 /// Queries `OSV.dev` (or a custom `OSV` v1 mirror) for all lockfile dependencies in `files`
@@ -1203,7 +1215,10 @@ pub fn sync_image_osv_advisories_with_options(
 ) -> Result<OsvSyncReport, String> {
     let inventory = crate::oci_image::scan_oci_image_packages_for_sync(archive_path)?;
     let mut targets = BTreeSet::new();
+    let mut skipped_non_public = BTreeSet::new();
     for dep in inventory.packages {
+        let is_non_public =
+            dep.osv_eligibility == crate::lockfiles::OsvQueryEligibility::NonPublicLocalOrPrivate;
         let (local_ecosystem, osv_ecosystem, version_ecosystem, local_name, osv_name) =
             if matches!(dep.ecosystem, "apk" | "deb") {
                 let distro = inventory.os_distro.clone().unwrap_or_else(|| {
@@ -1247,7 +1262,7 @@ pub fn sync_image_osv_advisories_with_options(
         if local_name.is_empty() || osv_name.is_empty() || osv_version.is_empty() {
             continue;
         }
-        targets.insert(QueryTarget {
+        let target = QueryTarget {
             local_ecosystem,
             osv_ecosystem,
             version_ecosystem,
@@ -1255,10 +1270,19 @@ pub fn sync_image_osv_advisories_with_options(
             osv_name,
             local_version: dep.version,
             osv_version,
-        });
+        };
+        if is_non_public {
+            skipped_non_public.insert(target);
+        } else {
+            targets.insert(target);
+        }
     }
+    let skipped_count = skipped_non_public
+        .into_iter()
+        .filter(|target| !targets.contains(target))
+        .count();
     let collected: Vec<QueryTarget> = targets.into_iter().collect();
-    execute_osv_sync(inventory.layers_scanned, &collected, opts)
+    execute_osv_sync(inventory.layers_scanned, &collected, skipped_count, opts)
 }
 
 /// Inventories packages from an OCI / `docker save` container archive and queries `OSV.dev`
@@ -1324,6 +1348,7 @@ fn merge_ranged_advisory(
 fn execute_osv_sync(
     lockfiles_scanned: usize,
     targets: &[QueryTarget],
+    skipped_non_public_packages: usize,
     opts: &AdvisorySyncOptions<'_>,
 ) -> Result<OsvSyncReport, String> {
     let urls = resolve_sync_urls(opts, DEFAULT_OSV_API_URL)?;
@@ -1331,6 +1356,7 @@ fn execute_osv_sync(
         return Ok(OsvSyncReport {
             lockfiles_scanned,
             unique_packages_queried: 0,
+            skipped_non_public_packages,
             epss_enriched_count: 0,
             kev_enriched_count: 0,
             ssvc_enriched_count: 0,
@@ -1346,6 +1372,7 @@ fn execute_osv_sync(
         return Ok(OsvSyncReport {
             lockfiles_scanned,
             unique_packages_queried: targets.len(),
+            skipped_non_public_packages,
             epss_enriched_count: 0,
             kev_enriched_count: 0,
             ssvc_enriched_count: 0,
@@ -1410,6 +1437,7 @@ fn execute_osv_sync(
     Ok(OsvSyncReport {
         lockfiles_scanned,
         unique_packages_queried: targets.len(),
+        skipped_non_public_packages,
         epss_enriched_count,
         kev_enriched_count,
         ssvc_enriched_count,
@@ -1437,6 +1465,30 @@ mod tests {
         }
     }
 
+    fn accept_with_timeout(
+        listener: &TcpListener,
+        timeout: Duration,
+    ) -> Option<std::net::TcpStream> {
+        let _ = listener.set_nonblocking(true);
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_read_timeout(Some(timeout));
+                    return Some(stream);
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    if std::time::Instant::now() >= deadline {
+                        return None;
+                    }
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => return None,
+            }
+        }
+    }
+
     #[test]
     fn rejects_plaintext_remote_http_osv_url() {
         let res = sync_osv_advisories(&[], Some("http://example.com/v1"));
@@ -1453,7 +1505,8 @@ mod tests {
         };
         let handle = thread::spawn(move || {
             for _ in 0..3 {
-                let Ok((mut stream, _)) = listener.accept() else {
+                let Some(mut stream) = accept_with_timeout(&listener, Duration::from_secs(2))
+                else {
                     break;
                 };
                 let mut buf = [0u8; 4096];
@@ -1514,7 +1567,8 @@ mod tests {
     fn spawn_mock_image_osv_server(listener: TcpListener) -> thread::JoinHandle<()> {
         thread::spawn(move || {
             for _ in 0..2 {
-                let Ok((mut stream, _)) = listener.accept() else {
+                let Some(mut stream) = accept_with_timeout(&listener, Duration::from_secs(2))
+                else {
                     break;
                 };
                 let Ok(cloned) = stream.try_clone() else {
@@ -1642,7 +1696,8 @@ mod tests {
         };
         let handle = thread::spawn(move || {
             for _ in 0..2 {
-                let Ok((mut stream, _)) = listener.accept() else {
+                let Some(mut stream) = accept_with_timeout(&listener, Duration::from_secs(2))
+                else {
                     break;
                 };
                 let Ok(cloned) = stream.try_clone() else {
@@ -1801,7 +1856,8 @@ mod tests {
         };
         let handle = thread::spawn(move || {
             for _ in 0..2 {
-                let Ok((mut stream, _)) = listener.accept() else {
+                let Some(mut stream) = accept_with_timeout(&listener, Duration::from_secs(2))
+                else {
                     break;
                 };
                 let mut buf = [0u8; 4096];
@@ -1820,7 +1876,7 @@ mod tests {
             }
         });
 
-        let cargo_lock = "[[package]]\nname = \"demo-crate\"\nversion = \"1.5.0\"\n";
+        let cargo_lock = "[[package]]\nname = \"demo-crate\"\nversion = \"1.5.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n";
         let files = vec![mem_file("Cargo.lock", cargo_lock)];
         let url = format!("http://{addr}/v1");
         let res = sync_osv_advisories(&files, Some(&url));
@@ -1993,7 +2049,8 @@ mod tests {
     fn spawn_monorepo_mock_osv_server(listener: TcpListener) -> thread::JoinHandle<()> {
         thread::spawn(move || {
             for _ in 0..2 {
-                let Ok((mut stream, _)) = listener.accept() else {
+                let Some(mut stream) = accept_with_timeout(&listener, Duration::from_secs(2))
+                else {
                     break;
                 };
                 let mut buf = [0u8; 8192];
@@ -2381,7 +2438,7 @@ mod tests {
         assert!(trap_listener.set_nonblocking(true).is_ok());
 
         let handle = thread::spawn(move || {
-            if let Ok((mut stream, _)) = listener.accept() {
+            if let Some(mut stream) = accept_with_timeout(&listener, Duration::from_secs(2)) {
                 let mut buf = [0u8; 4096];
                 let _ = stream.read(&mut buf);
                 let resp = format!(
@@ -2462,7 +2519,7 @@ mod tests {
         let vuln_hits = Arc::new(AtomicUsize::new(0));
         let vuln_hits_clone = Arc::clone(&vuln_hits);
         let handle = thread::spawn(move || {
-            if let Ok((mut stream, _)) = listener.accept() {
+            if let Some(mut stream) = accept_with_timeout(&listener, Duration::from_secs(2)) {
                 let mut buf = [0u8; 4096];
                 let n = stream.read(&mut buf).unwrap_or(0);
                 let req = String::from_utf8_lossy(buf.get(..n).unwrap_or(&[]));
@@ -2668,7 +2725,8 @@ mod tests {
     ) -> thread::JoinHandle<()> {
         thread::spawn(move || {
             for _ in 0..2 {
-                let Ok((mut stream, _)) = listener.accept() else {
+                let Some(mut stream) = accept_with_timeout(&listener, Duration::from_secs(2))
+                else {
                     break;
                 };
                 let Ok(cloned) = stream.try_clone() else {
@@ -2843,7 +2901,8 @@ mod tests {
     fn spawn_mock_go_maven_osv_server(listener: TcpListener) -> thread::JoinHandle<()> {
         thread::spawn(move || {
             for _ in 0..3 {
-                let Ok((mut stream, _)) = listener.accept() else {
+                let Some(mut stream) = accept_with_timeout(&listener, Duration::from_secs(2))
+                else {
                     break;
                 };
                 let mut buf = [0u8; 4096];
@@ -3019,7 +3078,8 @@ mod tests {
         };
         let handle = thread::spawn(move || {
             for _ in 0..3 {
-                let Ok((mut stream, _)) = listener.accept() else {
+                let Some(mut stream) = accept_with_timeout(&listener, Duration::from_secs(2))
+                else {
                     break;
                 };
                 let mut buf = [0u8; 4096];
@@ -3040,7 +3100,7 @@ mod tests {
             }
         });
 
-        let cargo_lock = "[[package]]\nname = \"demo-crate\"\nversion = \"1.5.0\"\n";
+        let cargo_lock = "[[package]]\nname = \"demo-crate\"\nversion = \"1.5.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n";
         let files = vec![mem_file("Cargo.lock", cargo_lock)];
         let url = format!("http://{addr}/v1");
         let res = sync_osv_advisories(&files, Some(&url));
@@ -3056,6 +3116,136 @@ mod tests {
                 assert!(entry.aliases.iter().any(|a| a == "GHSA-low-first"));
                 assert!(entry.aliases.iter().any(|a| a == "RUSTSEC-crit-second"));
             }
+        }
+    }
+
+    #[test]
+    fn collect_query_targets_skips_non_public_cargo_sources_and_keeps_pypi() {
+        let cargo_lock = r#"version = 4
+
+[[package]]
+name = "acme-local-member"
+version = "0.1.0"
+
+[[package]]
+name = "acme-private-git"
+version = "0.2.0"
+source = "git+ssh://git.example.com/acme/private.git?rev=abc#abc"
+
+[[package]]
+name = "acme-private-registry"
+version = "0.3.0"
+source = "registry+https://cargo.example.com/index"
+
+[[package]]
+name = "serde"
+version = "1.0.200"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+
+[[package]]
+name = "tokio"
+version = "1.40.0"
+source = "sparse+https://index.crates.io/"
+"#;
+        let poetry_lock = "[[package]]\nname = \"requests\"\nversion = \"2.32.3\"\n";
+        let files = vec![
+            mem_file("Cargo.lock", cargo_lock),
+            mem_file("poetry.lock", poetry_lock),
+        ];
+        let (lockfiles, targets, skipped) = collect_query_targets(&files);
+        assert_eq!(lockfiles, 2);
+        assert_eq!(skipped, 3);
+        let names: Vec<&str> = targets.iter().map(|t| t.osv_name.as_str()).collect();
+        assert_eq!(names, vec!["serde", "tokio", "requests"]);
+    }
+
+    #[test]
+    fn sync_image_osv_advisories_skips_non_public_cargo_crate() {
+        let Ok(listener) = TcpListener::bind("127.0.0.1:0") else {
+            return;
+        };
+        let Ok(addr) = listener.local_addr() else {
+            return;
+        };
+        let handle = thread::spawn(move || {
+            let Some(mut stream) = accept_with_timeout(&listener, Duration::from_secs(2)) else {
+                return;
+            };
+            let Ok(cloned) = stream.try_clone() else {
+                return;
+            };
+            let mut reader = std::io::BufReader::new(cloned);
+            let mut content_len = 0usize;
+            loop {
+                let mut line = String::new();
+                if std::io::BufRead::read_line(&mut reader, &mut line).unwrap_or(0) == 0 {
+                    break;
+                }
+                if let Some((k, v)) = line.split_once(':')
+                    && k.trim().eq_ignore_ascii_case("content-length")
+                {
+                    content_len = v.trim().parse::<usize>().unwrap_or(0);
+                }
+                if line == "\r\n" || line == "\n" {
+                    break;
+                }
+            }
+            let mut body_buf = vec![0u8; content_len];
+            if content_len > 0 {
+                let _ = reader.read_exact(&mut body_buf);
+            }
+            let req_body = String::from_utf8_lossy(&body_buf);
+            assert!(
+                req_body.contains("serde"),
+                "expected public crate in {req_body}"
+            );
+            assert!(
+                !req_body.contains("acme-local-member"),
+                "non-public crate leaked in {req_body}"
+            );
+            let body = r#"{"results":[{}]}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        });
+
+        let cargo_lock = r#"version = 4
+
+[[package]]
+name = "acme-local-member"
+version = "0.1.0"
+
+[[package]]
+name = "serde"
+version = "1.0.200"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+"#;
+        let layer =
+            crate::tests::build_tar_bytes(&[("app/Cargo.lock", b'0', cargo_lock.as_bytes(), "")]);
+        let manifest = br#"[{"Config":"cfg.json","RepoTags":["demo:1"],"Layers":["l1.tar"]}]"#;
+        let outer = crate::tests::build_tar_bytes(&[
+            ("l1.tar", b'0', &layer, ""),
+            ("cfg.json", b'0', br"{}", ""),
+            ("manifest.json", b'0', manifest, ""),
+        ]);
+        let Ok(archive_tmp) = tempfile::NamedTempFile::new() else {
+            return;
+        };
+        assert!(std::fs::write(archive_tmp.path(), outer).is_ok());
+
+        let url = format!("http://{addr}/v1");
+        let opts = AdvisorySyncOptions {
+            osv_api_url: Some(&url),
+            ..Default::default()
+        };
+        let res = sync_image_osv_advisories_with_options(archive_tmp.path(), &opts);
+        let _ = handle.join();
+        assert!(res.is_ok(), "image sync failed: {res:?}");
+        if let Ok(report) = res {
+            assert_eq!(report.unique_packages_queried, 1);
+            assert_eq!(report.skipped_non_public_packages, 1);
         }
     }
 }

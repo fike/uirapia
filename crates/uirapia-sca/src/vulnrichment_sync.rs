@@ -1110,10 +1110,26 @@ mod tests {
         F: Fn(&str) -> Vec<u8> + Send + 'static,
     {
         thread::spawn(move || {
+            let _ = listener.set_nonblocking(true);
             for _ in 0..count {
-                let Ok((mut stream, _)) = listener.accept() else {
+                let deadline = std::time::Instant::now() + std::time::Duration::from_secs(2);
+                let accepted = loop {
+                    match listener.accept() {
+                        Ok((stream, _)) => break Some(stream),
+                        Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                            if std::time::Instant::now() >= deadline {
+                                break None;
+                            }
+                            thread::sleep(std::time::Duration::from_millis(5));
+                        }
+                        Err(_) => break None,
+                    }
+                };
+                let Some(mut stream) = accepted else {
                     break;
                 };
+                let _ = stream.set_nonblocking(false);
+                let _ = stream.set_read_timeout(Some(std::time::Duration::from_secs(2)));
                 let mut buf = [0u8; 4096];
                 let n = stream.read(&mut buf).unwrap_or(0);
                 let req = String::from_utf8_lossy(buf.get(..n).unwrap_or(&[]));

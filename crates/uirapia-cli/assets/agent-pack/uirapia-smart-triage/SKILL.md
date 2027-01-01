@@ -24,7 +24,7 @@ Prioritize using Uirapia's deterministic **SSVC v2.1** decision and **CISA BOD 2
 ## Checking Advisory Telemetry (Offline First)
 
 - Always run `uirapia_advisories_status` (MCP) or `uirapia advisories status . --format json` (CLI) before making SCA triage claims. Check `cache_present`, `cache_valid`, `ssvc_advisories_count`, `vulnrichment_status`, and `sync_recommended`.
-- `uirapia mcp` is strictly offline. If live `OSV.dev`, `FIRST.org` EPSS (`epss` + `epss_percentile`), `CISA KEV`, or `CISA Vulnrichment` SSVC data is missing, unenriched, or stale, ask the operator to run `uirapia advisories sync .` (or `--vulnrichment-url <URL>` for a compact `.json`/`.json.gz` mirror, or `--no-enrich` for OSV-only) out-of-band with explicit human sign-off.
+- `uirapia mcp` is strictly offline. If live `OSV.dev`, `FIRST.org` EPSS (`epss` + `epss_percentile`), `CISA KEV`, or `CISA Vulnrichment` SSVC data is missing, unenriched, or stale, ask the operator to preview the outbound query plan offline via `uirapia advisories sync . --dry-run` (or `--dry-run --format json`) and run `uirapia advisories sync .` (or `--vulnrichment-url <URL>` for a compact `.json`/`.json.gz` mirror, or `--no-enrich` for OSV-only) out-of-band with explicit human sign-off (recommending `[advisories].exclude_packages`, `[advisories].public_registries`, and `--only-verified-public` when private scopes or corporate virtual mirrors are present).
 
 ## Recording Audited Triage Decisions (`uirapia_triage_vex`)
 

@@ -579,7 +579,15 @@ fn build_cdx_analysis(vuln: &SbomVulnerability, policy: Option<&VexPolicy>) -> C
             state: "in_triage".to_string(),
             justification: None,
             detail: Some(
-                "Package is imported in workspace source files (Uirapia import reachability)."
+                "Package is directly imported in workspace source files (Uirapia import reachability)."
+                    .to_string(),
+            ),
+        },
+        ReachabilityProvenance::TransitiveImport => CdxAnalysis {
+            state: "in_triage".to_string(),
+            justification: None,
+            detail: Some(
+                "Package is not directly imported, but is a transitive dependency of an imported package (Uirapia import reachability)."
                     .to_string(),
             ),
         },
@@ -587,7 +595,7 @@ fn build_cdx_analysis(vuln: &SbomVulnerability, policy: Option<&VexPolicy>) -> C
             state: "not_affected".to_string(),
             justification: Some("code_not_reachable".to_string()),
             detail: Some(
-                "Package is locked in manifest but not imported in workspace source files."
+                "Package is locked in manifest and not directly imported in workspace source files."
                     .to_string(),
             ),
         },
@@ -607,6 +615,7 @@ fn map_cdx_vulnerability(vuln: &SbomVulnerability, policy: Option<&VexPolicy>) -
     let cwes = vuln.cwe.map(CweId::number).into_iter().collect();
     let reachable_str = match vuln.effective_reachability() {
         ReachabilityProvenance::DirectImport => "true",
+        ReachabilityProvenance::TransitiveImport => "transitive",
         ReachabilityProvenance::NotImported => "false",
         _ => "unknown",
     };
@@ -974,5 +983,62 @@ mod tests {
         let mut tool_empty = SbomToolComponent::new("t2".to_string());
         tool_empty.description = Some(String::new());
         assert_eq!(map_cdx_tool_component(&tool_empty).description, None);
+    }
+
+    #[test]
+    fn cdx_reachability_maps_direct_and_transitive_imports() {
+        let mk_vuln = |prov: ReachabilityProvenance, reachable: bool| {
+            let mut v = SbomVulnerability::new(
+                "CVE-2026-1000".to_string(),
+                "pkg:npm/lodash@4.17.20".to_string(),
+                "lodash".to_string(),
+                "4.17.20".to_string(),
+                "4.17.21".to_string(),
+                "npm".to_string(),
+                "package-lock.json".to_string(),
+                uirapia_core::Severity::High,
+                "test".to_string(),
+                reachable,
+                0.1,
+                false,
+                "a".repeat(64),
+            );
+            v.reachability_provenance = Some(prov);
+            v
+        };
+
+        let direct =
+            map_cdx_vulnerability(&mk_vuln(ReachabilityProvenance::DirectImport, true), None);
+        assert!(
+            direct
+                .analysis
+                .detail
+                .as_deref()
+                .is_some_and(|d| d.contains("directly imported"))
+        );
+        assert!(
+            direct
+                .properties
+                .iter()
+                .any(|p| p.name == "uirapia:reachable" && p.value == "true")
+        );
+
+        let transitive = map_cdx_vulnerability(
+            &mk_vuln(ReachabilityProvenance::TransitiveImport, false),
+            None,
+        );
+        assert!(
+            transitive
+                .analysis
+                .detail
+                .as_deref()
+                .is_some_and(|d| d.contains("transitive dependency"))
+        );
+        assert!(
+            transitive
+                .properties
+                .iter()
+                .any(|p| p.name == "uirapia:reachable" && p.value == "transitive")
+        );
     }
 }

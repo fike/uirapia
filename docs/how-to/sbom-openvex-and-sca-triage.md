@@ -142,7 +142,7 @@ All four flags below require either `--with-vex` or `--format openvex`; passing 
 ### Export & Re-Import an `OpenVEX v0.2.0` Document
 
 ```bash
-# Emit reachability-backed OpenVEX v0.2.0 statements (unreachable CVEs default to not_affected)
+# Emit reachability-backed OpenVEX v0.2.0 statements (packages not directly imported or transitively linked to an imported parent default to not_affected only when unimported; transitive deps of imported packages emit under_investigation)
 uirapia scan . --format openvex > triage.openvex.json
 # Or via the sbom subcommand:
 uirapia sbom . --format openvex --output triage.openvex.json

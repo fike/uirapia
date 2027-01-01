@@ -199,6 +199,72 @@ fn osv_vuln_iri(vuln_name: &str) -> Option<String> {
     }
 }
 
+type OpenVexOutcome = (
+    String,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+    Option<String>,
+);
+
+fn reachability_openvex_fields(vuln: &SbomVulnerability) -> OpenVexOutcome {
+    match vuln.effective_reachability() {
+        ReachabilityProvenance::NotImported => (
+            "not_affected".to_string(),
+            None,
+            Some("vulnerable_code_not_in_execute_path".to_string()),
+            Some(format!(
+                "Dependency `{}` is locked in `{}` but no workspace source imports reference this package (uirapia fingerprint: {}).",
+                sanitize_snippet(&vuln.package_name),
+                sanitize_snippet(&vuln.manifest_path),
+                vuln.fingerprint
+            )),
+            None,
+        ),
+        ReachabilityProvenance::TransitiveImport => (
+            "under_investigation".to_string(),
+            Some(format!(
+                "Dependency `{}` in `{}` is not directly imported, but is pulled in transitively by a directly imported package (uirapia fingerprint: {}).",
+                sanitize_snippet(&vuln.package_name),
+                sanitize_snippet(&vuln.manifest_path),
+                vuln.fingerprint
+            )),
+            None,
+            None,
+            None,
+        ),
+        ReachabilityProvenance::DirectImport => {
+            let clean_fixed = sanitize_snippet(&vuln.fixed_version);
+            let action = if clean_fixed.is_empty() || clean_fixed == "999999.0.0" {
+                format!(
+                    "No upstream fix available yet for `{}` (`{}`) (uirapia fingerprint: {}).",
+                    sanitize_snippet(&vuln.package_name),
+                    sanitize_snippet(&vuln.installed_version),
+                    vuln.fingerprint
+                )
+            } else {
+                format!(
+                    "Upgrade `{}` from `{}` to >= `{clean_fixed}` (uirapia fingerprint: {}).",
+                    sanitize_snippet(&vuln.package_name),
+                    sanitize_snippet(&vuln.installed_version),
+                    vuln.fingerprint
+                )
+            };
+            ("affected".to_string(), None, None, None, Some(action))
+        }
+        _ => (
+            "under_investigation".to_string(),
+            Some(format!(
+                "Package is present in artifact/image; source reachability was not analyzed (uirapia fingerprint: {}).",
+                vuln.fingerprint
+            )),
+            None,
+            None,
+            None,
+        ),
+    }
+}
+
 fn build_statement_for_vuln(
     vuln: &SbomVulnerability,
     policy: Option<&VexPolicy>,
@@ -239,49 +305,7 @@ fn build_statement_for_vuln(
             other => (other.to_string(), Some(with_fp), None, None, None),
         }
     } else {
-        match vuln.effective_reachability() {
-            ReachabilityProvenance::NotImported => (
-                "not_affected".to_string(),
-                None,
-                Some("vulnerable_code_not_in_execute_path".to_string()),
-                Some(format!(
-                    "Dependency `{}` is locked in `{}` but no workspace source imports reference this package (uirapia fingerprint: {}).",
-                    sanitize_snippet(&vuln.package_name),
-                    sanitize_snippet(&vuln.manifest_path),
-                    vuln.fingerprint
-                )),
-                None,
-            ),
-            ReachabilityProvenance::DirectImport => {
-                let clean_fixed = sanitize_snippet(&vuln.fixed_version);
-                let action = if clean_fixed.is_empty() || clean_fixed == "999999.0.0" {
-                    format!(
-                        "No upstream fix available yet for `{}` (`{}`) (uirapia fingerprint: {}).",
-                        sanitize_snippet(&vuln.package_name),
-                        sanitize_snippet(&vuln.installed_version),
-                        vuln.fingerprint
-                    )
-                } else {
-                    format!(
-                        "Upgrade `{}` from `{}` to >= `{clean_fixed}` (uirapia fingerprint: {}).",
-                        sanitize_snippet(&vuln.package_name),
-                        sanitize_snippet(&vuln.installed_version),
-                        vuln.fingerprint
-                    )
-                };
-                ("affected".to_string(), None, None, None, Some(action))
-            }
-            _ => (
-                "under_investigation".to_string(),
-                Some(format!(
-                    "Package is present in artifact/image; source reachability was not analyzed (uirapia fingerprint: {}).",
-                    vuln.fingerprint
-                )),
-                None,
-                None,
-                None,
-            ),
-        }
+        reachability_openvex_fields(vuln)
     };
 
     OpenVexStatement {
@@ -1367,5 +1391,31 @@ mod tests {
             .find(|s| statement_matches_fingerprint(s, &fp1));
         assert_eq!(updated.map(|s| s.status.as_str()), Some("fixed"));
         assert!(updated.and_then(|s| s.status_notes.as_deref()).is_some());
+    }
+
+    #[test]
+    fn reachability_openvex_fields_maps_transitive_import_to_under_investigation() {
+        let mut vuln = SbomVulnerability::new(
+            "CVE-2026-1000".to_string(),
+            "pkg:npm/lodash@4.17.20".to_string(),
+            "lodash".to_string(),
+            "4.17.20".to_string(),
+            "4.17.21".to_string(),
+            "npm".to_string(),
+            "package-lock.json".to_string(),
+            uirapia_core::Severity::High,
+            "test".to_string(),
+            false,
+            0.1,
+            false,
+            "b".repeat(64),
+        );
+        vuln.reachability_provenance = Some(ReachabilityProvenance::TransitiveImport);
+        let (status, notes, justification, impact, action) = reachability_openvex_fields(&vuln);
+        assert_eq!(status, "under_investigation");
+        assert!(notes.is_some_and(|n| n.contains("transitively")));
+        assert!(justification.is_none());
+        assert!(impact.is_none());
+        assert!(action.is_none());
     }
 }

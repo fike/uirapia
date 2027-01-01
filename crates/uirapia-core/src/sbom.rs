@@ -283,6 +283,7 @@ impl SbomComponent {
 #[non_exhaustive]
 pub enum ReachabilityProvenance {
     DirectImport,
+    TransitiveImport,
     NotImported,
     Unknown,
 }

@@ -64,10 +64,14 @@ pub use vulnrichment_sync::DEFAULT_VULNRICHMENT_URL;
 pub use vulnrichment_sync::fuzz_vulnrichment_payload;
 
 use advisories::{AdvisoryIndex, load_advisories};
-use lockfiles::{ParsedDependency, is_lockfile, parse_lockfile};
+use lockfiles::{
+    ParsedDependency, build_reverse_adjacency, is_lockfile, parse_lockfile, parse_lockfile_graph,
+    resolve_direct_ancestors,
+};
 use reachability::{
     collect_scoped_imported_packages, dependency_watch_key, ecosystem_mask_bit,
     is_dependency_reachable, is_package_reachable, path_ecosystem_bit, visit_file_imports_scoped,
+    watch_key_for_name,
 };
 
 /// Returns `true` when `file` is a supported lockfile or dependency manifest.
@@ -147,22 +151,39 @@ pub(crate) fn build_sca_finding_from_parts(
     dep: &ParsedDependency,
     adv: &AdvisoryEntry,
     reachability: ReachabilityProvenance,
+    via_parent: Option<&str>,
 ) -> Finding {
     let (confidence, reachable_opt, reach_note) = match reachability {
         ReachabilityProvenance::DirectImport => (
             Confidence::High,
             Some(true),
-            "reachable: imported in workspace sources",
+            "reachable: directly imported in workspace sources".to_string(),
+        ),
+        ReachabilityProvenance::TransitiveImport => (
+            Confidence::Medium,
+            None,
+            match via_parent {
+                Some(parent) => {
+                    format!("not directly imported; transitive via `{parent}`, which is imported")
+                }
+                None => "not directly imported; transitive via an imported package".to_string(),
+            },
         ),
         ReachabilityProvenance::NotImported => (
             Confidence::Low,
             Some(false),
-            "unreachable: no direct imports found in workspace sources",
+            match via_parent {
+                Some(parent) => format!(
+                    "not directly imported; transitive via `{parent}`, which is not directly imported"
+                ),
+                None => "not directly imported: no direct imports found in workspace sources"
+                    .to_string(),
+            },
         ),
         _ => (
             Confidence::Medium,
             None,
-            "reachability unknown: source reachability not analyzed",
+            "reachability unknown: source reachability not analyzed".to_string(),
         ),
     };
     let kev_tag = if adv.kev == Some(true) {
@@ -243,10 +264,19 @@ fn build_sca_finding(
     dep: &ParsedDependency,
     adv: &AdvisoryEntry,
     reachability: ReachabilityProvenance,
+    via_parent: Option<&str>,
 ) -> Finding {
     let rel = file.rel_path_str();
     let snippet = file.line_index.sanitized_line(&file.content, dep.pos.line);
-    build_sca_finding_from_parts(&file.rel_path, &rel, snippet, dep, adv, reachability)
+    build_sca_finding_from_parts(
+        &file.rel_path,
+        &rel,
+        snippet,
+        dep,
+        adv,
+        reachability,
+        via_parent,
+    )
 }
 
 #[derive(Debug)]
@@ -257,6 +287,7 @@ struct PendingScaHit {
     dep: ParsedDependency,
     adv: AdvisoryEntry,
     slot_idx: usize,
+    ancestor_slots: Vec<(String, usize)>,
 }
 
 /// Incrementally builds a lockfile-first reachability watch plan before streaming workspace
@@ -311,8 +342,7 @@ impl ScaWatchBuilder {
         }
     }
 
-    fn ensure_watch_slot(&mut self, dep: &ParsedDependency) -> usize {
-        let (bit, norm) = dependency_watch_key(dep);
+    fn ensure_watch_slot_for_key(&mut self, bit: u8, norm: String) -> usize {
         if let Some(&slot) = self.slot_by_pkg.get(&(bit, norm.clone())) {
             return slot;
         }
@@ -328,20 +358,25 @@ impl ScaWatchBuilder {
         slot_idx
     }
 
+    fn ensure_watch_slot(&mut self, dep: &ParsedDependency) -> usize {
+        let (bit, norm) = dependency_watch_key(dep);
+        self.ensure_watch_slot_for_key(bit, norm)
+    }
+
     /// Parses a single lockfile, records matching vulnerable dependencies, and pre-extracts their
     /// source snippets so the caller can drop `file` immediately afterwards.
     pub fn ingest_lockfile(&mut self, file: &ScannedFile) {
         if !is_lockfile(file) {
             return;
         }
-        let deps = parse_lockfile(file);
-        if deps.is_empty() {
+        let graph = parse_lockfile_graph(file);
+        if graph.deps.is_empty() {
             return;
         }
         let rel_str = file.rel_path_str();
         if let Some(inventory) = &mut self.sbom_components {
             let ext_ref = lockfile_external_reference(&rel_str, file.content.as_bytes());
-            for dep in &deps {
+            for dep in &graph.deps {
                 record_component_entry_with_ref(inventory, dep, &rel_str, Some(&ext_ref));
             }
             if let Some(root_refs) = &mut self.sbom_root_ext_refs {
@@ -349,7 +384,7 @@ impl ScaWatchBuilder {
             }
         }
         let mut matched: Vec<(ParsedDependency, AdvisoryEntry)> = Vec::new();
-        for dep in deps {
+        for dep in graph.deps {
             for adv in self.advisory_index.matching_for_dep(&dep, None) {
                 if adv.matches_version(
                     adv.ecosystem.as_deref().unwrap_or(dep.ecosystem),
@@ -359,9 +394,19 @@ impl ScaWatchBuilder {
                 }
             }
         }
+        let reverse_adj = build_reverse_adjacency(&graph.edges);
         for (dep, adv) in matched {
             self.active_ecosystems_mask |= ecosystem_mask_bit(dep.ecosystem);
             let slot_idx = self.ensure_watch_slot(&dep);
+            let ancestor_slots: Vec<(String, usize)> =
+                resolve_direct_ancestors(&dep.name, &graph.direct_roots, &reverse_adj)
+                    .into_iter()
+                    .map(|anc| {
+                        let (bit, norm) = watch_key_for_name(dep.ecosystem, &anc);
+                        let anc_slot = self.ensure_watch_slot_for_key(bit, norm);
+                        (anc, anc_slot)
+                    })
+                    .collect();
             let snippet = file.line_index.sanitized_line(&file.content, dep.pos.line);
             self.pending_hits.push(PendingScaHit {
                 rel_path: file.rel_path.clone(),
@@ -370,6 +415,7 @@ impl ScaWatchBuilder {
                 dep,
                 adv,
                 slot_idx,
+                ancestor_slots,
             });
         }
     }
@@ -734,10 +780,22 @@ impl ScaWatchPlan {
                 .reachable_flags
                 .get(hit.slot_idx)
                 .is_some_and(|flag| flag.load(Ordering::Relaxed));
-            let prov = if reachable {
-                ReachabilityProvenance::DirectImport
+            let (prov, via_parent) = if reachable {
+                (ReachabilityProvenance::DirectImport, None)
+            } else if let Some((parent, _)) = hit.ancestor_slots.iter().find(|(_, slot)| {
+                self.reachable_flags
+                    .get(*slot)
+                    .is_some_and(|flag| flag.load(Ordering::Relaxed))
+            }) {
+                (
+                    ReachabilityProvenance::TransitiveImport,
+                    Some(parent.as_str()),
+                )
             } else {
-                ReachabilityProvenance::NotImported
+                (
+                    ReachabilityProvenance::NotImported,
+                    hit.ancestor_slots.first().map(|(p, _)| p.as_str()),
+                )
             };
             let finding = build_sca_finding_from_parts(
                 &hit.rel_path,
@@ -746,6 +804,7 @@ impl ScaWatchPlan {
                 &hit.dep,
                 &hit.adv,
                 prov,
+                via_parent,
             );
             if seen.insert(finding.fingerprint.clone()) {
                 if collect_vulns {
@@ -800,23 +859,45 @@ pub fn load_advisory_entries(
 fn scan_lockfile_into_with_reachability<F>(
     file: &ScannedFile,
     advisory_index: &AdvisoryIndex,
-    is_reachable: F,
+    is_direct_reachable: F,
     seen: &mut HashSet<String>,
     findings: &mut Vec<Finding>,
 ) where
-    F: Fn(&ParsedDependency) -> ReachabilityProvenance,
+    F: Fn(&str, &str, Option<&ParsedDependency>) -> bool,
 {
     if !is_lockfile(file) {
         return;
     }
-    let deps = parse_lockfile(file);
-    for dep in &deps {
+    let graph = parse_lockfile_graph(file);
+    let reverse_adj = build_reverse_adjacency(&graph.edges);
+    for dep in &graph.deps {
         for adv in advisory_index.matching_for_dep(dep, None) {
             if adv.matches_version(
                 adv.ecosystem.as_deref().unwrap_or(dep.ecosystem),
                 &dep.version,
             ) {
-                let finding = build_sca_finding(file, dep, adv, is_reachable(dep));
+                let (prov, via_parent) = if is_direct_reachable(dep.ecosystem, &dep.name, Some(dep))
+                {
+                    (ReachabilityProvenance::DirectImport, None)
+                } else {
+                    let ancestors =
+                        resolve_direct_ancestors(&dep.name, &graph.direct_roots, &reverse_adj);
+                    if let Some(imported_parent) = ancestors
+                        .iter()
+                        .find(|anc| is_direct_reachable(dep.ecosystem, anc, None))
+                    {
+                        (
+                            ReachabilityProvenance::TransitiveImport,
+                            Some(imported_parent.clone()),
+                        )
+                    } else {
+                        (
+                            ReachabilityProvenance::NotImported,
+                            ancestors.into_iter().next(),
+                        )
+                    }
+                };
+                let finding = build_sca_finding(file, dep, adv, prov, via_parent.as_deref());
                 if seen.insert(finding.fingerprint.clone()) {
                     findings.push(finding);
                 }
@@ -834,13 +915,7 @@ pub fn scan_lockfile_with_advisories(
     let index = AdvisoryIndex::from_advisories(advisories.to_vec());
     let mut seen = HashSet::new();
     let mut findings = Vec::new();
-    scan_lockfile_into_with_reachability(
-        file,
-        &index,
-        |_| ReachabilityProvenance::NotImported,
-        &mut seen,
-        &mut findings,
-    );
+    scan_lockfile_into_with_reachability(file, &index, |_, _, _| false, &mut seen, &mut findings);
     findings
 }
 
@@ -860,11 +935,12 @@ pub fn scan_lockfiles_with_imports(
         scan_lockfile_into_with_reachability(
             file,
             &index,
-            |dep| {
-                if is_package_reachable(dep, imported) {
-                    ReachabilityProvenance::DirectImport
+            |eco, name, dep_opt| {
+                if let Some(dep) = dep_opt {
+                    is_package_reachable(dep, imported)
                 } else {
-                    ReachabilityProvenance::NotImported
+                    let (_, norm) = watch_key_for_name(eco, name);
+                    imported.contains(&norm)
                 }
             },
             &mut seen,
@@ -915,11 +991,11 @@ pub fn scan_workspace(
         scan_lockfile_into_with_reachability(
             file,
             &index,
-            |dep| {
-                if is_dependency_reachable(dep, &imported) {
-                    ReachabilityProvenance::DirectImport
+            |eco, name, dep_opt| {
+                if let Some(dep) = dep_opt {
+                    is_dependency_reachable(dep, &imported)
                 } else {
-                    ReachabilityProvenance::NotImported
+                    imported.contains(&watch_key_for_name(eco, name))
                 }
             },
             &mut seen,
@@ -1015,8 +1091,103 @@ version = \"0.10.50\"
             assert_eq!(f.start.line.get(), 6);
             assert_eq!(f.reachable, Some(false));
             assert_eq!(f.confidence, Confidence::Low);
-            assert!(f.message.contains("unreachable"));
+            assert!(f.message.contains("not directly imported"));
+            assert!(!f.message.contains("unreachable"));
         }
+    }
+
+    #[test]
+    fn transitive_dependency_of_imported_package_is_not_labeled_unreachable() {
+        let pkg_lock = r#"{
+  "name": "demo",
+  "version": "1.0.0",
+  "lockfileVersion": 3,
+  "packages": {
+    "": { "name": "demo", "version": "1.0.0", "dependencies": { "demo-server": "1.0.0" } },
+    "node_modules/demo-server": { "version": "1.0.0", "dependencies": { "ws": "^8.0.0" } },
+    "node_modules/ws": { "version": "8.23.0" }
+  }
+}"#;
+        let adv_json = r#"[{
+  "package": "ws",
+  "ecosystem": "npm",
+  "fixed_version": "8.24.0",
+  "cve": "CVE-2099-8230",
+  "severity": "high",
+  "epss": 0.2,
+  "kev": false,
+  "summary": "Demo ws advisory"
+}]"#;
+        let dir = std::env::temp_dir().join(format!("uirapia-485-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let adv_path = dir.join("adv.json");
+        assert!(std::fs::write(&adv_path, adv_json).is_ok());
+
+        let files_imported = vec![
+            mem_file("package-lock.json", pkg_lock),
+            mem_file(
+                "src/index.js",
+                "import { serve } from 'demo-server';\nserve();\n",
+            ),
+        ];
+        let findings = scan_workspace(&files_imported, Some(&adv_path)).unwrap_or_default();
+        assert_eq!(findings.len(), 1);
+        if let Some(f) = findings.first() {
+            assert_eq!(f.reachable, None);
+            assert_eq!(f.confidence, Confidence::Medium);
+            assert!(
+                f.message.contains(
+                    "not directly imported; transitive via `demo-server`, which is imported"
+                ),
+                "{}",
+                f.message
+            );
+            assert!(!f.message.contains("unreachable"));
+        }
+
+        let Ok(mut builder) = ScaWatchBuilder::new_with_inventory(Some(&adv_path), true) else {
+            return;
+        };
+        if let (Some(lock_f), Some(js_f)) = (files_imported.first(), files_imported.get(1)) {
+            builder.ingest_lockfile(lock_f);
+            let plan = builder.build();
+            plan.observe_source_file(js_f);
+            let (plan_findings, sbom) = plan.finish_with_sbom();
+            assert_eq!(plan_findings.len(), 1);
+            assert_eq!(
+                sbom.vulnerabilities
+                    .first()
+                    .and_then(|v| v.reachability_provenance),
+                Some(ReachabilityProvenance::TransitiveImport)
+            );
+        }
+
+        let files_unimported = vec![
+            mem_file("package-lock.json", pkg_lock),
+            mem_file("src/index.js", "console.log('hello');\n"),
+        ];
+        let unimp = scan_workspace(&files_unimported, Some(&adv_path)).unwrap_or_default();
+        assert_eq!(unimp.len(), 1);
+        if let Some(f) = unimp.first() {
+            assert_eq!(f.reachable, Some(false));
+            assert_eq!(f.confidence, Confidence::Low);
+            assert!(
+                f.message.contains(
+                    "not directly imported; transitive via `demo-server`, which is not directly imported"
+                ),
+                "{}",
+                f.message
+            );
+        }
+
+        // Cyclic lockfile graph must terminate cleanly.
+        let cyclic_cargo = "[[package]]\nname = \"a\"\nversion = \"1.0.0\"\ndependencies = [\"b\"]\n[[package]]\nname = \"b\"\nversion = \"1.0.0\"\ndependencies = [\"a\"]\n";
+        let cyc_graph = lockfiles::parse_lockfile_graph(&mem_file("Cargo.lock", cyclic_cargo));
+        let cyc_rev = lockfiles::build_reverse_adjacency(&cyc_graph.edges);
+        let anc = lockfiles::resolve_direct_ancestors("a", &cyc_graph.direct_roots, &cyc_rev);
+        assert_eq!(anc, vec!["b"]);
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[test]

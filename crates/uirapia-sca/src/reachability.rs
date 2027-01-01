@@ -192,14 +192,18 @@ pub(crate) fn collect_scoped_imported_packages(files: &[ScannedFile]) -> BTreeSe
     imported
 }
 
+pub(crate) fn watch_key_for_name(ecosystem: &str, name: &str) -> (u8, String) {
+    let bit = ecosystem_mask_bit(ecosystem);
+    (bit, normalize_watch_ident(ecosystem, name))
+}
+
 pub(crate) fn dependency_watch_key(dep: &ParsedDependency) -> (u8, String) {
-    let bit = ecosystem_mask_bit(dep.ecosystem);
     let primary = if dep.ecosystem.eq_ignore_ascii_case("go") {
         dep.osv_package.as_deref().unwrap_or(&dep.name)
     } else {
         dep.name.as_str()
     };
-    (bit, normalize_watch_ident(dep.ecosystem, primary))
+    watch_key_for_name(dep.ecosystem, primary)
 }
 
 pub(crate) fn is_dependency_reachable(

@@ -1218,6 +1218,7 @@ fn evaluate_image_packages(
                     dep,
                     adv,
                     ReachabilityProvenance::Unknown,
+                    None,
                 );
                 finding.fingerprint = compute_fingerprint(
                     &finding.rule_id,

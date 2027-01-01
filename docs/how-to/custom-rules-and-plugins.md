@@ -119,7 +119,7 @@ If a custom rule does not behave as expected:
 
 ## 2. Managing Zero-Trust External Subprocess Plugins (`uirapia plugin`)
 
-External plugins follow the `uirapia-<name>` naming convention and live strictly in the operator's trusted plugin directory (`~/.uirapia/plugins/` by default, overridable via `--plugin-dir <DIR>` or `UIRAPIA_PLUGIN_DIR`, which must be an absolute path without `..` — empty, relative, or parent-traversing values are rejected with exit `2`). On Unix, Uirapia creates missing plugin directories and trusted plugin binaries with `0o700` permissions and `plugins.toml` atomically with `0o600` permissions, and refuses any symlinked or group/world-writable (`0o022`) plugin directory, registry, or binary. Uirapia **never** loads plugins from a scanned repository.
+External plugins follow the `uirapia-<name>` naming convention and live strictly in the operator's trusted plugin directory (`~/.uirapia/plugins/` by default, overridable via `--plugin-dir <DIR>` or `UIRAPIA_PLUGIN_DIR`, both of which must be absolute paths without `..` — empty, relative, or parent-traversing values are rejected with exit `2`). On Unix, Uirapia creates missing plugin directory components one by one with `0o700` permissions (never traversing symlinked parents) and `plugins.toml` atomically with `0o600` permissions, and refuses symlinked plugin directories, non-OS symlinked ancestor directories (preserving standard OS root aliases such as `/tmp -> /private/tmp`), or group/world-writable (`0o022`) targets. Uirapia **never** loads plugins from a scanned repository.
 
 ### 2.1. Register (`trust`) and Verify (`verify` / `list`) a Plugin
 
@@ -144,13 +144,14 @@ uirapia plugin verify aws-cspm
 Before spawning a trusted plugin, Uirapia applies these runtime guardrails:
 
 - **Pre-spawn verification:** Loads `uirapia.toml` `[scan].fail_on` and `--baseline`, then re-verifies the binary's `SHA-256` digest against `plugins.toml` (exiting `2` on mismatch, symlink, or group/world-writable mode).
+- **Minimal child environment:** Clears ambient parent variables (`env_clear()`) before spawning the plugin and forwards only a safe allowlist (`PATH`, `HOME`, `USERPROFILE`, `TMPDIR`, `TEMP`, `TMP`, `LANG`, `LC_*`, `TERM`, `NO_COLOR`, `TZ`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, Windows `SYSTEMROOT`/`COMSPEC`/`PATHEXT`) plus `UIRAPIA_PLUGIN_PROTOCOL=v1`. Operators can explicitly opt specific extra variables in via comma-separated `UIRAPIA_PLUGIN_PASS_ENV` (dynamic loader vars such as `LD_PRELOAD`/`DYLD_INSERT_LIBRARIES` and `UIRAPIA_PLUGIN_PROTOCOL`/`UIRAPIA_PLUGIN_PASS_ENV` remain permanently blocked).
 - **Bounded `stdio` & timeouts:** Caps `stdout` at `32 MiB`, drains `stderr` completely with `64 KiB` retention, and enforces `--timeout-secs >= 1` (default `120`s; `0` exits `2`) without blocking on detached grandchildren.
 - **Supported output formats:** Ingests `SARIF 2.1.0` or Uirapia `Finding` JSON, supporting `--format text|json|sarif` and `-o/--output <FILE|->`.
 - **Cross-engine scrubbing:** Strips ANSI/BiDi controls and scrubs secrets across all finding string fields (`rule_id`, `path`, `owasp`, `message`, `remediation`, `snippet`, `fingerprint`, `legacy_fingerprint`, `purl`, `vex_status`) and `stderr`.
 
 ```bash
-# Execute the verified plugin and pass plugin-specific flags after `--`
-uirapia plugin run aws-cspm \
+# Pass a specific env var to a trusted plugin explicitly when needed
+UIRAPIA_PLUGIN_PASS_ENV=AWS_PROFILE uirapia plugin run aws-cspm \
   --format sarif \
   --fail-on high \
   --timeout-secs 90 \

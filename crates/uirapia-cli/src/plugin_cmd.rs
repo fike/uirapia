@@ -211,27 +211,29 @@ impl Drop for ChildGuard {
     }
 }
 
+fn validate_plugin_dir_path(path: &Path, label: &str) -> Result<PathBuf, String> {
+    if path.as_os_str().is_empty() {
+        return Err(format!("`{label}` cannot be empty"));
+    }
+    if !path.is_absolute() || path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err(format!(
+            "refusing relative or parent-traversing `{label}` (must be an absolute path without `..`)"
+        ));
+    }
+    Ok(path.to_path_buf())
+}
+
 fn validate_plugin_dir_env(raw: &str) -> Result<PathBuf, String> {
     let clean = raw.trim();
     if clean.is_empty() {
         return Err("`UIRAPIA_PLUGIN_DIR` cannot be empty".to_string());
     }
-    let path = Path::new(clean);
-    if !path.is_absolute() || path.components().any(|c| matches!(c, Component::ParentDir)) {
-        return Err(
-            "refusing relative or parent-traversing `UIRAPIA_PLUGIN_DIR` (must be an absolute path without `..`)"
-                .to_string(),
-        );
-    }
-    Ok(path.to_path_buf())
+    validate_plugin_dir_path(Path::new(clean), "UIRAPIA_PLUGIN_DIR")
 }
 
 pub(crate) fn resolve_trusted_plugin_dir(explicit: Option<&Path>) -> Result<PathBuf, String> {
     if let Some(dir) = explicit {
-        if dir.as_os_str().is_empty() {
-            return Err("`--plugin-dir` cannot be empty".to_string());
-        }
-        return Ok(dir.to_path_buf());
+        return validate_plugin_dir_path(dir, "--plugin-dir");
     }
     if let Some(env_dir) = env::var_os("UIRAPIA_PLUGIN_DIR") {
         let raw = env_dir.to_string_lossy();
@@ -240,10 +242,81 @@ pub(crate) fn resolve_trusted_plugin_dir(explicit: Option<&Path>) -> Result<Path
     let home = env::var_os("HOME")
         .or_else(|| env::var_os("USERPROFILE"))
         .ok_or_else(|| "cannot resolve `$HOME` for `~/.uirapia/plugins`".to_string())?;
-    Ok(PathBuf::from(home).join(".uirapia").join("plugins"))
+    let default_dir = PathBuf::from(home).join(".uirapia").join("plugins");
+    validate_plugin_dir_path(&default_dir, "$HOME")
+}
+
+fn is_known_os_parent_symlink(path: &Path) -> bool {
+    #[cfg(unix)]
+    {
+        matches!(
+            path.to_str(),
+            Some("/tmp" | "/var" | "/etc" | "/home" | "/var/run" | "/var/lock")
+        )
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+        false
+    }
+}
+
+fn validate_plugin_dir_ancestors(plugin_dir: &Path, allow_missing: bool) -> Result<(), String> {
+    if plugin_dir
+        .components()
+        .any(|c| matches!(c, Component::ParentDir))
+    {
+        return Err(format!(
+            "refusing parent-traversing plugin directory `{}`",
+            plugin_dir.display()
+        ));
+    }
+    let Some(parent) = plugin_dir.parent() else {
+        return Ok(());
+    };
+    let mut cur = PathBuf::new();
+    for comp in parent.components() {
+        match comp {
+            Component::Prefix(prefix) => cur.push(prefix.as_os_str()),
+            Component::RootDir => cur.push(comp.as_os_str()),
+            Component::CurDir | Component::ParentDir => {}
+            Component::Normal(seg) => {
+                cur.push(seg);
+                match fs::symlink_metadata(&cur) {
+                    Ok(meta) if meta.file_type().is_symlink() => {
+                        if !is_known_os_parent_symlink(&cur) {
+                            return Err(format!(
+                                "refusing symlinked ancestor directory `{}` for plugin directory `{}`",
+                                cur.display(),
+                                plugin_dir.display()
+                            ));
+                        }
+                    }
+                    Ok(meta) if !meta.file_type().is_dir() => {
+                        return Err(format!(
+                            "plugin directory ancestor `{}` is not a directory",
+                            cur.display()
+                        ));
+                    }
+                    Ok(_) => {}
+                    Err(err) if err.kind() == io::ErrorKind::NotFound && allow_missing => {
+                        return Ok(());
+                    }
+                    Err(err) => {
+                        return Err(format!(
+                            "failed inspecting plugin directory `{}`: {err}",
+                            cur.display()
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 fn validate_existing_plugin_dir(plugin_dir: &Path) -> Result<PathBuf, String> {
+    validate_plugin_dir_ancestors(plugin_dir, false)?;
     let meta = fs::symlink_metadata(plugin_dir).map_err(|err| {
         format!(
             "failed inspecting plugin directory `{}`: {err}",
@@ -283,29 +356,136 @@ fn validate_existing_plugin_dir(plugin_dir: &Path) -> Result<PathBuf, String> {
 }
 
 fn ensure_or_validate_plugin_dir(plugin_dir: &Path) -> Result<PathBuf, String> {
-    match fs::symlink_metadata(plugin_dir) {
-        Ok(_) => validate_existing_plugin_dir(plugin_dir),
-        Err(err) if err.kind() == io::ErrorKind::NotFound => {
-            let mut builder = fs::DirBuilder::new();
-            builder.recursive(true);
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::DirBuilderExt as _;
-                builder.mode(0o700);
+    validate_plugin_dir_ancestors(plugin_dir, true)?;
+    let mut cur = PathBuf::new();
+    for comp in plugin_dir.components() {
+        match comp {
+            Component::Prefix(prefix) => cur.push(prefix.as_os_str()),
+            Component::RootDir => cur.push(comp.as_os_str()),
+            Component::CurDir | Component::ParentDir => {}
+            Component::Normal(seg) => {
+                cur.push(seg);
+                if matches!(
+                    fs::symlink_metadata(&cur),
+                    Err(ref err) if err.kind() == io::ErrorKind::NotFound
+                ) {
+                    let mut builder = fs::DirBuilder::new();
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::DirBuilderExt as _;
+                        builder.mode(0o700);
+                    }
+                    builder.create(&cur).map_err(|create_err| {
+                        format!(
+                            "failed creating plugin directory `{}`: {create_err}",
+                            cur.display()
+                        )
+                    })?;
+                }
             }
-            builder.create(plugin_dir).map_err(|create_err| {
-                format!(
-                    "failed creating plugin directory `{}`: {create_err}",
-                    plugin_dir.display()
-                )
-            })?;
-            validate_existing_plugin_dir(plugin_dir)
         }
-        Err(err) => Err(format!(
-            "failed inspecting plugin directory `{}`: {err}",
-            plugin_dir.display()
-        )),
     }
+    validate_existing_plugin_dir(plugin_dir)
+}
+
+fn is_valid_env_name(name: &str) -> bool {
+    let mut chars = name.bytes();
+    let Some(first) = chars.next() else {
+        return false;
+    };
+    if !(first.is_ascii_alphabetic() || first == b'_') {
+        return false;
+    }
+    chars.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+}
+
+fn is_blocked_plugin_env_name(name: &str) -> bool {
+    matches!(
+        name.to_ascii_uppercase().as_str(),
+        "UIRAPIA_PLUGIN_PROTOCOL"
+            | "UIRAPIA_PLUGIN_PASS_ENV"
+            | "LD_PRELOAD"
+            | "LD_LIBRARY_PATH"
+            | "DYLD_INSERT_LIBRARIES"
+            | "DYLD_LIBRARY_PATH"
+    )
+}
+
+fn is_default_allowed_plugin_env_name(name: &str) -> bool {
+    #[cfg(windows)]
+    let normalized = name.to_ascii_uppercase();
+    #[cfg(not(windows))]
+    let normalized = name.to_string();
+    let key = normalized.as_str();
+    if matches!(
+        key,
+        "PATH"
+            | "HOME"
+            | "USERPROFILE"
+            | "TMPDIR"
+            | "TEMP"
+            | "TMP"
+            | "LANG"
+            | "TERM"
+            | "NO_COLOR"
+            | "TZ"
+            | "SSL_CERT_FILE"
+            | "SSL_CERT_DIR"
+            | "SYSTEMROOT"
+            | "COMSPEC"
+            | "PATHEXT"
+    ) {
+        return true;
+    }
+    key.strip_prefix("LC_").is_some_and(|suffix| {
+        !suffix.is_empty()
+            && suffix
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'_')
+    })
+}
+
+fn collect_plugin_child_env(
+    parent_vars: impl IntoIterator<Item = (std::ffi::OsString, std::ffi::OsString)>,
+) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+    let entries: Vec<(std::ffi::OsString, std::ffi::OsString)> = parent_vars.into_iter().collect();
+    let mut opt_in: std::collections::HashSet<String> = std::collections::HashSet::new();
+    for (k, v) in &entries {
+        if k.to_str()
+            .is_some_and(|name| name.eq_ignore_ascii_case("UIRAPIA_PLUGIN_PASS_ENV"))
+            && let Some(raw_list) = v.to_str()
+        {
+            for item in raw_list.split(',').map(str::trim) {
+                if is_valid_env_name(item) && !is_blocked_plugin_env_name(item) {
+                    #[cfg(windows)]
+                    opt_in.insert(item.to_ascii_uppercase());
+                    #[cfg(not(windows))]
+                    opt_in.insert(item.to_string());
+                }
+            }
+        }
+    }
+
+    let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+    let mut out = Vec::new();
+    for (k, v) in entries {
+        let Some(name) = k.to_str() else {
+            continue;
+        };
+        if is_blocked_plugin_env_name(name) {
+            continue;
+        }
+        #[cfg(windows)]
+        let dedup_key = name.to_ascii_uppercase();
+        #[cfg(not(windows))]
+        let dedup_key = name.to_string();
+        if (is_default_allowed_plugin_env_name(name) || opt_in.contains(&dedup_key))
+            && seen.insert(dedup_key)
+        {
+            out.push((k, v));
+        }
+    }
+    out
 }
 
 fn plugin_binary_filename(name: &str) -> String {
@@ -767,6 +947,30 @@ where
     spawn_fn()
 }
 
+fn spawn_verified_plugin_child(
+    verified_bin: &Path,
+    workspace_root: &Path,
+    plugin_args: &[String],
+) -> io::Result<std::process::Child> {
+    let child_env = collect_plugin_child_env(env::vars_os());
+    retry_on_executable_file_busy(|| {
+        Command::new(verified_bin)
+            .args(plugin_args)
+            .current_dir(workspace_root)
+            .env_clear()
+            .envs(
+                child_env
+                    .iter()
+                    .map(|(k, v)| (k.as_os_str(), v.as_os_str())),
+            )
+            .env("UIRAPIA_PLUGIN_PROTOCOL", "v1")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+    })
+}
+
 pub(crate) fn execute_verified_plugin(
     plugin_dir: &Path,
     name: &str,
@@ -797,17 +1001,8 @@ pub(crate) fn execute_verified_plugin(
         })?;
     let verified_bin = verify_plugin_binary(plugin_dir, entry).map_err(ScanError::ConfigOrInput)?;
 
-    let mut child = retry_on_executable_file_busy(|| {
-        Command::new(&verified_bin)
-            .args(plugin_args)
-            .current_dir(workspace_root)
-            .env("UIRAPIA_PLUGIN_PROTOCOL", "v1")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-    })
-    .map_err(|err| ScanError::Engine(format!("failed spawning `{valid_name}`: {err}")))?;
+    let mut child = spawn_verified_plugin_child(&verified_bin, workspace_root, plugin_args)
+        .map_err(|err| ScanError::Engine(format!("failed spawning `{valid_name}`: {err}")))?;
 
     let stdin_pipe = child.stdin.take();
     let Some(stdout_pipe) = child.stdout.take() else {
@@ -1826,6 +2021,10 @@ mod tests {
                 validate_plugin_dir_env(bad).is_err(),
                 "expected validate_plugin_dir_env to reject {bad:?}"
             );
+            assert!(
+                resolve_trusted_plugin_dir(Some(Path::new(bad))).is_err(),
+                "expected resolve_trusted_plugin_dir(--plugin-dir) to reject {bad:?}"
+            );
         }
         #[cfg(unix)]
         {
@@ -2660,7 +2859,7 @@ mod tests {
         let nested_under_file = file_parent.join("plugins");
         assert!(
             ensure_or_validate_plugin_dir(&nested_under_file)
-                .is_err_and(|e| e.contains("failed inspecting"))
+                .is_err_and(|e| e.contains("is not a directory"))
         );
         assert!(load_registry(&nested_under_file).is_err());
 
@@ -2840,5 +3039,114 @@ mod tests {
             ok_res.is_ok_and(|findings| findings.is_empty()),
             "expected read-large-stdin to receive full payload and succeed"
         );
+    }
+
+    #[test]
+    fn collect_plugin_child_env_strips_ambient_secrets_and_honors_safe_opt_in() {
+        use std::ffi::OsString;
+        let sample = vec![
+            ("PATH", "/usr/bin:/bin"),
+            ("HOME", "/home/alice"),
+            ("TMPDIR", "/tmp"),
+            ("LANG", "C.UTF-8"),
+            ("LC_ALL", "C"),
+            ("LC_BAD-NAME", "skip"),
+            ("TERM", "xterm-256color"),
+            ("NO_COLOR", "1"),
+            ("AWS_SECRET_ACCESS_KEY", "synth-aws-secret"),
+            ("GITHUB_TOKEN", "synth-gh-token"),
+            ("MY_CUSTOM_OPT_IN", "allowed-val"),
+            ("BAD-NAME", "must-not-leak"),
+            ("LD_PRELOAD", "/tmp/evil.so"),
+            ("DYLD_INSERT_LIBRARIES", "/tmp/evil.dylib"),
+            ("UIRAPIA_PLUGIN_PROTOCOL", "spoofed"),
+            (
+                "UIRAPIA_PLUGIN_PASS_ENV",
+                "MY_CUSTOM_OPT_IN, LD_PRELOAD, DYLD_INSERT_LIBRARIES, UIRAPIA_PLUGIN_PROTOCOL, UIRAPIA_PLUGIN_PASS_ENV, BAD-NAME, ",
+            ),
+        ]
+        .into_iter()
+        .map(|(k, v)| (OsString::from(k), OsString::from(v)))
+        .collect::<Vec<_>>();
+
+        let filtered: std::collections::BTreeMap<String, String> = collect_plugin_child_env(sample)
+            .into_iter()
+            .filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?)))
+            .collect();
+
+        for expected in [
+            "PATH",
+            "HOME",
+            "TMPDIR",
+            "LANG",
+            "LC_ALL",
+            "TERM",
+            "NO_COLOR",
+            "MY_CUSTOM_OPT_IN",
+        ] {
+            assert!(filtered.contains_key(expected), "missing {expected}");
+        }
+        for blocked in [
+            "AWS_SECRET_ACCESS_KEY",
+            "GITHUB_TOKEN",
+            "LC_BAD-NAME",
+            "BAD-NAME",
+            "LD_PRELOAD",
+            "DYLD_INSERT_LIBRARIES",
+            "UIRAPIA_PLUGIN_PROTOCOL",
+            "UIRAPIA_PLUGIN_PASS_ENV",
+        ] {
+            assert!(!filtered.contains_key(blocked), "leaked {blocked}");
+        }
+        assert!(!is_valid_env_name(""));
+        assert!(!is_valid_env_name("1BAD"));
+        assert!(is_valid_env_name("_OK_1"));
+        assert!(is_blocked_plugin_env_name("LD_LIBRARY_PATH"));
+        assert!(is_blocked_plugin_env_name("DYLD_LIBRARY_PATH"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn validate_plugin_dir_ancestors_rejects_symlinked_parent_dir() {
+        use std::os::unix::fs::{MetadataExt as _, PermissionsExt as _};
+
+        let Ok(tmp) = tempfile::TempDir::new() else {
+            return;
+        };
+        let real_parent = tmp.path().join("real_parent");
+        let link_parent = tmp.path().join("evil_link");
+        assert!(fs::create_dir_all(real_parent.join("plugins")).is_ok());
+        assert!(std::os::unix::fs::symlink(&real_parent, &link_parent).is_ok());
+
+        let through_link = link_parent.join("plugins");
+        assert!(
+            validate_existing_plugin_dir(&through_link)
+                .is_err_and(|e| e.contains("refusing symlinked ancestor directory"))
+        );
+        assert!(
+            ensure_or_validate_plugin_dir(&link_parent.join("new_plugins"))
+                .is_err_and(|e| e.contains("refusing symlinked ancestor directory"))
+        );
+        assert!(validate_plugin_dir_ancestors(Path::new("/tmp/../evil"), true).is_err());
+
+        assert!(is_known_os_parent_symlink(Path::new("/tmp")));
+        assert!(is_known_os_parent_symlink(Path::new("/var")));
+        assert!(is_known_os_parent_symlink(Path::new("/var/run")));
+        assert!(!is_known_os_parent_symlink(Path::new("/tmp/evil_link")));
+
+        let missing_parent = tmp.path().join("does-not-exist").join("plugins");
+        assert!(validate_plugin_dir_ancestors(&missing_parent, false).is_err());
+        assert!(validate_plugin_dir_ancestors(&missing_parent, true).is_ok());
+
+        let ro_parent = tmp.path().join("ro_parent");
+        assert!(fs::create_dir_all(&ro_parent).is_ok());
+        if fs::metadata(&ro_parent).is_ok_and(|m| m.uid() != 0) {
+            assert!(fs::set_permissions(&ro_parent, fs::Permissions::from_mode(0o555)).is_ok());
+            assert!(
+                ensure_or_validate_plugin_dir(&ro_parent.join("new_sub"))
+                    .is_err_and(|e| e.contains("failed creating"))
+            );
+            assert!(fs::set_permissions(&ro_parent, fs::Permissions::from_mode(0o700)).is_ok());
+        }
     }
 }

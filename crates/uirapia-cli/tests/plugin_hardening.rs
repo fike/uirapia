@@ -338,12 +338,13 @@ fn plugin_rejects_dangling_symlinks_at_registry_and_binary() {
 
 #[cfg(unix)]
 #[test]
-fn plugin_self_retrust_under_relative_plugin_dir_preserves_binary_and_runs_cleanly() {
+fn plugin_self_retrust_via_relative_binary_path_preserves_binary_and_runs_cleanly() {
     let Ok(dir) = TempDir::new() else {
         return;
     };
     let home = dir.path().join("home");
     let ws = dir.path().join("ws");
+    let pdir = ws.join("rel-pdir");
     let staging = dir.path().join("staging");
     assert!(fs::create_dir_all(&home).is_ok());
     assert!(fs::create_dir_all(&ws).is_ok());
@@ -356,7 +357,8 @@ fn plugin_self_retrust_under_relative_plugin_dir_preserves_binary_and_runs_clean
     let initial_trust = isolated_cmd(&home)
         .args(["plugin", "trust"])
         .arg(&src_bin)
-        .args(["--name", "demo", "--plugin-dir", "./rel-pdir"])
+        .args(["--name", "demo", "--plugin-dir"])
+        .arg(&pdir)
         .current_dir(&ws)
         .output();
     assert!(initial_trust.is_ok_and(|o| o.status.success()));
@@ -365,15 +367,10 @@ fn plugin_self_retrust_under_relative_plugin_dir_preserves_binary_and_runs_clean
     let orig_len = fs::metadata(&installed).map_or(0, |m| m.len());
     assert!(orig_len > 0);
 
-    // Self-retrust `./rel-pdir/uirapia-demo` into `--plugin-dir ./rel-pdir` must not truncate.
+    // Self-retrust `./rel-pdir/uirapia-demo` into absolute `--plugin-dir <ws>/rel-pdir` must not truncate.
     let self_retrust = isolated_cmd(&home)
-        .args([
-            "plugin",
-            "trust",
-            "./rel-pdir/uirapia-demo",
-            "--plugin-dir",
-            "./rel-pdir",
-        ])
+        .args(["plugin", "trust", "./rel-pdir/uirapia-demo", "--plugin-dir"])
+        .arg(&pdir)
         .current_dir(&ws)
         .output();
     assert!(self_retrust.is_ok_and(|o| o.status.success()));
@@ -381,13 +378,15 @@ fn plugin_self_retrust_under_relative_plugin_dir_preserves_binary_and_runs_clean
     assert_eq!(after_len, orig_len, "self-retrust truncated plugin binary");
 
     let verify_out = isolated_cmd(&home)
-        .args(["plugin", "verify", "demo", "--plugin-dir", "./rel-pdir"])
+        .args(["plugin", "verify", "demo", "--plugin-dir"])
+        .arg(&pdir)
         .current_dir(&ws)
         .output();
     assert!(verify_out.is_ok_and(|o| o.status.success()));
 
     let run_out = isolated_cmd(&home)
-        .args(["plugin", "run", "demo", "--plugin-dir", "./rel-pdir"])
+        .args(["plugin", "run", "demo", "--plugin-dir"])
+        .arg(&pdir)
         .current_dir(&ws)
         .output();
     assert!(run_out.is_ok_and(|o| o.status.code() == Some(0)));
@@ -576,4 +575,88 @@ fn plugin_run_sanitizes_attack_chains_secrets_and_escapes() {
             .map(Vec::len),
         Some(1)
     );
+}
+
+#[cfg(unix)]
+#[test]
+fn plugin_dir_flag_enforces_abs_no_parent_ancestor_symlink_and_child_env_isolation() {
+    let Ok(dir) = TempDir::new() else {
+        return;
+    };
+    let home = dir.path().join("home");
+    let real_parent = dir.path().join("real_parent");
+    let link_parent = dir.path().join("link_parent");
+    let pdir = dir.path().join("pdir");
+    let staging = dir.path().join("staging");
+    assert!(fs::create_dir_all(&home).is_ok());
+    assert!(fs::create_dir_all(real_parent.join("plugins")).is_ok());
+    assert!(fs::create_dir_all(&staging).is_ok());
+    assert!(std::os::unix::fs::symlink(&real_parent, &link_parent).is_ok());
+
+    for bad in ["./rel-pdir", "/tmp/../evil"] {
+        let out = isolated_cmd(&home)
+            .args(["plugin", "list", "--plugin-dir", bad])
+            .output();
+        assert!(out.is_ok_and(|o| o.status.code() == Some(2)), "bad={bad}");
+    }
+    let sym_anc = isolated_cmd(&home)
+        .args(["plugin", "list", "--plugin-dir"])
+        .arg(link_parent.join("plugins"))
+        .output();
+    assert!(sym_anc.is_ok_and(|o| o.status.code() == Some(2)));
+
+    let script = staging.join("uirapia-envcheck");
+    let body = concat!(
+        "#!/bin/sh\n",
+        "cat >/dev/null\n",
+        "test \"$UIRAPIA_PLUGIN_PROTOCOL\" = \"v1\" || exit 3\n",
+        "test \"$NO_COLOR\" = \"1\" || exit 4\n",
+        "test -z \"${AWS_SECRET_ACCESS_KEY:-}\" || exit 5\n",
+        "test -z \"${OPENAI_API_KEY:-}\" || exit 6\n",
+        "printf '[]\\n'\n"
+    );
+    assert!(fs::write(&script, body).is_ok());
+    assert!(
+        isolated_cmd(&home)
+            .args(["plugin", "trust"])
+            .arg(&script)
+            .args(["--name", "envcheck", "--plugin-dir"])
+            .arg(&pdir)
+            .output()
+            .is_ok_and(|o| o.status.success())
+    );
+    let stripped = isolated_cmd(&home)
+        .args(["plugin", "run", "envcheck", "--plugin-dir"])
+        .arg(&pdir)
+        .env("AWS_SECRET_ACCESS_KEY", "synth-aws")
+        .env("OPENAI_API_KEY", "synth-openai")
+        .output();
+    assert!(stripped.is_ok_and(|o| o.status.code() == Some(0)));
+
+    let opt_in_script = staging.join("uirapia-optin");
+    let opt_in_body = concat!(
+        "#!/bin/sh\n",
+        "cat >/dev/null\n",
+        "test \"$OPENAI_API_KEY\" = \"opt-in-val\" || exit 7\n",
+        "test -z \"${AWS_SECRET_ACCESS_KEY:-}\" || exit 8\n",
+        "printf '[]\\n'\n"
+    );
+    assert!(fs::write(&opt_in_script, opt_in_body).is_ok());
+    assert!(
+        isolated_cmd(&home)
+            .args(["plugin", "trust"])
+            .arg(&opt_in_script)
+            .args(["--name", "optin", "--plugin-dir"])
+            .arg(&pdir)
+            .output()
+            .is_ok_and(|o| o.status.success())
+    );
+    let forwarded = isolated_cmd(&home)
+        .args(["plugin", "run", "optin", "--plugin-dir"])
+        .arg(&pdir)
+        .env("AWS_SECRET_ACCESS_KEY", "synth-aws")
+        .env("OPENAI_API_KEY", "opt-in-val")
+        .env("UIRAPIA_PLUGIN_PASS_ENV", "OPENAI_API_KEY")
+        .output();
+    assert!(forwarded.is_ok_and(|o| o.status.code() == Some(0)));
 }

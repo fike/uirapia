@@ -1435,7 +1435,13 @@ fn cmd_mcp(args: &[String]) -> Result<ExitCode, CliError> {
     let engine = UirapiaMcpEngine::from_cwd().map_err(CliError::Engine)?;
     uirapia_mcp::serve_stdio(&engine, VERSION)
         .map(|()| ExitCode::SUCCESS)
-        .map_err(CliError::Engine)
+        .map_err(|err| {
+            if uirapia_mcp::is_mcp_input_error(&err) {
+                CliError::Usage(err)
+            } else {
+                CliError::Engine(err)
+            }
+        })
 }
 
 fn cmd_lsp(args: &[String]) -> Result<ExitCode, CliError> {

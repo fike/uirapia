@@ -1218,4 +1218,388 @@ mod tests {
             ));
         }
     }
+
+    #[test]
+    fn open_and_read_regular_file_cover_missing_unreadable_and_open_errors() {
+        let Ok(tmp) = tempfile::tempdir() else {
+            return;
+        };
+        let root = tmp.path();
+        let missing = root.join("missing.bin");
+        assert!(matches!(
+            open_regular_file_for_read(&missing, true),
+            Err(CoreError::Io(_))
+        ));
+        assert!(matches!(
+            open_regular_file_for_read(&missing, false),
+            Err(CoreError::Io(_))
+        ));
+        assert!(matches!(
+            read_bounded_regular_file(&missing, 64, true),
+            Err(CoreError::Io(_))
+        ));
+        assert!(matches!(
+            read_bounded_regular_file(&missing, 64, false),
+            Err(CoreError::Io(_))
+        ));
+        assert!(matches!(
+            open_regular_file_for_read(root, true),
+            Err(CoreError::PathPolicy(_))
+        ));
+
+        let regular = root.join("regular.bin");
+        assert!(fs::write(&regular, b"hello").is_ok());
+        let mut opened = open_regular_file_for_read(&regular, true).ok();
+        let mut buf = String::new();
+        assert!(
+            opened
+                .as_mut()
+                .is_some_and(|f| f.read_to_string(&mut buf).is_ok())
+        );
+        assert_eq!(buf, "hello");
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{PermissionsExt as _, symlink};
+            let link = root.join("link.bin");
+            assert!(symlink(&regular, &link).is_ok());
+            assert!(matches!(
+                open_regular_file_for_read(&link, true),
+                Err(CoreError::SymlinkRejected(_))
+            ));
+            assert!(open_regular_file_for_read(&link, false).is_ok());
+
+            let unreadable = root.join("unreadable.bin");
+            assert!(fs::write(&unreadable, b"secret").is_ok());
+            assert!(fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o000)).is_ok());
+            if fs::File::open(&unreadable).is_err() {
+                assert!(matches!(
+                    open_regular_file_for_read(&unreadable, true),
+                    Err(CoreError::Io(_))
+                ));
+                assert!(matches!(
+                    read_bounded_regular_file(&unreadable, 64, false),
+                    Err(CoreError::Io(_))
+                ));
+            }
+            let _ = fs::set_permissions(&unreadable, fs::Permissions::from_mode(0o600));
+        }
+    }
+
+    #[test]
+    fn safe_write_atomic_covers_invalid_paths_and_rename_failure_cleanup() {
+        assert!(matches!(
+            safe_write_file_atomic_no_symlink(Path::new(""), b"x"),
+            Err(CoreError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            safe_write_file_atomic_no_symlink(Path::new("/"), b"x"),
+            Err(CoreError::InvalidInput(_))
+        ));
+        assert!(matches!(
+            safe_write_file_atomic_no_symlink(Path::new(".."), b"x"),
+            Err(CoreError::InvalidInput(_))
+        ));
+
+        let Ok(tmp) = tempfile::tempdir() else {
+            return;
+        };
+        let target = tmp.path().join("race-dir");
+        let err = safe_write_file_atomic_no_symlink_with_writer(&target, None, |file| {
+            file.write_all(b"partial")?;
+            fs::create_dir(&target)?;
+            Ok(())
+        });
+        assert!(
+            err.as_ref().is_err_and(
+                |e| matches!(e, CoreError::Io(msg) if msg.contains("failed replacing target"))
+            ),
+            "unexpected rename-failure error: {err:?}"
+        );
+        assert!(target.is_dir());
+        if let Ok(entries) = fs::read_dir(tmp.path()) {
+            for entry in entries.flatten() {
+                let name = entry.file_name().to_string_lossy().into_owned();
+                assert!(
+                    !name.starts_with(".uirapia-tmp-"),
+                    "leftover temp file `{name}`"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn sha256_file_hex_covers_empty_multichunk_and_error_variants() {
+        let Ok(tmp) = tempfile::tempdir() else {
+            return;
+        };
+        let empty = tmp.path().join("empty.bin");
+        assert!(fs::write(&empty, b"").is_ok());
+        assert_eq!(
+            sha256_file_hex(&empty).ok().as_deref(),
+            Some("e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+        );
+
+        let big = tmp.path().join("big.bin");
+        let payload: Vec<u8> = (0u32..20_480)
+            .map(|i| u8::try_from(i % 251).unwrap_or(0))
+            .collect();
+        assert!(fs::write(&big, &payload).is_ok());
+        let expected_hex = sha256_to_hex(Sha256::digest(&payload));
+        assert_eq!(sha256_file_hex(&big).ok(), Some(expected_hex));
+
+        assert!(matches!(
+            sha256_file_hex(&tmp.path().join("missing.bin")),
+            Err(CoreError::Io(_))
+        ));
+        assert!(matches!(
+            sha256_file_hex(tmp.path()),
+            Err(CoreError::PathPolicy(_))
+        ));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let link = tmp.path().join("big-link.bin");
+            assert!(symlink(&big, &link).is_ok());
+            assert!(matches!(
+                sha256_file_hex(&link),
+                Err(CoreError::SymlinkRejected(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn compute_file_artifact_digests_covers_multichunk_errors_and_allow_symlink() {
+        let Ok(tmp) = tempfile::tempdir() else {
+            return;
+        };
+        let big = tmp.path().join("artifact.bin");
+        let payload: Vec<u8> = (0u32..20_480)
+            .map(|i| u8::try_from(i % 241).unwrap_or(0))
+            .collect();
+        assert!(fs::write(&big, &payload).is_ok());
+        let expected = crate::compute_artifact_digests_bytes(&payload);
+
+        assert_eq!(
+            compute_file_artifact_digests(&big, Some(payload.len() as u64), true).ok(),
+            Some(expected.clone())
+        );
+        assert_eq!(
+            compute_file_artifact_digests(&big, None, true).ok(),
+            Some(expected.clone())
+        );
+        assert!(matches!(
+            compute_file_artifact_digests(&tmp.path().join("missing.bin"), None, true),
+            Err(CoreError::Io(_))
+        ));
+        assert!(matches!(
+            compute_file_artifact_digests(tmp.path(), None, true),
+            Err(CoreError::PathPolicy(_))
+        ));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let link = tmp.path().join("artifact-link.bin");
+            assert!(symlink(&big, &link).is_ok());
+            assert_eq!(
+                compute_file_artifact_digests(&link, Some(payload.len() as u64), false).ok(),
+                Some(expected)
+            );
+            assert!(matches!(
+                compute_file_artifact_digests(&link, Some(payload.len() as u64), true),
+                Err(CoreError::SymlinkRejected(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn ensure_no_symlink_between_covers_curdir_trailing_dot_and_missing_interior() {
+        let Ok(tmp) = tempfile::tempdir() else {
+            return;
+        };
+        let Ok(outside) = tempfile::tempdir() else {
+            return;
+        };
+        let ws_root = fs::canonicalize(tmp.path()).unwrap_or_else(|_| tmp.path().to_path_buf());
+        assert!(fs::create_dir_all(ws_root.join("sub")).is_ok());
+        let ok_file = ws_root.join("sub/ok.py");
+        assert!(fs::write(&ok_file, "x = 1\n").is_ok());
+
+        assert!(ensure_no_symlink_between(&ws_root, &ws_root.join("./sub/./ok.py"), false).is_ok());
+        assert!(!has_symlink_between(&ws_root, &ok_file));
+        assert!(has_symlink_between(&ws_root, &ws_root.join("sub/missing")));
+        assert!(ensure_no_symlink_between(&ws_root, &ws_root.join("sub/missing/."), true).is_ok());
+        assert!(matches!(
+            ensure_no_symlink_between(&ws_root, &ws_root.join("sub/missing/."), false),
+            Err(CoreError::Io(_))
+        ));
+        assert!(matches!(
+            ensure_no_symlink_between(&ws_root, &ws_root.join("missing_dir/leaf.txt"), true),
+            Err(CoreError::Io(_))
+        ));
+        assert!(matches!(
+            ensure_no_symlink_between(&ws_root, &ws_root.join("missing_dir/leaf.txt"), false),
+            Err(CoreError::Io(_))
+        ));
+        let outside_file = outside.path().join("outside.txt");
+        assert!(fs::write(&outside_file, b"no").is_ok());
+        assert!(matches!(
+            ensure_no_symlink_between(&ws_root, &outside_file, true),
+            Err(CoreError::PathPolicy(_))
+        ));
+    }
+
+    #[test]
+    fn create_dir_all_confined_covers_curdir_parent_bounds_and_errors() {
+        let Ok(tmp) = tempfile::tempdir() else {
+            return;
+        };
+        let Ok(outside) = tempfile::tempdir() else {
+            return;
+        };
+        let ws_root = fs::canonicalize(tmp.path()).unwrap_or_else(|_| tmp.path().to_path_buf());
+        assert!(create_dir_all_no_symlink(Some(&ws_root), &ws_root).is_ok());
+        assert!(
+            create_dir_all_no_symlink(Some(&ws_root), &ws_root.join("./sub/../sub2/./leaf"))
+                .is_ok()
+        );
+        assert!(ws_root.join("sub2/leaf").is_dir());
+        assert!(matches!(
+            create_dir_all_no_symlink(Some(&ws_root), &ws_root.join("../escape")),
+            Err(CoreError::PathPolicy(_))
+        ));
+        assert!(matches!(
+            create_dir_all_no_symlink(Some(&ws_root), &ws_root.join("sub/../../escape")),
+            Err(CoreError::PathPolicy(_))
+        ));
+        assert!(matches!(
+            create_dir_all_no_symlink(Some(&ws_root), &outside.path().join("dir")),
+            Err(CoreError::PathPolicy(_))
+        ));
+
+        let regular = ws_root.join("plain.txt");
+        assert!(fs::write(&regular, b"x").is_ok());
+        assert!(matches!(
+            create_dir_all_no_symlink(Some(&ws_root), &regular),
+            Err(CoreError::PathPolicy(_))
+        ));
+        assert!(matches!(
+            create_dir_all_no_symlink(Some(&ws_root), &regular.join("child")),
+            Err(CoreError::PathPolicy(_))
+        ));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let ro = ws_root.join("ro");
+            assert!(fs::create_dir(&ro).is_ok());
+            assert!(fs::set_permissions(&ro, fs::Permissions::from_mode(0o555)).is_ok());
+            let probe = ro.join("probe");
+            if fs::create_dir(&probe).is_err() {
+                assert!(matches!(
+                    create_dir_all_no_symlink(Some(&ws_root), &ro.join("child")),
+                    Err(CoreError::Io(_))
+                ));
+            } else {
+                let _ = fs::remove_dir(&probe);
+            }
+            let _ = fs::set_permissions(&ro, fs::Permissions::from_mode(0o755));
+        }
+    }
+
+    #[test]
+    fn create_dir_all_unconfined_covers_empty_nested_existing_and_errors() {
+        assert!(matches!(
+            create_dir_all_no_symlink(None, Path::new("")),
+            Err(CoreError::InvalidInput(_))
+        ));
+        assert!(create_dir_all_no_symlink(None, Path::new(".")).is_ok());
+
+        let Ok(tmp) = tempfile::tempdir() else {
+            return;
+        };
+        assert!(create_dir_all_no_symlink(None, tmp.path()).is_ok());
+        let deep = tmp.path().join("unconfined/a/b/c");
+        assert!(create_dir_all_no_symlink(None, &deep).is_ok());
+        assert!(deep.is_dir());
+
+        let regular = tmp.path().join("plain.txt");
+        assert!(fs::write(&regular, b"x").is_ok());
+        assert!(matches!(
+            create_dir_all_no_symlink(None, &regular),
+            Err(CoreError::PathPolicy(_))
+        ));
+        assert!(matches!(
+            create_dir_all_no_symlink(None, &regular.join("child")),
+            Err(CoreError::Io(_))
+        ));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let link = tmp.path().join("dir-link");
+            assert!(symlink(tmp.path().join("unconfined"), &link).is_ok());
+            assert!(matches!(
+                create_dir_all_no_symlink(None, &link),
+                Err(CoreError::SymlinkRejected(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn ensure_or_create_dir_and_unix_open_flags_cover_error_and_bitmask_guards() {
+        let Ok(tmp) = tempfile::tempdir() else {
+            return;
+        };
+        let regular = tmp.path().join("plain.txt");
+        assert!(fs::write(&regular, b"x").is_ok());
+        // ENOTDIR from symlink_metadata must NOT be treated as NotFound.
+        assert!(matches!(
+            ensure_or_create_dir_no_symlink(&regular.join("child")),
+            Err(CoreError::Io(msg)) if msg.contains("failed inspecting directory")
+        ));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let ro = tmp.path().join("ro");
+            assert!(fs::create_dir(&ro).is_ok());
+            assert!(fs::set_permissions(&ro, fs::Permissions::from_mode(0o555)).is_ok());
+            let probe = ro.join("probe");
+            if fs::create_dir(&probe).is_err() {
+                // PermissionDenied from create_dir must NOT be treated as AlreadyExists.
+                assert!(matches!(
+                    ensure_or_create_dir_no_symlink(&ro.join("child")),
+                    Err(CoreError::Io(msg)) if msg.contains("failed creating directory")
+                ));
+            } else {
+                let _ = fs::remove_dir(&probe);
+            }
+            let _ = fs::set_permissions(&ro, fs::Permissions::from_mode(0o755));
+        }
+
+        #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+        {
+            use std::os::unix::io::AsRawFd as _;
+            assert_eq!(unix_o_nonblock_flag(), 0o4_000);
+            assert_eq!(unix_o_nofollow_flag(), 0o400_000);
+            if let Ok(file) = open_regular_file_for_read(&regular, true)
+                && let Ok(fdinfo) =
+                    fs::read_to_string(format!("/proc/self/fdinfo/{}", file.as_raw_fd()))
+                && let Some(flags_hex_or_oct) = fdinfo
+                    .lines()
+                    .find_map(|line| line.strip_prefix("flags:"))
+                    .map(str::trim)
+                && let Ok(flags) = i32::from_str_radix(flags_hex_or_oct, 8)
+            {
+                assert_ne!(
+                    flags & unix_o_nonblock_flag(),
+                    0,
+                    "expected O_NONBLOCK in fdinfo flags {flags_hex_or_oct}"
+                );
+            }
+        }
+    }
 }

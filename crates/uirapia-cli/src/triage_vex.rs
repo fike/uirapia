@@ -1197,4 +1197,75 @@ mod tests {
             "{cleaned}"
         );
     }
+
+    #[test]
+    fn validate_rule_id_purl_and_rationale_boundaries() {
+        assert_eq!(
+            validate_rule_id("  UIRAPIA-PY-001  "),
+            Ok("UIRAPIA-PY-001".to_string())
+        );
+        assert!(validate_rule_id("").is_err());
+        assert!(validate_rule_id("   ").is_err());
+        let rule_128 = "A".repeat(128);
+        assert_eq!(validate_rule_id(&rule_128), Ok(rule_128));
+        assert!(validate_rule_id(&"A".repeat(129)).is_err());
+        assert!(validate_rule_id(&"A".repeat(130)).is_err());
+        assert!(validate_rule_id("UIRAPIA-\n001").is_err());
+        assert!(validate_rule_id("UIRAPIA-\u{202E}001").is_err());
+
+        assert!(validate_optional_purl(Some("cargo:openssl@1.0")).is_err());
+        let prefix = "pkg:cargo/";
+        let suffix = "@1.0.0";
+        let max_purl = format!(
+            "{prefix}{}{suffix}",
+            "a".repeat(512 - prefix.len() - suffix.len())
+        );
+        assert_eq!(max_purl.len(), 512);
+        assert_eq!(validate_optional_purl(Some(&max_purl)), Ok(Some(max_purl)));
+        let purl_513 = format!(
+            "{prefix}{}{suffix}",
+            "a".repeat(513 - prefix.len() - suffix.len())
+        );
+        let purl_514 = format!(
+            "{prefix}{}{suffix}",
+            "a".repeat(514 - prefix.len() - suffix.len())
+        );
+        assert!(validate_optional_purl(Some(&purl_513)).is_err());
+        assert!(validate_optional_purl(Some(&purl_514)).is_err());
+        assert!(validate_optional_purl(Some("pkg:cargo/open ssl@1.0")).is_err());
+        assert!(validate_optional_purl(Some("pkg:cargo/open\nssl@1.0")).is_err());
+        assert!(validate_optional_purl(Some("pkg:cargo/open\u{202E}ssl@1.0")).is_err());
+
+        assert!(
+            validate_triage_rationale(
+                "1234567",
+                "not_affected",
+                Some("vulnerable_code_not_in_execute_path")
+            )
+            .is_err()
+        );
+        assert_eq!(
+            validate_triage_rationale(
+                "12345678",
+                "not_affected",
+                Some("vulnerable_code_not_in_execute_path")
+            ),
+            Ok((
+                "vulnerable_code_not_in_execute_path: 12345678".to_string(),
+                Some("vulnerable_code_not_in_execute_path")
+            ))
+        );
+        let already = "Verified VULNERABLE_CODE_NOT_IN_EXECUTE_PATH in handler";
+        assert_eq!(
+            validate_triage_rationale(
+                already,
+                "not_affected",
+                Some("vulnerable_code_not_in_execute_path")
+            ),
+            Ok((
+                already.to_string(),
+                Some("vulnerable_code_not_in_execute_path")
+            ))
+        );
+    }
 }

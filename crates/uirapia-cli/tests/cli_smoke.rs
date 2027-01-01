@@ -1898,6 +1898,153 @@ fn cli_installer_supports_prefix_destdir_and_uninstall() {
     assert!(!staged_bin.exists());
 }
 
+#[cfg(unix)]
+fn build_fake_installer_fixture(
+    tmp: &Path,
+) -> Option<(std::path::PathBuf, std::path::PathBuf, Vec<u8>)> {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let os_triple = if cfg!(target_os = "macos") {
+        "apple-darwin"
+    } else {
+        "unknown-linux-gnu"
+    };
+    let arch_triple = match std::env::consts::ARCH {
+        "aarch64" => "aarch64",
+        _ => "x86_64",
+    };
+    let stage_name = format!("uirapia-v0.4.0-{arch_triple}-{os_triple}");
+    let archive_name = format!("{stage_name}.tar.gz");
+    let pkg_root = tmp.join("pkg");
+    let stage_dir = pkg_root.join(&stage_name);
+    fs::create_dir_all(&stage_dir).ok()?;
+    let new_bin_body = b"#!/bin/sh\necho 'uirapia 0.4.0-test'\n".to_vec();
+    let new_bin = stage_dir.join("uirapia");
+    fs::write(&new_bin, &new_bin_body).ok()?;
+    fs::set_permissions(&new_bin, fs::Permissions::from_mode(0o755)).ok()?;
+
+    let release_dir = tmp.join("release");
+    fs::create_dir_all(&release_dir).ok()?;
+    let archive_path = release_dir.join(&archive_name);
+    let tar_ok = Command::new("tar")
+        .args(["-czf"])
+        .arg(&archive_path)
+        .args(["-C"])
+        .arg(&pkg_root)
+        .arg(&stage_name)
+        .output()
+        .is_ok_and(|o| o.status.success());
+    if !tar_ok {
+        return None;
+    }
+
+    let arc_bytes = fs::read(&archive_path).ok()?;
+    let digest = uirapia_core::compute_sha256_hex_bytes(&arc_bytes);
+    fs::write(
+        release_dir.join("SHA256SUMS.txt"),
+        format!("{digest}  {archive_name}\n"),
+    )
+    .ok()?;
+
+    let fake_bin = tmp.join("fake-bin");
+    fs::create_dir_all(&fake_bin).ok()?;
+    let fake_curl = fake_bin.join("curl");
+    let curl_shim = "#!/bin/sh\nout=\"\"\nurl=\"\"\nwhile [ \"$#\" -gt 0 ]; do\n  if [ \"$1\" = \"-o\" ]; then out=\"$2\"; shift 2; continue; fi\n  url=\"$1\"; shift\ndone\ncase \"$url\" in\n  */SHA256SUMS.txt) cp \"$FAKE_RELEASE_DIR/SHA256SUMS.txt\" \"$out\" ;;\n  *.tar.gz) cp \"$FAKE_RELEASE_DIR/$(basename \"$url\")\" \"$out\" ;;\n  *) exit 1 ;;\nesac\n";
+    fs::write(&fake_curl, curl_shim).ok()?;
+    fs::set_permissions(&fake_curl, fs::Permissions::from_mode(0o755)).ok()?;
+    Some((release_dir, fake_bin, new_bin_body))
+}
+
+#[cfg(unix)]
+#[test]
+fn cli_installer_validates_repo_and_stages_atomically_over_file_and_symlink() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let script_path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../install.sh");
+    assert!(
+        Command::new("sh")
+            .arg("-n")
+            .arg(&script_path)
+            .output()
+            .is_ok_and(|o| o.status.success())
+    );
+
+    for bad_repo in [
+        "evil/repo/extra",
+        "../foo",
+        "foo/..",
+        "./bar",
+        "owner/repo?x=1",
+        "noslash",
+    ] {
+        let out = Command::new("sh")
+            .arg(&script_path)
+            .args(["--version", "v0.4.0"])
+            .env("UIRAPIA_REPO", bad_repo)
+            .output();
+        assert!(
+            out.is_ok_and(|o| o.status.code() == Some(2)),
+            "expected exit 2 for UIRAPIA_REPO={bad_repo}"
+        );
+    }
+
+    let Ok(tmp) = tempfile::tempdir() else {
+        return;
+    };
+    let Some((release_dir, fake_bin, new_bin_body)) = build_fake_installer_fixture(tmp.path())
+    else {
+        return;
+    };
+    let sys_path = std::env::var("PATH").unwrap_or_default();
+    let path_env = format!("{}:{sys_path}", fake_bin.display());
+    let destdir = tmp.path().join("destdir");
+    let bin_dir = destdir.join("usr/local/bin");
+    assert!(fs::create_dir_all(&bin_dir).is_ok());
+    let target_bin = bin_dir.join("uirapia");
+    assert!(fs::write(&target_bin, b"old-binary").is_ok());
+
+    let run_install = || {
+        Command::new("sh")
+            .arg(&script_path)
+            .args(["--version", "v0.4.0"])
+            .env("DESTDIR", &destdir)
+            .env("PREFIX", "/usr/local")
+            .env_remove("UIRAPIA_INSTALL_DIR")
+            .env("UIRAPIA_REPO", "fike/uirapia")
+            .env("FAKE_RELEASE_DIR", &release_dir)
+            .env("PATH", &path_env)
+            .output()
+    };
+
+    let inst1 = run_install();
+    assert!(inst1.is_ok_and(|o| o.status.success()));
+    assert_eq!(fs::read(&target_bin).ok(), Some(new_bin_body));
+    assert_eq!(
+        fs::symlink_metadata(&target_bin)
+            .ok()
+            .map(|m| m.permissions().mode() & 0o777),
+        Some(0o755)
+    );
+    let leftovers = fs::read_dir(&bin_dir)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|e| e.file_name().to_string_lossy().starts_with(".uirapia.tmp."))
+        .count();
+    assert_eq!(leftovers, 0);
+
+    let sentinel = tmp.path().join("sentinel");
+    assert!(fs::write(&sentinel, b"must-stay-untouched").is_ok());
+    assert!(fs::remove_file(&target_bin).is_ok());
+    assert!(std::os::unix::fs::symlink(&sentinel, &target_bin).is_ok());
+    assert!(run_install().is_ok_and(|o| o.status.success()));
+    assert!(fs::symlink_metadata(&target_bin).is_ok_and(|m| !m.file_type().is_symlink()));
+    assert_eq!(
+        fs::read(&sentinel).ok().as_deref(),
+        Some(&b"must-stay-untouched"[..])
+    );
+}
+
 #[test]
 fn cli_docs_quickstart_matches_live_init_and_text_output_format() {
     let manifest_dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"));

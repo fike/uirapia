@@ -538,26 +538,33 @@ fn sanitize_plugin_stderr(err_bytes: &[u8]) -> String {
     )))
 }
 
+fn scrub_plugin_string(raw: &str) -> String {
+    let scrubbed = uirapia_secrets::scrub_secrets(raw);
+    let mut cleaned = sanitize_snippet(&scrubbed);
+    uirapia_secrets::scrub_secrets_in_place(&mut cleaned);
+    cleaned
+}
+
 fn scrub_optional_field(opt: Option<String>) -> Option<String> {
     opt.and_then(|raw| {
-        let clean = sanitize_snippet(&uirapia_secrets::scrub_secrets(&raw));
+        let clean = scrub_plugin_string(&raw);
         (!clean.is_empty()).then_some(clean)
     })
 }
 
 fn scrub_plugin_finding(mut f: Finding) -> Finding {
-    f.rule_id = sanitize_snippet(&uirapia_secrets::scrub_secrets(&f.rule_id));
+    f.rule_id = scrub_plugin_string(&f.rule_id);
     f.owasp = scrub_optional_field(f.owasp.take());
-    f.message = sanitize_snippet(&uirapia_secrets::scrub_secrets(&f.message));
+    f.message = scrub_plugin_string(&f.message);
     if let Some(rem) = f.remediation.take() {
-        f.remediation = Some(sanitize_snippet(&uirapia_secrets::scrub_secrets(&rem)));
+        f.remediation = Some(scrub_plugin_string(&rem));
     }
-    let clean_path = sanitize_snippet(&uirapia_secrets::scrub_secrets(&f.path.to_string_lossy()));
+    let clean_path = scrub_plugin_string(&f.path.to_string_lossy());
     f.path = PathBuf::from(clean_path);
     if let Some(snip) = f.snippet.take() {
-        f.snippet = Some(sanitize_snippet(&uirapia_secrets::scrub_secrets(&snip)));
+        f.snippet = Some(scrub_plugin_string(&snip));
     }
-    f.fingerprint = sanitize_snippet(&uirapia_secrets::scrub_secrets(&f.fingerprint));
+    f.fingerprint = scrub_plugin_string(&f.fingerprint);
     f.legacy_fingerprint = scrub_optional_field(f.legacy_fingerprint.take());
     f.purl = scrub_optional_field(f.purl.take());
     f.vex_status = scrub_optional_field(f.vex_status.take());
@@ -568,6 +575,20 @@ fn scrub_plugin_finding(mut f: Finding) -> Finding {
         .aliases
         .into_iter()
         .filter_map(|alias| scrub_optional_field(Some(alias)))
+        .collect();
+    f.attack_chains = f
+        .attack_chains
+        .into_iter()
+        .filter_map(|mut chain| {
+            chain.attack_chain_id = scrub_plugin_string(&chain.attack_chain_id);
+            chain.pattern_id = scrub_plugin_string(&chain.pattern_id);
+            chain.related_fingerprints = chain
+                .related_fingerprints
+                .into_iter()
+                .filter_map(|fp| scrub_optional_field(Some(fp)))
+                .collect();
+            (!chain.attack_chain_id.is_empty() || !chain.pattern_id.is_empty()).then_some(chain)
+        })
         .collect();
     f
 }
@@ -1991,6 +2012,79 @@ mod tests {
         assert!(env_res.is_ok_and(|v| {
             v.len() == 1 && v.first().is_some_and(|f| !f.rule_id.contains(tok))
         }));
+    }
+
+    #[test]
+    fn scrub_plugin_finding_sanitizes_attack_chains_fields() {
+        let tok = concat!("ghp_", "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789");
+        let mut f = Finding::new(
+            "R1".to_string(),
+            uirapia_core::EngineKind::Iac,
+            Severity::High,
+            uirapia_core::Confidence::High,
+            "ok".to_string(),
+            PathBuf::from("a.yaml"),
+            uirapia_core::SourcePosition::one(),
+            "f".repeat(64),
+        );
+        let mk_chain = |chain_id: &str, pat_id: &str, fps: serde_json::Value| {
+            serde_json::from_value(serde_json::json!({
+                "attack_chain_id": chain_id,
+                "pattern_id": pat_id,
+                "effective_priority": "critical",
+                "role": "credential",
+                "chain_steps": 2,
+                "related_fingerprints": fps
+            }))
+        };
+        let sanitized_chain = mk_chain(
+            &format!("chain\x1b[31m\u{202E}-{tok}"),
+            &format!("UIRAPIA-CHAIN-003\x1b[31m\u{202E}-{tok}"),
+            serde_json::json!([format!("rfp\x1b[31m\u{202E}-{tok}"), "\x1b[31m\u{202E}"]),
+        );
+        let empty_chain = mk_chain("\x1b[31m\u{202E}", "\u{202E}", serde_json::json!([]));
+        let id_only_chain = mk_chain("CHAIN-1", "", serde_json::json!([]));
+        let pattern_only_chain = mk_chain("", "UIRAPIA-CHAIN-001", serde_json::json!([]));
+        if let (Ok(c1), Ok(c2), Ok(c3), Ok(c4)) = (
+            sanitized_chain,
+            empty_chain,
+            id_only_chain,
+            pattern_only_chain,
+        ) {
+            f.attack_chains = vec![c1, c2, c3, c4];
+        }
+        let clean = scrub_plugin_finding(f);
+        assert_eq!(clean.attack_chains.len(), 3);
+        if let Some(chain) = clean.attack_chains.first() {
+            assert_eq!(chain.related_fingerprints.len(), 1);
+            for cval in [
+                chain.attack_chain_id.as_str(),
+                chain.pattern_id.as_str(),
+                chain
+                    .related_fingerprints
+                    .first()
+                    .map_or("", String::as_str),
+            ] {
+                assert_ne!(cval, "");
+                assert!(!cval.contains(tok), "leaked token in attack_chains");
+                assert!(!cval.contains('\x1b'));
+                assert!(!cval.contains('\u{202E}'));
+            }
+        }
+        assert_eq!(
+            clean
+                .attack_chains
+                .get(1)
+                .map(|c| (c.attack_chain_id.as_str(), c.pattern_id.as_str())),
+            Some(("CHAIN-1", ""))
+        );
+        assert_eq!(
+            clean
+                .attack_chains
+                .get(2)
+                .map(|c| (c.attack_chain_id.as_str(), c.pattern_id.as_str())),
+            Some(("", "UIRAPIA-CHAIN-001"))
+        );
     }
 
     #[cfg(unix)]

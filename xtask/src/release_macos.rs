@@ -714,17 +714,24 @@ fn build_and_package_target(
             .map_err(|err| format!("failed staging `{doc_file}` for `{triple}`: {err}"))?;
     }
 
+    let archive_result = package_staged_dir_tar_gz(out_dir, &stage_name);
+    let _ = fs::remove_dir_all(&stage_dir);
+    archive_result
+}
+
+fn package_staged_dir_tar_gz(out_dir: &Path, stage_name: &str) -> Result<PathBuf, String> {
     let archive_name = format!("{stage_name}.tar.gz");
     let archive_path = out_dir.join(&archive_name);
     let tar_status = Command::new("tar")
         .env("COPYFILE_DISABLE", "1")
-        .args(["-C"])
+        .arg("-czf")
+        .arg(&archive_path)
+        .arg("-C")
         .arg(out_dir)
-        .args(["-czf", &archive_name, &stage_name])
-        .current_dir(root)
+        .arg(stage_name)
+        .current_dir(out_dir)
         .status()
         .map_err(|err| format!("failed spawning `tar` for `{archive_name}`: {err}"))?;
-    let _ = fs::remove_dir_all(&stage_dir);
     if !tar_status.success() {
         return Err(format!(
             "`tar` failed creating `{}` with {tar_status}",
@@ -1180,11 +1187,11 @@ fn print_dry_run(
 mod tests {
     use super::{
         MacosTarget, ReleaseAction, build_prefixed_path, compute_sha256_hex,
-        coordinate_release_upload, format_sha256sums_manifest, parse_args, parse_sha256_line,
-        parse_sha256sums_manifest, resolve_confined_out_dir, resolve_github_repo_with_env,
-        resolve_osxcross_root, resolve_osxcross_toolchain, resolve_release_tag, resolve_sdk_root,
-        run, validate_github_repo_slug, validate_macho_release_binary,
-        verify_upload_only_artifacts, write_sha256_manifest,
+        coordinate_release_upload, format_sha256sums_manifest, package_staged_dir_tar_gz,
+        parse_args, parse_sha256_line, parse_sha256sums_manifest, resolve_confined_out_dir,
+        resolve_github_repo_with_env, resolve_osxcross_root, resolve_osxcross_toolchain,
+        resolve_release_tag, resolve_sdk_root, run, validate_github_repo_slug,
+        validate_macho_release_binary, verify_upload_only_artifacts, write_sha256_manifest,
     };
     use std::cell::Cell;
     use std::collections::BTreeMap;
@@ -1606,6 +1613,24 @@ mod tests {
             );
             assert!(resolve_github_repo_with_env(&root, Some(bad), None).is_err());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn package_staged_dir_tar_gz_writes_archive_inside_out_dir_not_cwd() -> Result<(), String> {
+        let (root, _cleanup) = temp_dir_case("tar-out-dir")?;
+        let out_dir = root.join("dist/macos");
+        let stage_name = "uirapia-v0.4.0-aarch64-apple-darwin";
+        let stage_dir = out_dir.join(stage_name);
+        fs::create_dir_all(&stage_dir).map_err(|e| e.to_string())?;
+        fs::write(stage_dir.join("uirapia"), b"macho-bytes").map_err(|e| e.to_string())?;
+
+        let archive_path = package_staged_dir_tar_gz(&out_dir, stage_name)?;
+        let expected_archive = out_dir.join(format!("{stage_name}.tar.gz"));
+        assert_eq!(archive_path, expected_archive);
+        assert!(expected_archive.is_file());
+        assert!(!root.join(format!("{stage_name}.tar.gz")).exists());
+        assert_eq!(compute_sha256_hex(&root, &archive_path)?.len(), 64);
         Ok(())
     }
 }

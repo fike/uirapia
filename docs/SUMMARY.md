@@ -51,3 +51,4 @@
 - [ADR 0016: Multi-Source OASIS CSAF 2.0 (`csaf_vex`) & VEX Precedence](adr/0016-multi-source-oasis-csaf-2-0-vex-ingestion-and-precedence.md)
 - [ADR 0017: CycloneDX 1.6 AIBOM & OmniBOR (`gitoid:blob:sha256`) Hashes](adr/0017-cyclonedx-1-6-aibom-and-omnibor-artifact-hashes.md)
 - [ADR 0018: Deterministic Multi-Domain Attack-Chain Correlation](adr/0018-deterministic-multi-domain-attack-chain-correlation.md)
+- [ADR 0019: Cross-Ecosystem OSV.dev Sync Privacy & Policy](adr/0019-cross-ecosystem-osv-sync-privacy-policy.md)

@@ -1465,6 +1465,30 @@ mod tests {
         }
     }
 
+    fn accept_with_timeout(
+        listener: &TcpListener,
+        timeout: Duration,
+    ) -> Option<std::net::TcpStream> {
+        let _ = listener.set_nonblocking(true);
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_read_timeout(Some(timeout));
+                    return Some(stream);
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    if std::time::Instant::now() >= deadline {
+                        return None;
+                    }
+                    thread::sleep(Duration::from_millis(5));
+                }
+                Err(_) => return None,
+            }
+        }
+    }
+
     #[test]
     fn rejects_plaintext_remote_http_osv_url() {
         let res = sync_osv_advisories(&[], Some("http://example.com/v1"));
@@ -1481,7 +1505,8 @@ mod tests {
         };
         let handle = thread::spawn(move || {
             for _ in 0..3 {
-                let Ok((mut stream, _)) = listener.accept() else {
+                let Some(mut stream) = accept_with_timeout(&listener, Duration::from_secs(2))
+                else {
                     break;
                 };
                 let mut buf = [0u8; 4096];
@@ -1542,7 +1567,8 @@ mod tests {
     fn spawn_mock_image_osv_server(listener: TcpListener) -> thread::JoinHandle<()> {
         thread::spawn(move || {
             for _ in 0..2 {
-                let Ok((mut stream, _)) = listener.accept() else {
+                let Some(mut stream) = accept_with_timeout(&listener, Duration::from_secs(2))
+                else {
                     break;
                 };
                 let Ok(cloned) = stream.try_clone() else {
@@ -1670,7 +1696,8 @@ mod tests {
         };
         let handle = thread::spawn(move || {
             for _ in 0..2 {
-                let Ok((mut stream, _)) = listener.accept() else {
+                let Some(mut stream) = accept_with_timeout(&listener, Duration::from_secs(2))
+                else {
                     break;
                 };
                 let Ok(cloned) = stream.try_clone() else {
@@ -1829,7 +1856,8 @@ mod tests {
         };
         let handle = thread::spawn(move || {
             for _ in 0..2 {
-                let Ok((mut stream, _)) = listener.accept() else {
+                let Some(mut stream) = accept_with_timeout(&listener, Duration::from_secs(2))
+                else {
                     break;
                 };
                 let mut buf = [0u8; 4096];
@@ -2021,7 +2049,8 @@ mod tests {
     fn spawn_monorepo_mock_osv_server(listener: TcpListener) -> thread::JoinHandle<()> {
         thread::spawn(move || {
             for _ in 0..2 {
-                let Ok((mut stream, _)) = listener.accept() else {
+                let Some(mut stream) = accept_with_timeout(&listener, Duration::from_secs(2))
+                else {
                     break;
                 };
                 let mut buf = [0u8; 8192];
@@ -2409,7 +2438,7 @@ mod tests {
         assert!(trap_listener.set_nonblocking(true).is_ok());
 
         let handle = thread::spawn(move || {
-            if let Ok((mut stream, _)) = listener.accept() {
+            if let Some(mut stream) = accept_with_timeout(&listener, Duration::from_secs(2)) {
                 let mut buf = [0u8; 4096];
                 let _ = stream.read(&mut buf);
                 let resp = format!(
@@ -2490,7 +2519,7 @@ mod tests {
         let vuln_hits = Arc::new(AtomicUsize::new(0));
         let vuln_hits_clone = Arc::clone(&vuln_hits);
         let handle = thread::spawn(move || {
-            if let Ok((mut stream, _)) = listener.accept() {
+            if let Some(mut stream) = accept_with_timeout(&listener, Duration::from_secs(2)) {
                 let mut buf = [0u8; 4096];
                 let n = stream.read(&mut buf).unwrap_or(0);
                 let req = String::from_utf8_lossy(buf.get(..n).unwrap_or(&[]));
@@ -2696,7 +2725,8 @@ mod tests {
     ) -> thread::JoinHandle<()> {
         thread::spawn(move || {
             for _ in 0..2 {
-                let Ok((mut stream, _)) = listener.accept() else {
+                let Some(mut stream) = accept_with_timeout(&listener, Duration::from_secs(2))
+                else {
                     break;
                 };
                 let Ok(cloned) = stream.try_clone() else {
@@ -2871,7 +2901,8 @@ mod tests {
     fn spawn_mock_go_maven_osv_server(listener: TcpListener) -> thread::JoinHandle<()> {
         thread::spawn(move || {
             for _ in 0..3 {
-                let Ok((mut stream, _)) = listener.accept() else {
+                let Some(mut stream) = accept_with_timeout(&listener, Duration::from_secs(2))
+                else {
                     break;
                 };
                 let mut buf = [0u8; 4096];
@@ -3047,7 +3078,8 @@ mod tests {
         };
         let handle = thread::spawn(move || {
             for _ in 0..3 {
-                let Ok((mut stream, _)) = listener.accept() else {
+                let Some(mut stream) = accept_with_timeout(&listener, Duration::from_secs(2))
+                else {
                     break;
                 };
                 let mut buf = [0u8; 4096];
@@ -3125,5 +3157,95 @@ source = "sparse+https://index.crates.io/"
         assert_eq!(skipped, 3);
         let names: Vec<&str> = targets.iter().map(|t| t.osv_name.as_str()).collect();
         assert_eq!(names, vec!["serde", "tokio", "requests"]);
+    }
+
+    #[test]
+    fn sync_image_osv_advisories_skips_non_public_cargo_crate() {
+        let Ok(listener) = TcpListener::bind("127.0.0.1:0") else {
+            return;
+        };
+        let Ok(addr) = listener.local_addr() else {
+            return;
+        };
+        let handle = thread::spawn(move || {
+            let Some(mut stream) = accept_with_timeout(&listener, Duration::from_secs(2)) else {
+                return;
+            };
+            let Ok(cloned) = stream.try_clone() else {
+                return;
+            };
+            let mut reader = std::io::BufReader::new(cloned);
+            let mut content_len = 0usize;
+            loop {
+                let mut line = String::new();
+                if std::io::BufRead::read_line(&mut reader, &mut line).unwrap_or(0) == 0 {
+                    break;
+                }
+                if let Some((k, v)) = line.split_once(':')
+                    && k.trim().eq_ignore_ascii_case("content-length")
+                {
+                    content_len = v.trim().parse::<usize>().unwrap_or(0);
+                }
+                if line == "\r\n" || line == "\n" {
+                    break;
+                }
+            }
+            let mut body_buf = vec![0u8; content_len];
+            if content_len > 0 {
+                let _ = reader.read_exact(&mut body_buf);
+            }
+            let req_body = String::from_utf8_lossy(&body_buf);
+            assert!(
+                req_body.contains("serde"),
+                "expected public crate in {req_body}"
+            );
+            assert!(
+                !req_body.contains("acme-local-member"),
+                "non-public crate leaked in {req_body}"
+            );
+            let body = r#"{"results":[{}]}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        });
+
+        let cargo_lock = r#"version = 4
+
+[[package]]
+name = "acme-local-member"
+version = "0.1.0"
+
+[[package]]
+name = "serde"
+version = "1.0.200"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+"#;
+        let layer =
+            crate::tests::build_tar_bytes(&[("app/Cargo.lock", b'0', cargo_lock.as_bytes(), "")]);
+        let manifest = br#"[{"Config":"cfg.json","RepoTags":["demo:1"],"Layers":["l1.tar"]}]"#;
+        let outer = crate::tests::build_tar_bytes(&[
+            ("l1.tar", b'0', &layer, ""),
+            ("cfg.json", b'0', br"{}", ""),
+            ("manifest.json", b'0', manifest, ""),
+        ]);
+        let Ok(archive_tmp) = tempfile::NamedTempFile::new() else {
+            return;
+        };
+        assert!(std::fs::write(archive_tmp.path(), outer).is_ok());
+
+        let url = format!("http://{addr}/v1");
+        let opts = AdvisorySyncOptions {
+            osv_api_url: Some(&url),
+            ..Default::default()
+        };
+        let res = sync_image_osv_advisories_with_options(archive_tmp.path(), &opts);
+        let _ = handle.join();
+        assert!(res.is_ok(), "image sync failed: {res:?}");
+        if let Ok(report) = res {
+            assert_eq!(report.unique_packages_queried, 1);
+            assert_eq!(report.skipped_non_public_packages, 1);
+        }
     }
 }

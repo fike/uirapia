@@ -13,6 +13,30 @@ const fn uirapia_bin() -> &'static str {
     env!("CARGO_BIN_EXE_uirapia")
 }
 
+fn accept_with_timeout(
+    listener: &std::net::TcpListener,
+    timeout: Duration,
+) -> Option<std::net::TcpStream> {
+    let _ = listener.set_nonblocking(true);
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                let _ = stream.set_nonblocking(false);
+                let _ = stream.set_read_timeout(Some(timeout));
+                return Some(stream);
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                if std::time::Instant::now() >= deadline {
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            Err(_) => return None,
+        }
+    }
+}
+
 fn run_isolated_git(dir: &Path, args: &[&str]) {
     let null_cfg = if cfg!(windows) { "NUL" } else { "/dev/null" };
     let out = Command::new("git")
@@ -1005,7 +1029,9 @@ fn cli_advisories_sync_rejects_ssrf_urls_and_http_redirects() {
     let trap_hits = Arc::new(AtomicUsize::new(0));
     let trap_hits_srv = Arc::clone(&trap_hits);
     let redir_srv = thread::spawn(move || {
-        if let Ok((mut stream, _)) = redir_listener.accept() {
+        if let Some(mut stream) =
+            accept_with_timeout(&redir_listener, std::time::Duration::from_secs(2))
+        {
             let mut buf = [0u8; 1024];
             let _ = stream.read(&mut buf);
             let resp = format!(

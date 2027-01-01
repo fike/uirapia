@@ -407,10 +407,36 @@ mod tests {
         }
     }
 
+    fn accept_with_timeout(
+        listener: &TcpListener,
+        timeout: std::time::Duration,
+    ) -> Option<std::net::TcpStream> {
+        let _ = listener.set_nonblocking(true);
+        let deadline = std::time::Instant::now() + timeout;
+        loop {
+            match listener.accept() {
+                Ok((stream, _)) => {
+                    let _ = stream.set_nonblocking(false);
+                    let _ = stream.set_read_timeout(Some(timeout));
+                    return Some(stream);
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                    if std::time::Instant::now() >= deadline {
+                        return None;
+                    }
+                    thread::sleep(std::time::Duration::from_millis(5));
+                }
+                Err(_) => return None,
+            }
+        }
+    }
+
     fn spawn_full_mock_server(listener: TcpListener) -> thread::JoinHandle<()> {
         thread::spawn(move || {
             for _ in 0..5 {
-                let Ok((mut stream, _)) = listener.accept() else {
+                let Some(mut stream) =
+                    accept_with_timeout(&listener, std::time::Duration::from_secs(2))
+                else {
                     break;
                 };
                 let mut buf = [0u8; 4096];
@@ -447,7 +473,9 @@ mod tests {
     fn spawn_oversized_epss_server(listener: TcpListener) -> thread::JoinHandle<()> {
         thread::spawn(move || {
             for _ in 0..3 {
-                let Ok((mut stream, _)) = listener.accept() else {
+                let Some(mut stream) =
+                    accept_with_timeout(&listener, std::time::Duration::from_secs(2))
+                else {
                     break;
                 };
                 let mut buf = [0u8; 4096];
@@ -571,7 +599,9 @@ mod tests {
         let hits_clone = Arc::clone(&enrich_hits);
         let handle = thread::spawn(move || {
             for _ in 0..2 {
-                let Ok((mut stream, _)) = listener.accept() else {
+                let Some(mut stream) =
+                    accept_with_timeout(&listener, std::time::Duration::from_secs(2))
+                else {
                     break;
                 };
                 let mut buf = [0u8; 4096];
@@ -690,7 +720,9 @@ mod tests {
     ) -> thread::JoinHandle<()> {
         thread::spawn(move || {
             for _ in 0..3 {
-                let Ok((mut stream, _)) = listener.accept() else {
+                let Some(mut stream) =
+                    accept_with_timeout(&listener, std::time::Duration::from_secs(2))
+                else {
                     break;
                 };
                 let mut buf = [0u8; 4096];

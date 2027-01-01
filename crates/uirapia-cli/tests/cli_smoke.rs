@@ -15,6 +15,30 @@ fn uirapia_bin() -> &'static str {
     env!("CARGO_BIN_EXE_uirapia")
 }
 
+fn accept_with_timeout(
+    listener: &TcpListener,
+    timeout: std::time::Duration,
+) -> Option<std::net::TcpStream> {
+    let _ = listener.set_nonblocking(true);
+    let deadline = std::time::Instant::now() + timeout;
+    loop {
+        match listener.accept() {
+            Ok((stream, _)) => {
+                let _ = stream.set_nonblocking(false);
+                let _ = stream.set_read_timeout(Some(timeout));
+                return Some(stream);
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {
+                if std::time::Instant::now() >= deadline {
+                    return None;
+                }
+                thread::sleep(std::time::Duration::from_millis(5));
+            }
+            Err(_) => return None,
+        }
+    }
+}
+
 fn repo_root() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .parent()
@@ -510,7 +534,9 @@ fn cli_advisories_sync_and_offline_auto_discovery_work() {
 
     let server = thread::spawn(move || {
         for _ in 0..2 {
-            let Ok((mut stream, _)) = listener.accept() else {
+            let Some(mut stream) =
+                accept_with_timeout(&listener, std::time::Duration::from_secs(2))
+            else {
                 break;
             };
             let mut buf = [0u8; 2048];
@@ -551,7 +577,9 @@ fn cli_advisories_sync_and_offline_auto_discovery_work() {
         .arg(dir.path())
         .output();
     let _ = server.join();
-    assert!(sync_out.is_ok_and(|o| o.status.success()));
+    assert!(sync_out.is_ok_and(|o| {
+        o.status.success() && !String::from_utf8_lossy(&o.stderr).contains("non-public skipped")
+    }));
     assert!(dir.path().join(".uirapia-advisories.json").is_file());
 
     // Subsequent `uirapia scan` runs 100% offline (mock server is already closed!)
@@ -586,7 +614,8 @@ fn cli_advisories_sync_skips_non_public_cargo_lock_packages() {
     let captured_body = Arc::new(Mutex::new(String::new()));
     let body_clone = Arc::clone(&captured_body);
     let server = thread::spawn(move || {
-        if let Ok((mut stream, _)) = listener.accept() {
+        if let Some(mut stream) = accept_with_timeout(&listener, std::time::Duration::from_secs(2))
+        {
             let mut raw = Vec::new();
             let mut buf = [0u8; 4096];
             loop {
@@ -1699,7 +1728,9 @@ fn spawn_mock_enrichment_server(listener: std::net::TcpListener) -> std::thread:
     use std::io::{Read as _, Write as _};
     std::thread::spawn(move || {
         for _ in 0..5 {
-            let Ok((mut stream, _)) = listener.accept() else {
+            let Some(mut stream) =
+                accept_with_timeout(&listener, std::time::Duration::from_secs(2))
+            else {
                 break;
             };
             let mut buf = [0u8; 4096];
@@ -4001,7 +4032,9 @@ fn spawn_vulnrichment_smoke_server(listener: std::net::TcpListener) -> std::thre
     use std::io::{Read, Write};
     std::thread::spawn(move || {
         for _ in 0..7 {
-            let Ok((mut stream, _)) = listener.accept() else {
+            let Some(mut stream) =
+                accept_with_timeout(&listener, std::time::Duration::from_secs(2))
+            else {
                 break;
             };
             let mut buf = [0u8; 4096];

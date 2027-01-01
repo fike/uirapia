@@ -3017,4 +3017,27 @@ mod tests {
             assert_eq!(beta.and_then(|v| v.cwe), CweId::new(787));
         }
     }
+
+    #[test]
+    fn parse_node_modules_package_json_extracts_valid_npm_dep_and_rejects_blank() {
+        let parsed = parse_node_modules_package_json(r#"{"name":"lodash","version":"4.17.21"}"#);
+        assert!(parsed.is_some());
+        if let Some(dep) = parsed {
+            assert_eq!(dep.name, "lodash");
+            assert_eq!(dep.version, "4.17.21");
+            assert_eq!(dep.ecosystem, "npm");
+            assert_eq!(
+                dep.osv_eligibility,
+                crate::lockfiles::OsvQueryEligibility::Public
+            );
+        }
+        for invalid in [
+            "not-json",
+            r#"{"name":"","version":"1.0.0"}"#,
+            r#"{"name":"pkg","version":"   "}"#,
+            r#"{"name":"pkg"}"#,
+        ] {
+            assert!(parse_node_modules_package_json(invalid).is_none());
+        }
+    }
 }

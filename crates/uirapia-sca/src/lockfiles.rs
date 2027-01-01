@@ -1340,6 +1340,16 @@ replace (
             cargo_deps.first().map(|d| d.version.as_str()),
             Some("0.10.50")
         );
+        assert_eq!(
+            cargo_deps.first().map(|d| d.osv_eligibility),
+            Some(OsvQueryEligibility::NonPublicLocalOrPrivate)
+        );
+        let cargo_public = "[[package]]\nname = 'serde'\nversion = '1.0.200'\nsource = 'registry+https://github.com/rust-lang/crates.io-index'\nchecksum = 'deadbeef'\n";
+        let pub_deps = parse_toml_pkg_lock(&mem_file("Cargo.lock", cargo_public), "cargo");
+        assert_eq!(
+            pub_deps.first().map(|d| d.osv_eligibility),
+            Some(OsvQueryEligibility::Public)
+        );
     }
 
     #[test]

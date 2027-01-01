@@ -17,6 +17,10 @@
 //!   `cargo test --workspace`, and `cargo deny` (when installed).
 //! - `cargo xtask release-check [--tag vX.Y.Z]`: Enforces full pre-release doc, rule, MSRV,
 //!   binary size (`< 20 MiB`), corpus (`0` FP), `mdBook`/site, and `verify` readiness.
+//! - `cargo xtask check-binary-size <PATH> [...]`: Enforces the `< 20 MiB` release binary budget
+//!   (`warn >= 18.50 MiB`) across one or more built binaries.
+//! - `cargo xtask check-tag <TAG> [--match-workspace]`: Validates a strict `SemVer` `vX.Y.Z` tag
+//!   and optionally enforces parity with `Cargo.toml` `[workspace.package].version`.
 //! - `cargo xtask release-macos [OPTIONS]`: Cross-compiles, verifies (64-bit Mach-O & `< 20 MiB`),
 //!   packages, checksums (`SHA256SUMS.macos.txt`), and optionally uploads macOS release archives
 //!   via `osxcross` (`ADR 0013`).
@@ -1486,6 +1490,8 @@ fn main() -> ExitCode {
                 verify(&root)
             }
             Some("release-check") => release_check::run(&root, &args),
+            Some("check-binary-size") => release_check::run_check_binary_size(&root, &args),
+            Some("check-tag") => release_check::run_check_tag(&root, &args),
             Some("release-macos") => release_macos::run(&root, &args),
             Some("build-site") => {
                 let opts = parse_build_site_args(&root, &args)?;
@@ -1497,7 +1503,7 @@ fn main() -> ExitCode {
                 scorecard::run(&root)
             }
             _ => Err(
-                "usage: cargo xtask <sync-agents [--check] | changelog [--check | --version X.Y.Z [--date YYYY-MM-DD] [--dry-run]] | check-docs | verify | release-check [--tag vX.Y.Z] | release-macos [OPTIONS] | build-site [--out <dir>] [--browser | --require-browser] | pr-guardrails --files-json <path> --body-file <path> | scorecard-local>"
+                "usage: cargo xtask <sync-agents [--check] | changelog [--check | --version X.Y.Z [--date YYYY-MM-DD] [--dry-run]] | check-docs | verify | release-check [--tag vX.Y.Z] | check-binary-size <PATH> [...] | check-tag <TAG> [--match-workspace] | release-macos [OPTIONS] | build-site [--out <dir>] [--browser | --require-browser] | pr-guardrails --files-json <path> --body-file <path> | scorecard-local>"
                     .to_string(),
             ),
         }

@@ -28,6 +28,39 @@ env:
   CARGO_TERM_COLOR: always
 
 jobs:
+  verify-release:
+    name: Verify Release Parity & Tag
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.verify_tag.outputs.tag }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.tag || github.ref }}
+          persist-credentials: false
+
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
+        with:
+          components: rustfmt, clippy
+
+      - name: Setup mdBook
+        uses: peaceiris/actions-mdbook@ee69d230fe19748b7abf22df32acaa93833fad08 # v2
+        with:
+          mdbook-version: "0.4.40"
+
+      - name: Verify release tag and run pre-release readiness check
+        id: verify_tag
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          cargo run --locked --package xtask -- check-tag "$RELEASE_TAG" --match-workspace
+          cargo run --locked --package xtask -- release-check --tag "$RELEASE_TAG"
+          echo "tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+
   build:
     name: Build (${{ matrix.target }})
     runs-on: ${{ matrix.os }}
@@ -68,6 +101,11 @@ jobs:
         with:
           arch: amd64_arm64
 
+      - name: Configure ARM64 Windows linker
+        if: matrix.target == 'aarch64-pc-windows-msvc'
+        shell: bash
+        run: echo "CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_LINKER=rust-lld.exe" >> "$GITHUB_ENV"
+
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           targets: ${{ matrix.target }}
@@ -76,26 +114,13 @@ jobs:
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
-          CARGO_TARGET_AARCH64_PC_WINDOWS_MSVC_LINKER: rust-lld.exe
         run: cargo build --release --locked -p uirapia --target "$TARGET"
 
       - name: Enforce < 20 MiB release binary budget (warn >= 18.5 MiB)
         shell: bash
         env:
           BIN_PATH: target/${{ matrix.target }}/release/uirapia${{ matrix.ext }}
-        run: |
-          BYTES=$(wc -c < "$BIN_PATH" | tr -d '[:space:]')
-          MAX_BYTES=20971520
-          WARN_BYTES=19398656
-          MIB=$(awk -v b="$BYTES" 'BEGIN { printf "%.2f", b / 1048576 }')
-          echo "Release binary size (${BIN_PATH}): ${BYTES} B (${MIB} MiB; warn >= 18.50 MiB, hard cap < 20.00 MiB)"
-          if [ "$BYTES" -eq 0 ] || [ "$BYTES" -ge "$MAX_BYTES" ]; then
-            echo "::error::Release binary ${BIN_PATH} (${BYTES} B / ${MIB} MiB) exceeds < 20.00 MiB (${MAX_BYTES} B) budget"
-            exit 1
-          fi
-          if [ "$BYTES" -ge "$WARN_BYTES" ]; then
-            echo "::warning::Release binary ${BIN_PATH} (${BYTES} B / ${MIB} MiB) exceeds 18.50 MiB (${WARN_BYTES} B) early-warning threshold"
-          fi
+        run: cargo run --locked --package xtask -- check-binary-size "$BIN_PATH"
 
       - name: Smoke-test native binary
         if: matrix.smoke == 'true'
@@ -114,10 +139,7 @@ jobs:
           EXT: ${{ matrix.ext }}
           ARCHIVE_FMT: ${{ matrix.archive }}
         run: |
-          if [[ ! "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?$ ]]; then
-            echo "Invalid release tag: $RELEASE_TAG" >&2
-            exit 1
-          fi
+          cargo run --locked --package xtask -- check-tag "$RELEASE_TAG"
           STAGE_NAME="uirapia-${RELEASE_TAG}-${TARGET}"
           mkdir -p "dist/${STAGE_NAME}"
           cp "target/${TARGET}/release/uirapia${EXT}" LICENSE NOTICE README.md "dist/${STAGE_NAME}/"
@@ -160,32 +182,14 @@ jobs:
 
       - name: Enforce < 20 MiB macOS release binary budget (warn >= 18.5 MiB)
         shell: bash
-        run: |
-          MAX_BYTES=20971520
-          WARN_BYTES=19398656
-          for TARGET in aarch64-apple-darwin x86_64-apple-darwin; do
-            BIN_PATH="target/${TARGET}/release/uirapia"
-            BYTES=$(wc -c < "$BIN_PATH" | tr -d '[:space:]')
-            MIB=$(awk -v b="$BYTES" 'BEGIN { printf "%.2f", b / 1048576 }')
-            echo "Release binary size (${BIN_PATH}): ${BYTES} B (${MIB} MiB; warn >= 18.50 MiB, hard cap < 20.00 MiB)"
-            if [ "$BYTES" -eq 0 ] || [ "$BYTES" -ge "$MAX_BYTES" ]; then
-              echo "::error::Release binary ${BIN_PATH} (${BYTES} B / ${MIB} MiB) exceeds < 20.00 MiB (${MAX_BYTES} B) budget"
-              exit 1
-            fi
-            if [ "$BYTES" -ge "$WARN_BYTES" ]; then
-              echo "::warning::Release binary ${BIN_PATH} (${BYTES} B / ${MIB} MiB) exceeds 18.50 MiB (${WARN_BYTES} B) early-warning threshold"
-            fi
-          done
+        run: cargo run --locked --package xtask -- check-binary-size target/aarch64-apple-darwin/release/uirapia target/x86_64-apple-darwin/release/uirapia
 
       - name: Package macOS release archives
         shell: bash
         env:
           RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
         run: |
-          if [[ ! "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?$ ]]; then
-            echo "Invalid release tag: $RELEASE_TAG" >&2
-            exit 1
-          fi
+          cargo run --locked --package xtask -- check-tag "$RELEASE_TAG"
           mkdir -p dist
           for TARGET in aarch64-apple-darwin x86_64-apple-darwin; do
             STAGE_NAME="uirapia-${RELEASE_TAG}-${TARGET}"
@@ -204,8 +208,8 @@ jobs:
 
   publish:
     name: Attest, Sign & Upload Assets to GitHub Release
-    needs: [build, build-macos-fallback]
-    if: "!cancelled() && needs.build.result == 'success' && (needs.build-macos-fallback.result == 'success' || needs.build-macos-fallback.result == 'skipped')"
+    needs: [verify-release, build, build-macos-fallback]
+    if: "!cancelled() && needs.verify-release.result == 'success' && needs.build.result == 'success' && (needs.build-macos-fallback.result == 'success' || needs.build-macos-fallback.result == 'skipped')"
     runs-on: ubuntu-latest
     timeout-minutes: 20
     permissions:
@@ -238,10 +242,10 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
-          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+          RELEASE_TAG: ${{ needs.verify-release.outputs.tag }}
         run: |
-          if [[ ! "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?$ ]]; then
-            echo "Invalid release tag: $RELEASE_TAG" >&2
+          if [[ -z "$RELEASE_TAG" ]]; then
+            echo "::error::Missing verified release tag" >&2
             exit 1
           fi
           cd artifacts

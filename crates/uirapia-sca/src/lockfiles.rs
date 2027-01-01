@@ -579,7 +579,7 @@ fn resolve_bundled_parent_origin(
     (OsvQueryEligibility::NonPublicLocalOrPrivate, None)
 }
 
-fn classify_npm_package_entry(
+pub(crate) fn classify_npm_package_entry(
     key: &str,
     entry: &Value,
     packages: &Map<String, Value>,

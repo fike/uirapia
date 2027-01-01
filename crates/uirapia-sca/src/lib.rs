@@ -46,6 +46,8 @@ pub use epss_kev_sync::{
     AdvisorySyncOptions, DEFAULT_EPSS_API_URL, DEFAULT_KEV_FEED_URL, EnrichmentFeedStatus,
 };
 pub use lockfiles::is_lockfile_path;
+#[doc(hidden)]
+pub use oci_image::fuzz_oci_provenance_inputs;
 pub use oci_image::{
     ImageScanReport, scan_oci_image_archive_with_visitor,
     scan_oci_image_archive_with_visitor_checked,

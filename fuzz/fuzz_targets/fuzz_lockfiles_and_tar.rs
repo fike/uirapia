@@ -9,9 +9,9 @@ use libfuzzer_sys::fuzz_target;
 use uirapia_core::{LineIndex, ScannedFile};
 use uirapia_sca::{
     AdvisoryVersionRange, collect_lockfile_components, compare_ecosystem_versions,
-    fuzz_advisory_entries_json, fuzz_js_ts_imports, fuzz_osv_vuln_json, fuzz_tar_stream_bytes,
-    fuzz_vulnrichment_payload, is_ecosystem_version_vulnerable, parse_cvss_base_score,
-    parse_semver_tuple,
+    fuzz_advisory_entries_json, fuzz_js_ts_imports, fuzz_oci_provenance_inputs,
+    fuzz_osv_vuln_json, fuzz_tar_stream_bytes, fuzz_vulnrichment_payload,
+    is_ecosystem_version_vulnerable, parse_cvss_base_score, parse_semver_tuple,
 };
 
 fuzz_target!(|data: &[u8]| {
@@ -189,4 +189,5 @@ fuzz_target!(|data: &[u8]| {
     .collect();
 
     let _ = collect_lockfile_components(&prefixed_polyglot);
+    fuzz_oci_provenance_inputs(content);
 });

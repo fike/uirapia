@@ -16,7 +16,11 @@ use uirapia_core::{
 
 use crate::advisories::{AdvisoryEntry, AdvisoryIndex, is_os_ecosystem, load_advisories};
 use crate::build_sca_finding_from_parts;
-use crate::lockfiles::{ParsedDependency, is_lockfile_path, parse_lockfile};
+use crate::js_lockfiles::classify_npm_registry_url;
+use crate::lockfiles::{
+    MAX_LOCKFILE_DEPENDENCIES, OsvQueryEligibility, ParsedDependency, classify_npm_package_entry,
+    is_lockfile_path, parse_lockfile,
+};
 use crate::tar_stream::{
     StreamBudget, TarReader, is_tar_header_block, open_decompressed_stream, read_up_to,
 };
@@ -28,11 +32,14 @@ const SMALL_JSON_RESERVE_BYTES: usize = 1024 * 1024;
 const SMALL_JSON_BLOB_THRESHOLD_BYTES: usize = 64 * 1024;
 const MAX_METADATA_FILE_BYTES: usize = 16 * 1024 * 1024;
 const MAX_LOCKFILE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_DIRECT_URL_BYTES: usize = 256 * 1024;
 const MAX_SECRET_FILE_BYTES: usize = 2 * 1024 * 1024;
 const MAX_INDEX_DEPTH: usize = 4;
 const MAX_SCANNED_LAYERS: usize = 256;
 const MAX_BLOB_ALIASES: usize = 4_096;
 const MAX_TOTAL_IMAGE_PACKAGES: usize = 250_000;
+const MAX_TOTAL_IMAGE_PROVENANCE_ENTRIES: usize = 250_000;
+const MAX_PROVENANCE_KEY_BYTES: usize = 2_048;
 const MAX_TOTAL_IMAGE_WHITEOUTS: usize = 200_000;
 const MAX_TOTAL_IMAGE_SECRET_FINDINGS: usize = 20_000;
 const MAX_TOTAL_LAYER_SUMMARY_BYTES: usize = 128 * 1024 * 1024;
@@ -56,9 +63,39 @@ pub(crate) struct ImageSyncInventory {
     pub(crate) packages: Vec<ParsedDependency>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ProvenanceOrigin {
+    eligibility: OsvQueryEligibility,
+    registry_url: Option<String>,
+}
+
+impl ProvenanceOrigin {
+    const fn non_public() -> Self {
+        Self {
+            eligibility: OsvQueryEligibility::NonPublicLocalOrPrivate,
+            registry_url: None,
+        }
+    }
+
+    fn estimated_bytes(&self) -> usize {
+        self.registry_url
+            .as_ref()
+            .map_or(0, String::len)
+            .saturating_add(48)
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct NpmLockProvenance {
+    version: Option<String>,
+    origin: ProvenanceOrigin,
+}
+
 #[derive(Debug, Default, Clone)]
 struct LayerSummary {
     pkg_batches: BTreeMap<String, Vec<ParsedDependency>>,
+    npm_hidden_locks: BTreeMap<String, BTreeMap<String, NpmLockProvenance>>,
+    python_direct_urls: BTreeMap<String, ProvenanceOrigin>,
     touched_paths: HashSet<String>,
     whiteouts: HashSet<(String, String)>,
     opaque_dirs: HashSet<String>,
@@ -71,10 +108,12 @@ struct LayerSummary {
 #[derive(Debug, Clone)]
 struct LayerMemoryBudget {
     packages: usize,
+    provenance_entries: usize,
     whiteouts: usize,
     secret_findings: usize,
     estimated_bytes: usize,
     max_packages: usize,
+    max_provenance_entries: usize,
     max_whiteouts: usize,
     max_secret_findings: usize,
     max_bytes: usize,
@@ -84,10 +123,12 @@ impl Default for LayerMemoryBudget {
     fn default() -> Self {
         Self {
             packages: 0,
+            provenance_entries: 0,
             whiteouts: 0,
             secret_findings: 0,
             estimated_bytes: 0,
             max_packages: MAX_TOTAL_IMAGE_PACKAGES,
+            max_provenance_entries: MAX_TOTAL_IMAGE_PROVENANCE_ENTRIES,
             max_whiteouts: MAX_TOTAL_IMAGE_WHITEOUTS,
             max_secret_findings: MAX_TOTAL_IMAGE_SECRET_FINDINGS,
             max_bytes: MAX_TOTAL_LAYER_SUMMARY_BYTES,
@@ -140,14 +181,78 @@ impl LayerMemoryBudget {
         let deps_bytes: usize = deps
             .iter()
             .map(|d| {
+                let extra_bytes: usize = d.extra_registry_urls.iter().map(String::len).sum();
                 d.name
                     .len()
                     .saturating_add(d.version.len())
                     .saturating_add(d.osv_package.as_ref().map_or(0, String::len))
+                    .saturating_add(d.registry_url.as_ref().map_or(0, String::len))
+                    .saturating_add(extra_bytes)
                     .saturating_add(128)
             })
             .sum();
         path.len().saturating_add(32).saturating_add(deps_bytes)
+    }
+
+    fn direct_url_cost(path: &str, origin: &ProvenanceOrigin) -> usize {
+        path.len()
+            .saturating_add(32)
+            .saturating_add(origin.estimated_bytes())
+    }
+
+    fn add_direct_url(&mut self, path: &str, origin: &ProvenanceOrigin) -> Result<(), String> {
+        let next_entries = self.provenance_entries.saturating_add(1);
+        if next_entries > self.max_provenance_entries {
+            return Err(Self::memory_limit_err());
+        }
+        self.charge_bytes(Self::direct_url_cost(path, origin))?;
+        self.provenance_entries = next_entries;
+        Ok(())
+    }
+
+    fn refund_direct_url(&mut self, path: &str, origin: &ProvenanceOrigin) {
+        self.provenance_entries = self.provenance_entries.saturating_sub(1);
+        self.estimated_bytes = self
+            .estimated_bytes
+            .saturating_sub(Self::direct_url_cost(path, origin));
+    }
+
+    fn npm_hidden_lock_cost(path: &str, entries: &BTreeMap<String, NpmLockProvenance>) -> usize {
+        let entries_bytes: usize = entries
+            .iter()
+            .map(|(k, v)| {
+                k.len()
+                    .saturating_add(v.version.as_ref().map_or(0, String::len))
+                    .saturating_add(v.origin.estimated_bytes())
+                    .saturating_add(32)
+            })
+            .sum();
+        path.len().saturating_add(32).saturating_add(entries_bytes)
+    }
+
+    fn add_npm_hidden_lock(
+        &mut self,
+        path: &str,
+        entries: &BTreeMap<String, NpmLockProvenance>,
+    ) -> Result<(), String> {
+        let next_entries = self.provenance_entries.saturating_add(entries.len());
+        if next_entries > self.max_provenance_entries {
+            return Err(Self::memory_limit_err());
+        }
+        self.charge_bytes(Self::npm_hidden_lock_cost(path, entries))?;
+        self.provenance_entries = next_entries;
+        Ok(())
+    }
+
+    fn refund_npm_hidden_lock(
+        &mut self,
+        path: &str,
+        entries: &BTreeMap<String, NpmLockProvenance>,
+    ) {
+        self.provenance_entries = self.provenance_entries.saturating_sub(entries.len());
+        self.estimated_bytes = self
+            .estimated_bytes
+            .saturating_sub(Self::npm_hidden_lock_cost(path, entries));
     }
 
     fn add_pkg_batch(&mut self, path: &str, deps: &[ParsedDependency]) -> Result<(), String> {
@@ -644,6 +749,38 @@ fn handle_layer_whiteout(
     Ok(false)
 }
 
+fn record_python_direct_url(
+    clean_rel: &str,
+    origin: ProvenanceOrigin,
+    summary: &mut LayerSummary,
+    summary_budget: &mut LayerMemoryBudget,
+) -> Result<(), String> {
+    if let Some(prev) = summary.python_direct_urls.remove(clean_rel) {
+        summary_budget.refund_direct_url(clean_rel, &prev);
+    }
+    summary_budget.add_direct_url(clean_rel, &origin)?;
+    summary
+        .python_direct_urls
+        .insert(clean_rel.to_string(), origin);
+    Ok(())
+}
+
+fn record_npm_hidden_lock(
+    clean_rel: &str,
+    text: &str,
+    summary: &mut LayerSummary,
+    summary_budget: &mut LayerMemoryBudget,
+) -> Result<(), String> {
+    let entries = parse_npm_hidden_lockfile(text);
+    if !entries.is_empty() {
+        summary_budget.add_npm_hidden_lock(clean_rel, &entries)?;
+        summary
+            .npm_hidden_locks
+            .insert(clean_rel.to_string(), entries);
+    }
+    Ok(())
+}
+
 fn record_layer_packages(
     clean_rel: &str,
     rel_path: &Path,
@@ -656,6 +793,9 @@ fn record_layer_packages(
         && let Some(distro) = parse_os_release(text)
     {
         summary.os_release_distro = Some(distro);
+    }
+    if is_node_modules_hidden_lockfile(clean_rel) {
+        record_npm_hidden_lock(clean_rel, text, summary, summary_budget)?;
     }
     let is_lock = is_lockfile_path(rel_path);
     let deps = if clean_rel == "lib/apk/db/installed" {
@@ -691,6 +831,50 @@ fn record_layer_packages(
     Ok(())
 }
 
+fn refund_overwritten_layer_entry(
+    clean_rel: &str,
+    summary: &mut LayerSummary,
+    summary_budget: &mut LayerMemoryBudget,
+) {
+    if let Some(prev) = summary.pkg_batches.remove(clean_rel) {
+        summary_budget.refund_pkg_batch(clean_rel, &prev);
+    }
+    if summary.lockfile_digests.remove(clean_rel).is_some() {
+        summary_budget.refund_lockfile_digest(clean_rel);
+    }
+    if let Some(prev) = summary.python_direct_urls.remove(clean_rel) {
+        summary_budget.refund_direct_url(clean_rel, &prev);
+    }
+    if let Some(prev) = summary.npm_hidden_locks.remove(clean_rel) {
+        summary_budget.refund_npm_hidden_lock(clean_rel, &prev);
+    }
+}
+
+fn max_bytes_for_layer_entry(
+    clean_rel: &str,
+    rel_path: &Path,
+    entry_size: u64,
+) -> Option<(usize, bool)> {
+    let scan_secrets = should_scan_layer_entry_for_secrets(clean_rel, entry_size);
+    let max_bytes = if clean_rel == "lib/apk/db/installed" || is_dpkg_status_path(clean_rel) {
+        MAX_METADATA_FILE_BYTES
+    } else if is_lockfile_path(rel_path)
+        || is_os_release_path(clean_rel)
+        || is_python_dist_info_metadata(clean_rel)
+        || is_node_modules_package_json(clean_rel)
+        || is_node_modules_hidden_lockfile(clean_rel)
+    {
+        MAX_LOCKFILE_BYTES
+    } else if is_python_dist_info_direct_url(clean_rel) {
+        MAX_DIRECT_URL_BYTES
+    } else if scan_secrets {
+        MAX_SECRET_FILE_BYTES
+    } else {
+        return None;
+    };
+    Some((max_bytes, scan_secrets))
+}
+
 fn scan_inner_layer_tar<R: Read, F>(
     layer_entry_path: &str,
     inner_reader: R,
@@ -713,46 +897,53 @@ where
         if handle_layer_whiteout(rel_path, &mut summary, summary_budget)? {
             continue;
         }
-
         if summary.touched_paths.insert(clean_rel.clone()) {
             summary_budget.add_touched_path(&clean_rel)?;
         }
-        if let Some(prev) = summary.pkg_batches.remove(&clean_rel) {
-            summary_budget.refund_pkg_batch(&clean_rel, &prev);
-        }
-        if summary.lockfile_digests.remove(&clean_rel).is_some() {
-            summary_budget.refund_lockfile_digest(&clean_rel);
-        }
+        refund_overwritten_layer_entry(&clean_rel, &mut summary, summary_budget);
 
-        if !matches!(entry.typeflag, b'0' | 0) || entry.size == 0 {
+        if !matches!(entry.typeflag, b'0' | 0) {
             continue;
         }
-
-        let is_os_rel = is_os_release_path(&clean_rel);
-        let is_apk_db = clean_rel == "lib/apk/db/installed";
-        let is_dpkg_db = is_dpkg_status_path(&clean_rel);
-        let is_lock = is_lockfile_path(rel_path);
-        let is_py_meta = is_python_dist_info_metadata(&clean_rel);
-        let is_node_pkg = is_node_modules_package_json(&clean_rel);
-        let scan_secrets = should_scan_layer_entry_for_secrets(&clean_rel, entry.size);
-
-        let max_bytes = if is_apk_db || is_dpkg_db {
-            MAX_METADATA_FILE_BYTES
-        } else if is_lock || is_os_rel || is_py_meta || is_node_pkg {
-            MAX_LOCKFILE_BYTES
-        } else if scan_secrets {
-            MAX_SECRET_FILE_BYTES
-        } else {
+        let is_py_direct_url = is_python_dist_info_direct_url(&clean_rel);
+        if entry.size == 0 {
+            if is_py_direct_url {
+                record_python_direct_url(
+                    &clean_rel,
+                    ProvenanceOrigin::non_public(),
+                    &mut summary,
+                    summary_budget,
+                )?;
+            }
+            continue;
+        }
+        let Some((max_bytes, scan_secrets)) =
+            max_bytes_for_layer_entry(&clean_rel, rel_path, entry.size)
+        else {
             continue;
         };
-
-        let Some(raw_bytes) = inner_tar.read_current_to_vec(max_bytes)? else {
+        let text_opt = inner_tar
+            .read_current_to_vec(max_bytes)?
+            .and_then(|raw| decode_text_bytes(&raw).map(|text| (raw, text)));
+        let Some((raw_bytes, text)) = text_opt else {
+            if is_py_direct_url {
+                record_python_direct_url(
+                    &clean_rel,
+                    ProvenanceOrigin::non_public(),
+                    &mut summary,
+                    summary_budget,
+                )?;
+            }
             continue;
         };
-        let Some(text) = decode_text_bytes(&raw_bytes) else {
-            continue;
-        };
-
+        if is_py_direct_url {
+            record_python_direct_url(
+                &clean_rel,
+                parse_pep610_direct_url_json(&text),
+                &mut summary,
+                summary_budget,
+            )?;
+        }
         record_layer_packages(
             &clean_rel,
             rel_path,
@@ -761,7 +952,6 @@ where
             &mut summary,
             summary_budget,
         )?;
-
         if scan_secrets {
             let mut found = on_layer_text_file(&short_id, rel_path, &text);
             for f in &mut found {
@@ -1014,9 +1204,37 @@ fn resolve_json_blob<'a>(
     blobs.get(&resolved)
 }
 
+fn lookup_npm_hidden_lock_provenance<'a>(
+    manifest_path: &str,
+    dep_version: &str,
+    active_npm_hidden_locks: &'a BTreeMap<String, &'a BTreeMap<String, NpmLockProvenance>>,
+) -> Option<&'a ProvenanceOrigin> {
+    let pkg_dir = manifest_path.strip_suffix("/package.json")?;
+    let positions: Vec<usize> = pkg_dir
+        .match_indices("node_modules/")
+        .map(|(pos, _)| pos)
+        .filter(|&pos| pos == 0 || pkg_dir.as_bytes().get(pos - 1) == Some(&b'/'))
+        .collect();
+    for pos in positions.into_iter().rev() {
+        let prefix = pkg_dir.get(..pos)?;
+        let lock_path = format!("{prefix}node_modules/.package-lock.json");
+        let pkg_key = pkg_dir.get(pos..)?;
+        if let Some(entries) = active_npm_hidden_locks.get(&lock_path)
+            && let Some(prov) = entries.get(pkg_key)
+            && prov.version.as_deref().is_none_or(|v| v == dep_version)
+        {
+            return Some(&prov.origin);
+        }
+    }
+    None
+}
+
 fn fold_layer_package_batches(
     layers: &[&LayerSummary],
 ) -> Vec<(String, Option<ArtifactDigests>, Vec<ParsedDependency>)> {
+    let mut active_direct_urls: BTreeMap<String, &ProvenanceOrigin> = BTreeMap::new();
+    let mut active_npm_hidden_locks: BTreeMap<String, &BTreeMap<String, NpmLockProvenance>> =
+        BTreeMap::new();
     let mut active: Vec<(
         usize,
         String,
@@ -1024,6 +1242,16 @@ fn fold_layer_package_batches(
         Vec<ParsedDependency>,
     )> = Vec::new();
     for (idx, layer) in layers.iter().enumerate() {
+        for (direct_url_path, origin) in &layer.python_direct_urls {
+            if !is_superseded_or_whiteout(idx, direct_url_path, layers) {
+                active_direct_urls.insert(direct_url_path.clone(), origin);
+            }
+        }
+        for (hidden_lock_path, entries) in &layer.npm_hidden_locks {
+            if !is_superseded_or_whiteout(idx, hidden_lock_path, layers) {
+                active_npm_hidden_locks.insert(hidden_lock_path.clone(), entries);
+            }
+        }
         for (manifest_path, deps) in &layer.pkg_batches {
             let lock_digests = layer.lockfile_digests.get(manifest_path).cloned();
             active.push((idx, manifest_path.clone(), lock_digests, deps.clone()));
@@ -1035,7 +1263,36 @@ fn fold_layer_package_batches(
         .filter(|(layer_idx, path_str, _, _)| {
             !is_superseded_or_whiteout(*layer_idx, path_str, layers)
         })
-        .map(|(_, path_str, lock_digests, deps)| (path_str, lock_digests, deps))
+        .map(|(_, path_str, lock_digests, mut deps)| {
+            if let Some(prefix) = is_python_dist_info_metadata(&path_str)
+                .then(|| path_str.strip_suffix("METADATA"))
+                .flatten()
+            {
+                let sibling = format!("{prefix}direct_url.json");
+                if let Some(origin) = active_direct_urls.get(&sibling) {
+                    for dep in &mut deps {
+                        dep.osv_eligibility = origin.eligibility;
+                        dep.registry_url.clone_from(&origin.registry_url);
+                        dep.extra_registry_urls.clear();
+                    }
+                }
+            } else if is_node_modules_package_json(&path_str) {
+                for dep in &mut deps {
+                    if dep.osv_eligibility == OsvQueryEligibility::UnknownOrigin
+                        && let Some(origin) = lookup_npm_hidden_lock_provenance(
+                            &path_str,
+                            &dep.version,
+                            &active_npm_hidden_locks,
+                        )
+                    {
+                        dep.osv_eligibility = origin.eligibility;
+                        dep.registry_url.clone_from(&origin.registry_url);
+                        dep.extra_registry_urls.clear();
+                    }
+                }
+            }
+            (path_str, lock_digests, deps)
+        })
         .collect()
 }
 
@@ -1335,6 +1592,15 @@ fn is_python_dist_info_metadata(clean_rel: &str) -> bool {
     clean_rel.ends_with(".dist-info/METADATA")
 }
 
+fn is_python_dist_info_direct_url(clean_rel: &str) -> bool {
+    clean_rel.ends_with(".dist-info/direct_url.json")
+}
+
+fn is_node_modules_hidden_lockfile(clean_rel: &str) -> bool {
+    clean_rel == "node_modules/.package-lock.json"
+        || clean_rel.ends_with("/node_modules/.package-lock.json")
+}
+
 fn is_node_modules_package_json(clean_rel: &str) -> bool {
     if !clean_rel.ends_with("/package.json") {
         return false;
@@ -1342,6 +1608,9 @@ fn is_node_modules_package_json(clean_rel: &str) -> bool {
     let Some(nm_pos) = clean_rel.rfind("node_modules/") else {
         return false;
     };
+    if nm_pos > 0 && clean_rel.as_bytes().get(nm_pos - 1) != Some(&b'/') {
+        return false;
+    }
     let tail = clean_rel
         .get(nm_pos + "node_modules/".len()..clean_rel.len() - "/package.json".len())
         .unwrap_or("");
@@ -1657,6 +1926,100 @@ fn parse_python_dist_info_metadata(content: &str) -> Option<ParsedDependency> {
     })
 }
 
+fn classify_node_modules_resolved(
+    resolved: Option<&Value>,
+) -> (OsvQueryEligibility, Option<String>, Vec<String>) {
+    match resolved {
+        Some(Value::String(raw)) => {
+            let (elig, url) = classify_npm_registry_url(raw);
+            (elig, url, Vec::new())
+        }
+        Some(v) if !v.is_null() => (
+            OsvQueryEligibility::NonPublicLocalOrPrivate,
+            None,
+            Vec::new(),
+        ),
+        _ => (OsvQueryEligibility::UnknownOrigin, None, Vec::new()),
+    }
+}
+
+fn classify_node_modules_package_json(
+    val: &Value,
+) -> (OsvQueryEligibility, Option<String>, Vec<String>) {
+    if val.get("private").and_then(Value::as_bool) == Some(true) {
+        return (
+            OsvQueryEligibility::NonPublicLocalOrPrivate,
+            None,
+            Vec::new(),
+        );
+    }
+    let resolved = val.get("_resolved");
+    if let Some(reg_val) = val
+        .get("publishConfig")
+        .and_then(Value::as_object)
+        .and_then(|pc| pc.get("registry"))
+        .filter(|v| !v.is_null())
+    {
+        let Some(reg_str) = reg_val.as_str() else {
+            return (
+                OsvQueryEligibility::NonPublicLocalOrPrivate,
+                None,
+                Vec::new(),
+            );
+        };
+        let (pub_cfg_elig, pub_cfg_url) = classify_npm_registry_url(reg_str);
+        if pub_cfg_elig == OsvQueryEligibility::NonPublicLocalOrPrivate {
+            let Some(primary_url) = pub_cfg_url else {
+                return (
+                    OsvQueryEligibility::NonPublicLocalOrPrivate,
+                    None,
+                    Vec::new(),
+                );
+            };
+            return match resolved {
+                Some(Value::String(res_raw)) => {
+                    let (resolved_elig, resolved_url) = classify_npm_registry_url(res_raw);
+                    if resolved_elig == OsvQueryEligibility::VerifiedPublic {
+                        (
+                            OsvQueryEligibility::NonPublicLocalOrPrivate,
+                            Some(primary_url),
+                            Vec::new(),
+                        )
+                    } else if let Some(secondary_url) = resolved_url {
+                        let extra = if secondary_url == primary_url {
+                            Vec::new()
+                        } else {
+                            vec![secondary_url]
+                        };
+                        (
+                            OsvQueryEligibility::NonPublicLocalOrPrivate,
+                            Some(primary_url),
+                            extra,
+                        )
+                    } else {
+                        (
+                            OsvQueryEligibility::NonPublicLocalOrPrivate,
+                            None,
+                            Vec::new(),
+                        )
+                    }
+                }
+                Some(v) if !v.is_null() => (
+                    OsvQueryEligibility::NonPublicLocalOrPrivate,
+                    None,
+                    Vec::new(),
+                ),
+                _ => (
+                    OsvQueryEligibility::NonPublicLocalOrPrivate,
+                    Some(primary_url),
+                    Vec::new(),
+                ),
+            };
+        }
+    }
+    classify_node_modules_resolved(resolved)
+}
+
 fn parse_node_modules_package_json(content: &str) -> Option<ParsedDependency> {
     let val: Value = serde_json::from_str(content).ok()?;
     let name = val.get("name").and_then(Value::as_str)?.trim();
@@ -1664,16 +2027,119 @@ fn parse_node_modules_package_json(content: &str) -> Option<ParsedDependency> {
     if name.is_empty() || version.is_empty() {
         return None;
     }
+    let (osv_eligibility, registry_url, extra_registry_urls) =
+        classify_node_modules_package_json(&val);
     Some(ParsedDependency {
         name: name.to_string(),
         osv_package: None,
         version: version.to_string(),
         ecosystem: "npm",
         pos: SourcePosition::from_1_based(1, 1),
-        osv_eligibility: crate::lockfiles::OsvQueryEligibility::UnknownOrigin,
-        registry_url: None,
-        extra_registry_urls: Vec::new(),
+        osv_eligibility,
+        registry_url,
+        extra_registry_urls,
     })
+}
+
+fn parse_npm_hidden_lockfile(content: &str) -> BTreeMap<String, NpmLockProvenance> {
+    let Ok(root) = serde_json::from_str::<Value>(content) else {
+        return BTreeMap::new();
+    };
+    let Some(packages) = root.get("packages").and_then(Value::as_object) else {
+        return BTreeMap::new();
+    };
+    let mut out = BTreeMap::new();
+    for (key, entry) in packages.iter().take(MAX_LOCKFILE_DEPENDENCIES) {
+        if !key.starts_with("node_modules/") || key.len() > MAX_PROVENANCE_KEY_BYTES {
+            continue;
+        }
+        let (eligibility, registry_url) =
+            if entry.get("link").and_then(Value::as_bool) == Some(true) {
+                (OsvQueryEligibility::NonPublicLocalOrPrivate, None)
+            } else {
+                classify_npm_package_entry(key, entry, packages)
+            };
+        if eligibility == OsvQueryEligibility::UnknownOrigin {
+            continue;
+        }
+        let version = entry
+            .get("version")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_string);
+        out.insert(
+            key.clone(),
+            NpmLockProvenance {
+                version,
+                origin: ProvenanceOrigin {
+                    eligibility,
+                    registry_url,
+                },
+            },
+        );
+    }
+    out
+}
+
+fn parse_pep610_direct_url_json(content: &str) -> ProvenanceOrigin {
+    let Ok(val) = serde_json::from_str::<Value>(content) else {
+        return ProvenanceOrigin::non_public();
+    };
+    let Some(obj) = val.as_object() else {
+        return ProvenanceOrigin::non_public();
+    };
+    if obj.get("dir_info").is_some_and(|v| !v.is_null())
+        || obj.get("vcs_info").is_some_and(|v| !v.is_null())
+    {
+        return ProvenanceOrigin::non_public();
+    }
+    let Some(raw_url) = obj.get("url").and_then(Value::as_str).map(str::trim) else {
+        return ProvenanceOrigin::non_public();
+    };
+    let Some((host, port, _path)) = uirapia_core::parse_https_url_host_port_path(raw_url) else {
+        return ProvenanceOrigin::non_public();
+    };
+    if port.is_none()
+        && matches!(
+            host.as_str(),
+            "files.pythonhosted.org" | "pypi.org" | "pypi.python.org"
+        )
+    {
+        ProvenanceOrigin {
+            eligibility: OsvQueryEligibility::VerifiedPublic,
+            registry_url: None,
+        }
+    } else {
+        ProvenanceOrigin {
+            eligibility: OsvQueryEligibility::NonPublicLocalOrPrivate,
+            registry_url: Some(raw_url.to_string()),
+        }
+    }
+}
+
+/// Fuzz helper exercising OCI distro allowlist and container package provenance parsers.
+#[doc(hidden)]
+pub fn fuzz_oci_provenance_inputs(content: &str) {
+    let _ = parse_os_release(content).map(|d| crate::osv_sync::is_allowed_osv_os_distro(&d));
+    let _ = crate::osv_sync::is_allowed_osv_os_distro(content);
+    let _ = is_python_dist_info_metadata(content);
+    let _ = is_python_dist_info_direct_url(content);
+    let _ = is_node_modules_hidden_lockfile(content);
+    let _ = is_node_modules_package_json(content);
+    let _ = parse_node_modules_package_json(content);
+    let _ = parse_npm_hidden_lockfile(content);
+    let _ = parse_pep610_direct_url_json(content);
+    let prefixed_pkg = format!(
+        "{{\"name\":\"a\",\"version\":\"1.0.0\",\"publishConfig\":{{\"registry\":\"{content}\"}},\"_resolved\":\"{content}\"}}"
+    );
+    let _ = parse_node_modules_package_json(&prefixed_pkg);
+    let prefixed_direct = format!("{{\"url\":\"{content}\"}}");
+    let _ = parse_pep610_direct_url_json(&prefixed_direct);
+    let prefixed_hidden = format!(
+        "{{\"packages\":{{\"node_modules/a\":{{\"version\":\"1.0.0\",\"resolved\":\"{content}\"}}}}}}"
+    );
+    let _ = parse_npm_hidden_lockfile(&prefixed_hidden);
 }
 
 #[cfg(test)]
@@ -3049,6 +3515,802 @@ mod tests {
             r#"{"name":"pkg"}"#,
         ] {
             assert!(parse_node_modules_package_json(invalid).is_none());
+        }
+    }
+
+    #[test]
+    fn node_modules_package_json_and_path_predicates_classify_origins() {
+        assert!(is_node_modules_package_json("node_modules/a/package.json"));
+        assert!(is_node_modules_package_json(
+            "app/node_modules/@scope/a/package.json"
+        ));
+        assert!(!is_node_modules_package_json(
+            "my_node_modules/a/package.json"
+        ));
+        assert!(!is_node_modules_package_json(
+            "app/node_modules/.package-lock.json"
+        ));
+        assert!(is_node_modules_hidden_lockfile(
+            "node_modules/.package-lock.json"
+        ));
+        assert!(is_node_modules_hidden_lockfile(
+            "app/node_modules/.package-lock.json"
+        ));
+        assert!(!is_node_modules_hidden_lockfile(
+            "app/my_node_modules/.package-lock.json"
+        ));
+        assert!(is_python_dist_info_direct_url(
+            "usr/lib/python3.12/site-packages/demo-1.0.dist-info/direct_url.json"
+        ));
+        assert!(!is_python_dist_info_direct_url(
+            "usr/lib/python3.12/site-packages/demo-1.0.dist-info/METADATA"
+        ));
+
+        let priv_pkg = parse_node_modules_package_json(
+            r#"{"name":"corp","version":"1.0.0","private":true,"_resolved":"https://registry.npmjs.org/corp/-/corp-1.0.0.tgz"}"#,
+        );
+        assert_eq!(
+            priv_pkg.as_ref().map(|d| (
+                d.osv_eligibility,
+                d.registry_url.as_deref(),
+                d.extra_registry_urls.len()
+            )),
+            Some((OsvQueryEligibility::NonPublicLocalOrPrivate, None, 0))
+        );
+
+        let access_public = parse_node_modules_package_json(
+            r#"{"name":"pub","version":"1.0.0","publishConfig":{"access":"public"}}"#,
+        );
+        assert_eq!(
+            access_public.as_ref().map(|d| d.osv_eligibility),
+            Some(OsvQueryEligibility::UnknownOrigin)
+        );
+
+        let upstream_pub_cfg = parse_node_modules_package_json(
+            r#"{"name":"fork","version":"1.0.0","publishConfig":{"registry":"https://registry.npmjs.org/"}}"#,
+        );
+        assert_eq!(
+            upstream_pub_cfg.as_ref().map(|d| d.osv_eligibility),
+            Some(OsvQueryEligibility::UnknownOrigin)
+        );
+
+        let corp_reg = parse_node_modules_package_json(
+            r#"{"name":"corp-m","version":"1.0.0","publishConfig":{"registry":"https://npm.corp.example/repo"}}"#,
+        );
+        assert_eq!(
+            corp_reg
+                .as_ref()
+                .map(|d| (d.osv_eligibility, d.registry_url.as_deref())),
+            Some((
+                OsvQueryEligibility::NonPublicLocalOrPrivate,
+                Some("https://npm.corp.example/repo"),
+            ))
+        );
+
+        let dual_priv = parse_node_modules_package_json(
+            r#"{"name":"dual","version":"1.0.0","publishConfig":{"registry":"https://a.corp.example/npm"},"_resolved":"https://b.corp.example/dual-1.0.0.tgz"}"#,
+        );
+        assert_eq!(
+            dual_priv.as_ref().map(|d| (
+                d.osv_eligibility,
+                d.registry_url.as_deref(),
+                d.extra_registry_urls.as_slice(),
+            )),
+            Some((
+                OsvQueryEligibility::NonPublicLocalOrPrivate,
+                Some("https://a.corp.example/npm"),
+                ["https://b.corp.example/dual-1.0.0.tgz".to_string()].as_slice(),
+            ))
+        );
+    }
+
+    #[test]
+    fn node_modules_package_json_handles_mixed_and_invalid_fields() {
+        let same_priv = parse_node_modules_package_json(
+            r#"{"name":"same","version":"1.0.0","publishConfig":{"registry":"https://a.corp.example/npm"},"_resolved":"https://a.corp.example/npm"}"#,
+        );
+        assert_eq!(
+            same_priv.as_ref().map(|d| d.extra_registry_urls.len()),
+            Some(0)
+        );
+
+        let pub_plus_priv_reg = parse_node_modules_package_json(
+            r#"{"name":"mixed","version":"1.0.0","publishConfig":{"registry":"https://a.corp.example/npm"},"_resolved":"https://registry.npmjs.org/mixed/-/mixed-1.0.0.tgz"}"#,
+        );
+        assert_eq!(
+            pub_plus_priv_reg
+                .as_ref()
+                .map(|d| (d.osv_eligibility, d.registry_url.as_deref())),
+            Some((
+                OsvQueryEligibility::NonPublicLocalOrPrivate,
+                Some("https://a.corp.example/npm"),
+            ))
+        );
+
+        let local_res_override = parse_node_modules_package_json(
+            r#"{"name":"loc","version":"1.0.0","publishConfig":{"registry":"https://a.corp.example/npm"},"_resolved":"file:../loc"}"#,
+        );
+        assert_eq!(
+            local_res_override
+                .as_ref()
+                .map(|d| (d.osv_eligibility, d.registry_url.as_deref())),
+            Some((OsvQueryEligibility::NonPublicLocalOrPrivate, None))
+        );
+
+        let non_str_registry = parse_node_modules_package_json(
+            r#"{"name":"bad1","version":"1.0.0","publishConfig":{"registry":123}}"#,
+        );
+        let non_str_resolved = parse_node_modules_package_json(
+            r#"{"name":"bad2","version":"1.0.0","publishConfig":{"registry":"https://a.corp.example/npm"},"_resolved":false}"#,
+        );
+        let bad_res_only =
+            parse_node_modules_package_json(r#"{"name":"bad3","version":"1.0.0","_resolved":42}"#);
+        let bad_reg_url = parse_node_modules_package_json(
+            r#"{"name":"bad4","version":"1.0.0","publishConfig":{"registry":"http://insecure.example/"}}"#,
+        );
+        for blocked in [
+            non_str_registry,
+            non_str_resolved,
+            bad_res_only,
+            bad_reg_url,
+        ] {
+            assert_eq!(
+                blocked
+                    .as_ref()
+                    .map(|d| (d.osv_eligibility, d.registry_url.as_deref())),
+                Some((OsvQueryEligibility::NonPublicLocalOrPrivate, None))
+            );
+        }
+
+        let public_res = parse_node_modules_package_json(
+            r#"{"name":"ok","version":"1.0.0","_resolved":"https://registry.npmjs.org/ok/-/ok-1.0.0.tgz"}"#,
+        );
+        assert_eq!(
+            public_res
+                .as_ref()
+                .map(|d| (d.osv_eligibility, d.registry_url.as_deref())),
+            Some((OsvQueryEligibility::VerifiedPublic, None))
+        );
+
+        let null_res = parse_node_modules_package_json(
+            r#"{"name":"ok2","version":"1.0.0","publishConfig":{"registry":null},"_resolved":null}"#,
+        );
+        assert_eq!(
+            null_res.as_ref().map(|d| d.osv_eligibility),
+            Some(OsvQueryEligibility::UnknownOrigin)
+        );
+        let priv_reg_null_res = parse_node_modules_package_json(
+            r#"{"name":"ok3","version":"1.0.0","publishConfig":{"registry":"https://a.corp.example/npm"},"_resolved":null}"#,
+        );
+        assert_eq!(
+            priv_reg_null_res
+                .as_ref()
+                .map(|d| (d.osv_eligibility, d.registry_url.as_deref())),
+            Some((
+                OsvQueryEligibility::NonPublicLocalOrPrivate,
+                Some("https://a.corp.example/npm"),
+            ))
+        );
+    }
+
+    #[test]
+    fn max_bytes_for_layer_entry_returns_expected_caps() {
+        for lock_like in [
+            "app/package-lock.json",
+            "etc/os-release",
+            "site/demo-1.0.dist-info/METADATA",
+            "app/node_modules/a/package.json",
+            "app/node_modules/.package-lock.json",
+        ] {
+            assert_eq!(
+                max_bytes_for_layer_entry(lock_like, Path::new(lock_like), 16).map(|(b, _)| b),
+                Some(MAX_LOCKFILE_BYTES),
+                "unexpected cap for {lock_like}"
+            );
+        }
+        assert_eq!(
+            max_bytes_for_layer_entry(
+                "site/demo-1.0.dist-info/direct_url.json",
+                Path::new("site/demo-1.0.dist-info/direct_url.json"),
+                16
+            )
+            .map(|(b, _)| b),
+            Some(MAX_DIRECT_URL_BYTES)
+        );
+    }
+
+    #[test]
+    fn npm_hidden_lockfile_and_pep610_direct_url_parse_strictly() {
+        let exact_key = format!(
+            "node_modules/{}",
+            "k".repeat(MAX_PROVENANCE_KEY_BYTES - "node_modules/".len())
+        );
+        let oversized_key = format!("node_modules/{}", "a".repeat(MAX_PROVENANCE_KEY_BYTES));
+        let hidden_json = serde_json::json!({
+            "packages": {
+                "ignored": {"version": "1.0.0", "resolved": "https://registry.npmjs.org/x.tgz"},
+                exact_key.clone(): {"version": "1.0.0", "resolved": "https://npm.internal/exact.tgz"},
+                oversized_key: {"version": "1.0.0", "resolved": "https://registry.npmjs.org/x.tgz"},
+                "node_modules/unknown-pkg": {"version": "1.0.0"},
+                "node_modules/linked": {"link": true, "resolved": "../linked"},
+                "node_modules/pub": {"version": "2.0.0", "resolved": "https://registry.npmjs.org/pub/-/pub-2.0.0.tgz"},
+                "node_modules/priv": {"version": "3.0.0", "resolved": "https://npm.internal/priv-3.0.0.tgz"},
+                "node_modules/pub/node_modules/bun": {"version": "1.0.0", "inBundle": true},
+                "node_modules/priv/node_modules/bun": {"version": "1.0.0", "inBundle": true}
+            }
+        })
+        .to_string();
+        let parsed = parse_npm_hidden_lockfile(&hidden_json);
+        assert!(!parsed.contains_key("ignored"));
+        assert!(parsed.contains_key(&exact_key));
+        assert!(!parsed.contains_key("node_modules/unknown-pkg"));
+        assert_eq!(parsed.len(), 6);
+        assert_eq!(
+            parsed
+                .get("node_modules/linked")
+                .map(|p| (p.version.as_deref(), p.origin.eligibility)),
+            Some((None, OsvQueryEligibility::NonPublicLocalOrPrivate))
+        );
+        assert_eq!(
+            parsed
+                .get("node_modules/pub/node_modules/bun")
+                .map(|p| p.origin.eligibility),
+            Some(OsvQueryEligibility::VerifiedPublic)
+        );
+        assert_eq!(
+            parsed
+                .get("node_modules/priv/node_modules/bun")
+                .map(|p| (p.origin.eligibility, p.origin.registry_url.as_deref())),
+            Some((
+                OsvQueryEligibility::NonPublicLocalOrPrivate,
+                Some("https://npm.internal/priv-3.0.0.tgz"),
+            ))
+        );
+        assert!(parse_npm_hidden_lockfile("not-json").is_empty());
+        assert!(parse_npm_hidden_lockfile("{}").is_empty());
+
+        for blocked in [
+            "",
+            "[]",
+            "{}",
+            r#"{"url":"file:///tmp/pkg.whl"}"#,
+            r#"{"url":"https://user:pass@files.pythonhosted.org/p.whl"}"#,
+            r#"{"dir_info":{"editable":true},"url":"https://files.pythonhosted.org/p.whl"}"#,
+            r#"{"vcs_info":{"vcs":"git"},"url":"https://files.pythonhosted.org/p.whl"}"#,
+        ] {
+            assert_eq!(
+                parse_pep610_direct_url_json(blocked),
+                ProvenanceOrigin::non_public(),
+                "expected fail-closed non-public for {blocked}"
+            );
+        }
+        for private_https in [
+            "https://files.pythonhosted.org.evil.com/p.whl",
+            "https://files.pythonhosted.org:8443/p.whl",
+        ] {
+            let body = format!(r#"{{"url":"{private_https}"}}"#);
+            assert_eq!(
+                parse_pep610_direct_url_json(&body),
+                ProvenanceOrigin {
+                    eligibility: OsvQueryEligibility::NonPublicLocalOrPrivate,
+                    registry_url: Some(private_https.to_string()),
+                },
+                "expected non-public HTTPS url for {private_https}"
+            );
+        }
+        for host in ["files.pythonhosted.org", "pypi.org", "pypi.python.org"] {
+            let body = format!(r#"{{"url":"https://{host}/packages/demo-1.0.whl"}}"#);
+            assert_eq!(
+                parse_pep610_direct_url_json(&body),
+                ProvenanceOrigin {
+                    eligibility: OsvQueryEligibility::VerifiedPublic,
+                    registry_url: None,
+                }
+            );
+        }
+        let mirror = parse_pep610_direct_url_json(
+            r#"{"url":"https://pypi.corp.example/simple/demo/demo-1.0.whl","dir_info":null,"vcs_info":null}"#,
+        );
+        assert_eq!(
+            mirror,
+            ProvenanceOrigin {
+                eligibility: OsvQueryEligibility::NonPublicLocalOrPrivate,
+                registry_url: Some(
+                    "https://pypi.corp.example/simple/demo/demo-1.0.whl".to_string()
+                ),
+            }
+        );
+    }
+
+    #[test]
+    fn layer_memory_budget_tracks_and_refunds_provenance_entries() {
+        let mut budget = LayerMemoryBudget {
+            max_provenance_entries: 2,
+            ..LayerMemoryBudget::default()
+        };
+        let origin = ProvenanceOrigin {
+            eligibility: OsvQueryEligibility::NonPublicLocalOrPrivate,
+            registry_url: Some("https://corp.example/pkg.whl".to_string()),
+        };
+        assert_eq!(
+            origin.estimated_bytes(),
+            "https://corp.example/pkg.whl".len() + 48
+        );
+        let expected_direct_cost = "a/direct_url.json".len() + 32 + origin.estimated_bytes();
+        assert_eq!(
+            LayerMemoryBudget::direct_url_cost("a/direct_url.json", &origin),
+            expected_direct_cost
+        );
+        assert!(budget.add_direct_url("a/direct_url.json", &origin).is_ok());
+        assert_eq!(budget.provenance_entries, 1);
+        assert_eq!(budget.estimated_bytes, expected_direct_cost);
+        budget.refund_direct_url("a/direct_url.json", &origin);
+        assert_eq!(budget.provenance_entries, 0);
+        assert_eq!(budget.estimated_bytes, 0);
+
+        let mut lock_entries = BTreeMap::new();
+        lock_entries.insert(
+            "node_modules/a".to_string(),
+            NpmLockProvenance {
+                version: Some("1.0.0".to_string()),
+                origin: origin.clone(),
+            },
+        );
+        lock_entries.insert(
+            "node_modules/b".to_string(),
+            NpmLockProvenance {
+                version: Some("2.0.0".to_string()),
+                origin: origin.clone(),
+            },
+        );
+        let expected_lock_cost = "app/node_modules/.package-lock.json".len()
+            + 32
+            + 2 * ("node_modules/a".len() + "1.0.0".len() + origin.estimated_bytes() + 32);
+        assert_eq!(
+            LayerMemoryBudget::npm_hidden_lock_cost(
+                "app/node_modules/.package-lock.json",
+                &lock_entries
+            ),
+            expected_lock_cost
+        );
+        assert!(
+            budget
+                .add_npm_hidden_lock("app/node_modules/.package-lock.json", &lock_entries)
+                .is_ok()
+        );
+        assert_eq!(budget.estimated_bytes, expected_lock_cost);
+        assert!(budget.add_direct_url("b/direct_url.json", &origin).is_err());
+        budget.refund_npm_hidden_lock("app/node_modules/.package-lock.json", &lock_entries);
+        assert_eq!(budget.provenance_entries, 0);
+        assert_eq!(budget.estimated_bytes, 0);
+
+        let mut summary = LayerSummary::default();
+        let mut tight = LayerMemoryBudget {
+            max_provenance_entries: 1,
+            ..LayerMemoryBudget::default()
+        };
+        assert!(
+            record_python_direct_url(
+                "d/direct_url.json",
+                origin.clone(),
+                &mut summary,
+                &mut tight
+            )
+            .is_ok()
+        );
+        assert!(
+            record_python_direct_url(
+                "d/direct_url.json",
+                ProvenanceOrigin::non_public(),
+                &mut summary,
+                &mut tight
+            )
+            .is_ok()
+        );
+        assert_eq!(tight.provenance_entries, 1);
+        refund_overwritten_layer_entry("d/direct_url.json", &mut summary, &mut tight);
+        assert_eq!(tight.provenance_entries, 0);
+        assert_eq!(tight.estimated_bytes, 0);
+    }
+
+    fn build_whiteout_provenance_layer1() -> Vec<u8> {
+        build_tar_with_magic(
+            &[
+                (
+                    "site/keep-1.0.dist-info/METADATA",
+                    b'0',
+                    b"Name: keep\nVersion: 1.0.0\n",
+                    "",
+                ),
+                (
+                    "site/keep-1.0.dist-info/direct_url.json",
+                    b'0',
+                    br#"{"dir_info":{"editable":true},"url":"file:///src/keep"}"#,
+                    "",
+                ),
+                (
+                    "site/whited-1.0.dist-info/METADATA",
+                    b'0',
+                    b"Name: whited\nVersion: 1.0.0\n",
+                    "",
+                ),
+                (
+                    "site/whited-1.0.dist-info/direct_url.json",
+                    b'0',
+                    br#"{"vcs_info":{"vcs":"git"},"url":"git+https://git.corp.example/w.git"}"#,
+                    "",
+                ),
+                (
+                    "site/empty-1.0.dist-info/METADATA",
+                    b'0',
+                    b"Name: empty\nVersion: 1.0.0\n",
+                    "",
+                ),
+                ("site/empty-1.0.dist-info/direct_url.json", b'0', b"", ""),
+                (
+                    "site/corrupt-1.0.dist-info/METADATA",
+                    b'0',
+                    b"Name: corrupt\nVersion: 1.0.0\n",
+                    "",
+                ),
+                (
+                    "site/corrupt-1.0.dist-info/direct_url.json",
+                    b'0',
+                    b"\xff\xfe",
+                    "",
+                ),
+                (
+                    "app/node_modules/.package-lock.json",
+                    b'0',
+                    br#"{"packages":{"node_modules/a":{"version":"1.0.0","resolved":"https://npm.corp.example/a.tgz"},"node_modules/a/node_modules/b":{"version":"2.0.0","resolved":"https://registry.npmjs.org/b/-/b-2.0.0.tgz"},"node_modules/ver-miss":{"version":"1.0.0","resolved":"https://npm.corp.example/v.tgz"},"node_modules/gone":{"version":"1.0.0","resolved":"https://npm.corp.example/g.tgz"}}}"#,
+                    "",
+                ),
+                (
+                    "app/node_modules/a/package.json",
+                    b'0',
+                    br#"{"name":"a","version":"1.0.0"}"#,
+                    "",
+                ),
+                (
+                    "app/node_modules/a/node_modules/b/package.json",
+                    b'0',
+                    br#"{"name":"b","version":"2.0.0"}"#,
+                    "",
+                ),
+                (
+                    "app/node_modules/ver-miss/package.json",
+                    b'0',
+                    br#"{"name":"ver-miss","version":"2.0.0"}"#,
+                    "",
+                ),
+                (
+                    "opq/node_modules/.package-lock.json",
+                    b'0',
+                    br#"{"packages":{"node_modules/old":{"version":"1.0.0","resolved":"https://npm.corp.example/old.tgz"}}}"#,
+                    "",
+                ),
+            ],
+            true,
+        )
+    }
+
+    fn fold_layer_provenance_respects_whiteouts_and_nested_npm_locks_inner() -> Vec<u8> {
+        let l1 = build_whiteout_provenance_layer1();
+        let l2 = build_tar_with_magic(
+            &[
+                (
+                    "site/whited-1.0.dist-info/.wh.direct_url.json",
+                    b'0',
+                    b"",
+                    "",
+                ),
+                ("opq/node_modules/.wh..wh..opq", b'0', b"", ""),
+                (
+                    "opq/node_modules/old/package.json",
+                    b'0',
+                    br#"{"name":"old","version":"1.0.0"}"#,
+                    "",
+                ),
+                (
+                    "app/node_modules/gone/package.json",
+                    b'0',
+                    br#"{"name":"gone","version":"1.0.0"}"#,
+                    "",
+                ),
+                ("app/node_modules/.wh..package-lock.json", b'0', b"", ""),
+                (
+                    "site/pub-1.0.dist-info/METADATA",
+                    b'0',
+                    b"Name: pub\nVersion: 1.0.0\n",
+                    "",
+                ),
+                (
+                    "site/pub-1.0.dist-info/direct_url.json",
+                    b'0',
+                    br#"{"url":"https://files.pythonhosted.org/packages/pub-1.0.0.whl"}"#,
+                    "",
+                ),
+            ],
+            true,
+        );
+        let manifest =
+            br#"[{"Config":"cfg.json","RepoTags":["prov:1.0"],"Layers":["l1.tar","l2.tar"]}]"#;
+        build_tar_with_magic(
+            &[
+                ("l1.tar", b'0', &l1, ""),
+                ("l2.tar", b'0', &l2, ""),
+                ("cfg.json", b'0', br"{}", ""),
+                ("manifest.json", b'0', manifest, ""),
+            ],
+            true,
+        )
+    }
+
+    #[test]
+    fn fold_layer_provenance_respects_whiteouts_and_nested_npm_locks() {
+        let outer = fold_layer_provenance_respects_whiteouts_and_nested_npm_locks_inner();
+        let Some(tmp) = write_temp_archive(&outer) else {
+            return;
+        };
+        let inv = scan_oci_image_packages_for_sync(tmp.path());
+        assert!(inv.is_ok());
+        let Ok(inventory) = inv else { return };
+        let by_name = |n: &str| {
+            inventory
+                .packages
+                .iter()
+                .find(|d| d.name == n)
+                .map(|d| (d.osv_eligibility, d.registry_url.as_deref()))
+        };
+        assert_eq!(
+            by_name("keep"),
+            Some((OsvQueryEligibility::NonPublicLocalOrPrivate, None))
+        );
+        assert_eq!(
+            by_name("whited"),
+            Some((OsvQueryEligibility::UnknownOrigin, None))
+        );
+        assert_eq!(
+            by_name("empty"),
+            Some((OsvQueryEligibility::NonPublicLocalOrPrivate, None))
+        );
+        assert_eq!(
+            by_name("corrupt"),
+            Some((OsvQueryEligibility::NonPublicLocalOrPrivate, None))
+        );
+        assert_eq!(
+            by_name("pub"),
+            Some((OsvQueryEligibility::VerifiedPublic, None))
+        );
+        // `app/node_modules/.package-lock.json` was whited out in layer 2!
+        assert_eq!(
+            by_name("a"),
+            Some((OsvQueryEligibility::UnknownOrigin, None))
+        );
+        assert_eq!(
+            by_name("b"),
+            Some((OsvQueryEligibility::UnknownOrigin, None))
+        );
+        assert_eq!(
+            by_name("ver-miss"),
+            Some((OsvQueryEligibility::UnknownOrigin, None))
+        );
+        assert_eq!(
+            by_name("gone"),
+            Some((OsvQueryEligibility::UnknownOrigin, None))
+        );
+        assert_eq!(
+            by_name("old"),
+            Some((OsvQueryEligibility::UnknownOrigin, None))
+        );
+    }
+
+    #[test]
+    fn fold_layer_provenance_correlates_hidden_lock_without_whiteout() {
+        let l1 = build_tar_with_magic(
+            &[
+                (
+                    "app/node_modules/.package-lock.json",
+                    b'0',
+                    br#"{"packages":{"node_modules/a":{"version":"1.0.0","resolved":"https://npm.corp.example/a.tgz"},"node_modules/a/node_modules/b":{"version":"2.0.0","resolved":"https://registry.npmjs.org/b/-/b-2.0.0.tgz"},"node_modules/ver-miss":{"version":"1.0.0","resolved":"https://npm.corp.example/v.tgz"}}}"#,
+                    "",
+                ),
+                (
+                    "app/node_modules/a/package.json",
+                    b'0',
+                    br#"{"name":"a","version":"1.0.0"}"#,
+                    "",
+                ),
+                (
+                    "app/node_modules/a/node_modules/b/package.json",
+                    b'0',
+                    br#"{"name":"b","version":"2.0.0"}"#,
+                    "",
+                ),
+                (
+                    "app/node_modules/ver-miss/package.json",
+                    b'0',
+                    br#"{"name":"ver-miss","version":"2.0.0"}"#,
+                    "",
+                ),
+            ],
+            true,
+        );
+        let manifest = br#"[{"Config":"cfg.json","RepoTags":["prov:2.0"],"Layers":["l1.tar"]}]"#;
+        let outer = build_tar_with_magic(
+            &[
+                ("l1.tar", b'0', &l1, ""),
+                ("cfg.json", b'0', br"{}", ""),
+                ("manifest.json", b'0', manifest, ""),
+            ],
+            true,
+        );
+        let Some(tmp) = write_temp_archive(&outer) else {
+            return;
+        };
+        let Ok(inventory) = scan_oci_image_packages_for_sync(tmp.path()) else {
+            return;
+        };
+        let by_name = |n: &str| {
+            inventory
+                .packages
+                .iter()
+                .find(|d| d.name == n)
+                .map(|d| (d.osv_eligibility, d.registry_url.as_deref()))
+        };
+        assert_eq!(
+            by_name("a"),
+            Some((
+                OsvQueryEligibility::NonPublicLocalOrPrivate,
+                Some("https://npm.corp.example/a.tgz"),
+            ))
+        );
+        assert_eq!(
+            by_name("b"),
+            Some((OsvQueryEligibility::VerifiedPublic, None))
+        );
+        assert_eq!(
+            by_name("ver-miss"),
+            Some((OsvQueryEligibility::UnknownOrigin, None))
+        );
+
+        let mut decoy_map = BTreeMap::new();
+        let mut inner_entries = BTreeMap::new();
+        inner_entries.insert(
+            "node_modules/a".to_string(),
+            NpmLockProvenance {
+                version: Some("1.0.0".to_string()),
+                origin: ProvenanceOrigin::non_public(),
+            },
+        );
+        decoy_map.insert(
+            "my_node_modules/node_modules/.package-lock.json".to_string(),
+            &inner_entries,
+        );
+        assert_eq!(
+            lookup_npm_hidden_lock_provenance(
+                "my_node_modules/node_modules/a/package.json",
+                "1.0.0",
+                &decoy_map
+            ),
+            Some(&ProvenanceOrigin::non_public())
+        );
+        let mut prefixed_only = BTreeMap::new();
+        prefixed_only.insert(
+            "my_node_modules/.package-lock.json".to_string(),
+            &inner_entries,
+        );
+        assert_eq!(
+            lookup_npm_hidden_lock_provenance(
+                "my_node_modules/a/package.json",
+                "1.0.0",
+                &prefixed_only
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn oversized_direct_url_fails_closed_as_non_public() {
+        assert_eq!(MAX_DIRECT_URL_BYTES, 256 * 1024);
+        let valid_large = format!(
+            r#"{{"url":"https://files.pythonhosted.org/packages/ok-1.0.whl"{}}}"#,
+            " ".repeat(2_048)
+        );
+        let oversized = vec![b'x'; MAX_DIRECT_URL_BYTES + 1];
+        let l1 = build_tar_with_magic(
+            &[
+                (
+                    "site/ok_large-1.0.dist-info/METADATA",
+                    b'0',
+                    b"Name: ok-large\nVersion: 1.0.0\n",
+                    "",
+                ),
+                (
+                    "site/ok_large-1.0.dist-info/direct_url.json",
+                    b'0',
+                    valid_large.as_bytes(),
+                    "",
+                ),
+                (
+                    "site/big-1.0.dist-info/METADATA",
+                    b'0',
+                    b"Name: big\nVersion: 1.0.0\n",
+                    "",
+                ),
+                (
+                    "site/big-1.0.dist-info/direct_url.json",
+                    b'0',
+                    &oversized,
+                    "",
+                ),
+            ],
+            true,
+        );
+        let manifest = br#"[{"Config":"cfg.json","RepoTags":["big:1.0"],"Layers":["l1.tar"]}]"#;
+        let outer = build_tar_with_magic(
+            &[
+                ("l1.tar", b'0', &l1, ""),
+                ("cfg.json", b'0', br"{}", ""),
+                ("manifest.json", b'0', manifest, ""),
+            ],
+            true,
+        );
+        let Some(tmp) = write_temp_archive(&outer) else {
+            return;
+        };
+        let Ok(inventory) = scan_oci_image_packages_for_sync(tmp.path()) else {
+            return;
+        };
+        assert_eq!(
+            inventory
+                .packages
+                .iter()
+                .find(|d| d.name == "ok-large")
+                .map(|d| (d.osv_eligibility, d.registry_url.as_deref())),
+            Some((OsvQueryEligibility::VerifiedPublic, None))
+        );
+        assert_eq!(
+            inventory
+                .packages
+                .iter()
+                .find(|d| d.name == "big")
+                .map(|d| (d.osv_eligibility, d.registry_url.as_deref())),
+            Some((OsvQueryEligibility::NonPublicLocalOrPrivate, None))
+        );
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn proptest_node_modules_private_always_non_public(url in "https://[a-z0-9.-]{1,24}/[a-z0-9._-]{1,16}") {
+            let doc = serde_json::json!({
+                "name": "pkg",
+                "version": "1.0.0",
+                "private": true,
+                "publishConfig": { "registry": url },
+                "_resolved": url,
+            })
+            .to_string();
+            let parsed = parse_node_modules_package_json(&doc);
+            proptest::prop_assert_eq!(
+                parsed.map(|d| (d.osv_eligibility, d.registry_url)),
+                Some((OsvQueryEligibility::NonPublicLocalOrPrivate, None))
+            );
+        }
+
+        #[test]
+        fn proptest_direct_url_dir_or_vcs_always_non_public(
+            is_vcs in proptest::bool::ANY,
+            host in "[a-z0-9-]{1,16}\\.[a-z]{2,8}",
+        ) {
+            let key = if is_vcs { "vcs_info" } else { "dir_info" };
+            let doc = format!(
+                r#"{{"url":"https://{host}/pkg-1.0.whl","{key}":{{"marker":true}}}}"#
+            );
+            proptest::prop_assert_eq!(
+                parse_pep610_direct_url_json(&doc),
+                ProvenanceOrigin::non_public()
+            );
         }
     }
 }

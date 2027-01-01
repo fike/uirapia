@@ -44,7 +44,7 @@ Run `uirapia rules` (with optional `--engine <sast|secrets|sca|iac>`, `--severit
 
 | Rule ID | Default Severity | Primary CWE | Summary |
 | :--- | :--- | :--- | :--- |
-| `UIRAPIA-SEC-001` | `critical` | `CWE-798` | Hardcoded cloud or VCS credential (`AWS` `AKIA`/`ASIA` access key or `GitHub` `ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_`/`github_pat_` token). |
+| `UIRAPIA-SEC-001` | `critical` | `CWE-798` | Hardcoded cloud or VCS credential (`AWS` `AKIA`/`ASIA` access key or `GitHub` `ghp_`/`gho_`/`ghu_`/`ghs_`/`ghr_`/`github_pat_` token). Suppresses an exact allowlist of official AWS documentation example keys (the published `AKIA…EXAMPLE`, `ASIA…EXAMPLE`, and 40-char `…EXAMPLEKEY` placeholders) and lowers confidence to `low` (never silently suppressing) in docs, test paths, and Rust `#[cfg(test)]` blocks. |
 | `UIRAPIA-SEC-002` | `critical` | `CWE-798` | Hardcoded AI, payment, or collaboration API token (`Anthropic`, `OpenAI` `sk-proj-`/`sk-svcacct-`/`sk-admin-`, `Stripe` `sk_live_`/`rk_live_` + legacy `sk-live-`, `Slack`). |
 | `UIRAPIA-SEC-003` | `critical` | `CWE-798` | Hardcoded `PEM` private key block (`RSA`/`EC`/`OPENSSH`/`DSA`/`PKCS#8 ENCRYPTED PRIVATE KEY`) with validated key body and full multiline/escaped-block scrubbing. |
 | `UIRAPIA-SEC-004` | `high` | `CWE-798` | High-entropy secret literal assigned to a quoted or unquoted credential identifier (JSON, YAML, `.env`, dict, `=>` hashrocket), retaining uppercase hex/Base32 keys while suppressing constants and `{env:...}`/`{file:...}` placeholders. |

@@ -253,7 +253,7 @@ fn synthesize_automatable(
     }
     let exposed_high_risk = context.internet_exposed
         && (finding.severity >= Severity::High
-            || finding.engine == EngineKind::Secrets
+            || (finding.engine == EngineKind::Secrets && finding.confidence >= Confidence::Medium)
             || raw_exploitation == SsvcExploitation::Active);
     let critical_kev_sca = finding.engine == EngineKind::Sca
         && finding.kev == Some(true)
@@ -727,6 +727,11 @@ mod tests {
         let sec_low_low = sample_finding(EngineKind::Secrets, Severity::Low, Confidence::Low);
         assert_eq!(
             evaluate_finding_ssvc(&sec_low_low, exposed_med).effective_automatable,
+            SsvcAutomatable::No
+        );
+        let sec_low_med = sample_finding(EngineKind::Secrets, Severity::Low, Confidence::Medium);
+        assert_eq!(
+            evaluate_finding_ssvc(&sec_low_med, exposed_med).effective_automatable,
             SsvcAutomatable::Yes
         );
         let mut sast_low_kev = sample_finding(EngineKind::Sast, Severity::Low, Confidence::Low);

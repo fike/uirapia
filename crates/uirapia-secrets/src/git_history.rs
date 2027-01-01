@@ -14,7 +14,8 @@ use uirapia_core::{
 };
 
 use crate::{
-    CompiledScanner, SCANNER, build_redaction_spans, collect_secret_hits, redacted_line_snippet,
+    CompiledScanner, SCANNER, build_redaction_spans, collect_secret_hits,
+    effective_secret_confidence, is_vendor_documented_example_secret, redacted_line_snippet,
 };
 
 /// Default commit traversal cap when `--git-history` is enabled without `--max-commits`.
@@ -187,6 +188,9 @@ impl<'a> StreamState<'a> {
             };
 
             for hit in hits {
+                if is_vendor_documented_example_secret(hit.secret_value) {
+                    continue;
+                }
                 let fingerprint =
                     compute_secret_fingerprint_v2(hit.spec.id, &rel_str, hit.secret_value);
                 if !self.seen_secret_hashes.insert(fingerprint.clone()) {
@@ -220,12 +224,18 @@ impl<'a> StreamState<'a> {
                         hit.spec.description
                     )
                 };
+                let confidence = effective_secret_confidence(
+                    hit.spec.confidence,
+                    rel_path,
+                    &self.hunk.text,
+                    hit.anchor_byte,
+                );
 
                 let mut finding = Finding::new(
                     hit.spec.id.to_string(),
                     EngineKind::Secrets,
                     hit.spec.severity,
-                    hit.spec.confidence,
+                    confidence,
                     message,
                     rel_path.clone(),
                     start,
@@ -1558,5 +1568,67 @@ diff --cc \"a/dir\\303\\251/secret.env\"\n\
         super::fuzz_git_history_diff(&raw);
         super::fuzz_git_history_diff(b"");
         super::fuzz_git_history_diff(&vec![b'a'; 256 * 1024 + 1]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn scan_git_history_skips_vendor_example_and_lowers_doc_confidence() {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos());
+        let repo = std::env::temp_dir().join(format!(
+            "uirapia-git-vendor-doc-{}-{nanos}",
+            std::process::id()
+        ));
+        let _guard = TempRepoGuard(repo.clone());
+        assert!(fs::create_dir_all(&repo).is_ok());
+        assert!(run_isolated_git(&repo, &["init", "-q"]).is_some_and(|o| o.status.success()));
+
+        let vendor_example = concat!("AKIA", "IOSFODNN7EXAMPLE");
+        let synth_real = format!("{}{}", "AKIA", "Q9X7M2L5P3R6K8T4");
+        commit_repo_file(
+            &repo,
+            "docs/vendor.md",
+            &format!("example = {vendor_example}\n"),
+            "vendor example",
+        );
+        commit_repo_file(
+            &repo,
+            "docs/guide.md",
+            &format!("leaked = {synth_real}\n"),
+            "doc real",
+        );
+        commit_repo_file(
+            &repo,
+            "src/app.rs",
+            &format!("const K: &str = \"{synth_real}\";\n"),
+            "prod real",
+        );
+
+        let report = scan_git_history(&repo, &GitHistoryScanConfig::default());
+        assert!(report.is_ok(), "scan failed: {report:?}");
+        if let Ok(rep) = report {
+            assert!(
+                !rep.findings
+                    .iter()
+                    .any(|f| f.path == std::path::Path::new("docs/vendor.md"))
+            );
+            let doc_finding = rep
+                .findings
+                .iter()
+                .find(|f| f.path == std::path::Path::new("docs/guide.md"));
+            let prod_finding = rep
+                .findings
+                .iter()
+                .find(|f| f.path == std::path::Path::new("src/app.rs"));
+            assert_eq!(
+                doc_finding.map(|f| f.confidence),
+                Some(uirapia_core::Confidence::Low)
+            );
+            assert_eq!(
+                prod_finding.map(|f| f.confidence),
+                Some(uirapia_core::Confidence::High)
+            );
+        }
     }
 }

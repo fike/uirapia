@@ -531,3 +531,105 @@ fn cli_image_supports_no_chains_no_aibom_fail_on_ssvc_and_sanitized_stderr() {
         .output();
     assert!(ssvc_bad.is_ok_and(|o| o.status.code() == Some(2)));
 }
+
+#[test]
+fn cli_scan_excludes_vendor_example_and_doc_credentials_from_chain_003() {
+    let Ok(dir) = TempDir::new() else {
+        return;
+    };
+    let root = dir.path();
+    assert!(fs::create_dir_all(root.join("pkg/docs")).is_ok());
+    assert!(fs::create_dir_all(root.join("pkg/ui")).is_ok());
+    let aws_example = format!("{}{}", "AKIA", "IOSFODNN7EXAMPLE");
+    assert!(fs::write(root.join("pkg/docs/x.md"), format!("id: {aws_example}\n")).is_ok());
+    assert!(
+        fs::write(
+            root.join("pkg/ui/c.js"),
+            "export const s = (e, v) => { e.innerHTML = v; };\n",
+        )
+        .is_ok()
+    );
+
+    let out = Command::new(uirapia_bin())
+        .args(["scan", "--format", "sarif"])
+        .arg(root)
+        .output();
+    assert!(out.is_ok());
+    if let Ok(res) = out {
+        let parsed: Value = serde_json::from_slice(&res.stdout).unwrap_or(Value::Null);
+        let results = parsed
+            .pointer("/runs/0/results")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            !results
+                .iter()
+                .any(|r| r.get("ruleId").and_then(Value::as_str) == Some("UIRAPIA-SEC-001")),
+            "{parsed}"
+        );
+        assert!(
+            parsed.pointer("/runs/0/properties/attack_chains").is_none(),
+            "{parsed}"
+        );
+    }
+
+    // Real synthetic AKIA key in Markdown stays visible at low confidence without chaining.
+    let synth_akia = format!("{}{}", "AKIA", "Q9X7M2L5P3R6K8T4");
+    assert!(fs::write(root.join("pkg/docs/x.md"), format!("id: {synth_akia}\n")).is_ok());
+    let doc_out = Command::new(uirapia_bin())
+        .args(["scan", "--format", "sarif"])
+        .arg(root)
+        .output();
+    assert!(doc_out.is_ok());
+    if let Ok(res) = doc_out {
+        let parsed: Value = serde_json::from_slice(&res.stdout).unwrap_or(Value::Null);
+        let results = parsed
+            .pointer("/runs/0/results")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let sec = results
+            .iter()
+            .find(|r| r.get("ruleId").and_then(Value::as_str) == Some("UIRAPIA-SEC-001"));
+        assert!(sec.is_some(), "{parsed}");
+        assert_eq!(
+            sec.and_then(|r| r.pointer("/properties/confidence"))
+                .and_then(Value::as_str),
+            Some("low")
+        );
+        assert!(
+            parsed.pointer("/runs/0/properties/attack_chains").is_none(),
+            "{parsed}"
+        );
+    }
+
+    // Real synthetic AKIA key in production code retains high confidence and forms CHAIN-003.
+    assert!(fs::create_dir_all(root.join("pkg/src")).is_ok());
+    assert!(
+        fs::write(
+            root.join("pkg/src/auth.rs"),
+            format!("const K: &str = \"{synth_akia}\";\n")
+        )
+        .is_ok()
+    );
+    let prod_out = Command::new(uirapia_bin())
+        .args(["scan", "--format", "sarif"])
+        .arg(root)
+        .output();
+    assert!(prod_out.is_ok());
+    if let Ok(res) = prod_out {
+        let parsed: Value = serde_json::from_slice(&res.stdout).unwrap_or(Value::Null);
+        let chains = parsed
+            .pointer("/runs/0/properties/attack_chains")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        assert!(
+            chains
+                .iter()
+                .any(|c| c.get("pattern_id").and_then(Value::as_str) == Some("UIRAPIA-CHAIN-003")),
+            "{parsed}"
+        );
+    }
+}

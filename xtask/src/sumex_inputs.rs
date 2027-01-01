@@ -4,7 +4,7 @@
 //! files read by each stage and never leak `fuzz/target/`, `target/`, or workspace-irrelevant `fuzz/`
 //! inputs into workspace stages.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{self, Write};
 use std::path::Path;
@@ -119,7 +119,11 @@ fn parse_js_string(bytes: &[u8], start: usize) -> Result<(String, usize), String
     Err("unterminated string literal in `.sumex/pipeline.ts`".to_string())
 }
 
-fn parse_js_string_array(bytes: &[u8], start: usize) -> Result<(Vec<String>, usize), String> {
+fn parse_js_string_array_with_consts(
+    bytes: &[u8],
+    start: usize,
+    consts: &BTreeMap<String, Vec<String>>,
+) -> Result<(Vec<String>, usize), String> {
     let mut pos = skip_ws_and_comments(bytes, start)?;
     if bytes.get(pos) != Some(&b'[') {
         return Err(format!(
@@ -136,8 +140,35 @@ fn parse_js_string_array(bytes: &[u8], start: usize) -> Result<(Vec<String>, usi
         if b == b']' {
             return Ok((items, pos + 1));
         }
-        let (val, next_pos) = parse_js_string(bytes, pos)?;
-        items.push(val);
+        let next_pos = if bytes.get(pos..pos + 3) == Some(b"...") {
+            let ident_start = skip_ws_and_comments(bytes, pos + 3)?;
+            let mut ident_end = ident_start;
+            while bytes.get(ident_end).is_some_and(|&ch| is_ident_byte(ch)) {
+                ident_end += 1;
+            }
+            let slice = bytes.get(ident_start..ident_end).ok_or_else(|| {
+                "invalid spread identifier slice in `.sumex/pipeline.ts`".to_string()
+            })?;
+            let ident = std::str::from_utf8(slice).map_err(|_| {
+                "invalid UTF-8 in spread identifier in `.sumex/pipeline.ts`".to_string()
+            })?;
+            if ident.is_empty() {
+                return Err(format!(
+                    "expected identifier after `...` at byte {pos} in `.sumex/pipeline.ts`"
+                ));
+            }
+            let expanded = consts.get(ident).ok_or_else(|| {
+                format!(
+                    "unknown array constant `{ident}` referenced via spread in `.sumex/pipeline.ts`"
+                )
+            })?;
+            items.extend(expanded.iter().cloned());
+            ident_end
+        } else {
+            let (val, after_str) = parse_js_string(bytes, pos)?;
+            items.push(val);
+            after_str
+        };
         pos = skip_ws_and_comments(bytes, next_pos)?;
         match bytes.get(pos) {
             Some(b',') => pos += 1,
@@ -149,6 +180,75 @@ fn parse_js_string_array(bytes: &[u8], start: usize) -> Result<(Vec<String>, usi
             }
         }
     }
+}
+
+fn parse_js_string_array(bytes: &[u8], start: usize) -> Result<(Vec<String>, usize), String> {
+    parse_js_string_array_with_consts(bytes, start, &BTreeMap::new())
+}
+
+fn parse_top_level_const_array(
+    bytes: &[u8],
+    const_kw_pos: usize,
+    consts: &mut BTreeMap<String, Vec<String>>,
+) -> Result<Option<usize>, String> {
+    let name_start = skip_ws_and_comments(bytes, const_kw_pos + 5)?;
+    let mut name_end = name_start;
+    while bytes.get(name_end).is_some_and(|&ch| is_ident_byte(ch)) {
+        name_end += 1;
+    }
+    if name_end == name_start {
+        return Ok(None);
+    }
+    let slice = bytes
+        .get(name_start..name_end)
+        .ok_or_else(|| "invalid const name slice in `.sumex/pipeline.ts`".to_string())?;
+    let name = std::str::from_utf8(slice)
+        .map_err(|_| "invalid UTF-8 const name in `.sumex/pipeline.ts`".to_string())?;
+    let mut pos = skip_ws_and_comments(bytes, name_end)?;
+    if bytes.get(pos) == Some(&b':') {
+        pos += 1;
+        while let Some(&ch) = bytes.get(pos) {
+            if ch == b'/'
+                && (bytes.get(pos + 1) == Some(&b'/') || bytes.get(pos + 1) == Some(&b'*'))
+            {
+                pos = skip_ws_and_comments(bytes, pos)?;
+                continue;
+            }
+            if matches!(ch, b'=' | b';' | b'{') {
+                break;
+            }
+            pos += 1;
+        }
+    }
+    if bytes.get(pos) != Some(&b'=') {
+        return Ok(None);
+    }
+    let rhs_pos = skip_ws_and_comments(bytes, pos + 1)?;
+    if bytes.get(rhs_pos) != Some(&b'[') {
+        return Ok(None);
+    }
+    let (items, after_arr) = parse_js_string_array_with_consts(bytes, rhs_pos, consts)?;
+    if consts.contains_key(name) {
+        return Err(format!(
+            "duplicate top-level array constant `{name}` in `.sumex/pipeline.ts`"
+        ));
+    }
+    consts.insert(name.to_string(), items);
+    let mut end_pos = skip_ws_and_comments(bytes, after_arr)?;
+    if bytes.get(end_pos..end_pos + 2) == Some(b"as")
+        && bytes.get(end_pos + 2).is_some_and(|&ch| !is_ident_byte(ch))
+    {
+        let after_as = skip_ws_and_comments(bytes, end_pos + 2)?;
+        if bytes.get(after_as..after_as + 5) == Some(b"const")
+            && bytes.get(after_as + 5).is_none_or(|&ch| !is_ident_byte(ch))
+        {
+            end_pos = skip_ws_and_comments(bytes, after_as + 5)?;
+        }
+    }
+    if bytes.get(end_pos) == Some(&b';') {
+        end_pos += 1;
+    }
+    Ok(Some(end_pos))
 }
 
 fn skip_balanced_value(bytes: &[u8], start: usize) -> Result<usize, String> {
@@ -187,6 +287,7 @@ fn parse_step_object(
     bytes: &[u8],
     name: String,
     start: usize,
+    consts: &BTreeMap<String, Vec<String>>,
 ) -> Result<(SumexStep, usize), String> {
     let mut pos = skip_ws_and_comments(bytes, start)?;
     if bytes.get(pos) != Some(&b'{') {
@@ -253,12 +354,12 @@ fn parse_step_object(
                 next_pos
             }
             "inputs" => {
-                let (vals, next_pos) = parse_js_string_array(bytes, pos)?;
+                let (vals, next_pos) = parse_js_string_array_with_consts(bytes, pos, consts)?;
                 inputs = vals;
                 next_pos
             }
             "outputs" => {
-                let (vals, next_pos) = parse_js_string_array(bytes, pos)?;
+                let (vals, next_pos) = parse_js_string_array_with_consts(bytes, pos, consts)?;
                 outputs = vals;
                 next_pos
             }
@@ -311,6 +412,7 @@ fn validate_parsed_step(step: &SumexStep, seen_names: &mut BTreeSet<String>) -> 
 pub(crate) fn parse_sumex_pipeline_steps(source: &str) -> Result<Vec<SumexStep>, String> {
     let bytes = source.as_bytes();
     let mut pos = 0usize;
+    let mut consts = BTreeMap::new();
     let mut steps = Vec::new();
     let mut seen_names = BTreeSet::new();
 
@@ -328,6 +430,14 @@ pub(crate) fn parse_sumex_pipeline_steps(source: &str) -> Result<Vec<SumexStep>,
             continue;
         }
         let prev_ok = pos == 0 || bytes.get(pos - 1).is_none_or(|&p| !is_ident_byte(p));
+        if prev_ok
+            && bytes.get(pos..pos + 5) == Some(b"const")
+            && bytes.get(pos + 5).is_some_and(|&ch| !is_ident_byte(ch))
+            && let Some(next_pos) = parse_top_level_const_array(bytes, pos, &mut consts)?
+        {
+            pos = next_pos;
+            continue;
+        }
         if prev_ok && bytes.get(pos..pos + 4) == Some(b"step") {
             let after_ident = skip_ws_and_comments(bytes, pos + 4)?;
             if bytes.get(after_ident) == Some(&b'(') {
@@ -337,7 +447,7 @@ pub(crate) fn parse_sumex_pipeline_steps(source: &str) -> Result<Vec<SumexStep>,
                 if bytes.get(comma_pos) != Some(&b',') {
                     return Err(format!("step `{name}`: expected `,` after step name"));
                 }
-                let (step, after_obj) = parse_step_object(bytes, name, comma_pos + 1)?;
+                let (step, after_obj) = parse_step_object(bytes, name, comma_pos + 1, &consts)?;
                 validate_parsed_step(&step, &mut seen_names)?;
                 steps.push(step);
                 pos = after_obj;
@@ -624,6 +734,7 @@ fn step_allows_fuzz(step: &SumexStep) -> bool {
     step.command.iter().any(|arg| arg == "fuzz/Cargo.toml")
         || cmd_starts_with(&step.command, &["cargo", "fmt"])
         || cmd_starts_with(&step.command, &["cargo", "xtask", "check-docs"])
+        || cmd_starts_with(&step.command, &["cargo", "xtask", "check-msrv"])
         || cmd_starts_with(&step.command, &["cargo", "xtask", "release-check"])
         || cmd_starts_with(&step.command, &["cargo", "xtask", "scorecard-local"])
         || step.command.windows(2).any(|w| {
@@ -809,12 +920,16 @@ fn required_inputs_for_step(step: &SumexStep, inv: &WorkspaceInventory) -> BTree
         push_xtask_inputs(inv, req);
     }
     match step.name.as_str() {
-        "check" | "clippy" | "mutation-core" => {
+        "check" | "clippy" | "binary-size" | "mutation-core" => {
             push_workspace_compile_inputs(inv, req);
             if step.name == "mutation-core" {
                 push_if_present(inv, req, "uirapia.toml");
                 push_if_present(inv, req, ".cargo/mutants.toml");
             }
+        }
+        "msrv" => {
+            push_workspace_compile_inputs(inv, req);
+            push_fuzz_inputs(inv, req);
         }
         "deny" => {
             push_workspace_compile_inputs(inv, req);
@@ -1581,6 +1696,68 @@ step("custom", { command: ["tool"], inputs: ["scripts/**/*"] });
 step("verify-all", { command: ["cargo", "xtask", "verify"], inputs: ["Cargo.toml", "Cargo.lock", ".cargo/config.toml", "xtask/Cargo.toml", "xtask/**/*.rs", "scripts/a.md", "scripts/b.py"] });
 "#;
         validate_sumex_pipeline(&root, full_explicit)?;
+        Ok(())
+    }
+
+    #[test]
+    fn parse_and_validate_const_array_spreads_msrv_and_binary_size() -> Result<(), String> {
+        let src = r#"
+const NON_ARRAY = "ignored";
+const BASE: readonly string[] = ["Cargo.toml", "Cargo.lock"] as const;
+const EXTENDED = [...BASE, "xtask/Cargo.toml", "xtask/**/*.rs"] as const;
+step("custom", {
+  command: ["cargo", "check"],
+  inputs: [...EXTENDED, ".cargo/config.toml"],
+});
+"#;
+        let parsed = parse_sumex_pipeline_steps(src)?;
+        assert_eq!(parsed.len(), 1);
+        if let Some(first) = parsed.first() {
+            assert_eq!(
+                first.inputs,
+                vec![
+                    "Cargo.toml",
+                    "Cargo.lock",
+                    "xtask/Cargo.toml",
+                    "xtask/**/*.rs",
+                    ".cargo/config.toml",
+                ]
+            );
+        }
+
+        for bad in [
+            r#"step("a", { command: ["c"], inputs: [...MISSING] });"#,
+            r#"const A = ["Cargo.toml"]; const A = ["Cargo.lock"]; step("a", { command: ["c"], inputs: [...A] });"#,
+            r#"const A = ["Cargo.toml"]; step("a", { command: ["c"], inputs: [...A, "Cargo.toml"] });"#,
+        ] {
+            assert!(
+                parse_sumex_pipeline_steps(bad).is_err(),
+                "expected rejection for: {bad}"
+            );
+        }
+
+        let root = temp_dir("uirapia-xtask-sumex-msrv-size")?;
+        let _cleanup = Cleanup(root.clone());
+        seed_min_workspace(&root)?;
+        let pipeline = r#"
+const BASE = ["Cargo.toml", "Cargo.lock", ".cargo/config.toml", "xtask/Cargo.toml", "xtask/**/*.rs"] as const;
+const CRATES = ["crates/**/Cargo.toml", "crates/**/*.rs", "crates/**/*.md", "crates/**/assets/**/*"] as const;
+const FUZZ = ["fuzz/Cargo.toml", "fuzz/Cargo.lock", "fuzz/fuzz_targets/**/*.rs"] as const;
+step("msrv", { command: ["cargo", "xtask", "check-msrv"], inputs: [...BASE, ...CRATES, ...FUZZ] });
+step("binary-size", { command: ["cargo", "xtask", "check-binary-size", "--build"], inputs: [...BASE, ...CRATES] });
+"#;
+        assert_eq!(validate_sumex_pipeline(&root, pipeline)?, 2);
+
+        let msrv_missing_fuzz = r#"
+const BASE = ["Cargo.toml", "Cargo.lock", ".cargo/config.toml", "xtask/Cargo.toml", "xtask/**/*.rs"] as const;
+const CRATES = ["crates/**/Cargo.toml", "crates/**/*.rs", "crates/**/*.md", "crates/**/assets/**/*"] as const;
+step("msrv", { command: ["cargo", "xtask", "check-msrv"], inputs: [...BASE, ...CRATES] });
+"#;
+        assert!(
+            validate_sumex_pipeline(&root, msrv_missing_fuzz)
+                .err()
+                .is_some_and(|e| e.contains("fuzz/Cargo.toml"))
+        );
         Ok(())
     }
 }

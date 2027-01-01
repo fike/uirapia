@@ -864,6 +864,15 @@ fn parse_bun_package_spec(spec: &str, depth: usize) -> Option<(String, String)> 
 fn collect_bun_dep_map_keys(
     scanner: &mut JsoncScanner<'_>,
     depth: usize,
+    on_key: impl FnMut(String),
+) -> bool {
+    collect_bun_dep_map_keys_with_cap(scanner, depth, MAX_LOCKFILE_DEPENDENCIES, on_key)
+}
+
+fn collect_bun_dep_map_keys_with_cap(
+    scanner: &mut JsoncScanner<'_>,
+    depth: usize,
+    max_entries: usize,
     mut on_key: impl FnMut(String),
 ) -> bool {
     if !scanner.skip_ws_and_comments() {
@@ -885,7 +894,7 @@ fn collect_bun_dep_map_keys(
             }
             Some(b'"') => {
                 visited += 1;
-                if visited > MAX_LOCKFILE_DEPENDENCIES {
+                if visited > max_entries {
                     return false;
                 }
                 let dep_name = match scanner.read_bounded_string(MAX_KEY_BYTES) {
@@ -1686,5 +1695,120 @@ packages:
             deps.iter()
                 .any(|d| d.name == "eslint-plugin-react" && d.version == "7.31.11")
         );
+    }
+
+    #[test]
+    fn pnpm_yarn_and_bun_edge_parsers_handle_indent_bounds_and_malformed_maps() {
+        let pnpm = "\
+lockfileVersion: '9.0'
+snapshots:
+  app@1.0.0:
+    dependencies:
+      lodash: 4.17.21
+        nested-fake: 1.0.0
+";
+        let pnpm_graph = parse_pnpm_lock_yaml_graph(&mem_file("pnpm-lock.yaml", pnpm));
+        assert!(
+            pnpm_graph
+                .edges
+                .iter()
+                .any(|(p, c)| p == "app" && c == "lodash")
+        );
+        assert!(!pnpm_graph.edges.iter().any(|(_, c)| c == "nested-fake"));
+
+        let yarn = "\
+app@^1.0.0:
+  version \"1.0.0\"
+  dependencies:
+    lodash \"^4.17.21\"
+      nested-fake \"1.0.0\"
+";
+        let yarn_graph = parse_yarn_lock_graph(&mem_file("yarn.lock", yarn));
+        assert!(
+            yarn_graph
+                .edges
+                .iter()
+                .any(|(p, c)| p == "app" && c == "lodash")
+        );
+        assert!(!yarn_graph.edges.iter().any(|(_, c)| c == "nested-fake"));
+
+        // Non-object value skipped cleanly leaving trailing comma.
+        let mut s_non_obj = JsoncScanner::new("[\"x\"],");
+        let mut keys = Vec::new();
+        assert!(collect_bun_dep_map_keys(&mut s_non_obj, 1, |k| keys.push(k)));
+        assert_eq!(keys, Vec::<String>::new());
+        assert_eq!(s_non_obj.peek(), Some(b','));
+
+        // Object without trailing comma returns true and stops at outer comma.
+        let mut s_no_comma = JsoncScanner::new(r#"{"a":"1","b":"2"},"#);
+        keys.clear();
+        assert!(collect_bun_dep_map_keys(&mut s_no_comma, 1, |k| keys.push(k)));
+        assert_eq!(keys, vec!["a", "b"]);
+        assert_eq!(s_no_comma.peek(), Some(b','));
+
+        // Unclosed comment after key and missing ':' both fail closed.
+        let mut s_unclosed = JsoncScanner::new(r#"{"a" /* unclosed"#);
+        assert!(!collect_bun_dep_map_keys(&mut s_unclosed, 1, |_| {}));
+        let mut s_no_colon = JsoncScanner::new(r#"{"a" "1"}"#);
+        assert!(!collect_bun_dep_map_keys(&mut s_no_colon, 1, |_| {}));
+        let mut s_bad_sep = JsoncScanner::new(r#"{"a" x"1"}"#);
+        assert!(!collect_bun_dep_map_keys(&mut s_bad_sep, 1, |_| {}));
+
+        // Depth boundary: `skip_value(depth + 1)` rejects `[1]` when `depth + 1 == MAX_JSONC_DEPTH`
+        // (`base_depth + stack.len() >= MAX_JSONC_DEPTH`) and accepts at `MAX_JSONC_DEPTH - 2`.
+        let mut s_at_max = JsoncScanner::new(r#"{"a":[1]}"#);
+        assert!(!collect_bun_dep_map_keys(
+            &mut s_at_max,
+            MAX_JSONC_DEPTH - 1,
+            |_| {}
+        ));
+        let mut s_below_max = JsoncScanner::new(r#"{"a":[1]}"#);
+        assert!(collect_bun_dep_map_keys(
+            &mut s_below_max,
+            MAX_JSONC_DEPTH - 2,
+            |_| {}
+        ));
+
+        // Entry cap boundary via `_with_cap`.
+        let mut s_exact_cap = JsoncScanner::new(r#"{"a":"1","b":"2"}"#);
+        keys.clear();
+        assert!(collect_bun_dep_map_keys_with_cap(
+            &mut s_exact_cap,
+            1,
+            2,
+            |k| keys.push(k)
+        ));
+        assert_eq!(keys, vec!["a", "b"]);
+        let mut s_over_cap = JsoncScanner::new(r#"{"a":"1","b":"2","c":"3"}"#);
+        assert!(!collect_bun_dep_map_keys_with_cap(
+            &mut s_over_cap,
+            1,
+            2,
+            |_| {}
+        ));
+
+        // `parse_bun_meta_edges`: non-object, empty object, populated object, and malformed keys.
+        let mut edges = Vec::new();
+        let mut m_null = JsoncScanner::new("null,");
+        assert!(parse_bun_meta_edges(&mut m_null, "pkg", &mut edges));
+        assert_eq!(edges, Vec::<(String, String)>::new());
+        assert_eq!(m_null.peek(), Some(b','));
+
+        let mut m_empty = JsoncScanner::new("{},");
+        assert!(parse_bun_meta_edges(&mut m_empty, "pkg", &mut edges));
+        assert_eq!(edges, Vec::<(String, String)>::new());
+        assert_eq!(m_empty.peek(), Some(b','));
+
+        let mut m_pop = JsoncScanner::new(r#"{"dependencies":{"child":"1.0.0"},"other":1},"#);
+        assert!(parse_bun_meta_edges(&mut m_pop, "pkg", &mut edges));
+        assert_eq!(edges, vec![("pkg".to_string(), "child".to_string())]);
+        assert_eq!(m_pop.peek(), Some(b','));
+
+        let mut m_unclosed = JsoncScanner::new(r#"{"dependencies" /*"#);
+        assert!(!parse_bun_meta_edges(&mut m_unclosed, "pkg", &mut edges));
+        let mut m_no_colon = JsoncScanner::new(r#"{"dependencies" {}}"#);
+        assert!(!parse_bun_meta_edges(&mut m_no_colon, "pkg", &mut edges));
+        let mut m_bad_sep = JsoncScanner::new(r#"{"dependencies" x{}}"#);
+        assert!(!parse_bun_meta_edges(&mut m_bad_sep, "pkg", &mut edges));
     }
 }

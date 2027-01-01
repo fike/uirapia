@@ -984,4 +984,61 @@ mod tests {
         tool_empty.description = Some(String::new());
         assert_eq!(map_cdx_tool_component(&tool_empty).description, None);
     }
+
+    #[test]
+    fn cdx_reachability_maps_direct_and_transitive_imports() {
+        let mk_vuln = |prov: ReachabilityProvenance, reachable: bool| {
+            let mut v = SbomVulnerability::new(
+                "CVE-2026-1000".to_string(),
+                "pkg:npm/lodash@4.17.20".to_string(),
+                "lodash".to_string(),
+                "4.17.20".to_string(),
+                "4.17.21".to_string(),
+                "npm".to_string(),
+                "package-lock.json".to_string(),
+                uirapia_core::Severity::High,
+                "test".to_string(),
+                reachable,
+                0.1,
+                false,
+                "a".repeat(64),
+            );
+            v.reachability_provenance = Some(prov);
+            v
+        };
+
+        let direct =
+            map_cdx_vulnerability(&mk_vuln(ReachabilityProvenance::DirectImport, true), None);
+        assert!(
+            direct
+                .analysis
+                .detail
+                .as_deref()
+                .is_some_and(|d| d.contains("directly imported"))
+        );
+        assert!(
+            direct
+                .properties
+                .iter()
+                .any(|p| p.name == "uirapia:reachable" && p.value == "true")
+        );
+
+        let transitive = map_cdx_vulnerability(
+            &mk_vuln(ReachabilityProvenance::TransitiveImport, false),
+            None,
+        );
+        assert!(
+            transitive
+                .analysis
+                .detail
+                .as_deref()
+                .is_some_and(|d| d.contains("transitive dependency"))
+        );
+        assert!(
+            transitive
+                .properties
+                .iter()
+                .any(|p| p.name == "uirapia:reachable" && p.value == "transitive")
+        );
+    }
 }

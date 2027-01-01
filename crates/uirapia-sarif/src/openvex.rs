@@ -1392,4 +1392,30 @@ mod tests {
         assert_eq!(updated.map(|s| s.status.as_str()), Some("fixed"));
         assert!(updated.and_then(|s| s.status_notes.as_deref()).is_some());
     }
+
+    #[test]
+    fn reachability_openvex_fields_maps_transitive_import_to_under_investigation() {
+        let mut vuln = SbomVulnerability::new(
+            "CVE-2026-1000".to_string(),
+            "pkg:npm/lodash@4.17.20".to_string(),
+            "lodash".to_string(),
+            "4.17.20".to_string(),
+            "4.17.21".to_string(),
+            "npm".to_string(),
+            "package-lock.json".to_string(),
+            uirapia_core::Severity::High,
+            "test".to_string(),
+            false,
+            0.1,
+            false,
+            "b".repeat(64),
+        );
+        vuln.reachability_provenance = Some(ReachabilityProvenance::TransitiveImport);
+        let (status, notes, justification, impact, action) = reachability_openvex_fields(&vuln);
+        assert_eq!(status, "under_investigation");
+        assert!(notes.is_some_and(|n| n.contains("transitively")));
+        assert!(justification.is_none());
+        assert!(impact.is_none());
+        assert!(action.is_none());
+    }
 }

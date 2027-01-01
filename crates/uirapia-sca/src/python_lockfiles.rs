@@ -527,32 +527,71 @@ struct ReqIndexState {
 }
 
 impl ReqIndexState {
+    fn record_flag_with_arg(tokens: &mut std::str::SplitWhitespace<'_>, rest: &str) -> bool {
+        if let Some(val) = rest.strip_prefix('=') {
+            !val.is_empty()
+        } else if rest.is_empty() {
+            tokens.next().is_some_and(|v| !v.is_empty())
+        } else {
+            false
+        }
+    }
+
     fn record_option(&mut self, line: &str) {
-        let trimmed = line.trim();
-        if trimmed == "--no-index" || trimmed.starts_with("--no-index ") {
-            self.has_no_index = true;
-        } else if let Some(rest) = trimmed
-            .strip_prefix("--extra-index-url")
-            .filter(|r| r.is_empty() || r.starts_with(['=', ' ', '\t']))
-        {
-            let url = rest
-                .strip_prefix('=')
-                .map_or(rest, str::trim)
-                .trim_start_matches([' ', '\t']);
-            if url.is_empty() {
-                self.has_malformed_index = true;
-            } else {
-                self.has_extra_index = true;
+        let mut tokens = line.split_whitespace();
+        while let Some(tok) = tokens.next() {
+            if tok == "--no-index" || tok.starts_with("--no-index=") {
+                self.has_no_index = true;
+            } else if let Some(rest) = tok.strip_prefix("--extra-index-url") {
+                if rest.is_empty() || rest.starts_with('=') {
+                    if Self::record_flag_with_arg(&mut tokens, rest) {
+                        self.has_extra_index = true;
+                    } else {
+                        self.has_malformed_index = true;
+                    }
+                }
+            } else if let Some(rest) = tok.strip_prefix("--find-links") {
+                if rest.is_empty() || rest.starts_with('=') {
+                    if Self::record_flag_with_arg(&mut tokens, rest) {
+                        self.has_extra_index = true;
+                    } else {
+                        self.has_malformed_index = true;
+                    }
+                }
+            } else if let Some(rest) = tok.strip_prefix("-f") {
+                let val = rest.strip_prefix('=').unwrap_or(rest);
+                if !val.is_empty()
+                    || (rest.is_empty() && tokens.next().is_some_and(|v| !v.is_empty()))
+                {
+                    self.has_extra_index = true;
+                } else {
+                    self.has_malformed_index = true;
+                }
+            } else if let Some(rest) = tok.strip_prefix("--trusted-host") {
+                if rest.is_empty() || rest.starts_with('=') {
+                    if Self::record_flag_with_arg(&mut tokens, rest) {
+                        self.has_extra_index = true;
+                    } else {
+                        self.has_malformed_index = true;
+                    }
+                }
+            } else if let Some(rest) = tok.strip_prefix("--index-url") {
+                if let Some(val) = rest.strip_prefix('=') {
+                    self.push_index_url(val);
+                } else if rest.is_empty() {
+                    let next = tokens.next().unwrap_or("");
+                    self.push_index_url(next);
+                }
+            } else if let Some(rest) = tok.strip_prefix("-i") {
+                if let Some(val) = rest.strip_prefix('=') {
+                    self.push_index_url(val);
+                } else if !rest.is_empty() {
+                    self.push_index_url(rest);
+                } else {
+                    let next = tokens.next().unwrap_or("");
+                    self.push_index_url(next);
+                }
             }
-        } else if let Some(rest) = trimmed
-            .strip_prefix("--index-url")
-            .filter(|r| r.is_empty() || r.starts_with(['=', ' ', '\t']))
-        {
-            let val = rest.strip_prefix('=').unwrap_or(rest).trim();
-            self.push_index_url(val);
-        } else if let Some(rest) = trimmed.strip_prefix("-i") {
-            let val = rest.strip_prefix('=').unwrap_or(rest).trim();
-            self.push_index_url(val);
         }
     }
 
@@ -695,8 +734,8 @@ pub(crate) fn parse_requirements_txt(file: &ScannedFile) -> Vec<ParsedDependency
     let mut parsed = Vec::new();
 
     for (line_no, line) in logical_lines {
+        index_state.record_option(&line);
         if line.starts_with('-') {
-            index_state.record_option(&line);
             continue;
         }
         if parsed.len() >= MAX_LOCKFILE_DEPENDENCIES {
@@ -1090,6 +1129,87 @@ extra = "bad"
             (
                 "multi-index",
                 "--index-url https://pypi.org/simple\n--index-url https://corp.example/simple\nrequests==2.32.3\n",
+            ),
+        ] {
+            let deps = parse_requirements_txt(&mem_file("requirements.txt", content));
+            assert_eq!(deps.len(), 1, "{label}: {deps:?}");
+            assert_eq!(
+                deps.first()
+                    .map(|d| (d.osv_eligibility, d.registry_url.as_deref())),
+                Some((OsvQueryEligibility::NonPublicLocalOrPrivate, None)),
+                "{label}"
+            );
+        }
+    }
+
+    #[test]
+    fn requirements_txt_blocks_wheelhouse_tab_and_inline_directives() {
+        let pub_hashed = parse_requirements_txt(&mem_file(
+            "requirements.txt",
+            "--index-url https://pypi.org/simple\npublic-pkg==1.0.0 --hash=sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef\n",
+        ));
+        assert_eq!(pub_hashed.len(), 1);
+        assert_eq!(
+            pub_hashed.first().map(|d| d.osv_eligibility),
+            Some(OsvQueryEligibility::VerifiedPublic)
+        );
+
+        for (label, content) in [
+            (
+                "find-links-space",
+                "--index-url https://pypi.org/simple\n--find-links ./wheels\nacme-wheel==1.0.0\n",
+            ),
+            (
+                "find-links-eq",
+                "--index-url https://pypi.org/simple\n--find-links=https://wheels.corp.example/\nacme-wheel==1.0.0\n",
+            ),
+            (
+                "find-links-empty",
+                "--index-url https://pypi.org/simple\n--find-links\nacme-wheel==1.0.0\n",
+            ),
+            (
+                "short-f-space",
+                "--index-url https://pypi.org/simple\n-f ./wheels\nacme-wheel==1.0.0\n",
+            ),
+            (
+                "short-f-inline",
+                "--index-url https://pypi.org/simple\n-f./wheels\nacme-wheel==1.0.0\n",
+            ),
+            (
+                "short-f-eq",
+                "--index-url https://pypi.org/simple\n-f=https://wheels.corp.example/simple\nacme-wheel==1.0.0\n",
+            ),
+            (
+                "trusted-host-space",
+                "--index-url https://pypi.org/simple\n--trusted-host internal.corp.example\nacme-wheel==1.0.0\n",
+            ),
+            (
+                "trusted-host-eq",
+                "--index-url https://pypi.org/simple\n--trusted-host=internal.corp.example\nacme-wheel==1.0.0\n",
+            ),
+            (
+                "trusted-host-empty",
+                "--index-url https://pypi.org/simple\n--trusted-host\nacme-wheel==1.0.0\n",
+            ),
+            (
+                "no-index-tab-find-links",
+                "--index-url https://pypi.org/simple\n--no-index\t--find-links ./wheels\nacme-secret==1.0.0\n",
+            ),
+            (
+                "inline-no-index-after-index-url",
+                "--index-url https://pypi.org/simple --no-index\nacme-secret==1.0.0\n",
+            ),
+            (
+                "inline-find-links-on-req-line",
+                "--index-url https://pypi.org/simple\nacme-secret==1.0.0 --find-links ./wheels\n",
+            ),
+            (
+                "inline-short-f-on-req-line",
+                "--index-url https://pypi.org/simple\nacme-secret==1.0.0 -f./wheels\n",
+            ),
+            (
+                "inline-trusted-host-on-req-line",
+                "--index-url https://pypi.org/simple\nacme-secret==1.0.0 --trusted-host=internal.corp.example\n",
             ),
         ] {
             let deps = parse_requirements_txt(&mem_file("requirements.txt", content));

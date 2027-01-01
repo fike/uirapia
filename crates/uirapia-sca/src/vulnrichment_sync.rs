@@ -1388,6 +1388,7 @@ mod tests {
             kev_feed_url: None,
             vulnrichment_url: Some("http://example.com/vulnrichment"),
             skip_enrichment: false,
+            privacy_policy: None,
         };
         assert!(sync_osv_advisories_with_options(&[], &opts_bad).is_err());
 
@@ -1446,6 +1447,7 @@ mod tests {
                 kev_feed_url: None,
                 vulnrichment_url: Some(&vuln_url),
                 skip_enrichment: false,
+                privacy_policy: None,
             },
         );
         let _ = handle.join();
@@ -1555,6 +1557,7 @@ mod tests {
                 kev_feed_url: None,
                 vulnrichment_url: Some(&idx_url),
                 skip_enrichment: false,
+                privacy_policy: None,
             },
         );
         let _ = handle.join();
@@ -1619,6 +1622,7 @@ mod tests {
                 kev_feed_url: None,
                 vulnrichment_url: Some(&vuln_url),
                 skip_enrichment,
+                privacy_policy: None,
             },
         );
         let _ = handle.join();

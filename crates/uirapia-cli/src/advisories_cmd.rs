@@ -10,9 +10,9 @@ use std::process::ExitCode;
 
 use rayon::prelude::*;
 use uirapia_core::{
-    DEFAULT_MAX_ADVISORY_AGE_HOURS, DEFAULT_MAX_FILE_BYTES, ScannedFile, UirapiaConfig, WalkConfig,
-    create_dir_all_no_symlink, discover_workspace_candidates, discover_workspace_root,
-    load_scanned_file, safe_write_file_atomic_no_symlink,
+    DEFAULT_MAX_ADVISORY_AGE_HOURS, DEFAULT_MAX_FILE_BYTES, OsvPrivacyPolicy, ScannedFile,
+    UirapiaConfig, WalkConfig, create_dir_all_no_symlink, discover_workspace_candidates,
+    discover_workspace_root, load_scanned_file, safe_write_file_atomic_no_symlink,
 };
 use uirapia_sca::{
     AdvisoryDbStatus, AdvisorySyncOptions, inspect_advisory_cache_with_max_age,
@@ -25,7 +25,8 @@ use crate::cli_args::{
     reject_inline_value, split_option_arg, take_value,
 };
 use crate::workspace_ctx::{
-    DEFAULT_ADVISORY_CACHE_FILENAME, ScanError, classify_oci_image_error, rebase_exclude_prefixes,
+    DEFAULT_ADVISORY_CACHE_FILENAME, ScanError, classify_oci_image_error,
+    load_image_workspace_config, rebase_exclude_prefixes,
 };
 
 const ADVISORIES_SYNC_VALUE_FLAGS: &[&str] = &[
@@ -36,6 +37,7 @@ const ADVISORIES_SYNC_VALUE_FLAGS: &[&str] = &[
     "--epss-url",
     "--kev-url",
     "--vulnrichment-url",
+    "--exclude-package",
 ];
 
 const ADVISORIES_SYNC_KNOWN_FLAGS: &[&str] = &[
@@ -46,6 +48,9 @@ const ADVISORIES_SYNC_KNOWN_FLAGS: &[&str] = &[
     "--epss-url",
     "--kev-url",
     "--vulnrichment-url",
+    "--exclude-package",
+    "--only-verified-public",
+    "--respect-goprivate",
     "--no-enrich",
     "--help",
     "-h",
@@ -82,6 +87,9 @@ OPTIONS:
     --epss-url <URL>           Override FIRST.org EPSS endpoint
     --kev-url <URL>            Override CISA KEV JSON catalog endpoint
     --vulnrichment-url <URL>   Override CISA Vulnrichment base URL (CVE 5.1) or compact .json/.json.gz index
+    --exclude-package <PAT>    Exclude `<ecosystem>:<glob>` from OSV.dev queries (repeatable)
+    --only-verified-public     Send only packages with verified public-registry provenance to OSV.dev
+    --respect-goprivate        Opt into excluding module prefixes listed in the GOPRIVATE env var
     --no-enrich                Skip EPSS, CISA KEV, and CISA Vulnrichment SSVC enrichment
     -h, --help                 Print this help message
 ";
@@ -107,20 +115,95 @@ struct SyncArgs {
     epss_url: Option<String>,
     kev_url: Option<String>,
     vulnrichment_url: Option<String>,
+    exclude_packages: Vec<String>,
+    only_verified_public: bool,
+    respect_goprivate: bool,
     no_enrich: bool,
 }
 
-fn parse_sync_args(args: &[String]) -> Result<SyncArgs, CliError> {
-    let mut target = PathBuf::from(".");
-    let mut target_set = false;
-    let mut image = None;
-    let mut output = None;
-    let mut api_url = None;
-    let mut epss_url = None;
-    let mut kev_url = None;
-    let mut vulnrichment_url = None;
-    let mut no_enrich = false;
+impl SyncArgs {
+    fn default_args() -> Self {
+        Self {
+            target: PathBuf::from("."),
+            image: None,
+            output: None,
+            api_url: None,
+            epss_url: None,
+            kev_url: None,
+            vulnrichment_url: None,
+            exclude_packages: Vec::new(),
+            only_verified_public: false,
+            respect_goprivate: false,
+            no_enrich: false,
+        }
+    }
+}
 
+fn apply_sync_flag(
+    flag: &str,
+    inline: Option<&str>,
+    args: &[String],
+    idx: &mut usize,
+    parsed: &mut SyncArgs,
+) -> Result<bool, CliError> {
+    match flag {
+        "--image" => {
+            let val = take_value(args, idx, inline, "--image", "an archive path")?;
+            parsed.image = Some(PathBuf::from(val));
+        }
+        "--output" | "-o" => {
+            let val = take_value(args, idx, inline, "--output", "a file path or `-`")?;
+            if val.is_empty() {
+                return Err(CliError::Usage(
+                    "`--output` path cannot be empty".to_string(),
+                ));
+            }
+            parsed.output = Some(val.to_string());
+        }
+        "--api-url" => {
+            parsed.api_url = Some(take_value(args, idx, inline, "--api-url", "a URL")?.to_string());
+        }
+        "--epss-url" => {
+            parsed.epss_url =
+                Some(take_value(args, idx, inline, "--epss-url", "a URL")?.to_string());
+        }
+        "--kev-url" => {
+            parsed.kev_url = Some(take_value(args, idx, inline, "--kev-url", "a URL")?.to_string());
+        }
+        "--vulnrichment-url" => {
+            parsed.vulnrichment_url =
+                Some(take_value(args, idx, inline, "--vulnrichment-url", "a URL")?.to_string());
+        }
+        "--exclude-package" => {
+            let val = take_value(
+                args,
+                idx,
+                inline,
+                "--exclude-package",
+                "an `<ecosystem>:<glob>` pattern",
+            )?;
+            parsed.exclude_packages.push(val.to_string());
+        }
+        "--only-verified-public" => {
+            reject_inline_value(flag, inline)?;
+            parsed.only_verified_public = true;
+        }
+        "--respect-goprivate" => {
+            reject_inline_value(flag, inline)?;
+            parsed.respect_goprivate = true;
+        }
+        "--no-enrich" => {
+            reject_inline_value(flag, inline)?;
+            parsed.no_enrich = true;
+        }
+        _ => return Ok(false),
+    }
+    Ok(true)
+}
+
+fn parse_sync_args(args: &[String]) -> Result<SyncArgs, CliError> {
+    let mut parsed = SyncArgs::default_args();
+    let mut target_set = false;
     let mut after_double_dash = false;
     let mut idx = 0usize;
     while let Some(arg) = args.get(idx) {
@@ -128,7 +211,7 @@ fn parse_sync_args(args: &[String]) -> Result<SyncArgs, CliError> {
             if target_set {
                 return Err(CliError::Usage(format!("unexpected extra path `{arg}`")));
             }
-            target = PathBuf::from(arg);
+            parsed.target = PathBuf::from(arg);
             target_set = true;
             idx += 1;
             continue;
@@ -139,74 +222,30 @@ fn parse_sync_args(args: &[String]) -> Result<SyncArgs, CliError> {
             continue;
         }
         let (flag, inline) = split_option_arg(arg);
-        match flag {
-            "--image" => {
-                let val = take_value(args, &mut idx, inline, "--image", "an archive path")?;
-                image = Some(PathBuf::from(val));
-            }
-            "--output" | "-o" => {
-                let val = take_value(args, &mut idx, inline, "--output", "a file path or `-`")?;
-                if val.is_empty() {
-                    return Err(CliError::Usage(
-                        "`--output` path cannot be empty".to_string(),
-                    ));
-                }
-                output = Some(val.to_string());
-            }
-            "--api-url" => {
-                let val = take_value(args, &mut idx, inline, "--api-url", "a URL")?;
-                api_url = Some(val.to_string());
-            }
-            "--epss-url" => {
-                let val = take_value(args, &mut idx, inline, "--epss-url", "a URL")?;
-                epss_url = Some(val.to_string());
-            }
-            "--kev-url" => {
-                let val = take_value(args, &mut idx, inline, "--kev-url", "a URL")?;
-                kev_url = Some(val.to_string());
-            }
-            "--vulnrichment-url" => {
-                let val = take_value(args, &mut idx, inline, "--vulnrichment-url", "a URL")?;
-                vulnrichment_url = Some(val.to_string());
-            }
-            "--no-enrich" => {
-                reject_inline_value(flag, inline)?;
-                no_enrich = true;
-            }
-            other if other.starts_with('-') && other != "-" => {
+        if !apply_sync_flag(flag, inline, args, &mut idx, &mut parsed)? {
+            if flag.starts_with('-') && flag != "-" {
                 return Err(CliError::Usage(format_unknown_option(
                     "`advisories sync` option",
-                    other,
+                    flag,
                     ADVISORIES_SYNC_KNOWN_FLAGS,
                 )));
             }
-            _ => {
-                if target_set {
-                    return Err(CliError::Usage(format!("unexpected extra path `{arg}`")));
-                }
-                target = PathBuf::from(arg);
-                target_set = true;
+            if target_set {
+                return Err(CliError::Usage(format!("unexpected extra path `{arg}`")));
             }
+            parsed.target = PathBuf::from(arg);
+            target_set = true;
         }
         idx += 1;
     }
 
-    if target_set && image.is_some() {
+    if target_set && parsed.image.is_some() {
         return Err(CliError::Usage(
             "cannot combine positional `[PATH]` with `--image <ARCHIVE>`".to_string(),
         ));
     }
 
-    Ok(SyncArgs {
-        target,
-        image,
-        output,
-        api_url,
-        epss_url,
-        kev_url,
-        vulnrichment_url,
-        no_enrich,
-    })
+    Ok(parsed)
 }
 
 #[derive(Debug)]
@@ -527,6 +566,37 @@ fn format_enrichment_summary(report: &uirapia_sca::OsvSyncReport) -> String {
     )
 }
 
+fn format_skipped_note(skipped_non_public: usize, skipped_by_policy: usize) -> String {
+    match (skipped_non_public, skipped_by_policy) {
+        (0, 0) => String::new(),
+        (n, 0) => format!(" ({n} non-public skipped)"),
+        (0, p) => format!(" ({p} excluded by policy skipped)"),
+        (n, p) => format!(" ({n} non-public, {p} excluded by policy skipped)"),
+    }
+}
+
+fn build_privacy_policy(
+    repo_cfg: &UirapiaConfig,
+    parsed: &SyncArgs,
+) -> Result<OsvPrivacyPolicy, CliError> {
+    let mut policy = OsvPrivacyPolicy::from_advisories_config(&repo_cfg.advisories)
+        .map_err(|e| CliError::Usage(e.to_string()))?;
+    policy
+        .with_extra_excludes(&parsed.exclude_packages)
+        .map_err(|e| CliError::Usage(e.to_string()))?;
+    if parsed.only_verified_public {
+        policy.set_only_verified_public(true);
+    }
+    if (repo_cfg.advisories.respect_goprivate || parsed.respect_goprivate)
+        && let Some(raw_goprivate) = env::var("GOPRIVATE").ok().filter(|v| !v.trim().is_empty())
+    {
+        policy
+            .with_goprivate(&raw_goprivate)
+            .map_err(|e| CliError::Usage(e.to_string()))?;
+    }
+    Ok(policy)
+}
+
 fn write_sync_output(
     output: Option<String>,
     ws_root: &std::path::Path,
@@ -535,14 +605,10 @@ fn write_sync_output(
 ) -> Result<(), CliError> {
     let json = serde_json::to_string_pretty(&report.advisories)
         .map_err(|e| CliError::Engine(format!("failed serializing advisories JSON: {e}")))?;
-    let skipped_note = if report.skipped_non_public_packages > 0 {
-        format!(
-            " ({} non-public skipped)",
-            report.skipped_non_public_packages
-        )
-    } else {
-        String::new()
-    };
+    let skipped_note = format_skipped_note(
+        report.skipped_non_public_packages,
+        report.skipped_by_policy_packages,
+    );
     let enrich_summary = format_enrichment_summary(report);
 
     if output.as_deref() == Some("-") {
@@ -584,6 +650,12 @@ fn write_sync_output(
             dest.display()
         );
     }
+    if report.unique_packages_queried == 0 && report.skipped_non_public_packages > 0 {
+        let _ = writeln!(
+            io::stderr(),
+            "uirapia advisories sync: note: all candidate packages were skipped as non-public; if using a corporate proxy/mirror for public packages, configure `[advisories].public_registries` in uirapia.toml"
+        );
+    }
     Ok(())
 }
 
@@ -609,14 +681,6 @@ fn cmd_advisories_sync(args: &[String]) -> Result<ExitCode, CliError> {
     }
     let parsed = parse_sync_args(args)?;
 
-    let sync_opts = AdvisorySyncOptions {
-        osv_api_url: parsed.api_url.as_deref(),
-        epss_api_url: parsed.epss_url.as_deref(),
-        kev_feed_url: parsed.kev_url.as_deref(),
-        vulnrichment_url: parsed.vulnrichment_url.as_deref(),
-        skip_enrichment: parsed.no_enrich,
-    };
-
     let (ws_root, report, source_label) = if let Some(archive_path) = &parsed.image {
         if !archive_path.is_file() {
             return Err(CliError::Usage(format!(
@@ -624,6 +688,19 @@ fn cmd_advisories_sync(args: &[String]) -> Result<ExitCode, CliError> {
                 archive_path.display()
             )));
         }
+        let repo_cfg = load_image_workspace_config(archive_path).map_err(|err| match err {
+            ScanError::ConfigOrInput(m) => CliError::Usage(m),
+            ScanError::Engine(m) => CliError::Engine(m),
+        })?;
+        let privacy_policy = build_privacy_policy(&repo_cfg, &parsed)?;
+        let sync_opts = AdvisorySyncOptions {
+            osv_api_url: parsed.api_url.as_deref(),
+            epss_api_url: parsed.epss_url.as_deref(),
+            kev_feed_url: parsed.kev_url.as_deref(),
+            vulnrichment_url: parsed.vulnrichment_url.as_deref(),
+            skip_enrichment: parsed.no_enrich,
+            privacy_policy: Some(&privacy_policy),
+        };
         let ws_root = env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
         let report =
             sync_image_osv_advisories_with_options(archive_path, &sync_opts).map_err(|err| {
@@ -646,6 +723,15 @@ fn cmd_advisories_sync(args: &[String]) -> Result<ExitCode, CliError> {
         let ws_root = discover_workspace_root(&parsed.target);
         let repo_cfg =
             UirapiaConfig::load_from_root(&ws_root).map_err(|e| CliError::Usage(e.to_string()))?;
+        let privacy_policy = build_privacy_policy(&repo_cfg, &parsed)?;
+        let sync_opts = AdvisorySyncOptions {
+            osv_api_url: parsed.api_url.as_deref(),
+            epss_api_url: parsed.epss_url.as_deref(),
+            kev_feed_url: parsed.kev_url.as_deref(),
+            vulnrichment_url: parsed.vulnrichment_url.as_deref(),
+            skip_enrichment: parsed.no_enrich,
+            privacy_policy: Some(&privacy_policy),
+        };
         let max_file_bytes = repo_cfg
             .scan
             .max_file_bytes
@@ -696,6 +782,11 @@ mod tests {
             "--epss-url=https://api.first.org/data/v1/epss",
             "--kev-url=https://www.cisa.gov/kev.json",
             "--vulnrichment-url=https://raw.githubusercontent.com/cisagov/vulnrichment/develop",
+            "--exclude-package=npm:@acme/*",
+            "--exclude-package",
+            "go:github.com/acme/*",
+            "--only-verified-public",
+            "--respect-goprivate",
             "--no-enrich",
         ]
         .into_iter()
@@ -710,6 +801,12 @@ mod tests {
                 ok.vulnrichment_url.as_deref(),
                 Some("https://raw.githubusercontent.com/cisagov/vulnrichment/develop")
             );
+            assert_eq!(
+                ok.exclude_packages,
+                vec!["npm:@acme/*", "go:github.com/acme/*"]
+            );
+            assert!(ok.only_verified_public);
+            assert!(ok.respect_goprivate);
             assert!(ok.no_enrich);
             assert_eq!(ok.target, PathBuf::from("."));
         }
@@ -723,6 +820,9 @@ mod tests {
             vec!["--epss-url"],
             vec!["--kev-url"],
             vec!["--vulnrichment-url"],
+            vec!["--exclude-package"],
+            vec!["--only-verified-public=true"],
+            vec!["--respect-goprivate=true"],
             vec!["--no-enrich=true"],
             vec!["--bogus"],
             vec!["a", "b"],
@@ -843,10 +943,20 @@ mod tests {
             over_hr.contains("Sync recommended: true (run 'uirapia advisories sync \"my app\"')")
         );
 
-        let future =
-            format_advisory_status_text(&base_status(true, None, true), 168, Path::new("."));
         assert!(
-            future.contains("stale (3 cached record(s), unknown age / future mtime, limit 168h)")
+            format_advisory_status_text(&base_status(true, None, true), 168, Path::new("."))
+                .contains("stale (3 cached record(s), unknown age / future mtime, limit 168h)")
+        );
+    }
+
+    #[test]
+    fn format_skipped_note_covers_all_combinations() {
+        assert_eq!(format_skipped_note(0, 0), "");
+        assert_eq!(format_skipped_note(3, 0), " (3 non-public skipped)");
+        assert_eq!(format_skipped_note(0, 2), " (2 excluded by policy skipped)");
+        assert_eq!(
+            format_skipped_note(3, 2),
+            " (3 non-public, 2 excluded by policy skipped)"
         );
     }
 
@@ -858,6 +968,7 @@ mod tests {
             lockfiles_scanned: 1,
             unique_packages_queried: 1,
             skipped_non_public_packages: 0,
+            skipped_by_policy_packages: 0,
             epss_enriched_count: 0,
             kev_enriched_count: 0,
             ssvc_enriched_count: 0,

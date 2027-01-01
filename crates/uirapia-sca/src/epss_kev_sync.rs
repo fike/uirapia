@@ -35,6 +35,7 @@ pub struct AdvisorySyncOptions<'a> {
     pub kev_feed_url: Option<&'a str>,
     pub vulnrichment_url: Option<&'a str>,
     pub skip_enrichment: bool,
+    pub privacy_policy: Option<&'a uirapia_core::OsvPrivacyPolicy>,
 }
 
 /// Per-feed enrichment outcome reported in [`crate::OsvSyncReport`], distinguishing feeds that
@@ -589,6 +590,7 @@ mod tests {
             kev_feed_url: None,
             vulnrichment_url: None,
             skip_enrichment: false,
+            privacy_policy: None,
         };
         assert!(sync_osv_advisories_with_options(&[], &opts_epss).is_err());
 
@@ -598,6 +600,7 @@ mod tests {
             kev_feed_url: Some("http://example.com/kev.json"),
             vulnrichment_url: None,
             skip_enrichment: false,
+            privacy_policy: None,
         };
         assert!(sync_osv_advisories_with_options(&[], &opts_kev).is_err());
     }
@@ -628,6 +631,7 @@ mod tests {
             kev_feed_url: Some(&kev_url),
             vulnrichment_url: None,
             skip_enrichment: false,
+            privacy_policy: None,
         };
         let res = sync_osv_advisories_with_options(&files, &opts);
         let _ = handle.join();
@@ -708,6 +712,7 @@ mod tests {
             kev_feed_url: Some(&kev_url),
             vulnrichment_url: None,
             skip_enrichment: true,
+            privacy_policy: None,
         };
         let res = sync_osv_advisories_with_options(&files, &opts);
         let _ = handle.join();
@@ -744,6 +749,7 @@ mod tests {
             kev_feed_url: None,
             vulnrichment_url: None,
             skip_enrichment: false,
+            privacy_policy: None,
         };
         let res = sync_osv_advisories_with_options(&files, &opts);
         let _ = handle.join();
@@ -855,6 +861,7 @@ mod tests {
                 kev_feed_url: None,
                 vulnrichment_url: None,
                 skip_enrichment: false,
+                privacy_policy: None,
             },
         );
         let _ = h1.join();
@@ -879,6 +886,7 @@ mod tests {
                 kev_feed_url: Some(&kev_url_2),
                 vulnrichment_url: None,
                 skip_enrichment: false,
+                privacy_policy: None,
             },
         );
         let _ = h2.join();

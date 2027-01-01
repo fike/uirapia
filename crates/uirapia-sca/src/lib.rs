@@ -2297,7 +2297,8 @@ end
             version: "4.17.20".to_string(),
             ecosystem: "npm",
             pos: uirapia_core::SourcePosition::from_1_based(1, 1),
-            osv_eligibility: crate::lockfiles::OsvQueryEligibility::Public,
+            osv_eligibility: crate::lockfiles::OsvQueryEligibility::VerifiedPublic,
+            registry_url: None,
         };
         let mk_adv = |kev: Option<bool>| AdvisoryEntry {
             package: "lodash".to_string(),

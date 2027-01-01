@@ -11,6 +11,7 @@ mod fingerprint;
 mod fs_safe;
 mod model;
 mod omnibor;
+mod privacy;
 mod purl;
 mod sanitize;
 mod sbom;
@@ -61,6 +62,11 @@ pub use omnibor::{
     ArtifactDigests, OMNIBOR_GITOID_SHA256_PREFIX, StreamingArtifactHasher,
     compute_artifact_digests_bytes, compute_omnibor_gitoid_bytes, compute_sha256_hex_bytes,
     is_valid_omnibor_gitoid,
+};
+pub use privacy::{
+    MAX_EXCLUDE_PATTERNS, MAX_PATTERN_BYTES, MAX_PUBLIC_REGISTRIES, MAX_WILDCARDS_PER_PATTERN,
+    OsvPrivacyPolicy, PackageExcludeRule, PrivacyEcosystem, PublicRegistryPrefix,
+    match_package_glob, parse_goprivate_patterns, parse_https_url_host_port_path,
 };
 pub use purl::{ParsedCpe, ParsedPurl, build_purl, parse_cpe23, parse_purl};
 pub use sanitize::{

@@ -2,14 +2,13 @@
 
 //! Subcommand handler and streaming pipeline glue for `uirapia image`.
 
-use std::env;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 use uirapia_core::{
-    Baseline, LineIndex, SbomComponentType, ScannedFile, Severity, SsvcDecision, UirapiaConfig,
-    discover_workspace_root, sanitize_terminal_text,
+    Baseline, LineIndex, SbomComponentType, ScannedFile, Severity, SsvcDecision,
+    sanitize_terminal_text,
 };
 use uirapia_sarif::discover_vex_files;
 
@@ -22,8 +21,8 @@ use crate::scan_engine::{
     AibomMode, ChainsMode, ScanReport, VendorVexMode, finalize_with_vex_and_ssvc,
 };
 use crate::workspace_ctx::{
-    ScanError, all_builtin_rules, classify_oci_image_error, resolve_default_advisory_db,
-    resolve_default_baseline,
+    ScanError, all_builtin_rules, classify_oci_image_error, load_image_workspace_config,
+    resolve_default_advisory_db, resolve_default_baseline,
 };
 use crate::{CliError, OutputFormat, write_scan_report};
 
@@ -100,22 +99,6 @@ pub(crate) struct ImageCmdReport {
     pub(crate) scan: ScanReport,
     pub(crate) layers_scanned: usize,
     pub(crate) packages_inventoried: usize,
-}
-
-fn load_image_workspace_config(archive: &Path) -> Result<UirapiaConfig, ScanError> {
-    if let Some(parent) = archive.parent().filter(|p| !p.as_os_str().is_empty()) {
-        let parent_root = discover_workspace_root(parent);
-        if parent_root.join("uirapia.toml").is_file() {
-            return UirapiaConfig::load_from_root(&parent_root)
-                .map_err(|e| ScanError::ConfigOrInput(e.to_string()));
-        }
-    }
-    if let Ok(cwd) = env::current_dir() {
-        let cwd_root = discover_workspace_root(&cwd);
-        return UirapiaConfig::load_from_root(&cwd_root)
-            .map_err(|e| ScanError::ConfigOrInput(e.to_string()));
-    }
-    Ok(UirapiaConfig::default())
 }
 
 pub(crate) fn execute_image_scan(inv: &ImageScanInvocation) -> Result<ImageCmdReport, ScanError> {

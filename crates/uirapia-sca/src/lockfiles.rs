@@ -115,8 +115,9 @@ pub(crate) fn resolve_direct_ancestors(
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum OsvQueryEligibility {
+    VerifiedPublic,
     #[default]
-    Public,
+    UnknownOrigin,
     NonPublicLocalOrPrivate,
 }
 
@@ -128,6 +129,7 @@ pub(crate) struct ParsedDependency {
     pub(crate) ecosystem: &'static str,
     pub(crate) pos: SourcePosition,
     pub(crate) osv_eligibility: OsvQueryEligibility,
+    pub(crate) registry_url: Option<String>,
 }
 
 /// Returns `true` when `rel_path` matches a supported lockfile or dependency manifest filename.
@@ -286,6 +288,15 @@ fn extract_toml_dep_names_from_array_chunk(
     }
 }
 
+fn extract_cargo_registry_url(source: &str) -> Option<String> {
+    let trimmed = source.trim();
+    let raw_url = trimmed
+        .strip_prefix("registry+")
+        .or_else(|| trimmed.strip_prefix("sparse+"))?;
+    uirapia_core::parse_https_url_host_port_path(raw_url)?;
+    Some(raw_url.to_string())
+}
+
 fn flush_toml_pkg_graph(
     graph: &mut ParsedLockfile,
     ecosystem: &'static str,
@@ -314,16 +325,19 @@ fn flush_toml_pkg_graph(
         for child in &deps_list {
             push_edge(&mut graph.edges, &name, child);
         }
-        // Cargo.lock records `source` only for registry/git crates; workspace/path
-        // members omit it, while poetry.lock/uv.lock omit `source` for public PyPI.
-        let osv_eligibility = if ecosystem == "cargo" {
+        // Cargo.lock records `source` for registry/git crates while workspace/path members omit it.
+        // Non-cargo TOML lockfiles are classified in dedicated parsers (`#512`).
+        let (osv_eligibility, registry_url) = if ecosystem == "cargo" {
             if source.as_deref().is_some_and(is_crates_io_source) {
-                OsvQueryEligibility::Public
+                (OsvQueryEligibility::VerifiedPublic, None)
             } else {
-                OsvQueryEligibility::NonPublicLocalOrPrivate
+                (
+                    OsvQueryEligibility::NonPublicLocalOrPrivate,
+                    source.as_deref().and_then(extract_cargo_registry_url),
+                )
             }
         } else {
-            OsvQueryEligibility::Public
+            (OsvQueryEligibility::UnknownOrigin, None)
         };
         graph.deps.push(ParsedDependency {
             name,
@@ -332,6 +346,7 @@ fn flush_toml_pkg_graph(
             ecosystem,
             pos: SourcePosition::from_1_based(line, 1),
             osv_eligibility,
+            registry_url,
         });
     } else {
         *pkg_name = None;
@@ -606,7 +621,8 @@ fn collect_npm_deps_tree(
                 version: ver.to_string(),
                 ecosystem: "npm",
                 pos: lookup_indexed_pos(file, offsets, pkg_name, ver),
-                osv_eligibility: OsvQueryEligibility::Public,
+                osv_eligibility: OsvQueryEligibility::UnknownOrigin,
+                registry_url: None,
             });
         }
         if let Some(nested) = entry.get("dependencies").and_then(Value::as_object) {
@@ -687,7 +703,8 @@ fn parse_package_lock_json_graph(file: &ScannedFile) -> ParsedLockfile {
                     version: ver.to_string(),
                     ecosystem: "npm",
                     pos: lookup_indexed_pos(file, &offsets, key, ver),
-                    osv_eligibility: OsvQueryEligibility::Public,
+                    osv_eligibility: OsvQueryEligibility::UnknownOrigin,
+                    registry_url: None,
                 });
             }
         }
@@ -728,7 +745,8 @@ fn parse_requirements_txt(file: &ScannedFile) -> Vec<ParsedDependency> {
                 version: ver.to_string(),
                 ecosystem: "pypi",
                 pos: SourcePosition::from_1_based(line_no, 1),
-                osv_eligibility: OsvQueryEligibility::Public,
+                osv_eligibility: OsvQueryEligibility::UnknownOrigin,
+                registry_url: None,
             });
         }
     }
@@ -886,7 +904,8 @@ fn parse_go_mod(file: &ScannedFile) -> Vec<ParsedDependency> {
             version: final_ver,
             ecosystem: "go",
             pos: final_pos,
-            osv_eligibility: OsvQueryEligibility::Public,
+            osv_eligibility: OsvQueryEligibility::UnknownOrigin,
+            registry_url: None,
         });
     }
     out
@@ -1087,7 +1106,8 @@ fn parse_maven_pom_xml(file: &ScannedFile) -> Vec<ParsedDependency> {
                             version: resolved_ver,
                             ecosystem: "maven",
                             pos: file.line_index.position_at_byte(&file.content, ver_off),
-                            osv_eligibility: OsvQueryEligibility::Public,
+                            osv_eligibility: OsvQueryEligibility::UnknownOrigin,
+                            registry_url: None,
                         });
                     }
                     in_dep = false;
@@ -1148,7 +1168,8 @@ fn parse_gradle_build(file: &ScannedFile) -> Vec<ParsedDependency> {
                         version: ver.trim().to_string(),
                         ecosystem: "maven",
                         pos: SourcePosition::from_1_based(line_no, 1),
-                        osv_eligibility: OsvQueryEligibility::Public,
+                        osv_eligibility: OsvQueryEligibility::UnknownOrigin,
+                        registry_url: None,
                     });
                 }
                 let _ = parts.next();
@@ -1215,7 +1236,8 @@ fn parse_composer_lock_graph(file: &ScannedFile) -> ParsedLockfile {
                 version: ver.to_string(),
                 ecosystem: "packagist",
                 pos,
-                osv_eligibility: OsvQueryEligibility::Public,
+                osv_eligibility: OsvQueryEligibility::UnknownOrigin,
+                registry_url: None,
             });
         }
     }
@@ -1254,7 +1276,8 @@ fn parse_conanfile_txt(file: &ScannedFile) -> Vec<ParsedDependency> {
                     version: clean_ver.to_string(),
                     ecosystem: "cpp",
                     pos: SourcePosition::from_1_based(line_no, 1),
-                    osv_eligibility: OsvQueryEligibility::Public,
+                    osv_eligibility: OsvQueryEligibility::UnknownOrigin,
+                    registry_url: None,
                 });
             }
         }
@@ -1349,7 +1372,8 @@ fn parse_vcpkg_json(file: &ScannedFile) -> Vec<ParsedDependency> {
                     version: ovr_ver.clone(),
                     ecosystem: "cpp",
                     pos: *ovr_pos,
-                    osv_eligibility: OsvQueryEligibility::Public,
+                    osv_eligibility: OsvQueryEligibility::UnknownOrigin,
+                    registry_url: None,
                 });
             } else if let Some(ver) = declared_ver {
                 emitted.insert(name.to_string());
@@ -1359,7 +1383,8 @@ fn parse_vcpkg_json(file: &ScannedFile) -> Vec<ParsedDependency> {
                     version: ver.to_string(),
                     ecosystem: "cpp",
                     pos,
-                    osv_eligibility: OsvQueryEligibility::Public,
+                    osv_eligibility: OsvQueryEligibility::UnknownOrigin,
+                    registry_url: None,
                 });
             }
         }
@@ -1375,7 +1400,8 @@ fn parse_vcpkg_json(file: &ScannedFile) -> Vec<ParsedDependency> {
                 version: ver,
                 ecosystem: "cpp",
                 pos,
-                osv_eligibility: OsvQueryEligibility::Public,
+                osv_eligibility: OsvQueryEligibility::UnknownOrigin,
+                registry_url: None,
             });
         }
     }
@@ -1441,7 +1467,8 @@ fn parse_gemfile_lock_graph(file: &ScannedFile) -> ParsedLockfile {
                 version: clean_ver.to_string(),
                 ecosystem: "rubygems",
                 pos: SourcePosition::from_1_based(line_no, 1),
-                osv_eligibility: OsvQueryEligibility::Public,
+                osv_eligibility: OsvQueryEligibility::UnknownOrigin,
+                registry_url: None,
             });
         }
     }
@@ -1641,7 +1668,7 @@ replace (
         let pub_deps = parse_toml_pkg_lock(&mem_file("Cargo.lock", cargo_public), "cargo");
         assert_eq!(
             pub_deps.first().map(|d| d.osv_eligibility),
-            Some(OsvQueryEligibility::Public)
+            Some(OsvQueryEligibility::VerifiedPublic)
         );
     }
 

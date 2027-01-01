@@ -721,6 +721,333 @@ source = "sparse+https://index.crates.io/"
     }
 }
 
+fn spawn_osv_capture_server(
+    result_count: usize,
+) -> Option<(
+    std::net::SocketAddr,
+    std::sync::Arc<std::sync::Mutex<String>>,
+    thread::JoinHandle<()>,
+)> {
+    use std::io::Read as _;
+    use std::sync::{Arc, Mutex};
+
+    let listener = TcpListener::bind("127.0.0.1:0").ok()?;
+    let addr = listener.local_addr().ok()?;
+    let captured = Arc::new(Mutex::new(String::new()));
+    let cap_clone = Arc::clone(&captured);
+    let handle = thread::spawn(move || {
+        if let Some(mut stream) = accept_with_timeout(&listener, std::time::Duration::from_secs(2))
+        {
+            let mut raw = Vec::new();
+            let mut buf = [0u8; 4096];
+            loop {
+                match stream.read(&mut buf) {
+                    Ok(0) | Err(_) => break,
+                    Ok(n) => {
+                        raw.extend_from_slice(buf.get(..n).unwrap_or_default());
+                        let text = String::from_utf8_lossy(&raw);
+                        if let Some((hdr, body)) = text.split_once("\r\n\r\n") {
+                            let content_len = hdr
+                                .lines()
+                                .find_map(|l| {
+                                    let (k, v) = l.split_once(':')?;
+                                    k.trim()
+                                        .eq_ignore_ascii_case("content-length")
+                                        .then(|| v.trim().parse::<usize>().ok())?
+                                })
+                                .unwrap_or(0);
+                            if body.len() >= content_len {
+                                if let Ok(mut guard) = cap_clone.lock() {
+                                    *guard = body.to_string();
+                                }
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+            let entries = vec!["{}"; result_count].join(",");
+            let body = format!("{{\"results\":[{entries}]}}");
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        }
+    });
+    Some((addr, captured, handle))
+}
+
+fn write_privacy_policy_fixture(dir: &std::path::Path) {
+    let cfg = "[advisories]\nexclude_packages = [\"cargo:acme-*\"]\npublic_registries = [\"https://cargo.corp.example/index\"]\n";
+    let cargo_lock = r#"version = 4
+
+[[package]]
+name = "serde"
+version = "1.0.200"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+
+[[package]]
+name = "mirror-crate"
+version = "0.5.0"
+source = "registry+https://cargo.corp.example/index"
+
+[[package]]
+name = "acme-internal"
+version = "0.1.0"
+source = "registry+https://cargo.corp.example/index"
+
+[[package]]
+name = "priv-git"
+version = "0.2.0"
+source = "git+https://git.corp.example/priv.git?rev=123#123"
+"#;
+    let go_mod = "module example.org/app\n\nrequire (\n\tgithub.com/acme/svc v1.2.3\n\tgolang.org/x/crypto v0.25.0\n)\n";
+    let pkg_lock = r#"{"packages":{"node_modules/lodash":{"version":"4.17.20"}}}"#;
+    assert!(fs::write(dir.join("uirapia.toml"), cfg).is_ok());
+    assert!(fs::write(dir.join("Cargo.lock"), cargo_lock).is_ok());
+    assert!(fs::write(dir.join("go.mod"), go_mod).is_ok());
+    assert!(fs::write(dir.join("package-lock.json"), pkg_lock).is_ok());
+}
+
+#[test]
+fn cli_advisories_sync_enforces_privacy_policy_and_goprivate() {
+    let Ok(dir) = TempDir::new() else {
+        return;
+    };
+    write_privacy_policy_fixture(dir.path());
+
+    // 1. Combined config + CLI `--exclude-package` + opt-in `--respect-goprivate`.
+    let Some((addr1, cap1, h1)) = spawn_osv_capture_server(3) else {
+        return;
+    };
+    let url1 = format!("http://{addr1}/v1");
+    let out1 = Command::new(uirapia_bin())
+        .args([
+            "advisories",
+            "sync",
+            "--api-url",
+            &url1,
+            "--exclude-package",
+            "npm:lodash",
+            "--respect-goprivate",
+        ])
+        .env("GOPRIVATE", "github.com/acme")
+        .arg(dir.path())
+        .output();
+    let _ = h1.join();
+    assert!(out1.is_ok());
+    if let Ok(out) = out1 {
+        assert!(
+            out.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("3 package(s) (1 non-public, 3 excluded by policy skipped)"),
+            "{stderr}"
+        );
+        assert!(
+            !stderr.contains("[advisories].public_registries"),
+            "unexpected mirror hint when some packages were queried: {stderr}"
+        );
+        for private_pkg in ["acme-internal", "github.com/acme/svc", "priv-git", "lodash"] {
+            assert!(
+                !stderr.contains(private_pkg),
+                "stderr leaked `{private_pkg}`: {stderr}"
+            );
+        }
+        let sent = cap1.lock().map(|g| g.clone()).unwrap_or_default();
+        assert!(sent.contains("\"serde\""), "{sent}");
+        assert!(sent.contains("\"mirror-crate\""), "{sent}");
+        assert!(sent.contains("\"golang.org/x/crypto\""), "{sent}");
+        for blocked in ["acme-internal", "github.com/acme/svc", "priv-git", "lodash"] {
+            assert!(
+                !sent.contains(blocked),
+                "OSV request leaked `{blocked}`: {sent}"
+            );
+        }
+    }
+
+    // 2. `--only-verified-public` skips `UnknownOrigin` (`golang.org/x/crypto`, `lodash`).
+    let Some((addr2, cap2, h2)) = spawn_osv_capture_server(2) else {
+        return;
+    };
+    let url2 = format!("http://{addr2}/v1");
+    let out2 = Command::new(uirapia_bin())
+        .args([
+            "advisories",
+            "sync",
+            "--api-url",
+            &url2,
+            "--only-verified-public",
+            "--respect-goprivate",
+        ])
+        .env("GOPRIVATE", "github.com/acme")
+        .arg(dir.path())
+        .output();
+    let _ = h2.join();
+    assert!(out2.is_ok());
+    if let Ok(out) = out2 {
+        assert!(out.status.success());
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("2 package(s) (3 non-public, 2 excluded by policy skipped)"),
+            "{stderr}"
+        );
+        let sent = cap2.lock().map(|g| g.clone()).unwrap_or_default();
+        assert!(sent.contains("\"serde\""), "{sent}");
+        assert!(sent.contains("\"mirror-crate\""), "{sent}");
+        assert!(!sent.contains("lodash"), "{sent}");
+        assert!(!sent.contains("golang.org/x/crypto"), "{sent}");
+    }
+}
+
+#[test]
+fn cli_advisories_sync_emits_mirror_hint_and_rejects_bad_pattern() {
+    // When every package is skipped as non-public, emit the corporate-mirror hint on stderr.
+    let Ok(mirror_dir) = TempDir::new() else {
+        return;
+    };
+    assert!(
+        fs::write(
+            mirror_dir.path().join("Cargo.lock"),
+            "[[package]]\nname = \"mirrored\"\nversion = \"1.0.0\"\nsource = \"registry+https://proxy.corp.example/index\"\n"
+        )
+        .is_ok()
+    );
+    let out3 = Command::new(uirapia_bin())
+        .args(["advisories", "sync", "--api-url", "http://127.0.0.1:9/v1"])
+        .arg(mirror_dir.path())
+        .output();
+    assert!(out3.is_ok());
+    if let Ok(out) = out3 {
+        assert!(out.status.success());
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("[advisories].public_registries"),
+            "expected mirror hint in stderr: {stderr}"
+        );
+        assert!(!stderr.contains("mirrored"), "{stderr}");
+    }
+
+    // Empty workspace (0 queried, 0 skipped) must NOT emit the corporate-mirror hint.
+    let Ok(empty_dir) = TempDir::new() else {
+        return;
+    };
+    let out_empty = Command::new(uirapia_bin())
+        .args(["advisories", "sync", "--api-url", "http://127.0.0.1:9/v1"])
+        .arg(empty_dir.path())
+        .output();
+    assert!(out_empty.is_ok());
+    if let Ok(out) = out_empty {
+        assert!(out.status.success());
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            !stderr.contains("[advisories].public_registries"),
+            "unexpected mirror hint on empty workspace: {stderr}"
+        );
+    }
+
+    // Invalid `--exclude-package` fails closed with exit 2.
+    let out_bad = Command::new(uirapia_bin())
+        .args(["advisories", "sync", "--exclude-package", "nmp:@acme/*"])
+        .arg(mirror_dir.path())
+        .output();
+    assert!(out_bad.is_ok_and(|o| o.status.code() == Some(2)));
+}
+
+#[test]
+fn cli_advisories_sync_image_loads_config_and_fails_closed_on_symlink() {
+    let Ok(dir) = TempDir::new() else {
+        return;
+    };
+    let cargo_lock = "[[package]]\nname = \"priv-crate\"\nversion = \"0.1.0\"\n\n[[package]]\nname = \"serde\"\nversion = \"1.0.200\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n";
+    let apk_db = "P:acme-agent\no:acme-src\nV:1.0.0\n\nP:openssl\nV:3.0.13-r0\n\n";
+    let os_release = "ID=alpine\nVERSION_ID=3.20.0\n";
+    let layer = build_ustar_tar(&[
+        ("etc/os-release", os_release.as_bytes()),
+        ("lib/apk/db/installed", apk_db.as_bytes()),
+        ("app/Cargo.lock", cargo_lock.as_bytes()),
+    ]);
+    let manifest = br#"[{"Config":"cfg.json","RepoTags":["demo:1"],"Layers":["l1.tar"]}]"#;
+    let outer = build_ustar_tar(&[
+        ("l1.tar", &layer),
+        ("cfg.json", br"{}"),
+        ("manifest.json", manifest),
+    ]);
+    let archive = dir.path().join("app.tar");
+    assert!(fs::write(&archive, outer).is_ok());
+    assert!(
+        fs::write(
+            dir.path().join("uirapia.toml"),
+            "[advisories]\nexclude_packages = [\"apk:acme-src\"]\n"
+        )
+        .is_ok()
+    );
+
+    let Some((addr, cap, handle)) = spawn_osv_capture_server(2) else {
+        return;
+    };
+    let api_url = format!("http://{addr}/v1");
+    let sync_out = Command::new(uirapia_bin())
+        .args(["advisories", "sync", "--image"])
+        .arg(&archive)
+        .args(["--api-url", &api_url, "--output", "-"])
+        .output();
+    let _ = handle.join();
+    assert!(sync_out.is_ok());
+    if let Ok(out) = sync_out {
+        assert!(
+            out.status.success(),
+            "stderr: {}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(
+            stderr.contains("2 package(s) (1 non-public, 1 excluded by policy skipped)"),
+            "{stderr}"
+        );
+        let sent = cap.lock().map(|g| g.clone()).unwrap_or_default();
+        assert!(sent.contains("\"serde\""), "{sent}");
+        assert!(sent.contains("\"openssl\""), "{sent}");
+        assert!(!sent.contains("acme-src"), "{sent}");
+        assert!(!sent.contains("acme-agent"), "{sent}");
+        assert!(!sent.contains("priv-crate"), "{sent}");
+        assert!(!stderr.contains("acme-src"), "{stderr}");
+        assert!(!stderr.contains("priv-crate"), "{stderr}");
+    }
+
+    #[cfg(unix)]
+    {
+        let Ok(sym_dir) = TempDir::new() else {
+            return;
+        };
+        let sym_archive = sym_dir.path().join("app.tar");
+        assert!(fs::copy(&archive, &sym_archive).is_ok());
+        assert!(
+            std::os::unix::fs::symlink(
+                sym_dir.path().join("missing-target.toml"),
+                sym_dir.path().join("uirapia.toml")
+            )
+            .is_ok()
+        );
+        let sync_sym = Command::new(uirapia_bin())
+            .args(["advisories", "sync", "--image"])
+            .arg(&sym_archive)
+            .args(["--output", "-"])
+            .output();
+        assert!(sync_sym.is_ok_and(|o| o.status.code() == Some(2)));
+
+        let img_sym = Command::new(uirapia_bin())
+            .arg("image")
+            .arg(&sym_archive)
+            .output();
+        assert!(img_sym.is_ok_and(|o| o.status.code() == Some(2)));
+    }
+}
+
 #[test]
 fn cli_sbom_cyclonedx_and_openvex_bidirectional_baseline_work_end_to_end() {
     let Ok(dir) = TempDir::new() else {

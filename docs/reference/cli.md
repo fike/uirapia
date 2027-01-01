@@ -24,7 +24,7 @@
 
 - `0`: Clean scan (or all findings below `--fail-on` threshold) / successful command.
 - `1`: One or more active security findings met or exceeded `--fail-on` (defaults to `uirapia.toml` `[scan].fail_on` or `high`), or `uirapia plugin verify` detected a digest mismatch.
-- `2`: Usage, CLI flag, conflicting option, invalid URL/archive/target, configuration/input validation error (`uirapia.toml`, `--baseline`, `--diff`, missing explicit `--advisory-db`, corrupt advisory cache, invalid YAML rule, `init` on a non-directory target, unknown `help <parent> <topic>`, or `uirapia plugin run` SHA-256 verification failure).
+- `2`: Usage, CLI flag, conflicting option, invalid URL/archive/target (including corrupt `.tar.gz`/`.tar.zst`/`.tar` streams and decompression-bomb rejections), configuration/input validation error (`uirapia.toml`, `--baseline`, `--diff`, missing explicit `--advisory-db`, corrupt advisory cache, invalid YAML rule, `init` on a non-directory target, unknown `help <parent> <topic>`, or `uirapia plugin run` SHA-256 verification failure).
 - `3`: Unexpected internal engine, network/HTTP redirect, or I/O error.
 
 ## Scan Flags (`uirapia scan`)

@@ -270,7 +270,18 @@ impl<R: Read> Read for DecompressedStream<R> {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
         let n = match &mut self.kind {
             DecompressedKind::Plain(r) => return r.read(buf),
-            DecompressedKind::Gzip(r) => r.read(buf)?,
+            DecompressedKind::Gzip(r) => r.read(buf).map_err(|err| {
+                if matches!(
+                    err.kind(),
+                    io::ErrorKind::InvalidData
+                        | io::ErrorKind::InvalidInput
+                        | io::ErrorKind::UnexpectedEof
+                ) {
+                    io::Error::new(err.kind(), format!("corrupt gzip stream: {err}"))
+                } else {
+                    err
+                }
+            })?,
             DecompressedKind::Zstd(r) => r.read(buf)?,
         };
         if n > 0 {
@@ -967,15 +978,21 @@ mod tests {
         }
     }
 
+    fn read_bounded<R: Read>(reader: &mut R, cap: u64) -> io::Result<Vec<u8>> {
+        let mut out = Vec::new();
+        reader.take(cap).read_to_end(&mut out)?;
+        Ok(out)
+    }
+
     #[test]
     fn open_decompressed_stream_supports_plain_and_multi_member_gzip() {
         let plain_tar = make_simple_tar(&[("a.txt", b'0', b"alpha", "")]);
         let plain_stream = open_decompressed_stream(io::Cursor::new(plain_tar.clone()));
         assert!(plain_stream.is_ok());
         if let Ok(mut s) = plain_stream {
-            let mut got = Vec::new();
-            assert!(s.read_to_end(&mut got).is_ok());
-            assert_eq!(got, plain_tar);
+            let got = read_bounded(&mut s, 64 * 1024);
+            assert!(got.is_ok());
+            assert_eq!(got.ok(), Some(plain_tar));
         }
 
         // Plain tar entries with 0x8B at byte 1 (`a\x8Bc.txt`) or 0x1F at byte 0 (`\x1Fabc.txt`)
@@ -997,15 +1014,15 @@ mod tests {
         // Raw non-tar plain stream starting with `b"a\x8bc.txt"`
         let raw_second_byte_8b = b"a\x8bc.txt".to_vec();
         if let Ok(mut s) = open_decompressed_stream(io::Cursor::new(raw_second_byte_8b.clone())) {
-            let mut got = Vec::new();
-            assert!(s.read_to_end(&mut got).is_ok());
-            assert_eq!(got, raw_second_byte_8b);
+            let got = read_bounded(&mut s, 64 * 1024);
+            assert!(got.is_ok());
+            assert_eq!(got.ok(), Some(raw_second_byte_8b));
         }
         let raw_first_byte_1f = b"\x1fabc.txt".to_vec();
         if let Ok(mut s) = open_decompressed_stream(io::Cursor::new(raw_first_byte_1f.clone())) {
-            let mut got = Vec::new();
-            assert!(s.read_to_end(&mut got).is_ok());
-            assert_eq!(got, raw_first_byte_1f);
+            let got = read_bounded(&mut s, 64 * 1024);
+            assert!(got.is_ok());
+            assert_eq!(got.ok(), Some(raw_first_byte_1f));
         }
 
         let mut multi_gz = gzip_bytes(b"hello-");
@@ -1013,9 +1030,9 @@ mod tests {
         let gz_stream = open_decompressed_stream(io::Cursor::new(multi_gz));
         assert!(gz_stream.is_ok());
         if let Ok(mut s) = gz_stream {
-            let mut got = Vec::new();
-            assert!(s.read_to_end(&mut got).is_ok());
-            assert_eq!(got, b"hello-world");
+            let got = read_bounded(&mut s, 64 * 1024);
+            assert!(got.is_ok());
+            assert_eq!(got.ok().as_deref(), Some(b"hello-world".as_slice()));
         }
 
         let bad_gz = vec![0x1F, 0x8B, 0x00, 0x00, 0xFF];
@@ -1051,11 +1068,11 @@ mod tests {
         if let Ok(mut stream) = stream_res {
             let mut empty_buf = [];
             assert_eq!(stream.read(&mut empty_buf).ok(), Some(0));
-            let mut out = Vec::new();
-            assert!(stream.read_to_end(&mut out).is_ok());
+            let out = read_bounded(&mut stream, 64 * 1024);
+            assert!(out.is_ok());
             let mut expected = tar1.clone();
             expected.extend_from_slice(&tar2);
-            assert_eq!(out, expected);
+            assert_eq!(out.ok(), Some(expected));
         }
 
         // Direct MultiZstdDecoder on empty input -> clean 0-byte EOF
@@ -1072,8 +1089,7 @@ mod tests {
         oversized_skip.extend_from_slice(&0x184D_2A50u32.to_le_bytes());
         oversized_skip.extend_from_slice(&(MAX_ZSTD_SKIPPABLE_FRAME_BYTES + 1).to_le_bytes());
         if let Ok(mut stream) = open_decompressed_stream(io::Cursor::new(oversized_skip)) {
-            let mut out = Vec::new();
-            let err = stream.read_to_end(&mut out);
+            let err = read_bounded(&mut stream, 64 * 1024);
             assert!(err.is_err());
             if let Err(e) = err {
                 assert!(e.to_string().contains("16 MiB"));
@@ -1086,8 +1102,7 @@ mod tests {
         trunc_skip.extend_from_slice(&64u32.to_le_bytes());
         trunc_skip.extend_from_slice(b"short");
         if let Ok(mut stream) = open_decompressed_stream(io::Cursor::new(trunc_skip)) {
-            let mut out = Vec::new();
-            let err = stream.read_to_end(&mut out);
+            let err = read_bounded(&mut stream, 64 * 1024);
             assert!(err.is_err());
             if let Err(e) = err {
                 assert_eq!(e.kind(), io::ErrorKind::UnexpectedEof);
@@ -1101,8 +1116,7 @@ mod tests {
             too_many_skips.extend_from_slice(&tiny_skip);
         }
         if let Ok(mut stream) = open_decompressed_stream(io::Cursor::new(too_many_skips)) {
-            let mut out = Vec::new();
-            let err = stream.read_to_end(&mut out);
+            let err = read_bounded(&mut stream, 64 * 1024);
             assert!(err.is_err());
             if let Err(e) = err {
                 assert!(e.to_string().contains("maximum skippable frame count"));
@@ -1113,8 +1127,7 @@ mod tests {
         let mut trailing_garbage = frame1;
         trailing_garbage.extend_from_slice(&[0xDE, 0xAD]);
         if let Ok(mut stream) = open_decompressed_stream(io::Cursor::new(trailing_garbage)) {
-            let mut out = Vec::new();
-            assert!(stream.read_to_end(&mut out).is_err());
+            assert!(read_bounded(&mut stream, 64 * 1024).is_err());
         }
 
         // Corrupt / truncated zstd header after magic
@@ -1152,9 +1165,9 @@ mod tests {
             assert!(stream_res.is_ok());
             if let Ok(mut stream) = stream_res {
                 assert!(matches!(stream.kind, DecompressedKind::Plain(_)));
-                let mut got = Vec::new();
-                assert!(stream.read_to_end(&mut got).is_ok());
-                assert_eq!(got, plain);
+                let got = read_bounded(&mut stream, 64 * 1024);
+                assert!(got.is_ok());
+                assert_eq!(got.ok(), Some(plain));
             }
         }
     }
@@ -1251,9 +1264,9 @@ mod tests {
         let under_floor = vec![0u8; 2 * 1024 * 1024];
         let under_gz = gzip_bytes(&under_floor);
         if let Ok(mut s) = open_decompressed_stream(io::Cursor::new(under_gz)) {
-            let mut out = Vec::new();
-            assert!(s.read_to_end(&mut out).is_ok());
-            assert_eq!(out.len(), under_floor.len());
+            let out = read_bounded(&mut s, 2 * 1024 * 1024 + 1024);
+            assert!(out.is_ok());
+            assert_eq!(out.ok().map(|b| b.len()), Some(under_floor.len()));
         }
 
         // 5 MiB of zeros (> 4 MiB floor and > 100:1 ratio) -> rejected for both gzip and zstd
@@ -1261,8 +1274,7 @@ mod tests {
         let bomb_gz = gzip_bytes(&bomb_raw);
         assert!(bomb_gz.len() < 40_000);
         if let Ok(mut s) = open_decompressed_stream(io::Cursor::new(bomb_gz)) {
-            let mut out = Vec::new();
-            let err = s.read_to_end(&mut out);
+            let err = read_bounded(&mut s, 5 * 1024 * 1024);
             assert!(err.is_err());
             if let Err(e) = err {
                 assert!(e.to_string().contains("decompression ratio exceeded 100:1"));
@@ -1275,8 +1287,7 @@ mod tests {
         );
         assert!(bomb_zst.len() < 40_000);
         if let Ok(mut s) = open_decompressed_stream(io::Cursor::new(bomb_zst)) {
-            let mut out = Vec::new();
-            let err = s.read_to_end(&mut out);
+            let err = read_bounded(&mut s, 5 * 1024 * 1024);
             assert!(err.is_err());
             if let Err(e) = err {
                 assert!(e.to_string().contains("decompression ratio exceeded 100:1"));

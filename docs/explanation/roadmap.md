@@ -47,6 +47,7 @@ Tracked in [Milestone `v0.4.0`](https://github.com/fike/uirapia/milestone/4) and
 - **Deterministic Multi-Domain Attack-Chain Correlation ([#26](https://github.com/fike/uirapia/issues/26), [ADR 0018](../adr/0018-deterministic-multi-domain-attack-chain-correlation.md)):** Correlate medium/low SAST, Secrets, SCA, and IaC findings into actionable exploit paths (`UIRAPIA-CHAIN-001..005`).
 
 ### `v0.5.0 – v1.0.0` (`2027 Q3–Q4` — Interprocedural Precision, Autofix & 1.0 Stability)
+- **Cross-Ecosystem `OSV.dev` Sync Privacy & Policy ([#509](https://github.com/fike/uirapia/issues/509), [ADR 0019](../adr/0019-cross-ecosystem-osv-sync-privacy-policy.md)):** 3-state provenance lattice, declarative `[advisories]` privacy controls (`exclude_packages`, `public_registries`, `only_verified_public`, opt-in `respect_goprivate`), deterministic origin classifiers across all lockfiles and OCI container layers, and offline `--dry-run` query-plan auditing.
 - **Bounded Cross-Function Taint Summaries:** Extend single-pass AST taint resolution across module boundaries while preserving strict RSS caps (`< 350 MB` on mega-repositories).
 - **Workspace-Confined SARIF Autofix (`uirapia fix --dry-run`):** Deterministic patch generation strictly confined inside the verified repository root.
 - **Bit-for-Bit Reproducible Release Archives & `v1.0.0` Stability:** Deterministic cross-target release builds (`SOURCE_DATE_EPOCH`) and stable CLI / SARIF / MCP / configuration schemas ahead of `v1.0.0`.

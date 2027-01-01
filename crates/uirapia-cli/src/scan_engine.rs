@@ -462,7 +462,7 @@ pub(crate) fn resolve_scan_thread_count(env_override: Option<&str>, available: u
     available.clamp(1, MAX_DEFAULT_SCAN_THREADS)
 }
 
-fn ensure_bounded_rayon_pool() {
+pub(crate) fn ensure_bounded_rayon_pool() {
     static INIT: std::sync::Once = std::sync::Once::new();
     INIT.call_once(|| {
         let available = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);

@@ -587,6 +587,28 @@ fn write_sync_output(
     Ok(())
 }
 
+fn load_sync_lockfiles(
+    canonical_root: &std::path::Path,
+    candidates: Vec<(PathBuf, PathBuf)>,
+    max_file_bytes: u64,
+) -> Vec<ScannedFile> {
+    let lock_candidates: Vec<(PathBuf, PathBuf)> = candidates
+        .into_iter()
+        .filter(|(_, rel)| uirapia_sca::is_lockfile_path(rel))
+        .collect();
+    if lock_candidates.len() <= 1 {
+        return lock_candidates
+            .into_iter()
+            .filter_map(|(abs, rel)| load_scanned_file(canonical_root, &abs, rel, max_file_bytes))
+            .collect();
+    }
+    crate::scan_engine::ensure_bounded_rayon_pool();
+    lock_candidates
+        .into_par_iter()
+        .filter_map(|(abs, rel)| load_scanned_file(canonical_root, &abs, rel, max_file_bytes))
+        .collect()
+}
+
 fn cmd_advisories_sync(args: &[String]) -> Result<ExitCode, CliError> {
     if has_help_flag(args, ADVISORIES_SYNC_VALUE_FLAGS) {
         return crate::write_help(ADVISORIES_SYNC_USAGE);
@@ -654,11 +676,7 @@ fn cmd_advisories_sync(args: &[String]) -> Result<ExitCode, CliError> {
                     CliError::Engine(e.to_string())
                 }
             })?;
-        let files: Vec<ScannedFile> = candidates
-            .into_par_iter()
-            .filter(|(_, rel)| uirapia_sca::is_lockfile_path(rel))
-            .filter_map(|(abs, rel)| load_scanned_file(&canonical_root, &abs, rel, max_file_bytes))
-            .collect();
+        let files = load_sync_lockfiles(&canonical_root, candidates, max_file_bytes);
 
         let report =
             sync_osv_advisories_with_options(&files, &sync_opts).map_err(classify_sync_error)?;
@@ -893,6 +911,47 @@ mod tests {
                 EnrichmentFeedStatus::Queried(3),
             )),
             "5 EPSS, 0 KEV, 3 SSVC"
+        );
+    }
+
+    #[test]
+    fn load_sync_lockfiles_filters_non_lockfiles_and_uses_bounded_rayon_pool() {
+        let Ok(tmp) = tempfile::tempdir() else {
+            return;
+        };
+        let root = tmp.path();
+        let cargo = root.join("Cargo.lock");
+        let npm = root.join("package-lock.json");
+        let readme = root.join("README.md");
+        assert!(std::fs::write(&cargo, "version = 3\n").is_ok());
+        assert!(std::fs::write(&npm, "{\"lockfileVersion\":3,\"packages\":{}}\n").is_ok());
+        assert!(std::fs::write(&readme, "# ignore me\n").is_ok());
+
+        let loaded = load_sync_lockfiles(
+            root,
+            vec![
+                (cargo, PathBuf::from("Cargo.lock")),
+                (npm, PathBuf::from("package-lock.json")),
+                (readme, PathBuf::from("README.md")),
+            ],
+            1024 * 1024,
+        );
+        let mut names: Vec<String> = loaded
+            .iter()
+            .map(|f| f.rel_path.to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        assert_eq!(names, vec!["Cargo.lock", "package-lock.json"]);
+
+        let available = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get);
+        let expected_cap = crate::scan_engine::resolve_scan_thread_count(
+            std::env::var("RAYON_NUM_THREADS").ok().as_deref(),
+            available,
+        );
+        assert!(
+            rayon::current_num_threads() <= expected_cap,
+            "rayon pool threads ({}) exceeded cap ({expected_cap})",
+            rayon::current_num_threads()
         );
     }
 }

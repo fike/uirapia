@@ -1039,6 +1039,103 @@ fn command_succeeds(root: &Path, program: &str, args: &[&str]) -> bool {
         .is_ok_and(|out| out.status.success())
 }
 
+fn extract_fuzz_workflow_targets(
+    fuzz_yml: &str,
+) -> Result<(BTreeSet<String>, BTreeSet<String>), String> {
+    let mut matrix_targets = BTreeSet::new();
+    let mut case_targets = BTreeSet::new();
+    let mut in_matrix = false;
+    let mut matrix_indent = 0usize;
+    let mut in_target = false;
+    let mut target_indent = 0usize;
+    let mut in_case = false;
+
+    for raw_line in fuzz_yml.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let indent = raw_line.len().saturating_sub(raw_line.trim_start().len());
+        if in_target && indent <= target_indent {
+            in_target = false;
+        }
+        if in_matrix && indent <= matrix_indent {
+            in_matrix = false;
+            in_target = false;
+        }
+        if trimmed == "matrix:" {
+            in_matrix = true;
+            matrix_indent = indent;
+            continue;
+        }
+        if in_matrix && trimmed == "target:" {
+            in_target = true;
+            target_indent = indent;
+            continue;
+        }
+        if in_target && let Some(item) = trimmed.strip_prefix("- ") {
+            let name = item.trim().trim_matches(['"', '\'']);
+            if !name.is_empty() && !matrix_targets.insert(name.to_string()) {
+                return Err(format!(
+                    ".github/workflows/fuzz.yml lists duplicate matrix target `{name}`"
+                ));
+            }
+            continue;
+        }
+        if trimmed == "case \"$FUZZ_TARGET\" in" {
+            in_case = true;
+            continue;
+        }
+        if in_case {
+            in_case = false;
+            let Some(pattern) = trimmed.strip_suffix(')') else {
+                return Err(
+                    ".github/workflows/fuzz.yml `case \"$FUZZ_TARGET\" in` missing allowlist pattern ending with `)`"
+                        .to_string(),
+                );
+            };
+            for raw_name in pattern.split('|') {
+                let name = raw_name.trim();
+                if !name.is_empty() && !case_targets.insert(name.to_string()) {
+                    return Err(format!(
+                        ".github/workflows/fuzz.yml lists duplicate `case` allowlist target `{name}`"
+                    ));
+                }
+            }
+        }
+    }
+
+    if matrix_targets.is_empty() {
+        return Err(
+            ".github/workflows/fuzz.yml missing `strategy.matrix.target` entries".to_string(),
+        );
+    }
+    if case_targets.is_empty() {
+        return Err(
+            ".github/workflows/fuzz.yml missing `case \"$FUZZ_TARGET\" in` allowlist entries"
+                .to_string(),
+        );
+    }
+    Ok((matrix_targets, case_targets))
+}
+
+fn assert_target_set_eq(
+    expected: &BTreeSet<String>,
+    actual: &BTreeSet<String>,
+    actual_label: &str,
+) -> Result<(), String> {
+    if expected == actual {
+        return Ok(());
+    }
+    let missing: Vec<&str> = expected.difference(actual).map(String::as_str).collect();
+    let extra: Vec<&str> = actual.difference(expected).map(String::as_str).collect();
+    Err(format!(
+        "fuzz target parity mismatch between fuzz/Cargo.toml and {actual_label} (missing: [{}], extra: [{}])",
+        missing.join(", "),
+        extra.join(", ")
+    ))
+}
+
 fn check_fuzz_manifest_parity(root: &Path, expected_msrv: &str) -> Result<Vec<String>, String> {
     let fuzz_toml = read_text(&root.join("fuzz/Cargo.toml"))?;
     let fuzz_msrv = extract_section_value(&fuzz_toml, "[package]", "rust-version")
@@ -1056,6 +1153,27 @@ fn check_fuzz_manifest_parity(root: &Path, expected_msrv: &str) -> Result<Vec<St
             targets.len()
         ));
     }
+    let mut manifest_set = BTreeSet::new();
+    for name in &targets {
+        if !manifest_set.insert(name.clone()) {
+            return Err(format!(
+                "fuzz/Cargo.toml declares duplicate `[[bin]]` target `{name}`"
+            ));
+        }
+    }
+
+    let fuzz_yml = read_text(&root.join(".github/workflows/fuzz.yml"))?;
+    let (matrix_set, case_set) = extract_fuzz_workflow_targets(&fuzz_yml)?;
+    assert_target_set_eq(
+        &manifest_set,
+        &matrix_set,
+        ".github/workflows/fuzz.yml strategy.matrix.target",
+    )?;
+    assert_target_set_eq(
+        &manifest_set,
+        &case_set,
+        ".github/workflows/fuzz.yml case \"$FUZZ_TARGET\" allowlist",
+    )?;
     Ok(targets)
 }
 
@@ -1914,15 +2032,71 @@ path = "fuzz_targets/fuzz_iac_and_oci.rs"
             r#"<meta property="og:url" content="https://x/"><table class="data-table"></table><dialog><h1>Bad</h1></dialog>"#,
         )?;
         assert!(check_site_source_hygiene(root).is_err());
+        Ok(())
+    }
 
+    #[test]
+    fn check_fuzz_manifest_and_workflow_parity() -> Result<(), String> {
+        let scratch = create_scratch_dir("uirapia-rc-fuzz-parity")?;
+        let root = scratch.path();
         let mut fuzz_toml = String::from("[package]\nrust-version = \"1.90\"\n");
+        let mut matrix_yml =
+            String::from("jobs:\n  smoke-fuzz:\n    strategy:\n      matrix:\n        target:\n");
+        let mut names = Vec::new();
         for i in 0..6 {
             use std::fmt::Write as _;
-            let _ = write!(fuzz_toml, "[[bin]]\nname = \"f{i}\"\n");
+            let name = format!("f{i}");
+            let _ = write!(fuzz_toml, "[[bin]]\nname = \"{name}\"\n");
+            let _ = writeln!(matrix_yml, "          - {name}");
+            names.push(name);
         }
+        let fuzz_yml_ok = format!(
+            "{matrix_yml}    steps:\n      - run: |\n          case \"$FUZZ_TARGET\" in\n            {})\n              ;;\n          esac\n",
+            names.join("|")
+        );
         write_rel(root, "fuzz/Cargo.toml", &fuzz_toml)?;
+        assert!(check_fuzz_manifest_parity(root, "1.90").is_err());
+
+        write_rel(root, ".github/workflows/fuzz.yml", &fuzz_yml_ok)?;
         assert_eq!(check_fuzz_manifest_parity(root, "1.90")?.len(), 6);
         assert!(check_fuzz_manifest_parity(root, "1.89").is_err());
+
+        let missing_matrix = fuzz_yml_ok.replace("          - f5\n", "");
+        write_rel(root, ".github/workflows/fuzz.yml", &missing_matrix)?;
+        assert!(
+            check_fuzz_manifest_parity(root, "1.90")
+                .err()
+                .is_some_and(|e| e.contains("missing: [f5]"))
+        );
+
+        let extra_matrix = fuzz_yml_ok.replace(
+            "          - f5\n",
+            "          - f5\n          - f_phantom\n",
+        );
+        write_rel(root, ".github/workflows/fuzz.yml", &extra_matrix)?;
+        assert!(
+            check_fuzz_manifest_parity(root, "1.90")
+                .err()
+                .is_some_and(|e| e.contains("extra: [f_phantom]"))
+        );
+
+        let case_drift = fuzz_yml_ok.replace("|f5)", ")");
+        write_rel(root, ".github/workflows/fuzz.yml", &case_drift)?;
+        assert!(
+            check_fuzz_manifest_parity(root, "1.90")
+                .err()
+                .is_some_and(|e| e.contains("case \"$FUZZ_TARGET\""))
+        );
+
+        write_rel(root, ".github/workflows/fuzz.yml", &fuzz_yml_ok)?;
+        let dup_toml = format!("{fuzz_toml}[[bin]]\nname = \"f0\"\n");
+        write_rel(root, "fuzz/Cargo.toml", &dup_toml)?;
+        assert!(
+            check_fuzz_manifest_parity(root, "1.90")
+                .err()
+                .is_some_and(|e| e.contains("duplicate"))
+        );
+
         write_rel(
             root,
             "fuzz/Cargo.toml",

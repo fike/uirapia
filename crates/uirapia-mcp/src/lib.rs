@@ -972,7 +972,31 @@ mod tests {
 
     #[test]
     fn oversized_request_line_emits_invalid_request_frame_and_input_error() {
-        let len = usize::try_from(MAX_MCP_LINE_BYTES).unwrap_or(4 * 1024 * 1024) + 100;
+        assert_eq!(MAX_MCP_LINE_BYTES, 4_194_304);
+
+        let base = br#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#;
+        let max_len = usize::try_from(MAX_MCP_LINE_BYTES).unwrap_or(0);
+        let mut exact_payload = Vec::with_capacity(max_len);
+        exact_payload.extend_from_slice(base);
+        exact_payload.resize(max_len.saturating_sub(1), b' ');
+        exact_payload.push(b'\n');
+        assert_eq!(exact_payload.len(), 4_194_304);
+        let mut exact_out = Vec::new();
+        assert!(
+            run_mcp_loop(
+                Cursor::new(exact_payload),
+                &mut exact_out,
+                &StubBackend,
+                "0.4.0"
+            )
+            .is_ok()
+        );
+        let exact_frame: Result<Value, _> = serde_json::from_slice(&exact_out);
+        assert!(exact_frame.is_ok_and(
+            |f| f.pointer("/result/protocolVersion") == Some(&json!(MCP_PROTOCOL_VERSION))
+        ));
+
+        let len = usize::try_from(MAX_MCP_LINE_BYTES).unwrap_or(0) + 1;
         let mut payload = vec![b'A'; len];
         payload.push(b'\n');
         let mut out = Vec::new();

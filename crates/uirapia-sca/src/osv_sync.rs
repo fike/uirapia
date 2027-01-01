@@ -1316,8 +1316,35 @@ pub fn sync_osv_advisories(
     )
 }
 
+fn is_valid_os_version_suffix(suffix: &str) -> bool {
+    let bytes = suffix.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 32
+        && bytes.first().is_some_and(u8::is_ascii_digit)
+        && bytes.last().is_some_and(u8::is_ascii_digit)
+        && bytes.iter().all(|b| b.is_ascii_digit() || *b == b'.')
+        && !suffix.contains("..")
+}
+
+pub(crate) fn is_allowed_osv_os_distro(distro: &str) -> bool {
+    matches!(
+        distro,
+        "Alpine" | "Wolfi" | "Chainguard" | "Debian" | "Ubuntu"
+    ) || distro
+        .strip_prefix("Alpine:v")
+        .or_else(|| distro.strip_prefix("Debian:"))
+        .or_else(|| distro.strip_prefix("Ubuntu:"))
+        .is_some_and(is_valid_os_version_suffix)
+}
+
 /// Inventories packages from an OCI / `docker save` container archive and queries `OSV.dev`
-/// plus optional `EPSS`/`KEV` feeds for OS (`apk`/`deb`) and application dependencies.
+/// plus optional `EPSS`/`KEV` feeds for allowlisted OS (`Alpine`, `Alpine:v*`, `Wolfi`,
+/// `Chainguard`, `Debian`, `Debian:*`, `Ubuntu`, `Ubuntu:*`) and application dependencies.
+///
+/// Packages from unknown/custom `/etc/os-release` `ID=` values and non-public container package
+/// origins (`node_modules/*/package.json`, `node_modules/.package-lock.json`, PEP 610
+/// `*.dist-info/direct_url.json`) are classified as non-public and withheld from `OSV.dev` while
+/// remaining in local `CycloneDX` SBOMs and offline scans.
 pub fn sync_image_osv_advisories_with_options(
     archive_path: &Path,
     opts: &AdvisorySyncOptions<'_>,
@@ -1326,6 +1353,9 @@ pub fn sync_image_osv_advisories_with_options(
     let mut collector = QueryTargetCollector::default();
     for dep in inventory.packages {
         let dep_raw_name = dep.name.clone();
+        let mut dep_elig = dep.osv_eligibility;
+        let mut dep_reg_url = dep.registry_url;
+        let mut dep_extra_urls = dep.extra_registry_urls;
         let (local_ecosystem, osv_ecosystem, version_ecosystem, local_name, osv_name) =
             if matches!(dep.ecosystem, "apk" | "deb") {
                 let distro = inventory.os_distro.clone().unwrap_or_else(|| {
@@ -1335,6 +1365,11 @@ pub fn sync_image_osv_advisories_with_options(
                         "Debian".to_string()
                     }
                 });
+                if !is_allowed_osv_os_distro(&distro) {
+                    dep_elig = crate::lockfiles::OsvQueryEligibility::NonPublicLocalOrPrivate;
+                    dep_reg_url = None;
+                    dep_extra_urls.clear();
+                }
                 let ver_eco = if crate::advisories::is_os_ecosystem(&distro) {
                     distro.clone()
                 } else {
@@ -1383,9 +1418,9 @@ pub fn sync_image_osv_advisories_with_options(
             dep.ecosystem,
             &dep_raw_name,
             TargetOrigin {
-                eligibility: dep.osv_eligibility,
-                registry_url: dep.registry_url.as_deref(),
-                extra_registry_urls: &dep.extra_registry_urls,
+                eligibility: dep_elig,
+                registry_url: dep_reg_url.as_deref(),
+                extra_registry_urls: &dep_extra_urls,
             },
             opts.privacy_policy,
         );
@@ -2906,17 +2941,19 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn sync_image_osv_advisories_queries_dpkg_source_and_unlisted_distro() {
-        for distro_id in ["customdebian", "kali"] {
+    fn sync_image_osv_advisories_queries_allowed_distros_and_withholds_unlisted() {
+        for (os_rel, expected_eco) in [
+            ("ID=debian\nVERSION_ID=\"12\"\n", "Debian:12"),
+            ("ID=ubuntu\nVERSION_ID=\"24.04\"\n", "Ubuntu:24.04"),
+        ] {
             let Ok(listener) = TcpListener::bind("127.0.0.1:0") else {
                 return;
             };
             let Ok(addr) = listener.local_addr() else {
                 return;
             };
-            let handle = spawn_mock_dpkg_source_osv_server(listener, distro_id.to_string());
+            let handle = spawn_mock_dpkg_source_osv_server(listener, expected_eco.to_string());
 
-            let os_rel = format!("ID={distro_id}\nVERSION_ID=\"2026\"\n");
             let layer = crate::tests::build_tar_bytes(&[
                 ("etc/os-release", b'0', os_rel.as_bytes(), ""),
                 (
@@ -2927,7 +2964,7 @@ pub(crate) mod tests {
                 ),
             ]);
             let manifest =
-                br#"[{"Config":"cfg.json","RepoTags":["custom:deb"],"Layers":["l1.tar"]}]"#;
+                br#"[{"Config":"cfg.json","RepoTags":["allowed:deb"],"Layers":["l1.tar"]}]"#;
             let outer = crate::tests::build_tar_bytes(&[
                 ("l1.tar", b'0', &layer, ""),
                 ("cfg.json", b'0', br"{}", ""),
@@ -2942,13 +2979,12 @@ pub(crate) mod tests {
             let sync_res = sync_image_osv_advisories(archive_tmp.path(), Some(&url));
             assert!(
                 sync_res.is_ok(),
-                "image osv sync failed for {distro_id}: {sync_res:?}"
+                "image osv sync failed for {expected_eco}: {sync_res:?}"
             );
             let Ok(sync_report) = sync_res else { return };
-            assert!(sync_report.unique_packages_queried > 0);
-            assert_ne!(sync_report.advisories.len(), 0);
             let _ = handle.join();
             assert_eq!(sync_report.unique_packages_queried, 1);
+            assert_eq!(sync_report.skipped_non_public_packages, 0);
             assert_eq!(sync_report.advisories.len(), 1);
             assert_eq!(
                 sync_report.advisories.first().map(|a| a.package.as_str()),
@@ -2959,7 +2995,7 @@ pub(crate) mod tests {
                     .advisories
                     .first()
                     .and_then(|a| a.ecosystem.as_deref()),
-                Some(distro_id)
+                Some(expected_eco)
             );
 
             let Ok(db_tmp) = tempfile::NamedTempFile::new() else {
@@ -2979,6 +3015,103 @@ pub(crate) mod tests {
                     ok.sca_findings
                         .iter()
                         .all(|f| f.message.contains("CVE-2026-7777"))
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn sync_image_osv_advisories_withholds_unlisted_distros() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicBool, Ordering};
+
+        for distro_id in ["acme-linux", "customdebian", "kali"] {
+            let Ok(listener) = TcpListener::bind("127.0.0.1:0") else {
+                return;
+            };
+            let _ = listener.set_nonblocking(true);
+            let Ok(addr) = listener.local_addr() else {
+                return;
+            };
+            let stop = Arc::new(AtomicBool::new(false));
+            let hit = Arc::new(AtomicBool::new(false));
+            let stop_srv = Arc::clone(&stop);
+            let hit_srv = Arc::clone(&hit);
+            let handle = thread::spawn(move || {
+                while !stop_srv.load(Ordering::Relaxed) {
+                    match listener.accept() {
+                        Ok((mut stream, _)) => {
+                            hit_srv.store(true, Ordering::Relaxed);
+                            let mut buf = [0u8; 4096];
+                            let _ = stream.read(&mut buf);
+                            let body = r#"{"results":[{}]}"#;
+                            let resp = format!(
+                                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                                body.len()
+                            );
+                            let _ = stream.write_all(resp.as_bytes());
+                            break;
+                        }
+                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                            thread::sleep(Duration::from_millis(5));
+                        }
+                        Err(_) => break,
+                    }
+                }
+            });
+
+            let os_rel = format!("ID={distro_id}\nVERSION_ID=\"2026\"\n");
+            let layer = crate::tests::build_tar_bytes(&[
+                ("etc/os-release", b'0', os_rel.as_bytes(), ""),
+                (
+                    "var/lib/dpkg/status",
+                    b'0',
+                    b"Package: libssl3\nSource: openssl (1:1.2.11.dfsg-2)\nVersion: 1:1.2.11.dfsg-2\nStatus: install ok installed\n\n",
+                    "",
+                ),
+            ]);
+            let manifest =
+                br#"[{"Config":"cfg.json","RepoTags":["custom:deb"],"Layers":["l1.tar"]}]"#;
+            let outer = crate::tests::build_tar_bytes(&[
+                ("l1.tar", b'0', &layer, ""),
+                ("cfg.json", b'0', br"{}", ""),
+                ("manifest.json", b'0', manifest, ""),
+            ]);
+            let Ok(archive_tmp) = tempfile::NamedTempFile::new() else {
+                stop.store(true, Ordering::Relaxed);
+                let _ = handle.join();
+                return;
+            };
+            assert!(std::fs::write(archive_tmp.path(), outer).is_ok());
+
+            let url = format!("http://{addr}/v1");
+            let sync_res = sync_image_osv_advisories(archive_tmp.path(), Some(&url));
+            stop.store(true, Ordering::Relaxed);
+            let _ = handle.join();
+            assert!(
+                sync_res.is_ok(),
+                "unlisted distro sync should succeed with skip for {distro_id}: {sync_res:?}"
+            );
+            let Ok(sync_report) = sync_res else { return };
+            assert!(
+                !hit.load(Ordering::Relaxed),
+                "unlisted distro {distro_id} must not send HTTP requests"
+            );
+            assert_eq!(sync_report.unique_packages_queried, 0);
+            assert_eq!(sync_report.skipped_non_public_packages, 1);
+            assert_eq!(sync_report.advisories, []);
+
+            let sbom_scan =
+                crate::scan_oci_image_archive_with_visitor(archive_tmp.path(), None, |_, _, _| {
+                    Vec::new()
+                });
+            assert!(sbom_scan.is_ok());
+            if let Ok(ok) = sbom_scan {
+                assert!(
+                    ok.sbom_report
+                        .components
+                        .iter()
+                        .any(|c| c.purl == format!("pkg:deb/{distro_id}/libssl3@1%3A1.2.11.dfsg-2"))
                 );
             }
         }
@@ -4170,5 +4303,386 @@ replace github.com/local/mod => C:\\local\\mod
         assert_eq!(strict_targets.len(), 6);
         assert_eq!(strict_skipped, 15);
         assert_eq!(strict_pol, 1);
+    }
+
+    #[test]
+    fn oci_distro_allowlist_accepts_only_supported_osv_ecosystems() {
+        for ok in [
+            "Alpine",
+            "Alpine:v3.20",
+            "Alpine:v3.20.1",
+            "Wolfi",
+            "Chainguard",
+            "Debian",
+            "Debian:12",
+            "Debian:12.5",
+            "Ubuntu",
+            "Ubuntu:24.04",
+        ] {
+            assert!(is_allowed_osv_os_distro(ok), "expected allowed: {ok}");
+        }
+        let max_len = format!("Debian:{}", "1".repeat(32));
+        let too_long = format!("Debian:{}", "1".repeat(33));
+        assert!(is_allowed_osv_os_distro(&max_len));
+        for blocked in [
+            "",
+            "alpine",
+            "debian",
+            "ubuntu",
+            "wolfi",
+            "chainguard",
+            "acme-linux",
+            "customdebian",
+            "kali",
+            "Alpine:3.20",
+            "Alpine:v",
+            "Alpine:v3..20",
+            "Alpine:v.3",
+            "Alpine:v3.",
+            "Wolfi:1",
+            "Chainguard:1",
+            "Debian:",
+            "Debian:12-corp",
+            "Ubuntu:24.04 ",
+            &too_long,
+        ] {
+            assert!(
+                !is_allowed_osv_os_distro(blocked),
+                "expected blocked: {blocked}"
+            );
+        }
+    }
+
+    fn run_oci_provenance_mock_osv_server(listener: TcpListener) -> thread::JoinHandle<()> {
+        thread::spawn(move || {
+            let Some(mut stream) = accept_with_timeout(&listener, Duration::from_secs(2)) else {
+                return;
+            };
+            let Ok(cloned) = stream.try_clone() else {
+                return;
+            };
+            let mut reader = std::io::BufReader::new(cloned);
+            let mut content_len = 0usize;
+            loop {
+                let mut line = String::new();
+                if std::io::BufRead::read_line(&mut reader, &mut line).unwrap_or(0) == 0 {
+                    break;
+                }
+                if let Some((k, v)) = line.split_once(':')
+                    && k.trim().eq_ignore_ascii_case("content-length")
+                {
+                    content_len = v.trim().parse::<usize>().unwrap_or(0);
+                }
+                if line == "\r\n" || line == "\n" {
+                    break;
+                }
+            }
+            let mut body_buf = vec![0u8; content_len];
+            if content_len > 0 {
+                let _ = reader.read_exact(&mut body_buf);
+            }
+            let req = String::from_utf8_lossy(&body_buf);
+            for must_allow in [
+                "pub-access-pkg",
+                "legacy-pub",
+                "mirror-ok",
+                "lock-pub",
+                "py-pub",
+                "py-after-wh",
+            ] {
+                assert!(
+                    req.contains(&format!("\"{must_allow}\"")),
+                    "expected {must_allow} in OSV batch: {req}"
+                );
+            }
+            for must_block in [
+                "acme-os-pkg",
+                "nm-priv",
+                "nm-corp-reg",
+                "nm-legacy-priv",
+                "lock-priv",
+                "lock-link",
+                "py-dir",
+                "py-vcs",
+                "py-priv-url",
+                "dual-priv",
+            ] {
+                assert!(
+                    !req.contains(&format!("\"{must_block}\"")),
+                    "blocked {must_block} leaked to OSV batch: {req}"
+                );
+            }
+            let body = r#"{"results":[{},{},{},{},{},{}]}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        })
+    }
+
+    fn build_oci_e2e_python_entries() -> Vec<(&'static str, u8, &'static [u8], &'static str)> {
+        vec![
+            (
+                "site/py_dir-1.0.dist-info/METADATA",
+                b'0',
+                b"Name: py-dir\nVersion: 1.0.0\n",
+                "",
+            ),
+            (
+                "site/py_dir-1.0.dist-info/direct_url.json",
+                b'0',
+                br#"{"dir_info":{"editable":true},"url":"file:///src/py_dir"}"#,
+                "",
+            ),
+            (
+                "site/py_vcs-1.0.dist-info/METADATA",
+                b'0',
+                b"Name: py-vcs\nVersion: 1.0.0\n",
+                "",
+            ),
+            (
+                "site/py_vcs-1.0.dist-info/direct_url.json",
+                b'0',
+                br#"{"vcs_info":{"vcs":"git"},"url":"git+https://git.corp.example/py_vcs.git"}"#,
+                "",
+            ),
+            (
+                "site/py_priv-1.0.dist-info/METADATA",
+                b'0',
+                b"Name: py-priv-url\nVersion: 1.0.0\n",
+                "",
+            ),
+            (
+                "site/py_priv-1.0.dist-info/direct_url.json",
+                b'0',
+                br#"{"url":"https://pypi.internal/simple/py-priv-url-1.0.0.whl"}"#,
+                "",
+            ),
+            (
+                "site/py_pub-1.0.dist-info/METADATA",
+                b'0',
+                b"Name: py-pub\nVersion: 1.0.0\n",
+                "",
+            ),
+            (
+                "site/py_pub-1.0.dist-info/direct_url.json",
+                b'0',
+                br#"{"url":"https://files.pythonhosted.org/packages/py_pub-1.0.0.whl"}"#,
+                "",
+            ),
+            (
+                "site/py_after_wh-1.0.dist-info/METADATA",
+                b'0',
+                b"Name: py-after-wh\nVersion: 1.0.0\n",
+                "",
+            ),
+            (
+                "site/py_after_wh-1.0.dist-info/direct_url.json",
+                b'0',
+                br#"{"dir_info":{},"url":"file:///tmp/old"}"#,
+                "",
+            ),
+        ]
+    }
+
+    fn build_oci_e2e_node_entries() -> Vec<(&'static str, u8, &'static [u8], &'static str)> {
+        vec![
+            (
+                "app/node_modules/dual-priv/package.json",
+                b'0',
+                br#"{"name":"dual-priv","version":"1.0.0"}"#,
+                "",
+            ),
+            (
+                "app/node_modules/nm-priv/package.json",
+                b'0',
+                br#"{"name":"nm-priv","version":"1.0.0","private":true}"#,
+                "",
+            ),
+            (
+                "app/node_modules/nm-corp-reg/package.json",
+                b'0',
+                br#"{"name":"nm-corp-reg","version":"1.0.0","publishConfig":{"registry":"https://npm.internal/private"}}"#,
+                "",
+            ),
+            (
+                "app/node_modules/pub-access-pkg/package.json",
+                b'0',
+                br#"{"name":"pub-access-pkg","version":"1.0.0","publishConfig":{"access":"public"}}"#,
+                "",
+            ),
+            (
+                "app/node_modules/legacy-pub/package.json",
+                b'0',
+                br#"{"name":"legacy-pub","version":"1.0.0","_resolved":"https://registry.npmjs.org/legacy-pub/-/legacy-pub-1.0.0.tgz"}"#,
+                "",
+            ),
+            (
+                "app/node_modules/nm-legacy-priv/package.json",
+                b'0',
+                br#"{"name":"nm-legacy-priv","version":"1.0.0","_resolved":"https://npm.internal/nm-legacy-priv.tgz"}"#,
+                "",
+            ),
+            (
+                "app/node_modules/mirror-ok/package.json",
+                b'0',
+                br#"{"name":"mirror-ok","version":"1.0.0","_resolved":"https://mirror.corp.example/npm/mirror-ok.tgz"}"#,
+                "",
+            ),
+            (
+                "app/node_modules/lock-pub/package.json",
+                b'0',
+                br#"{"name":"lock-pub","version":"1.0.0"}"#,
+                "",
+            ),
+            (
+                "app/node_modules/lock-priv/package.json",
+                b'0',
+                br#"{"name":"lock-priv","version":"1.0.0"}"#,
+                "",
+            ),
+            (
+                "app/node_modules/lock-link/package.json",
+                b'0',
+                br#"{"name":"lock-link","version":"1.0.0"}"#,
+                "",
+            ),
+        ]
+    }
+
+    fn build_oci_provenance_e2e_archive() -> Vec<u8> {
+        let mut l1_entries = vec![
+            (
+                "etc/os-release",
+                b'0',
+                b"ID=alpine\nVERSION_ID=3.20\n".as_slice(),
+                "",
+            ),
+            (
+                "lib/apk/db/installed",
+                b'0',
+                b"P:acme-os-pkg\nV:1.0.0-r0\n\n",
+                "",
+            ),
+            (
+                "app/package-lock.json",
+                b'0',
+                br#"{"packages":{"node_modules/dual-priv":{"version":"1.0.0","resolved":"https://npm.internal/dual-priv.tgz"}}}"#,
+                "",
+            ),
+            (
+                "app/node_modules/.package-lock.json",
+                b'0',
+                br#"{"packages":{"node_modules/lock-pub":{"version":"1.0.0","resolved":"https://registry.npmjs.org/lock-pub/-/lock-pub-1.0.0.tgz"},"node_modules/lock-priv":{"version":"1.0.0","resolved":"https://npm.internal/lock-priv.tgz"},"node_modules/lock-link":{"link":true,"version":"1.0.0"}}}"#,
+                "",
+            ),
+        ];
+        l1_entries.extend(build_oci_e2e_node_entries());
+        l1_entries.extend(build_oci_e2e_python_entries());
+        let l1 = crate::tests::build_tar_bytes(&l1_entries);
+        let l2 = crate::tests::build_tar_bytes(&[
+            (
+                "etc/os-release",
+                b'0',
+                b"ID=acme-linux\nVERSION_ID=2026\n",
+                "",
+            ),
+            (
+                "site/py_after_wh-1.0.dist-info/.wh.direct_url.json",
+                b'0',
+                b"",
+                "",
+            ),
+        ]);
+        let manifest =
+            br#"[{"Config":"cfg.json","RepoTags":["oci-prov:1.0"],"Layers":["l1.tar","l2.tar"]}]"#;
+        crate::tests::build_tar_bytes(&[
+            ("l1.tar", b'0', &l1, ""),
+            ("l2.tar", b'0', &l2, ""),
+            ("cfg.json", b'0', br"{}", ""),
+            ("manifest.json", b'0', manifest, ""),
+        ])
+    }
+
+    #[test]
+    fn sync_image_oci_provenance_enforces_allowlist_and_retains_sbom() {
+        let Ok(archive_tmp) = tempfile::NamedTempFile::new() else {
+            return;
+        };
+        assert!(std::fs::write(archive_tmp.path(), build_oci_provenance_e2e_archive()).is_ok());
+        let cfg = uirapia_core::parse_uirapia_config_toml(
+            "[advisories]\npublic_registries = [\"https://mirror.corp.example/npm\"]\n",
+        )
+        .map(|c| c.advisories)
+        .unwrap_or_default();
+        let Ok(policy) = uirapia_core::OsvPrivacyPolicy::from_advisories_config(&cfg) else {
+            return;
+        };
+        let Ok(listener) = TcpListener::bind("127.0.0.1:0") else {
+            return;
+        };
+        let Ok(addr) = listener.local_addr() else {
+            return;
+        };
+        let handle = run_oci_provenance_mock_osv_server(listener);
+        let osv_url = format!("http://{addr}/v1");
+        let report = sync_image_osv_advisories_with_options(
+            archive_tmp.path(),
+            &crate::AdvisorySyncOptions {
+                osv_api_url: Some(&osv_url),
+                skip_enrichment: true,
+                privacy_policy: Some(&policy),
+                ..Default::default()
+            },
+        );
+        let _ = handle.join();
+        assert!(report.is_ok(), "{report:?}");
+        if let Ok(rep) = report {
+            assert_eq!(rep.unique_packages_queried, 6);
+            assert_eq!(rep.skipped_non_public_packages, 10);
+            assert_eq!(rep.skipped_by_policy_packages, 0);
+        }
+
+        let sbom_res =
+            crate::scan_oci_image_archive_with_visitor(archive_tmp.path(), None, |_, _, _| {
+                Vec::new()
+            });
+        assert!(sbom_res.is_ok(), "{sbom_res:?}");
+        if let Ok(scan) = sbom_res {
+            for retained in [
+                "acme-os-pkg",
+                "nm-priv",
+                "nm-corp-reg",
+                "nm-legacy-priv",
+                "lock-priv",
+                "lock-link",
+                "py-dir",
+                "py-vcs",
+                "py-priv-url",
+                "dual-priv",
+                "pub-access-pkg",
+            ] {
+                assert!(
+                    scan.sbom_report
+                        .components
+                        .iter()
+                        .any(|c| c.name == retained),
+                    "expected {retained} retained in local SBOM"
+                );
+            }
+        }
+    }
+
+    proptest::proptest! {
+        #[test]
+        fn proptest_oci_distro_allowlist_rejects_custom_ids(
+            suffix in "[a-z0-9-]{1,16}"
+        ) {
+            let custom = format!("acme-{suffix}");
+            proptest::prop_assert!(!is_allowed_osv_os_distro(&custom));
+            let deb_custom = format!("Debian:{suffix}x");
+            proptest::prop_assert!(!is_allowed_osv_os_distro(&deb_custom));
+        }
     }
 }

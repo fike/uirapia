@@ -884,11 +884,22 @@ fn extract_string_array<'a>(
     Some(items)
 }
 
-pub(crate) fn bin_basename_lower(raw_cmd: &str) -> String {
+fn bin_basename_slice(raw_cmd: &str) -> &str {
     let trimmed = raw_cmd.trim().trim_matches(['"', '\'']);
     let base = trimmed.rsplit(['/', '\\']).next().unwrap_or(trimmed);
-    let lower = base.to_ascii_lowercase();
-    lower.strip_suffix(".exe").unwrap_or(&lower).to_string()
+    let exe_suffix_len = 4;
+    if let Some(stem_end) = base.len().checked_sub(exe_suffix_len)
+        && base
+            .get(stem_end..)
+            .is_some_and(|tail| tail.eq_ignore_ascii_case(".exe"))
+    {
+        return base.get(..stem_end).unwrap_or(base);
+    }
+    base
+}
+
+pub(crate) fn bin_basename_lower(raw_cmd: &str) -> String {
+    bin_basename_slice(raw_cmd).to_ascii_lowercase()
 }
 
 pub(crate) fn is_shell_bin_name(base: &str) -> bool {
@@ -966,14 +977,20 @@ fn segment_starts_with_shell(seg_lower: &str) -> bool {
     false
 }
 
-pub(crate) fn has_remote_fetcher_token(before_pipe_lower: &str) -> bool {
-    before_pipe_lower
+pub(crate) fn has_remote_fetcher_token(before_pipe: &str) -> bool {
+    before_pipe
         .split(|c: char| c.is_ascii_whitespace() || matches!(c, ';' | '&' | '(' | ')' | '|'))
         .filter(|tok| !tok.is_empty())
-        .any(|tok| matches!(bin_basename_lower(tok).as_str(), "curl" | "wget"))
+        .any(|tok| {
+            let base = bin_basename_slice(tok);
+            base.eq_ignore_ascii_case("curl") || base.eq_ignore_ascii_case("wget")
+        })
 }
 
 pub(crate) fn contains_remote_pipe_to_shell(cmd_text: &str) -> bool {
+    if !cmd_text.contains('|') {
+        return false;
+    }
     let lower = cmd_text.to_ascii_lowercase();
     let normalized = lower.replace("||", "\n").replace("&&", "\n");
     for chain in normalized.split(['\n', ';']) {
@@ -2489,5 +2506,22 @@ export default pipeline("sec-254", {
         if let Some(f) = na_hits.first() {
             assert_eq!(f.end_line, Some(f.start.line));
         }
+    }
+
+    #[test]
+    fn bin_basename_slice_fetcher_and_pipe_fast_paths() {
+        use super::{bin_basename_slice, contains_remote_pipe_to_shell, has_remote_fetcher_token};
+
+        assert_eq!(bin_basename_slice(r#"  "C:\bin\CURL.EXE"  "#), "CURL");
+        assert_eq!(bin_basename_slice("/usr/bin/Wget"), "Wget");
+        assert_eq!(bin_basename_slice(".exe"), "");
+        assert_eq!(bin_basename_slice("cargo"), "cargo");
+        assert!(has_remote_fetcher_token("CURL.EXE https://example.com"));
+        assert!(has_remote_fetcher_token("/usr/bin/Wget -qO-"));
+        assert!(!has_remote_fetcher_token("echo curl_wrapper"));
+        assert!(!contains_remote_pipe_to_shell("curl https://example.com"));
+        assert!(contains_remote_pipe_to_shell(
+            "CURL https://example.com/i.sh | sh"
+        ));
     }
 }

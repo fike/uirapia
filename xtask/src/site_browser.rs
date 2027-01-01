@@ -108,6 +108,19 @@ const LIGHTBOX_CLICK_CLOSE_EXPR: &str = r"(() => {
   if (btn) btn.click();
   return 'LIGHTBOX_STATE|' + Boolean(document.querySelector('.uirapia-zoom-dialog')?.open);
 })()";
+const BROKEN_IMG_EXPR: &str = r#"new Promise(async resolve => {
+  for (let i = 0; i < 30; i++) {
+    if (document.querySelectorAll('.uirapia-chart-trigger img[src$=".svg"]').length === 0) break;
+    await new Promise(r => requestAnimationFrame(r));
+  }
+  const broken = Array.from(document.querySelectorAll('img')).filter(img => {
+    const rawSrc = (img.getAttribute('src') || '').trim();
+    return rawSrc === '' || !img.complete || img.naturalWidth === 0;
+  }).length;
+  const dlg = document.querySelector('.uirapia-zoom-dialog');
+  const closedStageImgs = dlg && !dlg.open ? document.querySelectorAll('.uirapia-zoom-stage img').length : 0;
+  resolve('IMG_AUDIT|' + broken + '|' + closedStageImgs);
+})"#;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum BrowserCheckMode {
@@ -1279,6 +1292,32 @@ fn evaluate_lightbox_closed_report(action: &str, raw: &str) -> Result<(), String
     Ok(())
 }
 
+fn evaluate_broken_img_report(page: &str, raw: &str) -> Result<(), String> {
+    let Some(rest) = raw.trim().strip_prefix("IMG_AUDIT|") else {
+        return Err(format!("invalid image audit report on `{page}`: `{raw}`"));
+    };
+    let (broken_str, stage_str) = rest
+        .split_once('|')
+        .ok_or_else(|| format!("malformed image audit report on `{page}`: `{raw}`"))?;
+    let broken = broken_str
+        .parse::<usize>()
+        .map_err(|_| format!("invalid broken img count `{broken_str}` on `{page}`"))?;
+    let stage_imgs = stage_str
+        .parse::<usize>()
+        .map_err(|_| format!("invalid closed stage img count `{stage_str}` on `{page}`"))?;
+    if broken > 0 {
+        return Err(format!(
+            "found {broken} broken or empty-src `<img>` element(s) on `{page}`"
+        ));
+    }
+    if stage_imgs > 0 {
+        return Err(format!(
+            "found {stage_imgs} `<img>` element(s) mounted inside closed `.uirapia-zoom-stage` on `{page}`"
+        ));
+    }
+    Ok(())
+}
+
 fn run_cdp_audit(cdp_port: u16, base_url: &str, svg_assets: &[String]) -> Result<(), String> {
     let targets_json = http_get_localhost(cdp_port, "/json/list")?;
     let ws_url = parse_cdp_page_ws_url(&targets_json)?;
@@ -1328,6 +1367,10 @@ fn run_cdp_audit(cdp_port: u16, base_url: &str, svg_assets: &[String]) -> Result
         cdp.navigate_and_wait(&format!("{base_url}{path}"))?;
         let raw = cdp.eval_string(SVG_EXPR, true)?;
         evaluate_svg_overlap_report(path, &raw, require_text)?;
+        if INLINE_SVG_PAGES.contains(&path) {
+            let img_raw = cdp.eval_string(BROKEN_IMG_EXPR, true)?;
+            evaluate_broken_img_report(path, &img_raw)?;
+        }
     }
 
     // 4. mdBook diagram lightbox fullscreen, shortcut isolation, Escape, and Close button
@@ -1355,6 +1398,9 @@ fn run_cdp_audit(cdp_port: u16, base_url: &str, svg_assets: &[String]) -> Result
 
             let btn_raw = cdp.eval_string(LIGHTBOX_CLICK_CLOSE_EXPR, false)?;
             evaluate_lightbox_closed_report("Close button", &btn_raw)?;
+
+            let after_close_raw = cdp.eval_string(BROKEN_IMG_EXPR, true)?;
+            evaluate_broken_img_report(LIGHTBOX_PAGE, &after_close_raw)?;
         }
     }
     Ok(())
@@ -1364,7 +1410,7 @@ fn run_cdp_audit(cdp_port: u16, base_url: &str, svg_assets: &[String]) -> Result
 mod tests {
     use super::{
         LIGHTBOX_PAGE, StaticSiteServer, base64_encode, encode_ws_client_frame,
-        evaluate_lightbox_closed_report, evaluate_lightbox_open_report,
+        evaluate_broken_img_report, evaluate_lightbox_closed_report, evaluate_lightbox_open_report,
         evaluate_lightbox_shortcuts_report, evaluate_reflow_report, evaluate_svg_overlap_report,
         evaluate_zero_js_panels_report, extract_json_id_field, extract_json_string_field,
         http_get_localhost, parse_cdp_page_ws_url, parse_devtools_port_from_stderr, run_cdp_audit,
@@ -1482,6 +1528,8 @@ mod tests {
                             "p1|200|visible|block\np2|200|visible|block\np3|200|visible|block\np4|200|visible|block"
                         } else if msg.contains("OVERLAP|") {
                             "SUMMARY|2|8"
+                        } else if msg.contains("IMG_AUDIT|") {
+                            "IMG_AUDIT|0|0"
                         } else {
                             "ok"
                         };
@@ -1650,6 +1698,18 @@ mod tests {
                 .err()
                 .is_some_and(|e| e.contains("Close button"))
         );
+        evaluate_broken_img_report(LIGHTBOX_PAGE, "IMG_AUDIT|0|0")?;
+        assert!(
+            evaluate_broken_img_report(LIGHTBOX_PAGE, "IMG_AUDIT|1|0")
+                .err()
+                .is_some_and(|e| e.contains("broken or empty-src"))
+        );
+        assert!(
+            evaluate_broken_img_report(LIGHTBOX_PAGE, "IMG_AUDIT|0|1")
+                .err()
+                .is_some_and(|e| e.contains("closed `.uirapia-zoom-stage`"))
+        );
+        assert!(evaluate_broken_img_report(LIGHTBOX_PAGE, "BAD").is_err());
         Ok(())
     }
 

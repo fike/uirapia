@@ -241,15 +241,9 @@
   stage.setAttribute("role", "region");
   stage.setAttribute("aria-labelledby", "uirapia-zoom-title");
 
-  const zoomImg = document.createElement("img");
-  zoomImg.className = "uirapia-zoom-img";
-  zoomImg.alt = "";
-  stage.append(zoomImg);
-
   dialog.append(header, stage);
-  document.body.append(dialog);
-
   if (typeof dialog.showModal !== "function") return;
+  document.body.append(dialog);
 
   let lastInvoker = null;
 
@@ -325,9 +319,11 @@
       stage.replaceChildren(cloned);
     } else {
       const img = figure.querySelector(".uirapia-chart-trigger img");
-      zoomImg.src = img ? img.currentSrc || img.src : rawSrc;
-      zoomImg.alt = label;
-      stage.replaceChildren(zoomImg);
+      const fallbackImg = document.createElement("img");
+      fallbackImg.className = "uirapia-zoom-img";
+      fallbackImg.src = img ? img.currentSrc || img.src : rawSrc;
+      fallbackImg.alt = label;
+      stage.replaceChildren(fallbackImg);
     }
     setMagnified(false);
 
@@ -463,6 +459,7 @@
   dialog.addEventListener("close", () => {
     dialog.returnValue = "";
     setMagnified(false);
+    stage.replaceChildren();
     if (lastInvoker && lastInvoker.isConnected) {
       lastInvoker.focus({ preventScroll: true });
     }

@@ -167,11 +167,11 @@ fn supply_chain_and_plugin_tools() -> Vec<Value> {
         ),
         tool_def(
             "uirapia_triage_vex",
-            "Record or update an audited OpenVEX v0.2.0 or `.uirapia-baseline.json` triage decision bound to a 64-hex finding fingerprint, returning CISA SSVC v2.1 & BOD 26-04 SLA context (all `not_affected` suppressions require `vex_justification` to prevent bypassing SSVC `act` guards; `uirapia.toml` loads fail-closed).",
+            "Record or update an audited OpenVEX v0.2.0 or `.uirapia-baseline.json` triage decision bound to a 64-hex finding fingerprint, returning CISA SSVC v2.1 & BOD 26-04 SLA context (`not_affected` requires `vex_justification` and `fixed` requires verifiable remediation evidence such as a commit SHA, PR/issue ID, or patched version in `justification` to prevent bypassing SSVC `act` guards; `uirapia.toml` loads fail-closed).",
             &json!({
                 "fingerprint": { "type": "string", "minLength": 64, "maxLength": 64, "pattern": "^[0-9a-fA-F]{64}$", "description": "Canonical 64-char SHA-256 hex finding fingerprint." },
                 "rule_id": { "type": "string", "minLength": 1, "maxLength": 128, "description": "Uirapia rule ID or CVE/GHSA identifier associated with the finding." },
-                "status": { "type": "string", "enum": ["not_affected", "under_investigation", "fixed", "affected"], "description": "OpenVEX v0.2.0 triage status." },
+                "status": { "type": "string", "enum": ["not_affected", "under_investigation", "fixed", "affected"], "description": "OpenVEX v0.2.0 triage status (`fixed` does not accept `vex_justification` and requires verifiable remediation evidence in `justification`)." },
                 "vex_justification": {
                     "type": "string",
                     "enum": [
@@ -183,7 +183,7 @@ fn supply_chain_and_plugin_tools() -> Vec<Value> {
                     ],
                     "description": "OpenVEX v0.2.0 `not_affected` justification code (only valid with `status: \"not_affected\"`, and required whenever suppressing as `not_affected` to prevent bypassing SSVC `act` guards)."
                 },
-                "justification": { "type": "string", "minLength": 8, "description": "Human-auditable technical rationale (>= 8 chars, e.g. unreachable test fixture or mitigation reference)." },
+                "justification": { "type": "string", "minLength": 8, "description": "Human-auditable technical rationale (>= 8 chars; when `status` is `fixed`, include a commit SHA, PR/issue ID like `#123`, advisory ID, or patched version like `v1.2.3`)." },
                 "purl": { "type": "string", "minLength": 5, "maxLength": 512, "pattern": "^pkg:", "description": "Optional `pkg:` Package URL identifying an SCA component." },
                 "format": { "type": "string", "enum": ["baseline", "openvex"], "description": "Target persistence format (auto-detected from existing file, defaults to `baseline`)." },
                 "baseline_path": { "type": "string", "minLength": 1, "description": "Optional workspace-confined `.json` path (defaults to `.uirapia-baseline.json`)." },

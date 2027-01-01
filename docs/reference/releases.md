@@ -173,18 +173,18 @@ Run this repeatable four-phase gate before cutting every release tag (`vX.Y.Z`):
    - Verify `cargo deny check` passes without copyleft or unreviewed advisories and zero open high/critical alerts remain in GitHub Code Scanning or Dependabot.
 3. **Fuzzing, End-to-End, Stress & Mega-Repository Qualification:**
    - Verify isolated fuzz targets (`cargo clippy --manifest-path fuzz/Cargo.toml --bins --locked -- -D warnings`, keeping `fuzz/Cargo.lock` synchronized) and deterministic `fuzz/corpus/` replay (`cargo test -p uirapia --test fuzz_corpus_replay`).
-   - Run bounded `libFuzzer` smoke campaigns (weekly in `.github/workflows/fuzz.yml`, or locally via `cargo +nightly fuzz run <target> -- -max_total_time=30` across all 6 targets) and `PROPTEST_CASES=2000 cargo test --workspace` with zero panics, OOMs, or timeouts.
+   - Run bounded `libFuzzer` smoke campaigns (weekly in `.github/workflows/fuzz.yml` using a pinned dated `nightly-YYYY-MM-DD` toolchain and SHA-256-verified prebuilt `cargo-fuzz`, or locally via `cargo +nightly fuzz run <target> -- -max_total_time=30` across all 6 targets) and `PROPTEST_CASES=2000 cargo test --workspace` with zero panics, OOMs, or timeouts.
    - Smoke-test CLI commands (`scan`, `image`, `sbom`, `advisories sync|status`, `plugin`, `rules`, `merge`, `init --agents`), `uirapia mcp` (all 9 tools), and `uirapia lsp`.
    - Validate paired `testdata/corpus` precision (`100%`, `0` false positives on `safe.*`) and Mega-Repository scale checks (`PostgreSQL`, `Kubernetes`, `Linux Kernel`, holding `Max RSS < 350 MiB` and binary `< 20 MiB`).
 4. **Version Cut & Signed Tag Publication:**
    - Bump `[workspace.package].version` in `Cargo.toml` (refreshing `Cargo.lock` and `fuzz/Cargo.lock`) and update `crates/uirapia-*/README.md` snippets (`X.Y`, plus `findings_to_sarif(..., "X.Y.Z")`).
    - Run `cargo xtask changelog --version X.Y.Z` to compile `changelog.d/` fragments into `CHANGELOG.md`, and update `docs/reference/releases.md` and `site/{index.html,404.html}` (`.logo-version` + `#releases`).
    - Pass `cargo xtask release-check --tag vX.Y.Z` (strict SemVer 2.0.0 validation, honoring `CARGO_TARGET_DIR`) and merge via PR (`Closes #<id>`, verified by CI `msrv` `1.90.0` + `verify`).
-   - Push annotated signed tag `vX.Y.Z` (triggers `release.yml` Linux/Windows builds + `LC_ALL=C` checksums + Cosign signing + `docs.yml`), run Sumex `cross-build-macos` + `publish-macos-release` (or `release.yml` `workflow_dispatch` `include_macos=true` fallback), and dispatch `publish-crates.yml` manually with `tag=vX.Y.Z`.
+   - Push annotated signed tag `vX.Y.Z` (triggers `release.yml`, which gates `publish` on `verify-release` running `cargo xtask release-check --tag`, builds Linux/Windows artifacts, computes `LC_ALL=C` checksums, signs with Cosign, and triggers `docs.yml`), run Sumex `cross-build-macos` + `publish-macos-release` (or `release.yml` `workflow_dispatch` `include_macos=true` fallback), and dispatch `publish-crates.yml` manually with `tag=vX.Y.Z` (protected by the GitHub `crates-io` deployment environment).
 
 ### Release Binary Footprint Budget (`< 20 MiB`)
 
-Every PR, release build, and `xtask` check enforces Uirapia's compact core binary budget ([ADR 0003](../adr/0003-modular-plugins-and-roadmap.md)) using portable byte checks (`wc -c` + `awk` in workflows, `check_release_binary_budget` in `xtask`):
+Every PR, release build, and `xtask` check enforces Uirapia's compact core binary budget ([ADR 0003](../adr/0003-modular-plugins-and-roadmap.md)) using shared `xtask` helpers (`cargo xtask check-binary-size`, `cargo xtask check-tag`, and `check_release_binary_budget` — no duplicated shell byte checks or inline SemVer regexes across `ci.yml`, `release.yml`, and `publish-crates.yml`):
 
 | Gate / Setting | Threshold or Value | Where Enforced |
 | :--- | :--- | :--- |

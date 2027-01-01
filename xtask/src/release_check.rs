@@ -21,6 +21,11 @@ pub(crate) enum BinarySizeVerdict {
     Warn,
 }
 
+fn format_mib_parts(size: u64) -> (u64, u64) {
+    let scaled_mib = (size.saturating_mul(100)) / (1024 * 1024);
+    (scaled_mib / 100, scaled_mib % 100)
+}
+
 pub(crate) fn check_release_binary_budget(
     bin_path: &Path,
     size: u64,
@@ -38,6 +43,116 @@ pub(crate) fn check_release_binary_budget(
     } else {
         Ok(BinarySizeVerdict::Ok)
     }
+}
+
+pub(crate) fn run_check_binary_size(root: &Path, args: &[String]) -> Result<(), String> {
+    let rest = args.get(1..).unwrap_or(&[]);
+    if rest.is_empty() {
+        return Err("usage: cargo xtask check-binary-size <PATH> [...]".to_string());
+    }
+    let in_gha = env::var_os("GITHUB_ACTIONS").is_some();
+    for raw in rest {
+        let candidate = Path::new(raw);
+        let bin_path = if candidate.is_absolute() {
+            candidate.to_path_buf()
+        } else {
+            root.join(candidate)
+        };
+        let meta = match fs::metadata(&bin_path) {
+            Ok(m) => m,
+            Err(err) => {
+                let msg = format!("failed stating {}: {err}", bin_path.display());
+                if in_gha {
+                    let _ = writeln!(io::stderr(), "::error::{msg}");
+                }
+                return Err(msg);
+            }
+        };
+        if !meta.is_file() {
+            let msg = format!(
+                "release binary path {} is not a regular file",
+                bin_path.display()
+            );
+            if in_gha {
+                let _ = writeln!(io::stderr(), "::error::{msg}");
+            }
+            return Err(msg);
+        }
+        let size = meta.len();
+        let verdict = match check_release_binary_budget(&bin_path, size) {
+            Ok(v) => v,
+            Err(msg) => {
+                if in_gha {
+                    let _ = writeln!(io::stderr(), "::error::{msg}");
+                }
+                return Err(msg);
+            }
+        };
+        let (whole_mib, frac_mib) = format_mib_parts(size);
+        let _ = writeln!(
+            io::stdout(),
+            "xtask check-binary-size: {} = {size} B ({whole_mib}.{frac_mib:02} MiB; warn >= 18.50 MiB, hard cap < 20.00 MiB)",
+            bin_path.display()
+        );
+        if verdict == BinarySizeVerdict::Warn {
+            let warn_msg = format!(
+                "release binary {} ({size} B / {whole_mib}.{frac_mib:02} MiB) exceeds 18.50 MiB ({WARN_RELEASE_BINARY_BYTES} B) early-warning threshold (hard cap: < 20.00 MiB / {MAX_RELEASE_BINARY_BYTES} B)",
+                bin_path.display()
+            );
+            if in_gha {
+                let _ = writeln!(io::stderr(), "::warning::{warn_msg}");
+            } else {
+                let _ = writeln!(io::stderr(), "warning: {warn_msg}");
+            }
+        }
+    }
+    Ok(())
+}
+
+pub(crate) fn run_check_tag(root: &Path, args: &[String]) -> Result<(), String> {
+    let rest = args.get(1..).unwrap_or(&[]);
+    let mut tag_opt: Option<&str> = None;
+    let mut match_workspace = false;
+    for arg in rest {
+        if arg == "--match-workspace" {
+            match_workspace = true;
+        } else if arg.starts_with('-') {
+            return Err(format!(
+                "unknown argument `{arg}` for `check-tag` (usage: cargo xtask check-tag <TAG> [--match-workspace])"
+            ));
+        } else if tag_opt.is_some() {
+            return Err(format!(
+                "unexpected duplicate tag argument `{arg}` for `check-tag` (usage: cargo xtask check-tag <TAG> [--match-workspace])"
+            ));
+        } else {
+            tag_opt = Some(arg.as_str());
+        }
+    }
+    let Some(raw_tag) = tag_opt else {
+        return Err("usage: cargo xtask check-tag <TAG> [--match-workspace]".to_string());
+    };
+    let tag = validate_semver_tag(raw_tag)?;
+    if match_workspace {
+        let cargo_toml = read_text(&root.join("Cargo.toml"))?;
+        let workspace_ver = extract_section_value(&cargo_toml, "[workspace.package]", "version")
+            .ok_or_else(|| "Cargo.toml missing `[workspace.package].version`".to_string())?;
+        let expected_ver = tag.strip_prefix('v').unwrap_or(&tag);
+        if workspace_ver != expected_ver {
+            return Err(format!(
+                "Cargo.toml `[workspace.package].version` ({workspace_ver}) does not match tag `{tag}` (expected `{expected_ver}`)"
+            ));
+        }
+        let _ = writeln!(
+            io::stdout(),
+            "xtask check-tag: verified `{tag}` matches Cargo.toml [workspace.package].version ({workspace_ver})."
+        );
+    } else {
+        let _ = writeln!(
+            io::stdout(),
+            "xtask check-tag: verified valid SemVer tag `{tag}`."
+        );
+    }
+    Ok(())
 }
 
 pub(crate) fn check_fast_repo_parity(root: &Path) -> Result<(), String> {
@@ -596,9 +711,7 @@ fn build_and_check_release_binary(root: &Path) -> Result<PathBuf, String> {
         .map_err(|err| format!("failed stating {}: {err}", bin_path.display()))?;
     let size = meta.len();
     let verdict = check_release_binary_budget(&bin_path, size)?;
-    let scaled_mib = (size.saturating_mul(100)) / (1024 * 1024);
-    let whole_mib = scaled_mib / 100;
-    let frac_mib = scaled_mib % 100;
+    let (whole_mib, frac_mib) = format_mib_parts(size);
     if verdict == BinarySizeVerdict::Warn {
         let _ = writeln!(
             io::stderr(),
@@ -1136,6 +1249,47 @@ fn assert_target_set_eq(
     ))
 }
 
+fn is_dated_nightly_toolchain(val: &str) -> bool {
+    let Some(date) = val.strip_prefix("nightly-") else {
+        return false;
+    };
+    let mut parts = date.split('-');
+    let (Some(year), Some(month), Some(day), None) =
+        (parts.next(), parts.next(), parts.next(), parts.next())
+    else {
+        return false;
+    };
+    year.len() == 4
+        && month.len() == 2
+        && day.len() == 2
+        && year.bytes().all(|b| b.is_ascii_digit())
+        && month.bytes().all(|b| b.is_ascii_digit())
+        && day.bytes().all(|b| b.is_ascii_digit())
+}
+
+fn check_fuzz_workflow_pinned_nightly(fuzz_yml: &str) -> Result<String, String> {
+    let mut found: Option<String> = None;
+    for raw_line in fuzz_yml.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        if let Some(after_key) = trimmed.strip_prefix("toolchain:") {
+            let without_comment = after_key.split_once('#').map_or(after_key, |(v, _)| v);
+            let value = without_comment.trim().trim_matches(['"', '\'']);
+            if !is_dated_nightly_toolchain(value) {
+                return Err(format!(
+                    ".github/workflows/fuzz.yml must pin a dated nightly toolchain (`toolchain: nightly-YYYY-MM-DD`), found `{value}`"
+                ));
+            }
+            found = Some(value.to_string());
+        }
+    }
+    found.ok_or_else(|| {
+        ".github/workflows/fuzz.yml missing pinned `toolchain: nightly-YYYY-MM-DD`".to_string()
+    })
+}
+
 fn check_fuzz_manifest_parity(root: &Path, expected_msrv: &str) -> Result<Vec<String>, String> {
     let fuzz_toml = read_text(&root.join("fuzz/Cargo.toml"))?;
     let fuzz_msrv = extract_section_value(&fuzz_toml, "[package]", "rust-version")
@@ -1163,6 +1317,7 @@ fn check_fuzz_manifest_parity(root: &Path, expected_msrv: &str) -> Result<Vec<St
     }
 
     let fuzz_yml = read_text(&root.join(".github/workflows/fuzz.yml"))?;
+    let _pinned_nightly = check_fuzz_workflow_pinned_nightly(&fuzz_yml)?;
     let (matrix_set, case_set) = extract_fuzz_workflow_targets(&fuzz_yml)?;
     assert_target_set_eq(
         &manifest_set,
@@ -2051,7 +2206,7 @@ path = "fuzz_targets/fuzz_iac_and_oci.rs"
             names.push(name);
         }
         let fuzz_yml_ok = format!(
-            "{matrix_yml}    steps:\n      - run: |\n          case \"$FUZZ_TARGET\" in\n            {})\n              ;;\n          esac\n",
+            "{matrix_yml}    steps:\n      - with:\n          toolchain: nightly-2026-12-28\n      - run: |\n          case \"$FUZZ_TARGET\" in\n            {})\n              ;;\n          esac\n",
             names.join("|")
         );
         write_rel(root, "fuzz/Cargo.toml", &fuzz_toml)?;
@@ -2060,6 +2215,24 @@ path = "fuzz_targets/fuzz_iac_and_oci.rs"
         write_rel(root, ".github/workflows/fuzz.yml", &fuzz_yml_ok)?;
         assert_eq!(check_fuzz_manifest_parity(root, "1.90")?.len(), 6);
         assert!(check_fuzz_manifest_parity(root, "1.89").is_err());
+
+        let floating_nightly =
+            fuzz_yml_ok.replace("toolchain: nightly-2026-12-28", "toolchain: nightly");
+        write_rel(root, ".github/workflows/fuzz.yml", &floating_nightly)?;
+        assert!(
+            check_fuzz_manifest_parity(root, "1.90")
+                .err()
+                .is_some_and(|e| e.contains("nightly-YYYY-MM-DD"))
+        );
+
+        let missing_toolchain =
+            fuzz_yml_ok.replace("          toolchain: nightly-2026-12-28\n", "");
+        write_rel(root, ".github/workflows/fuzz.yml", &missing_toolchain)?;
+        assert!(
+            check_fuzz_manifest_parity(root, "1.90")
+                .err()
+                .is_some_and(|e| e.contains("missing pinned"))
+        );
 
         let missing_matrix = fuzz_yml_ok.replace("          - f5\n", "");
         write_rel(root, ".github/workflows/fuzz.yml", &missing_matrix)?;
@@ -2103,6 +2276,126 @@ path = "fuzz_targets/fuzz_iac_and_oci.rs"
             "[package]\nrust-version = \"1.90\"\n[[bin]]\nname = \"only_one\"\n",
         )?;
         assert!(check_fuzz_manifest_parity(root, "1.90").is_err());
+        Ok(())
+    }
+
+    #[test]
+    fn check_binary_size_cli_helper_and_nightly_date_guard() -> Result<(), String> {
+        use super::{
+            MAX_RELEASE_BINARY_BYTES, format_mib_parts, is_dated_nightly_toolchain,
+            run_check_binary_size,
+        };
+
+        assert_eq!(format_mib_parts(0), (0, 0));
+        assert_eq!(format_mib_parts(18 * 1024 * 1024 + 512 * 1024), (18, 50));
+        assert_eq!(format_mib_parts(MAX_RELEASE_BINARY_BYTES), (20, 0));
+
+        assert!(is_dated_nightly_toolchain("nightly-2026-12-28"));
+        assert!(!is_dated_nightly_toolchain("nightly"));
+        assert!(!is_dated_nightly_toolchain("nightly-2026-12"));
+        assert!(!is_dated_nightly_toolchain("nightly-2026-12-2x"));
+        assert!(!is_dated_nightly_toolchain("1.90.0"));
+
+        let scratch = create_scratch_dir("uirapia-rc-bin-size")?;
+        let root = scratch.path();
+        write_rel(root, "bin-ok", "abcd")?;
+        write_rel(root, "bin-ok-2", "efgh")?;
+        write_rel(root, "bin-empty", "")?;
+
+        assert!(run_check_binary_size(root, &["check-binary-size".to_string()]).is_err());
+        assert!(
+            run_check_binary_size(
+                root,
+                &["check-binary-size".to_string(), "missing".to_string()]
+            )
+            .is_err()
+        );
+        assert!(
+            run_check_binary_size(
+                root,
+                &["check-binary-size".to_string(), "bin-empty".to_string()]
+            )
+            .is_err()
+        );
+        assert!(
+            run_check_binary_size(root, &["check-binary-size".to_string(), ".".to_string()])
+                .is_err()
+        );
+        run_check_binary_size(
+            root,
+            &[
+                "check-binary-size".to_string(),
+                "bin-ok".to_string(),
+                root.join("bin-ok-2").display().to_string(),
+            ],
+        )?;
+        Ok(())
+    }
+
+    #[test]
+    fn check_tag_cli_helper_validates_format_and_workspace_parity() -> Result<(), String> {
+        use super::run_check_tag;
+
+        let scratch = create_scratch_dir("uirapia-rc-check-tag")?;
+        let root = scratch.path();
+        write_rel(
+            root,
+            "Cargo.toml",
+            "[workspace.package]\nversion = \"0.4.0\"\n",
+        )?;
+
+        assert!(run_check_tag(root, &["check-tag".to_string()]).is_err());
+        assert!(run_check_tag(root, &["check-tag".to_string(), "0.4.0".to_string()]).is_err());
+        assert!(
+            run_check_tag(
+                root,
+                &[
+                    "check-tag".to_string(),
+                    "--bogus".to_string(),
+                    "v0.4.0".to_string()
+                ]
+            )
+            .is_err()
+        );
+        assert!(
+            run_check_tag(
+                root,
+                &[
+                    "check-tag".to_string(),
+                    "v0.4.0".to_string(),
+                    "v0.4.1".to_string()
+                ]
+            )
+            .is_err()
+        );
+        run_check_tag(root, &["check-tag".to_string(), "v0.4.0-rc.1".to_string()])?;
+        run_check_tag(
+            root,
+            &[
+                "check-tag".to_string(),
+                "v0.4.0".to_string(),
+                "--match-workspace".to_string(),
+            ],
+        )?;
+        run_check_tag(
+            root,
+            &[
+                "check-tag".to_string(),
+                "--match-workspace".to_string(),
+                "v0.4.0".to_string(),
+            ],
+        )?;
+        assert!(
+            run_check_tag(
+                root,
+                &[
+                    "check-tag".to_string(),
+                    "v0.4.1".to_string(),
+                    "--match-workspace".to_string(),
+                ]
+            )
+            .is_err()
+        );
         Ok(())
     }
 }

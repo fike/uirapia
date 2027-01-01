@@ -237,6 +237,16 @@ th code {
   outline-offset: 2px;
 }
 
+/* WCAG 2.2 SC 2.5.8: mdBook header action links (Print, Git repository,
+ * Suggest an edit) get a >= 24x24px tap box centered around the icon. */
+.right-buttons a {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 24px;
+  min-block-size: 24px;
+}
+
 @media (max-width: 640px) {
   .uirapia-home-full {
     display: none;

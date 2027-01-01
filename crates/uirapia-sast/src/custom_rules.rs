@@ -1270,6 +1270,25 @@ query: |
     }
 
     #[test]
+    fn eval_rule_with_limits_anchors_on_finding_capture_not_first_capture() {
+        let yaml = rule_yaml(
+            "ORG-ANCHOR-001",
+            "(function_definition name: (identifier) @outer body: (block (expression_statement (call function: (identifier) @finding (#eq? @finding \"danger\")))))",
+        );
+        let compiled = CustomRuleSet::from_yaml_str(&yaml, Path::new("anchor.yaml"));
+        assert!(compiled.is_ok(), "unexpected error: {compiled:?}");
+        let Ok(ruleset) = compiled else {
+            return;
+        };
+        let file = mem_py("anchor.py", "def wrapper():\n    x = 1\n    danger()\n");
+        let findings = crate::scan_file_with_custom(&file, Some(&ruleset));
+        assert_eq!(findings.len(), 1, "got: {findings:?}");
+        if let Some(f) = findings.first() {
+            assert_eq!(f.start.line.get(), 3, "must anchor on @finding line 3");
+        }
+    }
+
+    #[test]
     fn discovery_entry_and_file_caps_and_bounded_reader_reject_abuse() {
         // 1. Entry cap (> MAX_RULE_DIR_ENTRIES = 4096).
         let Ok(dir_entries) = TempDirGuard::new("entries") else {

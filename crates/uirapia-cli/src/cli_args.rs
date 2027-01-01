@@ -280,6 +280,8 @@ mod tests {
             Some("sarif")
         );
         assert_eq!(suggest_closest("zzzzzzzz", &["text", "json"]), None);
+        assert_eq!(suggest_closest("abcdefg", &["abcdxyz"]), Some("abcdxyz"));
+        assert_eq!(suggest_closest("abcdef", &["abcxyz"]), None);
         assert!(
             format_unknown_option("scan option", "--formt", &["--format"])
                 .contains("did you mean `--format`?")

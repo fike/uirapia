@@ -1881,4 +1881,17 @@ mod tests {
                 .is_some_and(|m| m.contains("did you mean `UIRAPIA-CHAIN-001`?"))
         );
     }
+
+    #[test]
+    fn mcp_suggest_closest_enforces_clamped_half_length_thresholds() {
+        use super::suggest_closest;
+
+        assert_eq!(suggest_closest("pzzz", &["path"]), None);
+        assert_eq!(suggest_closest("paaa", &["path"]), Some("path"));
+        assert_eq!(suggest_closest("Path", &["path"]), Some("path"));
+        assert_eq!(suggest_closest("abcxxx", &["abcdef"]), Some("abcdef"));
+        assert_eq!(suggest_closest("abxxxx", &["abcdef"]), None);
+        assert_eq!(suggest_closest("abcdxxxx", &["abcdefgh"]), Some("abcdefgh"));
+        assert_eq!(suggest_closest("abcxxxxx", &["abcdefgh"]), None);
+    }
 }

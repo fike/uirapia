@@ -722,4 +722,30 @@ USER nonroot
 ";
         assert_eq!(scan_df(safe_df).len(), 0);
     }
+
+    #[test]
+    fn gha_findings_emit_expected_owasp_categories() {
+        let wf = "\
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@main
+      - run: echo ${{ github.event.pull_request.title }}
+";
+        let hits = scan_wf(wf);
+        let unpinned = hits.iter().find(|f| f.rule_id == RULE_GHA_UNPINNED_ACTION);
+        let injection = hits.iter().find(|f| f.rule_id == RULE_GHA_SCRIPT_INJECTION);
+        assert_eq!(
+            unpinned.and_then(|f| f.owasp.as_deref()),
+            Some("A08:2021"),
+            "got: {hits:?}"
+        );
+        assert_eq!(
+            injection.and_then(|f| f.owasp.as_deref()),
+            Some("A03:2021"),
+            "got: {hits:?}"
+        );
+    }
 }

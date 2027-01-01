@@ -2581,4 +2581,26 @@ resource "google_compute_ssl_policy" "gcp_tls" { min_tls_version = "TLS_1_1" }
             3
         );
     }
+
+    #[test]
+    fn aws_rds_publicly_accessible_flag_emits_public_exposure_finding() {
+        let hcl = r#"
+resource "aws_db_instance" "pub_db" {
+  publicly_accessible = true
+  storage_encrypted   = true
+}
+resource "aws_db_instance" "priv_db" {
+  publicly_accessible = false
+  storage_encrypted   = true
+}
+"#;
+        let hits = scan_tf("rds_public.tf", hcl);
+        assert_eq!(
+            hits.iter()
+                .filter(|f| f.rule_id == RULE_TF_PUBLIC_STORAGE_OR_DB)
+                .count(),
+            1,
+            "got: {hits:?}"
+        );
+    }
 }

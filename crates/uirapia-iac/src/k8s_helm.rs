@@ -1535,4 +1535,27 @@ items:
             "List ClusterRole item must fire: {list_hits:?}"
         );
     }
+
+    #[test]
+    fn k8s_flow_list_capabilities_add_flags_sys_admin() {
+        let pod = r#"
+apiVersion: v1
+kind: Pod
+spec:
+  containers:
+    - name: app
+      image: nginx:1.27.3@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef
+      securityContext:
+        capabilities:
+          add: ["SYS_ADMIN"]
+"#;
+        let hits = scan_k8s("caps.yaml", pod);
+        assert_eq!(
+            hits.iter()
+                .filter(|f| f.rule_id == RULE_K8S_PRIVILEGED_OR_CAPS)
+                .count(),
+            1,
+            "got: {hits:?}"
+        );
+    }
 }

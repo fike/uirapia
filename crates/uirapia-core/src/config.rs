@@ -192,13 +192,22 @@ pub struct RulesSectionConfig {
     pub dirs: Vec<String>,
 }
 
-/// Offline `OSV` advisory freshness gate configuration (`[advisories]` section in `uirapia.toml`).
+/// Offline `OSV` advisory freshness gate and outbound sync privacy policy configuration
+/// (`[advisories]` section in `uirapia.toml`, `ADR 0019`).
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AdvisoriesSectionConfig {
     #[serde(default)]
     pub require_fresh: bool,
     pub max_age_hours: Option<u64>,
+    #[serde(default)]
+    pub exclude_packages: Vec<String>,
+    #[serde(default)]
+    pub public_registries: Vec<String>,
+    #[serde(default)]
+    pub only_verified_public: bool,
+    #[serde(default)]
+    pub respect_goprivate: bool,
 }
 
 /// Parses `raw` as a `uirapia.toml` [`UirapiaConfig`] document (for fuzz targets and external
@@ -232,6 +241,7 @@ impl UirapiaConfig {
                 crate::chains::MAX_ATTACK_CHAINS_CAP
             )));
         }
+        let _ = crate::privacy::OsvPrivacyPolicy::from_advisories_config(&self.advisories)?;
         Ok(())
     }
 
@@ -481,6 +491,42 @@ max_age_hours = 24
         ] {
             assert!(
                 parse_uirapia_config_toml(&bad).is_err(),
+                "expected rejection for:\n{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn advisories_privacy_fields_parse_and_validate_fail_closed() {
+        let valid = parse_uirapia_config_toml(
+            r#"
+[advisories]
+require_fresh = false
+max_age_hours = 168
+exclude_packages = ["npm:@acme/*", "maven:com.acme.*:*", "go:github.com/acme/*"]
+public_registries = ["https://artifactory.corp.example/api/npm/npm-virtual"]
+only_verified_public = true
+respect_goprivate = true
+"#,
+        );
+        assert!(valid.is_ok(), "expected valid config, got {valid:?}");
+        if let Ok(cfg) = valid {
+            assert_eq!(cfg.advisories.exclude_packages.len(), 3);
+            assert_eq!(cfg.advisories.public_registries.len(), 1);
+            assert!(cfg.advisories.only_verified_public);
+            assert!(cfg.advisories.respect_goprivate);
+        }
+
+        for bad in [
+            "[advisories]\nexclude_packages = [\"nmp:@acme/*\"]\n",
+            "[advisories]\nexclude_packages = [\"missing-colon\"]\n",
+            "[advisories]\npublic_registries = [\"http://artifactory.corp/npm\"]\n",
+            "[advisories]\npublic_registries = [\"https://user@artifactory.corp/npm\"]\n",
+            "[advisories]\npublic_registries = [\"https://artifactory.corp/npm?x=1\"]\n",
+            "[advisories]\nprivacy = {}\n",
+        ] {
+            assert!(
+                parse_uirapia_config_toml(bad).is_err(),
                 "expected rejection for:\n{bad}"
             );
         }

@@ -42,6 +42,7 @@ pub struct OsvSyncReport {
     pub lockfiles_scanned: usize,
     pub unique_packages_queried: usize,
     pub skipped_non_public_packages: usize,
+    pub skipped_by_policy_packages: usize,
     pub epss_enriched_count: usize,
     pub kev_enriched_count: usize,
     pub ssvc_enriched_count: usize,
@@ -49,6 +50,79 @@ pub struct OsvSyncReport {
     pub kev_status: crate::epss_kev_sync::EnrichmentFeedStatus,
     pub ssvc_status: crate::epss_kev_sync::EnrichmentFeedStatus,
     pub advisories: Vec<AdvisoryEntry>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum ResolvedTargetState {
+    UnknownOrigin,
+    NonPublicLocalOrPrivate,
+    VerifiedPublic,
+    PolicyExcluded,
+}
+
+#[derive(Debug, Default)]
+struct QueryTargetCollector {
+    states: BTreeMap<QueryTarget, ResolvedTargetState>,
+}
+
+impl QueryTargetCollector {
+    fn record(
+        &mut self,
+        target: QueryTarget,
+        dep_ecosystem: &str,
+        dep_raw_name: &str,
+        eligibility: crate::lockfiles::OsvQueryEligibility,
+        registry_url: Option<&str>,
+        policy: Option<&uirapia_core::OsvPrivacyPolicy>,
+    ) {
+        let state = if policy
+            .is_some_and(|p| p.is_package_excluded(dep_ecosystem, dep_raw_name, &target.osv_name))
+        {
+            ResolvedTargetState::PolicyExcluded
+        } else if eligibility == crate::lockfiles::OsvQueryEligibility::NonPublicLocalOrPrivate
+            && policy
+                .is_some_and(|p| registry_url.is_some_and(|url| p.matches_public_registry(url)))
+        {
+            ResolvedTargetState::VerifiedPublic
+        } else {
+            match eligibility {
+                crate::lockfiles::OsvQueryEligibility::VerifiedPublic => {
+                    ResolvedTargetState::VerifiedPublic
+                }
+                crate::lockfiles::OsvQueryEligibility::UnknownOrigin => {
+                    ResolvedTargetState::UnknownOrigin
+                }
+                crate::lockfiles::OsvQueryEligibility::NonPublicLocalOrPrivate => {
+                    ResolvedTargetState::NonPublicLocalOrPrivate
+                }
+            }
+        };
+        self.states
+            .entry(target)
+            .and_modify(|existing| *existing = (*existing).max(state))
+            .or_insert(state);
+    }
+
+    fn finish(self, only_verified_public: bool) -> (Vec<QueryTarget>, usize, usize) {
+        let mut targets = Vec::new();
+        let mut skipped_non_public = 0usize;
+        let mut skipped_by_policy = 0usize;
+        for (target, state) in self.states {
+            match state {
+                ResolvedTargetState::VerifiedPublic => targets.push(target),
+                ResolvedTargetState::UnknownOrigin => {
+                    if only_verified_public {
+                        skipped_non_public += 1;
+                    } else {
+                        targets.push(target);
+                    }
+                }
+                ResolvedTargetState::NonPublicLocalOrPrivate => skipped_non_public += 1,
+                ResolvedTargetState::PolicyExcluded => skipped_by_policy += 1,
+            }
+        }
+        (targets, skipped_non_public, skipped_by_policy)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
@@ -402,10 +476,12 @@ fn build_http_agent() -> Agent {
         .into()
 }
 
-fn collect_query_targets(files: &[ScannedFile]) -> (usize, Vec<QueryTarget>, usize) {
+fn collect_query_targets(
+    files: &[ScannedFile],
+    policy: Option<&uirapia_core::OsvPrivacyPolicy>,
+) -> (usize, Vec<QueryTarget>, usize, usize) {
     let mut lockfiles_scanned = 0usize;
-    let mut set = BTreeSet::new();
-    let mut skipped_non_public = BTreeSet::new();
+    let mut collector = QueryTargetCollector::default();
 
     for file in files {
         if !is_lockfile(file) {
@@ -416,6 +492,7 @@ fn collect_query_targets(files: &[ScannedFile]) -> (usize, Vec<QueryTarget>, usi
             let Some(osv_eco) = map_osv_ecosystem(dep.ecosystem) else {
                 continue;
             };
+            let dep_raw_name = dep.name.clone();
             let osv_name = dep.osv_package.unwrap_or_else(|| dep.name.clone());
             let local_name = if matches!(dep.ecosystem, "go" | "maven") {
                 osv_name.clone()
@@ -435,20 +512,25 @@ fn collect_query_targets(files: &[ScannedFile]) -> (usize, Vec<QueryTarget>, usi
                 local_version: dep.version,
                 osv_version,
             };
-            if dep.osv_eligibility == crate::lockfiles::OsvQueryEligibility::NonPublicLocalOrPrivate
-            {
-                skipped_non_public.insert(target);
-            } else {
-                set.insert(target);
-            }
+            collector.record(
+                target,
+                dep.ecosystem,
+                &dep_raw_name,
+                dep.osv_eligibility,
+                dep.registry_url.as_deref(),
+                policy,
+            );
         }
     }
 
-    let skipped_count = skipped_non_public
-        .into_iter()
-        .filter(|target| !set.contains(target))
-        .count();
-    (lockfiles_scanned, set.into_iter().collect(), skipped_count)
+    let only_verified = policy.is_some_and(uirapia_core::OsvPrivacyPolicy::only_verified_public);
+    let (targets, skipped_non_public, skipped_by_policy) = collector.finish(only_verified);
+    (
+        lockfiles_scanned,
+        targets,
+        skipped_non_public,
+        skipped_by_policy,
+    )
 }
 
 fn query_osv_batches(
@@ -1191,8 +1273,15 @@ pub fn sync_osv_advisories_with_options(
     files: &[ScannedFile],
     opts: &AdvisorySyncOptions<'_>,
 ) -> Result<OsvSyncReport, String> {
-    let (lockfiles_scanned, targets, skipped_non_public) = collect_query_targets(files);
-    execute_osv_sync(lockfiles_scanned, &targets, skipped_non_public, opts)
+    let (lockfiles_scanned, targets, skipped_non_public, skipped_by_policy) =
+        collect_query_targets(files, opts.privacy_policy);
+    execute_osv_sync(
+        lockfiles_scanned,
+        &targets,
+        skipped_non_public,
+        skipped_by_policy,
+        opts,
+    )
 }
 
 /// Queries `OSV.dev` (or a custom `OSV` v1 mirror) for all lockfile dependencies in `files`
@@ -1217,11 +1306,9 @@ pub fn sync_image_osv_advisories_with_options(
     opts: &AdvisorySyncOptions<'_>,
 ) -> Result<OsvSyncReport, String> {
     let inventory = crate::oci_image::scan_oci_image_packages_for_sync(archive_path)?;
-    let mut targets = BTreeSet::new();
-    let mut skipped_non_public = BTreeSet::new();
+    let mut collector = QueryTargetCollector::default();
     for dep in inventory.packages {
-        let is_non_public =
-            dep.osv_eligibility == crate::lockfiles::OsvQueryEligibility::NonPublicLocalOrPrivate;
+        let dep_raw_name = dep.name.clone();
         let (local_ecosystem, osv_ecosystem, version_ecosystem, local_name, osv_name) =
             if matches!(dep.ecosystem, "apk" | "deb") {
                 let distro = inventory.os_distro.clone().unwrap_or_else(|| {
@@ -1274,18 +1361,26 @@ pub fn sync_image_osv_advisories_with_options(
             local_version: dep.version,
             osv_version,
         };
-        if is_non_public {
-            skipped_non_public.insert(target);
-        } else {
-            targets.insert(target);
-        }
+        collector.record(
+            target,
+            dep.ecosystem,
+            &dep_raw_name,
+            dep.osv_eligibility,
+            dep.registry_url.as_deref(),
+            opts.privacy_policy,
+        );
     }
-    let skipped_count = skipped_non_public
-        .into_iter()
-        .filter(|target| !targets.contains(target))
-        .count();
-    let collected: Vec<QueryTarget> = targets.into_iter().collect();
-    execute_osv_sync(inventory.layers_scanned, &collected, skipped_count, opts)
+    let only_verified = opts
+        .privacy_policy
+        .is_some_and(uirapia_core::OsvPrivacyPolicy::only_verified_public);
+    let (collected, skipped_non_public, skipped_by_policy) = collector.finish(only_verified);
+    execute_osv_sync(
+        inventory.layers_scanned,
+        &collected,
+        skipped_non_public,
+        skipped_by_policy,
+        opts,
+    )
 }
 
 /// Inventories packages from an OCI / `docker save` container archive and queries `OSV.dev`
@@ -1352,6 +1447,7 @@ fn execute_osv_sync(
     lockfiles_scanned: usize,
     targets: &[QueryTarget],
     skipped_non_public_packages: usize,
+    skipped_by_policy_packages: usize,
     opts: &AdvisorySyncOptions<'_>,
 ) -> Result<OsvSyncReport, String> {
     let urls = resolve_sync_urls(opts, DEFAULT_OSV_API_URL)?;
@@ -1360,6 +1456,7 @@ fn execute_osv_sync(
             lockfiles_scanned,
             unique_packages_queried: 0,
             skipped_non_public_packages,
+            skipped_by_policy_packages,
             epss_enriched_count: 0,
             kev_enriched_count: 0,
             ssvc_enriched_count: 0,
@@ -1379,6 +1476,7 @@ fn execute_osv_sync(
             lockfiles_scanned,
             unique_packages_queried: targets.len(),
             skipped_non_public_packages,
+            skipped_by_policy_packages,
             epss_enriched_count: 0,
             kev_enriched_count: 0,
             ssvc_enriched_count: 0,
@@ -1447,6 +1545,7 @@ fn execute_osv_sync(
         lockfiles_scanned,
         unique_packages_queried: targets.len(),
         skipped_non_public_packages,
+        skipped_by_policy_packages,
         epss_enriched_count,
         kev_enriched_count,
         ssvc_enriched_count,
@@ -3164,9 +3263,10 @@ source = "sparse+https://index.crates.io/"
             mem_file("Cargo.lock", cargo_lock),
             mem_file("poetry.lock", poetry_lock),
         ];
-        let (lockfiles, targets, skipped) = collect_query_targets(&files);
+        let (lockfiles, targets, skipped, skipped_pol) = collect_query_targets(&files, None);
         assert_eq!(lockfiles, 2);
         assert_eq!(skipped, 3);
+        assert_eq!(skipped_pol, 0);
         let names: Vec<&str> = targets.iter().map(|t| t.osv_name.as_str()).collect();
         assert_eq!(names, vec!["serde", "tokio", "requests"]);
     }
@@ -3258,6 +3358,147 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
         if let Ok(report) = res {
             assert_eq!(report.unique_packages_queried, 1);
             assert_eq!(report.skipped_non_public_packages, 1);
+            assert_eq!(report.skipped_by_policy_packages, 0);
+        }
+    }
+
+    #[test]
+    fn privacy_lattice_enforces_precedence_public_registries_and_dual_name_oci() {
+        let cargo_a = r#"
+[[package]]
+name = "dual-pub"
+version = "1.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+
+[[package]]
+name = "mirror-ok"
+version = "1.0.0"
+source = "registry+https://cargo.corp.example/crates"
+
+[[package]]
+name = "mirror-blocked"
+version = "1.0.0"
+source = "registry+https://cargo.corp.example/crates"
+
+[[package]]
+name = "local-only"
+version = "1.0.0"
+
+[[package]]
+name = "http-reg"
+version = "1.0.0"
+source = "registry+http://cargo.corp.example/crates"
+"#;
+        let cargo_b = r#"
+[[package]]
+name = "dual-pub"
+version = "1.0.0"
+"#;
+        let npm_unknown = r#"{"packages":{"node_modules/lodash":{"version":"4.17.20"}}}"#;
+        let files = vec![
+            mem_file("a/Cargo.lock", cargo_a),
+            mem_file("b/Cargo.lock", cargo_b),
+            mem_file("package-lock.json", npm_unknown),
+        ];
+
+        let cfg = uirapia_core::parse_uirapia_config_toml(
+            r#"
+[advisories]
+exclude_packages = ["cargo:mirror-blocked"]
+public_registries = ["https://cargo.corp.example/crates"]
+"#,
+        );
+        assert!(cfg.is_ok());
+        let Ok(cfg) = cfg else { return };
+        let policy = uirapia_core::OsvPrivacyPolicy::from_advisories_config(&cfg.advisories);
+        assert!(policy.is_ok());
+        let Ok(mut policy) = policy else { return };
+
+        let (_, targets, skipped_np, skipped_pol) = collect_query_targets(&files, Some(&policy));
+        let names: Vec<&str> = targets.iter().map(|t| t.osv_name.as_str()).collect();
+        // `VerifiedPublic` beats `NonPublicLocalOrPrivate` (`dual-pub`), corporate HTTPS mirror
+        // promotes `mirror-ok`, `PolicyExcluded` overrides promoted `mirror-blocked`, plaintext
+        // `http-reg` stays non-public, and `UnknownOrigin` `lodash` is queried in default mode.
+        assert_eq!(names, vec!["dual-pub", "mirror-ok", "lodash"]);
+        assert_eq!(skipped_np, 2);
+        assert_eq!(skipped_pol, 1);
+
+        // Strict `only_verified_public` withholds `UnknownOrigin` (`lodash`).
+        policy.set_only_verified_public(true);
+        let (_, strict_targets, strict_np, strict_pol) =
+            collect_query_targets(&files, Some(&policy));
+        let strict_names: Vec<&str> = strict_targets.iter().map(|t| t.osv_name.as_str()).collect();
+        assert_eq!(strict_names, vec!["dual-pub", "mirror-ok"]);
+        assert_eq!(strict_np, 3);
+        assert_eq!(strict_pol, 1);
+    }
+
+    #[test]
+    fn privacy_lattice_blocks_unknown_override_and_matches_oci_dual_name() {
+        // Dual-source lattice: `NonPublicLocalOrPrivate` defeats `UnknownOrigin`.
+        let mut collector = QueryTargetCollector::default();
+        let tgt = QueryTarget {
+            local_ecosystem: "npm".to_string(),
+            osv_ecosystem: "npm".to_string(),
+            version_ecosystem: "npm".to_string(),
+            local_name: "@acme/priv".to_string(),
+            osv_name: "@acme/priv".to_string(),
+            local_version: "1.0.0".to_string(),
+            osv_version: "1.0.0".to_string(),
+        };
+        collector.record(
+            tgt.clone(),
+            "npm",
+            "@acme/priv",
+            crate::lockfiles::OsvQueryEligibility::NonPublicLocalOrPrivate,
+            None,
+            None,
+        );
+        collector.record(
+            tgt,
+            "npm",
+            "@acme/priv",
+            crate::lockfiles::OsvQueryEligibility::UnknownOrigin,
+            None,
+            None,
+        );
+        let (dual_targets, dual_np, dual_pol) = collector.finish(false);
+        assert_eq!(dual_targets, Vec::new());
+        assert_eq!(dual_np, 1);
+        assert_eq!(dual_pol, 0);
+
+        // OCI `apk` dual-name exclusion matches `raw_name` even when `osv_name` is an origin pkg.
+        let mut oci_collector = QueryTargetCollector::default();
+        let apk_tgt = QueryTarget {
+            local_ecosystem: "Alpine:v3.20".to_string(),
+            osv_ecosystem: "Alpine:v3.20".to_string(),
+            version_ecosystem: "Alpine:v3.20".to_string(),
+            local_name: "origin-pkg".to_string(),
+            osv_name: "origin-pkg".to_string(),
+            local_version: "1.0.0".to_string(),
+            osv_version: "1.0.0".to_string(),
+        };
+        let apk_policy = uirapia_core::OsvPrivacyPolicy::from_advisories_config(
+            &uirapia_core::parse_uirapia_config_toml(
+                "[advisories]\nexclude_packages = [\"apk:acme-*\"]\n",
+            )
+            .map(|c| c.advisories)
+            .unwrap_or_default(),
+        );
+        assert!(apk_policy.is_ok());
+        if let Ok(p) = apk_policy {
+            oci_collector.record(
+                apk_tgt,
+                "apk",
+                "acme-bin",
+                crate::lockfiles::OsvQueryEligibility::UnknownOrigin,
+                None,
+                Some(&p),
+            );
+            let (out, np, pol) = oci_collector.finish(false);
+            assert_eq!(out, Vec::new());
+            assert_eq!(np, 0);
+            assert_eq!(pol, 1);
         }
     }
 }

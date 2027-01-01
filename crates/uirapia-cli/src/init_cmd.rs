@@ -24,6 +24,10 @@ max_file_bytes = 4194304
 # [advisories]
 # require_fresh = false
 # max_age_hours = 168
+# exclude_packages = [\"npm:@acme/*\", \"go:github.com/acme/*\"]
+# public_registries = []
+# only_verified_public = false
+# respect_goprivate = false
 
 # [rules]
 # dirs = [\"rules/custom\"]

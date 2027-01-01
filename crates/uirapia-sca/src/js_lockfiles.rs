@@ -153,7 +153,8 @@ fn flush_pnpm_entry(
             version,
             ecosystem: "npm",
             pos: SourcePosition::from_1_based(entry.line, 1),
-            osv_eligibility: crate::lockfiles::OsvQueryEligibility::Public,
+            osv_eligibility: crate::lockfiles::OsvQueryEligibility::UnknownOrigin,
+            registry_url: None,
         });
     }
 }
@@ -364,7 +365,8 @@ fn flush_yarn_entry(
             version,
             ecosystem: "npm",
             pos: SourcePosition::from_1_based(line, 1),
-            osv_eligibility: crate::lockfiles::OsvQueryEligibility::Public,
+            osv_eligibility: crate::lockfiles::OsvQueryEligibility::UnknownOrigin,
+            registry_url: None,
         });
     } else {
         *pkg_name = None;
@@ -1080,7 +1082,8 @@ fn parse_bun_package_tuple(
                     version,
                     ecosystem: "npm",
                     pos: SourcePosition::from_1_based(line, 1),
-                    osv_eligibility: crate::lockfiles::OsvQueryEligibility::Public,
+                    osv_eligibility: crate::lockfiles::OsvQueryEligibility::UnknownOrigin,
+                    registry_url: None,
                 });
             }
             true

@@ -99,6 +99,31 @@ pub(crate) fn resolve_default_baseline(anchor: &Path, explicit: Option<&Path>) -
     resolve_default_root_file(anchor, DEFAULT_BASELINE_FILENAME, explicit)
 }
 
+/// Loads `uirapia.toml` for OCI container archive subcommands (`image`, `advisories sync --image`),
+/// preferring the archive's parent workspace root and falling back to the current directory.
+///
+/// Uses `fs::symlink_metadata` so broken symlinks or non-regular `uirapia.toml` entries fail
+/// closed with `ScanError::ConfigOrInput` instead of being silently ignored.
+pub(crate) fn load_image_workspace_config(archive: &Path) -> Result<UirapiaConfig, ScanError> {
+    if let Some(parent) = archive.parent().filter(|p| !p.as_os_str().is_empty()) {
+        let parent_root = discover_workspace_root(parent);
+        let cfg_path = parent_root.join("uirapia.toml");
+        if !matches!(
+            fs::symlink_metadata(&cfg_path),
+            Err(ref err) if err.kind() == std::io::ErrorKind::NotFound
+        ) {
+            return UirapiaConfig::load_from_root(&parent_root)
+                .map_err(|e| ScanError::ConfigOrInput(e.to_string()));
+        }
+    }
+    if let Ok(cwd) = env::current_dir() {
+        let cwd_root = discover_workspace_root(&cwd);
+        return UirapiaConfig::load_from_root(&cwd_root)
+            .map_err(|e| ScanError::ConfigOrInput(e.to_string()));
+    }
+    Ok(UirapiaConfig::default())
+}
+
 pub(crate) fn workspace_display_name(ws_root: &Path, canonical_root: &Path) -> String {
     ws_root
         .file_name()

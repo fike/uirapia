@@ -1502,7 +1502,8 @@ fn parse_apk_installed(content: &str) -> Vec<ParsedDependency> {
                 version: std::mem::take(ver),
                 ecosystem: "apk",
                 pos: SourcePosition::from_1_based(line_no.max(1), 1),
-                osv_eligibility: crate::lockfiles::OsvQueryEligibility::Public,
+                osv_eligibility: crate::lockfiles::OsvQueryEligibility::UnknownOrigin,
+                registry_url: None,
             });
         } else {
             name.clear();
@@ -1570,7 +1571,8 @@ fn parse_dpkg_status(content: &str) -> Vec<ParsedDependency> {
                 version: std::mem::take(ver),
                 ecosystem: "deb",
                 pos: SourcePosition::from_1_based(line_no.max(1), 1),
-                osv_eligibility: crate::lockfiles::OsvQueryEligibility::Public,
+                osv_eligibility: crate::lockfiles::OsvQueryEligibility::UnknownOrigin,
+                registry_url: None,
             });
         }
         name.clear();
@@ -1647,7 +1649,8 @@ fn parse_python_dist_info_metadata(content: &str) -> Option<ParsedDependency> {
         version: version?,
         ecosystem: "pypi",
         pos: SourcePosition::from_1_based(1, 1),
-        osv_eligibility: crate::lockfiles::OsvQueryEligibility::Public,
+        osv_eligibility: crate::lockfiles::OsvQueryEligibility::UnknownOrigin,
+        registry_url: None,
     })
 }
 
@@ -1664,7 +1667,8 @@ fn parse_node_modules_package_json(content: &str) -> Option<ParsedDependency> {
         version: version.to_string(),
         ecosystem: "npm",
         pos: SourcePosition::from_1_based(1, 1),
-        osv_eligibility: crate::lockfiles::OsvQueryEligibility::Public,
+        osv_eligibility: crate::lockfiles::OsvQueryEligibility::UnknownOrigin,
+        registry_url: None,
     })
 }
 
@@ -2689,7 +2693,8 @@ mod tests {
             version: "1.0.0".to_string(),
             ecosystem: "npm",
             pos: SourcePosition::from_1_based(1, 1),
-            osv_eligibility: crate::lockfiles::OsvQueryEligibility::Public,
+            osv_eligibility: crate::lockfiles::OsvQueryEligibility::UnknownOrigin,
+            registry_url: None,
         };
         assert!(
             pkg_cap
@@ -3029,7 +3034,7 @@ mod tests {
             assert_eq!(dep.ecosystem, "npm");
             assert_eq!(
                 dep.osv_eligibility,
-                crate::lockfiles::OsvQueryEligibility::Public
+                crate::lockfiles::OsvQueryEligibility::UnknownOrigin
             );
         }
         for invalid in [

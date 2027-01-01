@@ -1,17 +1,114 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Bounded, zero-dependency parsers for `pnpm-lock.yaml` (`v5.4`–`v9`),
-//! `yarn.lock` (`Classic v1` & `Berry v2`–`v4`), and `bun.lock` (`JSONC`).
+//! Bounded, zero-dependency parsers with `OSV.dev` origin classification (`ADR 0019`) for
+//! `pnpm-lock.yaml` (`v5.4`–`v9`), `yarn.lock` (`Classic v1` & `Berry v2`–`v4`), and `bun.lock`
+//! (`JSONC`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use uirapia_core::{ScannedFile, SourcePosition};
 
-use crate::lockfiles::{MAX_LOCKFILE_DEPENDENCIES, ParsedDependency, ParsedLockfile, push_edge};
+use crate::lockfiles::{
+    MAX_LOCKFILE_DEPENDENCIES, OsvQueryEligibility, ParsedDependency, ParsedLockfile, push_edge,
+};
 
 const MAX_KEY_BYTES: usize = 512;
 const MAX_BUN_LOCK_BYTES: usize = 16 * 1024 * 1024;
+const MAX_BUN_URL_BYTES: usize = 2_048;
 const MAX_JSONC_DEPTH: usize = 64;
+const MAX_INLINE_RESOLUTION_FIELDS: usize = 16;
+const MAX_YARN_PROTOCOL_DEPTH: usize = 3;
+const MAX_YARN_HEADER_SELECTORS: usize = 64;
+
+const NON_PUBLIC_NPM_PROTOCOLS: &[&str] = &[
+    "file:",
+    "link:",
+    "workspace:",
+    "portal:",
+    "git:",
+    "git+",
+    "github:",
+    "gitlab:",
+    "bitbucket:",
+    "ssh:",
+    "http:",
+    "https:",
+    "exec:",
+    "path:",
+];
+
+pub(crate) fn starts_with_ignore_ascii_case(haystack: &str, prefix: &str) -> bool {
+    haystack
+        .get(..prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+}
+
+pub(crate) fn is_non_public_npm_protocol(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    NON_PUBLIC_NPM_PROTOCOLS
+        .iter()
+        .any(|proto| starts_with_ignore_ascii_case(trimmed, proto))
+}
+
+pub(crate) fn classify_npm_registry_url(raw_url: &str) -> (OsvQueryEligibility, Option<String>) {
+    let trimmed = raw_url.trim();
+    let Some((host, port, _path)) = uirapia_core::parse_https_url_host_port_path(trimmed) else {
+        return (OsvQueryEligibility::NonPublicLocalOrPrivate, None);
+    };
+    if port.is_none() && matches!(host.as_str(), "registry.npmjs.org" | "registry.yarnpkg.com") {
+        (OsvQueryEligibility::VerifiedPublic, None)
+    } else {
+        (
+            OsvQueryEligibility::NonPublicLocalOrPrivate,
+            Some(trimmed.to_string()),
+        )
+    }
+}
+
+const fn eligibility_rank(eligibility: OsvQueryEligibility) -> u8 {
+    match eligibility {
+        OsvQueryEligibility::UnknownOrigin => 0,
+        OsvQueryEligibility::NonPublicLocalOrPrivate => 1,
+        OsvQueryEligibility::VerifiedPublic => 2,
+    }
+}
+
+pub(crate) fn merge_dep_origin(
+    existing: &mut ParsedDependency,
+    new_elig: OsvQueryEligibility,
+    new_url: Option<String>,
+) {
+    if eligibility_rank(new_elig) > eligibility_rank(existing.osv_eligibility) {
+        existing.osv_eligibility = new_elig;
+        existing.registry_url = new_url;
+    } else if new_elig == OsvQueryEligibility::NonPublicLocalOrPrivate
+        && existing.osv_eligibility == OsvQueryEligibility::NonPublicLocalOrPrivate
+        && existing.registry_url.is_none()
+        && new_url.is_some()
+    {
+        existing.registry_url = new_url;
+    }
+}
+
+pub(crate) fn upsert_parsed_dep(
+    seen: &mut HashMap<(String, String), usize>,
+    deps: &mut Vec<ParsedDependency>,
+    dep: ParsedDependency,
+) {
+    let key = (dep.name.clone(), dep.version.clone());
+    if let Some(&idx) = seen.get(&key) {
+        if let Some(existing) = deps.get_mut(idx) {
+            merge_dep_origin(existing, dep.osv_eligibility, dep.registry_url);
+        }
+        return;
+    }
+    if deps.len() >= MAX_LOCKFILE_DEPENDENCIES {
+        return;
+    }
+    let idx = deps.len();
+    seen.insert(key, idx);
+    deps.push(dep);
+}
 
 fn strip_matching_quotes(raw: &str) -> &str {
     let trimmed = raw.trim();
@@ -68,94 +165,316 @@ fn find_npm_name_and_rest(spec: &str) -> Option<(&str, &str)> {
     Some((name, rest))
 }
 
-fn split_pnpm_name_and_version(spec: &str) -> Option<(String, String)> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PnpmKeyParse {
+    Registry { name: String, version: String },
+    NonPublic { name: Option<String> },
+    Invalid,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum PnpmSection {
+    None,
+    Importers,
+    Packages,
+    Snapshots,
+}
+
+fn split_pnpm_name_and_version(spec: &str, depth: usize) -> PnpmKeyParse {
+    if depth >= 2 {
+        return PnpmKeyParse::Invalid;
+    }
     let clean = spec.split('(').next().unwrap_or(spec).trim();
     let search_start = if clean.starts_with('@') {
-        clean.find('/').map(|i| i + 1)?
+        let Some(idx) = clean.find('/').map(|i| i + 1) else {
+            return PnpmKeyParse::Invalid;
+        };
+        idx
     } else {
         0
     };
-    let tail = clean.get(search_start..)?;
+    let Some(tail) = clean.get(search_start..) else {
+        return PnpmKeyParse::Invalid;
+    };
 
     let (raw_name, raw_ver) = match (tail.find('@'), tail.find('/')) {
         (Some(rel_at), Some(rel_slash)) if rel_slash < rel_at => {
             let slash_pos = search_start + rel_slash;
-            (clean.get(..slash_pos)?, clean.get(slash_pos + 1..)?)
+            let (Some(lhs), Some(rhs)) = (clean.get(..slash_pos), clean.get(slash_pos + 1..))
+            else {
+                return PnpmKeyParse::Invalid;
+            };
+            (lhs, rhs)
         }
         (Some(rel_at), _) => {
             let at_pos = search_start + rel_at;
-            let lhs = clean.get(..at_pos)?;
-            let rhs = clean.get(at_pos + 1..)?;
-            if let Some(aliased) = rhs.strip_prefix("npm:") {
-                return split_pnpm_name_and_version(aliased);
+            let (Some(lhs), Some(rhs)) = (clean.get(..at_pos), clean.get(at_pos + 1..)) else {
+                return PnpmKeyParse::Invalid;
+            };
+            if starts_with_ignore_ascii_case(rhs, "npm:") {
+                let Some(aliased) = rhs.get(4..) else {
+                    return PnpmKeyParse::Invalid;
+                };
+                return split_pnpm_name_and_version(aliased, depth + 1);
+            }
+            if is_non_public_npm_protocol(rhs) {
+                return PnpmKeyParse::NonPublic {
+                    name: is_valid_npm_pkg_name(lhs).then(|| lhs.to_string()),
+                };
             }
             (lhs, rhs)
         }
         (None, Some(rel_slash)) => {
             let slash_pos = search_start + rel_slash;
-            (clean.get(..slash_pos)?, clean.get(slash_pos + 1..)?)
+            let (Some(lhs), Some(rhs)) = (clean.get(..slash_pos), clean.get(slash_pos + 1..))
+            else {
+                return PnpmKeyParse::Invalid;
+            };
+            (lhs, rhs)
         }
-        (None, None) => return None,
+        (None, None) => return PnpmKeyParse::Invalid,
     };
 
     if !is_valid_npm_pkg_name(raw_name) {
-        return None;
+        return PnpmKeyParse::Invalid;
     }
     let ver_no_peers = raw_ver.split('_').next().unwrap_or(raw_ver);
-    let version = clean_semver_token(ver_no_peers)?;
-    Some((raw_name.to_string(), version))
+    match clean_semver_token(ver_no_peers) {
+        Some(version) => PnpmKeyParse::Registry {
+            name: raw_name.to_string(),
+            version,
+        },
+        None => PnpmKeyParse::Invalid,
+    }
 }
 
-fn parse_pnpm_package_key(raw_key: &str) -> Option<(String, String)> {
+fn parse_pnpm_package_key(raw_key: &str) -> PnpmKeyParse {
     let unquoted = strip_matching_quotes(raw_key);
     if unquoted.is_empty()
         || unquoted.len() > MAX_KEY_BYTES
         || unquoted.starts_with(['&', '*'])
         || unquoted.chars().any(char::is_control)
     {
-        return None;
+        return PnpmKeyParse::Invalid;
     }
     let trimmed = unquoted.strip_prefix('/').unwrap_or(unquoted);
-    if trimmed.starts_with("link:")
-        || trimmed.starts_with("file:")
-        || trimmed.starts_with("workspace:")
-    {
-        return None;
+    if is_non_public_npm_protocol(trimmed) {
+        return PnpmKeyParse::NonPublic { name: None };
     }
-    split_pnpm_name_and_version(trimmed)
+    split_pnpm_name_and_version(trimmed, 0)
 }
 
-#[derive(Debug)]
+#[derive(Debug, Default)]
 struct PendingPnpmEntry {
     name: Option<String>,
     version: Option<String>,
     line: usize,
+    key_non_public: bool,
+    has_private_resolution: bool,
+    resolution_malformed: bool,
+    tarball_url: Option<String>,
+}
+
+fn strip_yaml_inline_comment(raw: &str) -> &str {
+    let bytes = raw.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut escaped = false;
+    for (i, &b) in bytes.iter().enumerate() {
+        match quote {
+            Some(b'"') => {
+                if escaped {
+                    escaped = false;
+                } else if b == b'\\' {
+                    escaped = true;
+                } else if b == b'"' {
+                    quote = None;
+                }
+            }
+            Some(_) => {
+                if b == b'\'' {
+                    quote = None;
+                }
+            }
+            None => {
+                if b == b'#'
+                    && i > 0
+                    && bytes
+                        .get(i - 1)
+                        .is_some_and(|prev| matches!(prev, b' ' | b'\t'))
+                {
+                    return raw.get(..i).unwrap_or(raw).trim_end();
+                }
+                if b == b'"' || b == b'\'' {
+                    quote = Some(b);
+                }
+            }
+        }
+    }
+    raw.trim_end()
+}
+
+fn split_yaml_kv_colon(seg: &str) -> Option<(&str, &str)> {
+    let bytes = seg.as_bytes();
+    let mut quote: Option<u8> = None;
+    let mut escaped = false;
+    for (idx, &b) in bytes.iter().enumerate() {
+        match quote {
+            Some(b'"') => {
+                if escaped {
+                    escaped = false;
+                } else if b == b'\\' {
+                    escaped = true;
+                } else if b == b'"' {
+                    quote = None;
+                }
+            }
+            Some(_) => {
+                if b == b'\'' {
+                    quote = None;
+                }
+            }
+            None => {
+                if b == b':' {
+                    return Some((seg.get(..idx)?, seg.get(idx + 1..)?));
+                }
+                if b == b'"' || b == b'\'' {
+                    quote = Some(b);
+                }
+            }
+        }
+    }
+    None
+}
+
+fn push_yaml_flow_kv(entries: &mut Vec<(String, String)>, seg: &str) -> Option<()> {
+    if entries.len() >= MAX_INLINE_RESOLUTION_FIELDS {
+        return None;
+    }
+    let (raw_k, raw_v) = split_yaml_kv_colon(seg)?;
+    let key = strip_matching_quotes(raw_k);
+    if key.is_empty() {
+        return None;
+    }
+    entries.push((key.to_string(), strip_matching_quotes(raw_v).to_string()));
+    Some(())
+}
+
+fn parse_yaml_inline_flow_map(raw: &str) -> Option<Vec<(String, String)>> {
+    let trimmed = raw.trim();
+    if !(trimmed.starts_with('{') && trimmed.ends_with('}')) {
+        return None;
+    }
+    let inner = trimmed.get(1..trimmed.len() - 1)?.trim();
+    if inner.is_empty() {
+        return Some(Vec::new());
+    }
+    let mut entries = Vec::new();
+    let mut quote: Option<u8> = None;
+    let mut escaped = false;
+    let mut nesting = 0usize;
+    let mut seg_start = 0usize;
+    for (idx, &b) in inner.as_bytes().iter().enumerate() {
+        match quote {
+            Some(b'"') => {
+                if escaped {
+                    escaped = false;
+                } else if b == b'\\' {
+                    escaped = true;
+                } else if b == b'"' {
+                    quote = None;
+                }
+            }
+            Some(_) => {
+                if b == b'\'' {
+                    quote = None;
+                }
+            }
+            None => match b {
+                b'"' | b'\'' => quote = Some(b),
+                b'{' | b'[' => nesting = nesting.saturating_add(1),
+                b'}' | b']' => {
+                    if nesting == 0 {
+                        return None;
+                    }
+                    nesting -= 1;
+                }
+                b',' if nesting == 0 => {
+                    let seg = inner.get(seg_start..idx)?.trim();
+                    push_yaml_flow_kv(&mut entries, seg)?;
+                    seg_start = idx + 1;
+                }
+                _ => {}
+            },
+        }
+    }
+    if quote.is_some() || nesting != 0 {
+        return None;
+    }
+    let tail = inner.get(seg_start..)?.trim();
+    if !tail.is_empty() {
+        push_yaml_flow_kv(&mut entries, tail)?;
+    }
+    Some(entries)
+}
+
+fn apply_pnpm_resolution_field(entry: &mut PendingPnpmEntry, key: &str, val: &str) {
+    match key {
+        "directory" | "repo" => {
+            if !val.is_empty() {
+                entry.has_private_resolution = true;
+            }
+        }
+        "type" => {
+            if !val.is_empty() && !val.eq_ignore_ascii_case("tarball") {
+                entry.has_private_resolution = true;
+            }
+        }
+        "tarball" => {
+            if entry.tarball_url.is_some() {
+                entry.has_private_resolution = true;
+            } else {
+                entry.tarball_url = Some(val.to_string());
+            }
+        }
+        _ => {}
+    }
+}
+
+fn classify_pnpm_entry(entry: &PendingPnpmEntry) -> (OsvQueryEligibility, Option<String>) {
+    if entry.key_non_public || entry.has_private_resolution || entry.resolution_malformed {
+        return (OsvQueryEligibility::NonPublicLocalOrPrivate, None);
+    }
+    if let Some(url) = entry.tarball_url.as_deref() {
+        return classify_npm_registry_url(url);
+    }
+    (OsvQueryEligibility::UnknownOrigin, None)
 }
 
 fn flush_pnpm_entry(
     pending: &mut Option<PendingPnpmEntry>,
-    seen: &mut BTreeSet<(String, String)>,
+    seen: &mut HashMap<(String, String), usize>,
     out: &mut Vec<ParsedDependency>,
 ) {
     let Some(entry) = pending.take() else {
         return;
     };
-    if out.len() >= MAX_LOCKFILE_DEPENDENCIES {
-        return;
-    }
+    let (osv_eligibility, registry_url) = classify_pnpm_entry(&entry);
     if let (Some(name), Some(version)) = (entry.name, entry.version)
         && is_valid_npm_pkg_name(&name)
-        && seen.insert((name.clone(), version.clone()))
     {
-        out.push(ParsedDependency {
-            name,
-            osv_package: None,
-            version,
-            ecosystem: "npm",
-            pos: SourcePosition::from_1_based(entry.line, 1),
-            osv_eligibility: crate::lockfiles::OsvQueryEligibility::UnknownOrigin,
-            registry_url: None,
-        });
+        upsert_parsed_dep(
+            seen,
+            out,
+            ParsedDependency {
+                name,
+                osv_package: None,
+                version,
+                ecosystem: "npm",
+                pos: SourcePosition::from_1_based(entry.line, 1),
+                osv_eligibility,
+                registry_url,
+            },
+        );
     }
 }
 
@@ -221,14 +540,69 @@ fn handle_pnpm_importer_line(
     }
 }
 
+fn handle_pnpm_entry_field(
+    section: PnpmSection,
+    after4: &str,
+    line_no: usize,
+    cur: &mut PendingPnpmEntry,
+    in_pkg_deps: &mut bool,
+    in_pkg_resolution: &mut bool,
+) {
+    let Some((k, v)) = after4.split_once(':') else {
+        return;
+    };
+    let key = k.trim();
+    let val = strip_yaml_inline_comment(v).trim();
+    *in_pkg_deps = matches!(key, "dependencies" | "optionalDependencies");
+    *in_pkg_resolution = section == PnpmSection::Packages && key == "resolution" && val.is_empty();
+    if section == PnpmSection::Packages && key == "resolution" && !val.is_empty() {
+        match parse_yaml_inline_flow_map(val) {
+            Some(fields) => {
+                for (rk, rv) in fields {
+                    apply_pnpm_resolution_field(cur, &rk, &rv);
+                }
+            }
+            None => cur.resolution_malformed = true,
+        }
+    } else if key == "name" && cur.name.is_none() {
+        let candidate = strip_matching_quotes(val);
+        if is_valid_npm_pkg_name(candidate) {
+            cur.name = Some(candidate.to_string());
+        }
+    } else if key == "version"
+        && cur.version.is_none()
+        && let Some(clean_ver) = clean_semver_token(val)
+    {
+        cur.version = Some(clean_ver);
+        cur.line = line_no;
+    }
+}
+
+fn start_pnpm_entry(raw_key: &str, line_no: usize) -> Option<PendingPnpmEntry> {
+    match parse_pnpm_package_key(raw_key) {
+        PnpmKeyParse::Registry { name, version } => Some(PendingPnpmEntry {
+            name: Some(name),
+            version: Some(version),
+            line: line_no,
+            ..PendingPnpmEntry::default()
+        }),
+        PnpmKeyParse::NonPublic { name } => Some(PendingPnpmEntry {
+            name,
+            key_non_public: true,
+            ..PendingPnpmEntry::default()
+        }),
+        PnpmKeyParse::Invalid => None,
+    }
+}
+
 pub(crate) fn parse_pnpm_lock_yaml_graph(file: &ScannedFile) -> ParsedLockfile {
     let mut graph = ParsedLockfile::default();
-    let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
-    let mut in_pkg_section = false;
-    let mut in_importers = false;
+    let mut seen: HashMap<(String, String), usize> = HashMap::new();
+    let mut section = PnpmSection::None;
     let mut in_root_importer = false;
     let mut in_root_deps = false;
     let mut in_pkg_deps = false;
+    let mut in_pkg_resolution = false;
     let mut pending: Option<PendingPnpmEntry> = None;
 
     for (idx, raw_line) in file.content.lines().enumerate() {
@@ -239,15 +613,20 @@ pub(crate) fn parse_pnpm_lock_yaml_graph(file: &ScannedFile) -> ParsedLockfile {
         }
         if !raw_line.starts_with([' ', '\t']) {
             flush_pnpm_entry(&mut pending, &mut seen, &mut graph.deps);
-            let section = trimmed.split(" #").next().unwrap_or(trimmed).trim();
-            in_pkg_section = section == "packages:" || section == "snapshots:";
-            in_importers = section == "importers:";
+            let header = strip_yaml_inline_comment(trimmed).trim();
+            section = match header {
+                "importers:" => PnpmSection::Importers,
+                "packages:" => PnpmSection::Packages,
+                "snapshots:" => PnpmSection::Snapshots,
+                _ => PnpmSection::None,
+            };
             in_root_importer = false;
             in_root_deps = false;
             in_pkg_deps = false;
+            in_pkg_resolution = false;
             continue;
         }
-        if in_importers {
+        if section == PnpmSection::Importers {
             handle_pnpm_importer_line(
                 raw_line,
                 &mut in_root_importer,
@@ -256,7 +635,7 @@ pub(crate) fn parse_pnpm_lock_yaml_graph(file: &ScannedFile) -> ParsedLockfile {
             );
             continue;
         }
-        if !in_pkg_section || graph.deps.len() >= MAX_LOCKFILE_DEPENDENCIES {
+        if !matches!(section, PnpmSection::Packages | PnpmSection::Snapshots) {
             continue;
         }
 
@@ -265,44 +644,42 @@ pub(crate) fn parse_pnpm_lock_yaml_graph(file: &ScannedFile) -> ParsedLockfile {
         {
             flush_pnpm_entry(&mut pending, &mut seen, &mut graph.deps);
             in_pkg_deps = false;
-            let Some(raw_key) = extract_pnpm_mapping_key(after2) else {
-                continue;
-            };
-            let parsed = parse_pnpm_package_key(raw_key);
-            pending = Some(PendingPnpmEntry {
-                name: parsed.as_ref().map(|(n, _)| n.clone()),
-                version: parsed.map(|(_, v)| v),
-                line: line_no,
-            });
+            in_pkg_resolution = false;
+            if let Some(raw_key) = extract_pnpm_mapping_key(after2) {
+                pending = start_pnpm_entry(raw_key, line_no);
+            }
         } else if let Some(after4) = raw_line.strip_prefix("    ")
             && !after4.starts_with([' ', '\t'])
             && let Some(cur) = pending.as_mut()
-            && let Some((k, v)) = after4.split_once(':')
         {
-            let key = k.trim();
-            let val = v.split(" #").next().unwrap_or(v).trim();
-            in_pkg_deps = matches!(key, "dependencies" | "optionalDependencies");
-            if key == "name" && cur.name.is_none() {
-                let candidate = strip_matching_quotes(val);
-                if is_valid_npm_pkg_name(candidate) {
-                    cur.name = Some(candidate.to_string());
-                }
-            } else if key == "version"
-                && cur.version.is_none()
-                && let Some(clean_ver) = clean_semver_token(val)
-            {
-                cur.version = Some(clean_ver);
-                cur.line = line_no;
-            }
-        } else if in_pkg_deps
-            && let Some(after6) = raw_line.strip_prefix("      ")
+            handle_pnpm_entry_field(
+                section,
+                after4,
+                line_no,
+                cur,
+                &mut in_pkg_deps,
+                &mut in_pkg_resolution,
+            );
+        } else if let Some(after6) = raw_line.strip_prefix("      ")
             && !after6.starts_with([' ', '\t'])
-            && let Some(parent) = pending.as_ref().and_then(|p| p.name.as_deref())
-            && let Some((raw_child, _)) = after6.split_once(':')
         {
-            let child = strip_matching_quotes(raw_child);
-            if is_valid_npm_pkg_name(child) {
-                push_edge(&mut graph.edges, parent, child);
+            if in_pkg_resolution && let Some(cur) = pending.as_mut() {
+                let clean = strip_yaml_inline_comment(after6).trim();
+                if let Some((rk, rv)) = split_yaml_kv_colon(clean) {
+                    apply_pnpm_resolution_field(
+                        cur,
+                        strip_matching_quotes(rk),
+                        strip_matching_quotes(rv),
+                    );
+                }
+            } else if in_pkg_deps
+                && let Some(parent) = pending.as_ref().and_then(|p| p.name.as_deref())
+                && let Some((raw_child, _)) = after6.split_once(':')
+            {
+                let child = strip_matching_quotes(raw_child);
+                if is_valid_npm_pkg_name(child) {
+                    push_edge(&mut graph.edges, parent, child);
+                }
             }
         }
     }
@@ -316,69 +693,192 @@ pub(crate) fn parse_pnpm_lock_yaml(file: &ScannedFile) -> Vec<ParsedDependency> 
     parse_pnpm_lock_yaml_graph(file).deps
 }
 
-fn parse_yarn_header_pkg(raw_header: &str) -> Option<String> {
-    let first_selector = raw_header
-        .split(',')
-        .next()
-        .unwrap_or(raw_header)
-        .trim()
-        .trim_matches(['"', '\'', ' ']);
-    if first_selector.is_empty()
-        || first_selector.len() > MAX_KEY_BYTES
-        || first_selector.contains("@workspace:")
-        || first_selector.contains("@portal:")
-        || first_selector.contains("@link:")
-        || first_selector.contains("@file:")
-    {
+fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn percent_decode_ascii_bounded(raw: &str) -> Option<String> {
+    if raw.len() > MAX_KEY_BYTES {
         return None;
     }
+    let mut iter = raw.as_bytes().iter().copied();
+    let mut out = String::with_capacity(raw.len());
+    while let Some(b) = iter.next() {
+        if b == b'%' {
+            let hi = hex_nibble(iter.next()?)?;
+            let lo = hex_nibble(iter.next()?)?;
+            let decoded = hi * 16 + lo;
+            if !(0x21..=0x7E).contains(&decoded) {
+                return None;
+            }
+            out.push(decoded as char);
+        } else if (0x21..=0x7E).contains(&b) {
+            out.push(b as char);
+        } else {
+            return None;
+        }
+    }
+    Some(out)
+}
 
+fn is_berry_resolution_public_npm(rhs_spec: &str, depth: usize) -> bool {
+    if depth > MAX_YARN_PROTOCOL_DEPTH {
+        return false;
+    }
+    let trimmed = rhs_spec.trim();
+    if starts_with_ignore_ascii_case(trimmed, "npm:") {
+        let after = trimmed.get(4..).unwrap_or("");
+        if after.is_empty() {
+            return false;
+        }
+        return match find_npm_name_and_rest(after) {
+            Some((_, inner_rhs)) => !is_yarn_spec_non_public(inner_rhs, depth + 1),
+            None => !is_non_public_npm_protocol(after) && !after.contains('/'),
+        };
+    }
+    if starts_with_ignore_ascii_case(trimmed, "patch:") {
+        let after = trimmed.get(6..).unwrap_or("");
+        let before_hash = after.split('#').next().unwrap_or(after);
+        let Some(decoded) = percent_decode_ascii_bounded(before_hash) else {
+            return false;
+        };
+        let Some((_, inner_rhs)) = find_npm_name_and_rest(&decoded) else {
+            return false;
+        };
+        return is_berry_resolution_public_npm(inner_rhs, depth + 1);
+    }
+    if starts_with_ignore_ascii_case(trimmed, "virtual:") {
+        let after = trimmed.get(8..).unwrap_or("");
+        let Some((_, inner_proto)) = after.split_once('#') else {
+            return false;
+        };
+        return is_berry_resolution_public_npm(inner_proto, depth + 1);
+    }
+    false
+}
+
+fn is_yarn_spec_non_public(rhs_spec: &str, depth: usize) -> bool {
+    if depth > MAX_YARN_PROTOCOL_DEPTH {
+        return true;
+    }
+    let trimmed = rhs_spec.trim();
+    if starts_with_ignore_ascii_case(trimmed, "npm:")
+        || starts_with_ignore_ascii_case(trimmed, "patch:")
+        || starts_with_ignore_ascii_case(trimmed, "virtual:")
+    {
+        return !is_berry_resolution_public_npm(trimmed, depth);
+    }
+    is_non_public_npm_protocol(trimmed) || trimmed.contains('/')
+}
+
+fn parse_yarn_header(raw_header: &str) -> Option<(String, bool)> {
+    let mut selectors = raw_header.split(',');
+    let first_selector = selectors.next()?.trim().trim_matches(['"', '\'', ' ']);
+    if first_selector.is_empty() || first_selector.len() > MAX_KEY_BYTES {
+        return None;
+    }
     let (lhs_name, rhs_spec) = find_npm_name_and_rest(first_selector)?;
-    let resolved = if let Some(after_npm) = rhs_spec.strip_prefix("npm:") {
-        find_npm_name_and_rest(after_npm).map_or(lhs_name, |(real_pkg, _)| real_pkg)
-    } else if let Some(after_patch) = rhs_spec.strip_prefix("patch:") {
-        find_npm_name_and_rest(after_patch).map_or(lhs_name, |(real_pkg, _)| real_pkg)
+    let resolved = if starts_with_ignore_ascii_case(rhs_spec, "npm:") {
+        let after_npm = rhs_spec.get(4..).unwrap_or("");
+        find_npm_name_and_rest(after_npm).map_or_else(
+            || lhs_name.to_string(),
+            |(real_pkg, _)| real_pkg.to_string(),
+        )
+    } else if starts_with_ignore_ascii_case(rhs_spec, "patch:") {
+        let after_patch = rhs_spec.get(6..).unwrap_or("");
+        let before_hash = after_patch.split('#').next().unwrap_or(after_patch);
+        let decoded = percent_decode_ascii_bounded(before_hash);
+        decoded
+            .as_deref()
+            .and_then(find_npm_name_and_rest)
+            .map_or_else(
+                || lhs_name.to_string(),
+                |(real_pkg, _)| real_pkg.to_string(),
+            )
     } else {
-        lhs_name
+        lhs_name.to_string()
     };
+    if !is_valid_npm_pkg_name(&resolved) {
+        return None;
+    }
+    let mut header_non_public = is_yarn_spec_non_public(rhs_spec, 0);
+    let mut count = 1usize;
+    for extra in selectors {
+        count += 1;
+        if count > MAX_YARN_HEADER_SELECTORS {
+            header_non_public = true;
+            break;
+        }
+        let sel = extra.trim().trim_matches(['"', '\'', ' ']);
+        if sel.is_empty() || sel.len() > MAX_KEY_BYTES {
+            header_non_public = true;
+            continue;
+        }
+        if find_npm_name_and_rest(sel).is_none_or(|(_, rhs)| is_yarn_spec_non_public(rhs, 0)) {
+            header_non_public = true;
+        }
+    }
+    Some((resolved, header_non_public))
+}
 
-    is_valid_npm_pkg_name(resolved).then(|| resolved.to_string())
+#[derive(Debug)]
+struct PendingYarnEntry {
+    name: String,
+    version: Option<(String, usize)>,
+    header_non_public: bool,
+    classic_resolved: Option<String>,
+    classic_resolved_conflict: bool,
+    berry_resolution_non_public: bool,
+}
+
+fn classify_yarn_entry(entry: &PendingYarnEntry) -> (OsvQueryEligibility, Option<String>) {
+    if entry.header_non_public
+        || entry.berry_resolution_non_public
+        || entry.classic_resolved_conflict
+    {
+        return (OsvQueryEligibility::NonPublicLocalOrPrivate, None);
+    }
+    if let Some(url) = entry.classic_resolved.as_deref() {
+        return classify_npm_registry_url(url);
+    }
+    (OsvQueryEligibility::UnknownOrigin, None)
 }
 
 fn flush_yarn_entry(
-    pkg_name: &mut Option<String>,
-    pkg_ver: &mut Option<(String, usize)>,
-    seen: &mut BTreeSet<(String, String)>,
+    pending: &mut Option<PendingYarnEntry>,
+    seen: &mut HashMap<(String, String), usize>,
     out: &mut Vec<ParsedDependency>,
 ) {
-    if out.len() >= MAX_LOCKFILE_DEPENDENCIES {
-        *pkg_name = None;
-        *pkg_ver = None;
+    let Some(entry) = pending.take() else {
         return;
-    }
-    if let (Some(name), Some((version, line))) = (pkg_name.take(), pkg_ver.take())
-        && seen.insert((name.clone(), version.clone()))
-    {
-        out.push(ParsedDependency {
-            name,
-            osv_package: None,
-            version,
-            ecosystem: "npm",
-            pos: SourcePosition::from_1_based(line, 1),
-            osv_eligibility: crate::lockfiles::OsvQueryEligibility::UnknownOrigin,
-            registry_url: None,
-        });
-    } else {
-        *pkg_name = None;
-        *pkg_ver = None;
+    };
+    let (osv_eligibility, registry_url) = classify_yarn_entry(&entry);
+    if let Some((version, line)) = entry.version {
+        upsert_parsed_dep(
+            seen,
+            out,
+            ParsedDependency {
+                name: entry.name,
+                osv_package: None,
+                version,
+                ecosystem: "npm",
+                pos: SourcePosition::from_1_based(line, 1),
+                osv_eligibility,
+                registry_url,
+            },
+        );
     }
 }
 
 pub(crate) fn parse_yarn_lock_graph(file: &ScannedFile) -> ParsedLockfile {
     let mut graph = ParsedLockfile::default();
-    let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
-    let mut current_pkg: Option<String> = None;
-    let mut current_ver: Option<(String, usize)> = None;
+    let mut seen: HashMap<(String, String), usize> = HashMap::new();
+    let mut pending: Option<PendingYarnEntry> = None;
     let mut in_deps = false;
 
     for (idx, raw_line) in file.content.lines().enumerate() {
@@ -388,32 +888,32 @@ pub(crate) fn parse_yarn_lock_graph(file: &ScannedFile) -> ParsedLockfile {
             continue;
         }
         if !raw_line.starts_with([' ', '\t']) {
-            flush_yarn_entry(
-                &mut current_pkg,
-                &mut current_ver,
-                &mut seen,
-                &mut graph.deps,
-            );
+            flush_yarn_entry(&mut pending, &mut seen, &mut graph.deps);
             in_deps = false;
-            if graph.deps.len() >= MAX_LOCKFILE_DEPENDENCIES {
-                break;
-            }
             if trimmed == "__metadata:" {
                 continue;
             }
-            if let Some(header) = trimmed.strip_suffix(':') {
-                current_pkg = parse_yarn_header_pkg(header);
+            if let Some(header) = trimmed.strip_suffix(':')
+                && let Some((name, header_non_public)) = parse_yarn_header(header)
+            {
+                pending = Some(PendingYarnEntry {
+                    name,
+                    version: None,
+                    header_non_public,
+                    classic_resolved: None,
+                    classic_resolved_conflict: false,
+                    berry_resolution_non_public: false,
+                });
             }
             continue;
         }
 
-        if current_pkg.is_none() {
+        let Some(cur) = pending.as_mut() else {
             continue;
-        }
+        };
         if in_deps
             && let Some(after4) = raw_line.strip_prefix("    ")
             && !after4.starts_with([' ', '\t'])
-            && let Some(parent) = current_pkg.as_deref()
         {
             let raw_child = after4
                 .split(':')
@@ -424,7 +924,7 @@ pub(crate) fn parse_yarn_lock_graph(file: &ScannedFile) -> ParsedLockfile {
                 .unwrap_or("");
             let child = strip_matching_quotes(raw_child);
             if is_valid_npm_pkg_name(child) {
-                push_edge(&mut graph.edges, parent, child);
+                push_edge(&mut graph.edges, &cur.name, child);
             }
             continue;
         }
@@ -435,32 +935,30 @@ pub(crate) fn parse_yarn_lock_graph(file: &ScannedFile) -> ParsedLockfile {
             continue;
         }
         in_deps = matches!(field.trim(), "dependencies:" | "optionalDependencies:");
-        if field.starts_with("resolution:")
-            && (field.contains("@workspace:")
-                || field.contains("@portal:")
-                || field.contains("@link:")
-                || field.contains("@file:"))
-        {
-            current_pkg = None;
-            current_ver = None;
-            in_deps = false;
-            continue;
-        }
-        if let Some(raw_val) = field
+        if let Some(raw_val) = field.strip_prefix("resolved ") {
+            let url = strip_matching_quotes(raw_val);
+            if cur.classic_resolved.is_some() {
+                cur.classic_resolved_conflict = true;
+            } else {
+                cur.classic_resolved = Some(url.to_string());
+            }
+        } else if let Some(raw_val) = field.strip_prefix("resolution:") {
+            let res = strip_matching_quotes(raw_val);
+            if find_npm_name_and_rest(res)
+                .is_none_or(|(_, rhs)| !is_berry_resolution_public_npm(rhs, 0))
+            {
+                cur.berry_resolution_non_public = true;
+            }
+        } else if let Some(raw_val) = field
             .strip_prefix("version ")
             .or_else(|| field.strip_prefix("version:"))
             && let Some(clean_ver) = clean_semver_token(raw_val)
         {
-            current_ver = Some((clean_ver, line_no));
+            cur.version = Some((clean_ver, line_no));
         }
     }
 
-    flush_yarn_entry(
-        &mut current_pkg,
-        &mut current_ver,
-        &mut seen,
-        &mut graph.deps,
-    );
+    flush_yarn_entry(&mut pending, &mut seen, &mut graph.deps);
     graph
 }
 
@@ -839,23 +1337,11 @@ fn parse_bun_package_spec(spec: &str, depth: usize) -> Option<(String, String)> 
         return None;
     }
     let (lhs_name, rhs_spec) = find_npm_name_and_rest(trimmed)?;
-    if let Some(after_npm) = rhs_spec.strip_prefix("npm:") {
-        return parse_bun_package_spec(after_npm, depth + 1);
+    if starts_with_ignore_ascii_case(rhs_spec, "npm:") {
+        return parse_bun_package_spec(rhs_spec.get(4..)?, depth + 1);
     }
-    if rhs_spec.starts_with("workspace:")
-        || rhs_spec.starts_with("link:")
-        || rhs_spec.starts_with("file:")
-        || rhs_spec.starts_with("portal:")
-        || rhs_spec.starts_with("git:")
-        || rhs_spec.starts_with("git+")
-        || rhs_spec.starts_with("github:")
-        || rhs_spec.starts_with("http:")
-        || rhs_spec.starts_with("https:")
-        || rhs_spec.starts_with("patch:")
-        || rhs_spec.contains('/')
-    {
-        return None;
-    }
+    // `clean_semver_token` below rejects all non-registry protocol prefixes (`file:`, `link:`,
+    // `workspace:`, `portal:`, `git:`, `git+`, `github:`, `http:`, `https:`, `patch:`, etc.) and `/`.
     if !is_strict_npm_pkg_name(lhs_name) {
         return None;
     }
@@ -1002,10 +1488,32 @@ fn split_bun_nested_parent(key: &str) -> Option<(&str, &str)> {
     (!after_first.is_empty()).then_some((seg, after_first))
 }
 
+fn read_bun_tuple_origin(
+    scanner: &mut JsoncScanner<'_>,
+) -> Option<(OsvQueryEligibility, Option<String>)> {
+    if scanner.peek() == Some(b'"') {
+        match scanner.read_bounded_string(MAX_BUN_URL_BYTES) {
+            BoundedStr::Valid(url, _) => {
+                if url.is_empty() {
+                    Some((OsvQueryEligibility::UnknownOrigin, None))
+                } else {
+                    Some(classify_npm_registry_url(&url))
+                }
+            }
+            BoundedStr::TooLong => Some((OsvQueryEligibility::NonPublicLocalOrPrivate, None)),
+            BoundedStr::Invalid => None,
+        }
+    } else if scanner.skip_value(3) {
+        Some((OsvQueryEligibility::NonPublicLocalOrPrivate, None))
+    } else {
+        None
+    }
+}
+
 fn parse_bun_package_tuple(
     scanner: &mut JsoncScanner<'_>,
     valid_key: Option<&str>,
-    seen: &mut BTreeSet<(String, String)>,
+    seen: &mut HashMap<(String, String), usize>,
     graph: &mut ParsedLockfile,
 ) -> bool {
     if scanner.peek() != Some(b'[') {
@@ -1037,6 +1545,7 @@ fn parse_bun_package_tuple(
                     .map_or(parent, |(p, s)| if p.starts_with('@') { parent } else { s });
                 push_edge(&mut graph.edges, leaf_parent, name);
             }
+            let mut origin = (OsvQueryEligibility::UnknownOrigin, None);
             let mut elem_idx = 0usize;
             loop {
                 if !scanner.skip_ws_and_comments() {
@@ -1057,7 +1566,12 @@ fn parse_bun_package_tuple(
                             scanner.pos += 1;
                             break;
                         }
-                        if elem_idx == 2
+                        if elem_idx == 1 {
+                            let Some(parsed_origin) = read_bun_tuple_origin(scanner) else {
+                                return false;
+                            };
+                            origin = parsed_origin;
+                        } else if elem_idx == 2
                             && scanner.peek() == Some(b'{')
                             && let Some((parent, _, _)) = parsed_dep.as_ref()
                         {
@@ -1072,19 +1586,21 @@ fn parse_bun_package_tuple(
                 }
             }
             if valid_key.is_some()
-                && graph.deps.len() < MAX_LOCKFILE_DEPENDENCIES
                 && let Some((name, version, line)) = parsed_dep
-                && seen.insert((name.clone(), version.clone()))
             {
-                graph.deps.push(ParsedDependency {
-                    name,
-                    osv_package: None,
-                    version,
-                    ecosystem: "npm",
-                    pos: SourcePosition::from_1_based(line, 1),
-                    osv_eligibility: crate::lockfiles::OsvQueryEligibility::UnknownOrigin,
-                    registry_url: None,
-                });
+                upsert_parsed_dep(
+                    seen,
+                    &mut graph.deps,
+                    ParsedDependency {
+                        name,
+                        osv_package: None,
+                        version,
+                        ecosystem: "npm",
+                        pos: SourcePosition::from_1_based(line, 1),
+                        osv_eligibility: origin.0,
+                        registry_url: origin.1,
+                    },
+                );
             }
             true
         }
@@ -1095,7 +1611,7 @@ fn parse_bun_package_tuple(
 
 fn parse_bun_packages_object(
     scanner: &mut JsoncScanner<'_>,
-    seen: &mut BTreeSet<(String, String)>,
+    seen: &mut HashMap<(String, String), usize>,
     graph: &mut ParsedLockfile,
 ) -> bool {
     if !scanner.skip_ws_and_comments() {
@@ -1224,7 +1740,7 @@ pub(crate) fn parse_bun_lock_graph(file: &ScannedFile) -> ParsedLockfile {
     }
     scanner.pos += 1;
 
-    let mut seen: BTreeSet<(String, String)> = BTreeSet::new();
+    let mut seen: HashMap<(String, String), usize> = HashMap::new();
 
     loop {
         if !scanner.skip_ws_and_comments() {
@@ -1813,5 +2329,613 @@ app@^1.0.0:
         assert!(!parse_bun_meta_edges(&mut m_no_colon, "pkg", &mut edges));
         let mut m_bad_sep = JsoncScanner::new(r#"{"dependencies" x{}}"#);
         assert!(!parse_bun_meta_edges(&mut m_bad_sep, "pkg", &mut edges));
+    }
+
+    #[test]
+    fn pnpm_classifies_flow_block_resolutions_pending_leak_and_snapshots_order() {
+        let pnpm = "\
+lockfileVersion: '9.0'
+snapshots:
+  snap-before-priv@1.0.0: {}
+  snap-spoof@1.0.0:
+    resolution: {tarball: https://registry.npmjs.org/snap-spoof/-/snap-spoof-1.0.0.tgz}
+packages:
+  pub-inline@1.0.0:
+    resolution: {integrity: sha512-a, tarball: 'https://registry.npmjs.org/pub-inline/-/pub-inline-1.0.0.tgz'}
+  pub-block@1.0.0:
+    resolution:
+      type: tarball
+      tarball: https://registry.yarnpkg.com/pub-block/-/pub-block-1.0.0.tgz#frag
+  mirror-pkg@1.0.0:
+    resolution: {tarball: 'https://artifactory.corp.example/api/npm/a,b/mirror.tgz'} # trailing comment
+  dir-inline@1.0.0:
+    resolution: {type: directory, directory: ../local}
+  git-block@1.0.0:
+    resolution:
+      type: git
+      repo: https://git.corp.example/acme/lib.git
+  dup-tarball@1.0.0:
+    resolution: {tarball: https://registry.npmjs.org/a.tgz, tarball: https://evil.example/b.tgz}
+  bad-flow@1.0.0:
+    resolution: {tarball: https://registry.npmjs.org/a.tgz
+  snap-before-priv@1.0.0:
+    resolution: {directory: ../private}
+  snap-spoof@1.0.0:
+    resolution: {type: git}
+  plain-pkg@1.0.0:
+    resolution: {integrity: sha512-ok}
+  &anchor-invalid:
+    name: leaked-anchor
+    version: 1.0.0
+  local-at@file:../local:
+    name: local-at
+    version: 1.2.3
+  http-at@https://corp.example/http-at.tgz:
+    version: 2.3.4
+  alias-priv@npm:real-priv@git+https://corp.example/repo.git:
+    version: 3.4.5
+";
+        let deps = parse_pnpm_lock_yaml(&mem_file("pnpm-lock.yaml", pnpm));
+        let find = |name: &str| deps.iter().find(|d| d.name == name);
+        assert!(find("leaked-anchor").is_none(), "pending leak: {deps:?}");
+        assert_eq!(
+            find("pub-inline").map(|d| d.osv_eligibility),
+            Some(OsvQueryEligibility::VerifiedPublic)
+        );
+        assert_eq!(
+            find("pub-block").map(|d| d.osv_eligibility),
+            Some(OsvQueryEligibility::VerifiedPublic)
+        );
+        assert_eq!(
+            find("mirror-pkg").and_then(|d| d.registry_url.as_deref()),
+            Some("https://artifactory.corp.example/api/npm/a,b/mirror.tgz")
+        );
+        for blocked in [
+            "dir-inline",
+            "git-block",
+            "dup-tarball",
+            "bad-flow",
+            "snap-before-priv",
+            "snap-spoof",
+            "local-at",
+            "http-at",
+            "real-priv",
+        ] {
+            assert_eq!(
+                find(blocked).map(|d| d.osv_eligibility),
+                Some(OsvQueryEligibility::NonPublicLocalOrPrivate),
+                "expected NonPublicLocalOrPrivate for `{blocked}`: {:?}",
+                find(blocked)
+            );
+        }
+        assert_eq!(
+            find("plain-pkg").map(|d| d.osv_eligibility),
+            Some(OsvQueryEligibility::UnknownOrigin)
+        );
+    }
+
+    #[test]
+    fn yarn_classic_and_berry_classify_resolved_patch_encoding_and_virtual() {
+        let yarn_classic = "\
+# yarn lockfile v1
+
+pub-v1@^1.0.0:
+  version \"1.0.0\"
+  resolved \"https://registry.yarnpkg.com/pub-v1/-/pub-v1-1.0.0.tgz#deadbeef\"
+
+mirror-v1@^1.0.0:
+  version \"1.0.0\"
+  resolved \"https://artifactory.corp.example/api/npm/mirror-v1.tgz\"
+
+spoof-v1@^1.0.0:
+  version \"1.0.0\"
+  resolved \"https://registry.npmjs.org.evil.example/spoof.tgz\"
+
+dup-resolved@^1.0.0:
+  version \"1.0.0\"
+  resolved \"https://registry.npmjs.org/a.tgz\"
+  resolved \"https://evil.example/b.tgz\"
+
+multi-sel@^1.0.0, multi-sel@file:../local:
+  version \"1.0.0\"
+  resolved \"https://registry.npmjs.org/multi-sel.tgz\"
+
+plain-v1@^1.0.0:
+  version \"1.0.0\"
+";
+        let classic = parse_yarn_lock(&mem_file("yarn.lock", yarn_classic));
+        let fc = |name: &str| classic.iter().find(|d| d.name == name);
+        assert_eq!(
+            fc("pub-v1").map(|d| d.osv_eligibility),
+            Some(OsvQueryEligibility::VerifiedPublic)
+        );
+        assert_eq!(
+            fc("mirror-v1").and_then(|d| d.registry_url.as_deref()),
+            Some("https://artifactory.corp.example/api/npm/mirror-v1.tgz")
+        );
+        for blocked in ["spoof-v1", "dup-resolved", "multi-sel"] {
+            assert_eq!(
+                fc(blocked).map(|d| d.osv_eligibility),
+                Some(OsvQueryEligibility::NonPublicLocalOrPrivate),
+                "unexpected `{blocked}`: {:?}",
+                fc(blocked)
+            );
+        }
+        assert_eq!(
+            fc("plain-v1").map(|d| d.osv_eligibility),
+            Some(OsvQueryEligibility::UnknownOrigin)
+        );
+
+        let yarn_berry = "\
+__metadata:
+  version: 8
+
+\"patch-ok@patch:patch-ok@npm%3a1.0.0#~/.yarn/patches/ok.patch\":
+  version: 1.0.0
+  resolution: \"patch-ok@patch:patch-ok@npm%3a1.0.0#~/.yarn/patches/ok.patch\"
+
+\"patch-file@patch:patch-file@file%3A../local#~/.yarn/patches/f.patch\":
+  version: 1.0.0
+  resolution: \"patch-file@patch:patch-file@file%3A../local#~/.yarn/patches/f.patch\"
+
+\"patch-double@patch:patch-double@npm%253A1.0.0#~/.yarn/patches/d.patch\":
+  version: 1.0.0
+  resolution: \"patch-double@patch:patch-double@npm%253A1.0.0#~/.yarn/patches/d.patch\"
+
+\"patch-badhex@patch:patch-badhex@npm%ZZ1.0.0#~/.yarn/patches/b.patch\":
+  version: 1.0.0
+  resolution: \"patch-badhex@patch:patch-badhex@npm%ZZ1.0.0#~/.yarn/patches/b.patch\"
+
+\"virt-ok@npm:^1.0.0\":
+  version: 1.0.0
+  resolution: \"virt-ok@virtual:abc#npm:1.0.0\"
+
+\"virt-priv@npm:^1.0.0\":
+  version: 1.0.0
+  resolution: \"virt-priv@virtual:abc#workspace:.\"
+
+\"ws-real@workspace:../pkg\":
+  version: 1.2.3
+  resolution: \"ws-real@workspace:../pkg\"
+
+\"exec-real@exec:./gen.js\":
+  version: 2.0.0
+  resolution: \"exec-real@exec:./gen.js\"
+";
+        let berry = parse_yarn_lock(&mem_file("yarn.lock", yarn_berry));
+        let fb = |name: &str| berry.iter().find(|d| d.name == name);
+        for unknown in ["patch-ok", "virt-ok"] {
+            assert_eq!(
+                fb(unknown).map(|d| d.osv_eligibility),
+                Some(OsvQueryEligibility::UnknownOrigin)
+            );
+        }
+        for blocked in [
+            "patch-file",
+            "patch-double",
+            "patch-badhex",
+            "virt-priv",
+            "ws-real",
+            "exec-real",
+        ] {
+            assert_eq!(
+                fb(blocked).map(|d| d.osv_eligibility),
+                Some(OsvQueryEligibility::NonPublicLocalOrPrivate),
+                "unexpected `{blocked}`: {:?}",
+                fb(blocked)
+            );
+        }
+    }
+
+    #[test]
+    fn bun_lock_classifies_tuple_url_oversized_non_string_and_precedence() {
+        let long_url = format!(
+            "https://registry.npmjs.org/{}",
+            "a".repeat(MAX_BUN_URL_BYTES)
+        );
+        let bun_lock = format!(
+            r#"{{
+  "lockfileVersion": 1,
+  "packages": {{
+    "pub-bun": ["pub-bun@1.0.0", "https://registry.npmjs.org/pub-bun/-/pub-bun-1.0.0.tgz", {{}}, ""],
+    "empty-bun": ["empty-bun@1.0.0", "", {{}}, ""],
+    "mirror-bun": ["mirror-bun@1.0.0", "https://artifactory.corp.example/api/npm/m.tgz", {{}}, ""],
+    "null-bun": ["null-bun@1.0.0", null, {{}}, ""],
+    "num-bun": ["num-bun@1.0.0", 123, {{}}, ""],
+    "obj-bun": ["obj-bun@1.0.0", {{}}, {{}}, ""],
+    "oversized-bun": ["oversized-bun@1.0.0", "{long_url}", {{}}, ""],
+    "after-oversized": ["after-oversized@1.0.0", "https://registry.yarnpkg.com/after.tgz", {{}}, ""],
+    "dup-merge": ["dup-merge@1.0.0", "", {{}}, ""],
+    "p/dup-merge": ["dup-merge@1.0.0", "https://artifactory.corp.example/api/npm/d.tgz", {{}}, ""],
+    "q/dup-merge": ["dup-merge@1.0.0", "https://registry.npmjs.org/d.tgz", {{}}, ""]
+  }}
+}}"#
+        );
+        let deps = parse_bun_lock(&mem_file("bun.lock", &bun_lock));
+        let find = |name: &str| deps.iter().find(|d| d.name == name);
+        assert_eq!(
+            find("pub-bun").map(|d| d.osv_eligibility),
+            Some(OsvQueryEligibility::VerifiedPublic)
+        );
+        assert_eq!(
+            find("after-oversized").map(|d| d.osv_eligibility),
+            Some(OsvQueryEligibility::VerifiedPublic)
+        );
+        assert_eq!(
+            find("dup-merge").map(|d| d.osv_eligibility),
+            Some(OsvQueryEligibility::VerifiedPublic)
+        );
+        assert_eq!(
+            find("empty-bun").map(|d| d.osv_eligibility),
+            Some(OsvQueryEligibility::UnknownOrigin)
+        );
+        assert_eq!(
+            find("mirror-bun").and_then(|d| d.registry_url.as_deref()),
+            Some("https://artifactory.corp.example/api/npm/m.tgz")
+        );
+        for blocked in ["null-bun", "num-bun", "obj-bun", "oversized-bun"] {
+            assert_eq!(
+                find(blocked).map(|d| d.osv_eligibility),
+                Some(OsvQueryEligibility::NonPublicLocalOrPrivate),
+                "expected NonPublicLocalOrPrivate for `{blocked}`"
+            );
+        }
+        let mut merged = ParsedDependency {
+            name: "m".to_string(),
+            osv_package: None,
+            version: "1.0.0".to_string(),
+            ecosystem: "npm",
+            pos: SourcePosition::one(),
+            osv_eligibility: OsvQueryEligibility::NonPublicLocalOrPrivate,
+            registry_url: None,
+        };
+        merge_dep_origin(
+            &mut merged,
+            OsvQueryEligibility::NonPublicLocalOrPrivate,
+            Some("https://artifactory.corp.example/npm".to_string()),
+        );
+        assert_eq!(
+            merged.registry_url.as_deref(),
+            Some("https://artifactory.corp.example/npm")
+        );
+    }
+
+    #[test]
+    fn merge_origin_yaml_helpers_and_pnpm_boundaries_hold() {
+        let mk = |elig: OsvQueryEligibility, url: Option<&str>| ParsedDependency {
+            name: "p".to_string(),
+            osv_package: None,
+            version: "1.0.0".to_string(),
+            ecosystem: "npm",
+            pos: SourcePosition::one(),
+            osv_eligibility: elig,
+            registry_url: url.map(str::to_string),
+        };
+        let mut a = mk(
+            OsvQueryEligibility::NonPublicLocalOrPrivate,
+            Some("https://corp.example/a"),
+        );
+        merge_dep_origin(&mut a, OsvQueryEligibility::NonPublicLocalOrPrivate, None);
+        assert_eq!(a.registry_url.as_deref(), Some("https://corp.example/a"));
+        merge_dep_origin(
+            &mut a,
+            OsvQueryEligibility::NonPublicLocalOrPrivate,
+            Some("https://corp.example/b".to_string()),
+        );
+        assert_eq!(a.registry_url.as_deref(), Some("https://corp.example/a"));
+        merge_dep_origin(&mut a, OsvQueryEligibility::UnknownOrigin, None);
+        assert_eq!(
+            a.osv_eligibility,
+            OsvQueryEligibility::NonPublicLocalOrPrivate
+        );
+        let mut v = mk(OsvQueryEligibility::VerifiedPublic, None);
+        merge_dep_origin(
+            &mut v,
+            OsvQueryEligibility::NonPublicLocalOrPrivate,
+            Some("https://corp.example/c".to_string()),
+        );
+        assert_eq!(v.osv_eligibility, OsvQueryEligibility::VerifiedPublic);
+        assert_eq!(v.registry_url, None);
+        let mut u = mk(OsvQueryEligibility::UnknownOrigin, None);
+        merge_dep_origin(
+            &mut u,
+            OsvQueryEligibility::UnknownOrigin,
+            Some("https://corp.example/u".to_string()),
+        );
+        assert_eq!(u.registry_url, None);
+
+        assert_eq!(
+            strip_yaml_inline_comment(r#""a\" #keep" #strip"#),
+            r#""a\" #keep""#
+        );
+        assert_eq!(strip_yaml_inline_comment("'a #keep'\t#strip"), "'a #keep'");
+        assert_eq!(strip_yaml_inline_comment("#only"), "#only");
+        assert_eq!(
+            strip_yaml_inline_comment("https://example.com#frag"),
+            "https://example.com#frag"
+        );
+        assert_eq!(
+            split_yaml_kv_colon(r#""a\":b": "c:d""#),
+            Some((r#""a\":b""#, r#" "c:d""#))
+        );
+        assert_eq!(
+            split_yaml_kv_colon("'a:b': 'c:d'"),
+            Some(("'a:b'", " 'c:d'"))
+        );
+
+        let flow = parse_yaml_inline_flow_map(
+            r#"{meta: {a: "1,23", b: [1, 2]}, single: 'p,q', tarball: 'https://registry.npmjs.org/z.tgz'}"#,
+        );
+        assert_eq!(flow.as_ref().map(Vec::len), Some(3));
+        assert!(parse_yaml_inline_flow_map("{a: \"x\\\",y\"}").is_some());
+        assert!(parse_yaml_inline_flow_map("{a: 1}}").is_none());
+        assert!(parse_yaml_inline_flow_map("{a: 'unclosed}").is_none());
+        assert!(parse_yaml_inline_flow_map("{a: [1, 2}").is_none());
+    }
+
+    #[test]
+    fn pnpm_alias_importers_and_version_guard_hold() {
+        assert_eq!(
+            parse_pnpm_package_key("@scope/a@npm:@scope/b/1.2.3"),
+            PnpmKeyParse::Registry {
+                name: "@scope/b".to_string(),
+                version: "1.2.3".to_string(),
+            }
+        );
+        assert_eq!(
+            parse_pnpm_package_key("@scope/a@npm:b@npm:c@1.0.0"),
+            PnpmKeyParse::Invalid
+        );
+        assert_eq!(
+            parse_pnpm_package_key("@scope/a@file:../local"),
+            PnpmKeyParse::NonPublic {
+                name: Some("@scope/a".to_string()),
+            }
+        );
+        let pnpm = "\
+lockfileVersion: '9.0'
+importers:
+  .:
+    dependencies:
+      pub-pkg:
+        specifier: ^1.0.0
+        version: 1.0.0
+packages:
+  pub-pkg@1.0.0:
+    name: spoof-name
+    version: 9.9.9
+    resolution: {integrity: sha512-ok}
+    dependencies:
+      directory: ../not-a-resolution
+  file:../no-name:
+    other: leaked-name
+    version: 1.0.0
+snapshots:
+  snap-only@1.0.0:
+    resolution: {type: git}
+";
+        let graph = parse_pnpm_lock_yaml_graph(&mem_file("pnpm-lock.yaml", pnpm));
+        assert!(graph.direct_roots.contains("pub-pkg"));
+        assert!(!graph.deps.iter().any(|d| d.name == "spoof-name"));
+        assert!(!graph.deps.iter().any(|d| d.name == "leaked-name"));
+        let pub_pkg = graph.deps.iter().find(|d| d.name == "pub-pkg");
+        assert_eq!(pub_pkg.map(|d| d.version.as_str()), Some("1.0.0"));
+        assert_eq!(pub_pkg.map(|d| d.pos.line.get()), Some(9));
+        assert_eq!(
+            pub_pkg.map(|d| d.osv_eligibility),
+            Some(OsvQueryEligibility::UnknownOrigin)
+        );
+        let snap = graph.deps.iter().find(|d| d.name == "snap-only");
+        assert_eq!(
+            snap.map(|d| d.osv_eligibility),
+            Some(OsvQueryEligibility::UnknownOrigin)
+        );
+    }
+
+    #[test]
+    fn yarn_percent_decode_depth_selectors_and_bun_edges_hold() {
+        let exact_key = "a".repeat(MAX_KEY_BYTES);
+        assert_eq!(percent_decode_ascii_bounded(&exact_key), Some(exact_key));
+        assert_eq!(
+            percent_decode_ascii_bounded(&"a".repeat(MAX_KEY_BYTES + 1)),
+            None
+        );
+        assert_eq!(percent_decode_ascii_bounded("0%30"), Some("00".to_string()));
+        assert_eq!(percent_decode_ascii_bounded("%2F"), Some("/".to_string()));
+
+        assert!(is_berry_resolution_public_npm(
+            "npm:1.0.0",
+            MAX_YARN_PROTOCOL_DEPTH
+        ));
+        assert!(!is_berry_resolution_public_npm(
+            "npm:1.0.0",
+            MAX_YARN_PROTOCOL_DEPTH + 1
+        ));
+        assert!(is_berry_resolution_public_npm("npm:real@1.0.0", 0));
+        assert!(is_berry_resolution_public_npm(
+            "npm:real@1.0.0",
+            MAX_YARN_PROTOCOL_DEPTH - 1
+        ));
+        assert!(!is_berry_resolution_public_npm(
+            "npm:real@1.0.0",
+            MAX_YARN_PROTOCOL_DEPTH
+        ));
+        assert!(!is_berry_resolution_public_npm("npm:real@file:../x", 0));
+        assert!(!is_berry_resolution_public_npm("npm:1.0.0/extra", 0));
+        assert!(!is_berry_resolution_public_npm("npm:file:local", 0));
+        assert!(is_berry_resolution_public_npm(
+            "patch:a@npm%3A1.0.0#p1",
+            MAX_YARN_PROTOCOL_DEPTH - 1
+        ));
+        assert!(!is_berry_resolution_public_npm(
+            "patch:a@npm%3A1.0.0#p1",
+            MAX_YARN_PROTOCOL_DEPTH
+        ));
+        assert!(is_berry_resolution_public_npm(
+            "virtual:h#npm:1.0.0",
+            MAX_YARN_PROTOCOL_DEPTH - 1
+        ));
+        assert!(!is_berry_resolution_public_npm(
+            "virtual:h#npm:1.0.0",
+            MAX_YARN_PROTOCOL_DEPTH
+        ));
+        assert!(is_yarn_spec_non_public(
+            "npm:a@file:../x",
+            MAX_YARN_PROTOCOL_DEPTH
+        ));
+        assert!(!is_yarn_spec_non_public("^1.0.0", MAX_YARN_PROTOCOL_DEPTH));
+        assert!(is_yarn_spec_non_public(
+            "^1.0.0",
+            MAX_YARN_PROTOCOL_DEPTH + 1
+        ));
+        assert!(is_yarn_spec_non_public(
+            "npm:1.0.0",
+            MAX_YARN_PROTOCOL_DEPTH + 1
+        ));
+        assert!(is_yarn_spec_non_public("org/repo#abc", 0));
+        assert!(is_yarn_spec_non_public("file:local", 0));
+        assert!(!is_yarn_spec_non_public("^1.0.0", 0));
+
+        let exact_hdr = format!("pkg@{}", "1".repeat(MAX_KEY_BYTES - 4));
+        assert_eq!(
+            parse_yarn_header(&exact_hdr),
+            Some(("pkg".to_string(), false))
+        );
+        let over_hdr = format!("pkg@{}", "1".repeat(MAX_KEY_BYTES - 3));
+        assert_eq!(parse_yarn_header(&over_hdr), None);
+
+        let sels_64: Vec<String> = (0..MAX_YARN_HEADER_SELECTORS)
+            .map(|i| format!("pkg@^1.{i}.0"))
+            .collect();
+        assert_eq!(
+            parse_yarn_header(&sels_64.join(", ")),
+            Some(("pkg".to_string(), false))
+        );
+        let mut sels_65 = sels_64;
+        sels_65.push("pkg@^2.0.0".to_string());
+        assert_eq!(
+            parse_yarn_header(&sels_65.join(", ")),
+            Some(("pkg".to_string(), true))
+        );
+        let exact_extra = format!("pkg@^1.0.0, pkg@{}", "1".repeat(MAX_KEY_BYTES - 4));
+        assert_eq!(
+            parse_yarn_header(&exact_extra),
+            Some(("pkg".to_string(), false))
+        );
+        let over_extra = format!("pkg@^1.0.0, pkg@{}", "1".repeat(MAX_KEY_BYTES - 3));
+        assert_eq!(
+            parse_yarn_header(&over_extra),
+            Some(("pkg".to_string(), true))
+        );
+        assert_eq!(
+            parse_yarn_header("pkg@^1.0.0, "),
+            Some(("pkg".to_string(), true))
+        );
+    }
+
+    #[test]
+    fn bun_alias_depth_and_meta_edges_hold() {
+        assert_eq!(parse_bun_package_spec("a@patch:foo", 0), None);
+        assert_eq!(
+            parse_bun_package_spec("a@npm:b@npm:c@1.0.0", 0),
+            Some(("c".to_string(), "1.0.0".to_string()))
+        );
+        assert_eq!(parse_bun_package_spec("a@npm:b@npm:c@npm:d@1.0.0", 0), None);
+        let bun_edges = r#"{"packages":{"pub":["pub@1.0.0","https://registry.npmjs.org/pub.tgz",{"dependencies":{"child":"1.0.0"}},""]}}"#;
+        let bgraph = parse_bun_lock_graph(&mem_file("bun.lock", bun_edges));
+        assert!(bgraph.edges.iter().any(|(p, c)| p == "pub" && c == "child"));
+    }
+
+    mod prop_tests {
+        use proptest::prelude::*;
+
+        use super::*;
+
+        proptest! {
+            #[test]
+            fn prop_spoofed_npm_urls_are_never_verified_public(
+                suffix in "[a-z0-9-]{1,12}",
+                scheme in prop::sample::select(vec!["http://", "https://user:pass@", "git+https://", "https://registry.npmjs.org."]),
+            ) {
+                let url = format!("{scheme}{suffix}.example/pkg.tgz");
+                let (elig, _) = classify_npm_registry_url(&url);
+                prop_assert_eq!(elig, OsvQueryEligibility::NonPublicLocalOrPrivate);
+            }
+
+            #[test]
+            fn prop_canonical_npm_urls_are_verified_public(
+                host in prop::sample::select(vec!["registry.npmjs.org", "registry.yarnpkg.com", "REGISTRY.NPMJS.ORG:443"]),
+                pkg in "[a-z][a-z0-9-]{1,10}",
+            ) {
+                let url = format!("https://{host}/{pkg}/-/{pkg}-1.0.0.tgz");
+                prop_assert_eq!(
+                    classify_npm_registry_url(&url),
+                    (OsvQueryEligibility::VerifiedPublic, None)
+                );
+            }
+
+            #[test]
+            fn prop_yarn_patch_non_npm_protocols_fail_closed(
+                proto in prop::sample::select(vec!["file", "workspace", "link", "portal", "https", "http", "git+https", "ssh", "github", "exec"]),
+                ver in "[0-9]+\\.[0-9]+\\.[0-9]+",
+            ) {
+                let spec = format!("patch:demo@{proto}%3A{ver}#~/.yarn/patches/demo.patch");
+                prop_assert!(!is_berry_resolution_public_npm(&spec, 0));
+                let ok_spec = format!("patch:demo@npm%3A{ver}#~/.yarn/patches/demo.patch");
+                prop_assert!(is_berry_resolution_public_npm(&ok_spec, 0));
+            }
+
+            #[test]
+            fn prop_pnpm_snapshots_never_promote_non_public_packages(
+                pkg in "[a-z][a-z0-9-]{1,10}",
+                snapshots_first in any::<bool>(),
+            ) {
+                let snap = format!("snapshots:\n  {pkg}@1.0.0: {{}}\n");
+                let pkgs = format!("packages:\n  {pkg}@1.0.0:\n    resolution: {{type: directory, directory: ../local}}\n");
+                let content = if snapshots_first {
+                    format!("{snap}{pkgs}")
+                } else {
+                    format!("{pkgs}{snap}")
+                };
+                let deps = parse_pnpm_lock_yaml(&mem_file("pnpm-lock.yaml", &content));
+                prop_assert_eq!(deps.len(), 1);
+                prop_assert_eq!(
+                    deps.first().map(|d| d.osv_eligibility),
+                    Some(OsvQueryEligibility::NonPublicLocalOrPrivate)
+                );
+            }
+
+            #[test]
+            fn prop_bun_tuple_url_classifies_consistently(
+                pkg in "[a-z][a-z0-9-]{1,10}",
+                kind in 0u8..4u8,
+            ) {
+                let tuple1 = match kind {
+                    0 => "\"\"".to_string(),
+                    1 => format!("\"https://registry.npmjs.org/{pkg}/-/{pkg}-1.0.0.tgz\""),
+                    2 => format!("\"https://corp.example/npm/{pkg}.tgz\""),
+                    _ => "null".to_string(),
+                };
+                let expected = match kind {
+                    0 => OsvQueryEligibility::UnknownOrigin,
+                    1 => OsvQueryEligibility::VerifiedPublic,
+                    _ => OsvQueryEligibility::NonPublicLocalOrPrivate,
+                };
+                let lock = format!("{{\"packages\":{{\"{pkg}\":[\"{pkg}@1.0.0\",{tuple1},{{}},\"\"]}}}}");
+                let deps = parse_bun_lock(&mem_file("bun.lock", &lock));
+                prop_assert_eq!(deps.len(), 1);
+                prop_assert_eq!(deps.first().map(|d| d.osv_eligibility), Some(expected));
+            }
+
+            #[test]
+            fn prop_js_lockfile_parsers_never_panic_on_arbitrary_input(raw in ".*") {
+                let pnpm = mem_file("pnpm-lock.yaml", &raw);
+                let yarn = mem_file("yarn.lock", &raw);
+                let bun = mem_file("bun.lock", &raw);
+                let _ = parse_pnpm_lock_yaml(&pnpm);
+                let _ = parse_yarn_lock(&yarn);
+                let _ = parse_bun_lock(&bun);
+            }
+        }
     }
 }

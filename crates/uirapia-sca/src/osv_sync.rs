@@ -3697,4 +3697,231 @@ source = { registry = "https://artifactory.corp.example/api/pypi/pypi-virtual/si
         );
         assert_eq!(strict_skipped, 5);
     }
+
+    fn js_privacy_fixtures() -> Vec<ScannedFile> {
+        let pkg_lock = r#"{
+  "lockfileVersion": 2,
+  "packages": {
+    "": { "name": "app", "version": "1.0.0" },
+    "packages/local-ws": { "name": "acme-v2-link", "version": "1.0.0" },
+    "node_modules/acme-v2-link": { "link": true, "resolved": "packages/local-ws" },
+    "node_modules/pub-npm": {
+      "version": "1.0.0",
+      "resolved": "https://registry.npmjs.org/pub-npm/-/pub-npm-1.0.0.tgz"
+    },
+    "node_modules/pub-npm/node_modules/bundled-pub": { "version": "1.0.0", "inBundle": true },
+    "node_modules/mirror-npm": {
+      "version": "1.0.0",
+      "resolved": "https://artifactory.corp.example/api/npm/npm-virtual/mirror-npm/-/mirror-npm-1.0.0.tgz"
+    },
+    "node_modules/acme-v2-priv": { "version": "1.0.0", "private": true },
+    "node_modules/unknown-npm": { "version": "1.0.0" }
+  },
+  "dependencies": {
+    "acme-v2-link": { "version": "1.0.0" },
+    "acme-v2-priv": { "version": "1.0.0" }
+  }
+}"#;
+        let pnpm = "\
+lockfileVersion: '9.0'
+snapshots:
+  acme-pnpm-snap@1.0.0: {}
+packages:
+  pnpm-pub@2.0.0:
+    resolution: {tarball: https://registry.npmjs.org/pnpm-pub/-/pnpm-pub-2.0.0.tgz}
+  acme-pnpm-snap@1.0.0:
+    resolution: {type: directory, directory: ../local}
+  acme-pnpm-dir@1.0.0:
+    resolution:
+      type: git
+      repo: https://git.corp.example/acme/pkg.git
+  mirror-pnpm@1.0.0:
+    resolution: {tarball: https://artifactory.corp.example/api/npm/npm-virtual/mirror-pnpm/-/mirror-pnpm-1.0.0.tgz}
+";
+        let yarn_classic = "\
+# yarn lockfile v1
+yarn-pub@^1.0.0:
+  version \"1.0.0\"
+  resolved \"https://registry.yarnpkg.com/yarn-pub/-/yarn-pub-1.0.0.tgz#abc\"
+acme-yarn-priv@^1.0.0:
+  version \"1.0.0\"
+  resolved \"https://registry.yarnpkg.com.evil.example/a.tgz\"
+mirror-yarn@^1.0.0:
+  version \"1.0.0\"
+  resolved \"https://artifactory.corp.example/api/npm/npm-virtual/mirror-yarn/-/mirror-yarn-1.0.0.tgz\"
+";
+        let yarn_berry = "\
+__metadata:
+  version: 8
+\"berry-npm@npm:^1.0.0\":
+  version: 1.0.0
+  resolution: \"berry-npm@npm:1.0.0\"
+\"acme-yarn-patch@patch:acme-yarn-patch@file%3A../local#~/.yarn/patches/p.patch\":
+  version: 1.0.0
+  resolution: \"acme-yarn-patch@patch:acme-yarn-patch@file%3A../local#~/.yarn/patches/p.patch\"
+";
+        let oversized = format!("https://registry.npmjs.org/{}", "a".repeat(2_100));
+        let bun = format!(
+            r#"{{"lockfileVersion":1,"packages":{{
+"bun-pub":["bun-pub@1.0.0","https://registry.npmjs.org/bun-pub/-/bun-pub-1.0.0.tgz",{{}},""],
+"bun-unknown":["bun-unknown@1.0.0","",{{}},""],
+"mirror-bun":["mirror-bun@1.0.0","https://artifactory.corp.example/api/npm/npm-virtual/mirror-bun/-/mirror-bun-1.0.0.tgz",{{}},""],
+"acme-bun-priv":["acme-bun-priv@1.0.0","https://user:pass@registry.npmjs.org/a.tgz",{{}},""],
+"acme-bun-oversized":["acme-bun-oversized@1.0.0","{oversized}",{{}},""]
+}}}}"#
+        );
+        vec![
+            mem_file("package-lock.json", pkg_lock),
+            mem_file("pnpm-lock.yaml", pnpm),
+            mem_file("yarn.lock", yarn_classic),
+            mem_file("apps/berry/yarn.lock", yarn_berry),
+            mem_file("bun.lock", &bun),
+        ]
+    }
+
+    fn run_js_privacy_mock_osv_server(listener: TcpListener) -> thread::JoinHandle<()> {
+        thread::spawn(move || {
+            let Some(mut stream) = accept_with_timeout(&listener, Duration::from_secs(2)) else {
+                return;
+            };
+            let Ok(cloned) = stream.try_clone() else {
+                return;
+            };
+            let mut reader = std::io::BufReader::new(cloned);
+            let mut content_len = 0usize;
+            loop {
+                let mut line = String::new();
+                if std::io::BufRead::read_line(&mut reader, &mut line).unwrap_or(0) == 0 {
+                    break;
+                }
+                if let Some((k, v)) = line.split_once(':')
+                    && k.trim().eq_ignore_ascii_case("content-length")
+                {
+                    content_len = v.trim().parse::<usize>().unwrap_or(0);
+                }
+                if line == "\r\n" || line == "\n" {
+                    break;
+                }
+            }
+            let mut body_buf = vec![0u8; content_len];
+            if content_len > 0 {
+                let _ = reader.read_exact(&mut body_buf);
+            }
+            let req_body = String::from_utf8_lossy(&body_buf);
+            for expected in [
+                "berry-npm",
+                "bun-pub",
+                "bun-unknown",
+                "bundled-pub",
+                "mirror-bun",
+                "mirror-npm",
+                "mirror-pnpm",
+                "mirror-yarn",
+                "pnpm-pub",
+                "pub-npm",
+                "unknown-npm",
+                "yarn-pub",
+            ] {
+                assert!(
+                    req_body.contains(expected),
+                    "expected `{expected}` in {req_body}"
+                );
+            }
+            for blocked in [
+                "acme-bun-oversized",
+                "acme-bun-priv",
+                "acme-pnpm-dir",
+                "acme-pnpm-snap",
+                "acme-v2-link",
+                "acme-v2-priv",
+                "acme-yarn-patch",
+                "acme-yarn-priv",
+            ] {
+                assert!(
+                    !req_body.contains(blocked),
+                    "non-public package `{blocked}` leaked in {req_body}"
+                );
+            }
+            let body = r#"{"results":[{},{},{},{},{},{},{},{},{},{},{},{}]}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        })
+    }
+
+    #[test]
+    fn sync_osv_advisories_with_options_enforces_js_ts_privacy_and_retains_sbom() {
+        let files = js_privacy_fixtures();
+        let sbom = crate::collect_lockfile_components(&files);
+        for pkg in [
+            "acme-bun-oversized",
+            "acme-bun-priv",
+            "acme-pnpm-dir",
+            "acme-pnpm-snap",
+            "acme-v2-priv",
+            "acme-yarn-patch",
+            "acme-yarn-priv",
+            "berry-npm",
+            "bun-pub",
+            "bun-unknown",
+            "bundled-pub",
+            "mirror-bun",
+            "mirror-npm",
+            "mirror-pnpm",
+            "mirror-yarn",
+            "pnpm-pub",
+            "pub-npm",
+            "unknown-npm",
+            "yarn-pub",
+        ] {
+            assert!(sbom.iter().any(|c| c.name == pkg), "SBOM dropped `{pkg}`");
+        }
+
+        let (_, default_targets, default_skipped, default_pol) =
+            collect_query_targets(&files, None);
+        assert_eq!(default_targets.len(), 8);
+        assert_eq!(default_skipped, 11);
+        assert_eq!(default_pol, 0);
+
+        let cfg = uirapia_core::parse_uirapia_config_toml(
+            "[advisories]\npublic_registries = [\"https://artifactory.corp.example/api/npm/npm-virtual\"]\n",
+        )
+        .map(|c| c.advisories)
+        .unwrap_or_default();
+        let Ok(mirror_policy) = uirapia_core::OsvPrivacyPolicy::from_advisories_config(&cfg) else {
+            return;
+        };
+        let Ok(listener) = TcpListener::bind("127.0.0.1:0") else {
+            return;
+        };
+        let Ok(addr) = listener.local_addr() else {
+            return;
+        };
+        let handle = run_js_privacy_mock_osv_server(listener);
+        let osv_url = format!("http://{addr}/v1");
+        let report = sync_osv_advisories_with_options(
+            &files,
+            &crate::AdvisorySyncOptions {
+                osv_api_url: Some(&osv_url),
+                skip_enrichment: true,
+                privacy_policy: Some(&mirror_policy),
+                ..Default::default()
+            },
+        );
+        let _ = handle.join();
+        assert!(report.is_ok(), "{report:?}");
+        if let Ok(rep) = report {
+            assert_eq!(rep.unique_packages_queried, 12);
+            assert_eq!(rep.skipped_non_public_packages, 7);
+        }
+
+        let mut strict_policy = mirror_policy;
+        strict_policy.set_only_verified_public(true);
+        let (_, strict_targets, strict_skipped, _) =
+            collect_query_targets(&files, Some(&strict_policy));
+        assert_eq!(strict_targets.len(), 9);
+        assert_eq!(strict_skipped, 10);
+    }
 }

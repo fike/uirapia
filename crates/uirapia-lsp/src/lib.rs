@@ -12,7 +12,7 @@ use std::time::SystemTime;
 
 use serde_json::{Map, Value, json};
 use uirapia_core::{
-    DEFAULT_MAX_FILE_BYTES, Finding, UirapiaConfig, apply_lsp_utf16_change,
+    CoreError, DEFAULT_MAX_FILE_BYTES, Finding, UirapiaConfig, apply_lsp_utf16_change,
     discover_workspace_root, ensure_no_symlink_between, is_path_excluded, load_scanned_file,
     normalize_rel_path, read_bounded_regular_file, sanitize_terminal_text,
 };
@@ -554,9 +554,13 @@ impl ConfigFileStamp {
             Ok(meta) if !meta.file_type().is_symlink() && meta.is_file() => {
                 let len = meta.len();
                 let content_hash = if len <= MAX_CONFIG_HASH_BYTES {
-                    read_bounded_regular_file(&cfg_path, MAX_CONFIG_HASH_BYTES, false)
-                        .ok()
-                        .map(|bytes| fnv1a_bytes(&bytes))
+                    match read_bounded_regular_file(&cfg_path, MAX_CONFIG_HASH_BYTES, true) {
+                        Ok(bytes) => Some(fnv1a_bytes(&bytes)),
+                        Err(CoreError::SymlinkRejected(_) | CoreError::PathPolicy(_)) => {
+                            return Self::MissingOrInvalid;
+                        }
+                        Err(_) => None,
+                    }
                 } else {
                     None
                 };
@@ -886,15 +890,13 @@ impl LspSessionState {
                 .any(|comp| matches!(comp, Component::ParentDir))
             || raw_path.exists()
             || fs::symlink_metadata(&raw_path).is_ok()
+            || raw_path
+                .parent()
+                .is_some_and(|p| p.exists() || fs::symlink_metadata(p).is_ok())
         {
             return None;
         }
-        let virtual_root = raw_path
-            .parent()
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or_else(|| Path::new("/"))
-            .to_path_buf();
-        Some((virtual_root, raw_path))
+        Some((raw_path.clone(), raw_path))
     }
 
     fn resolve_confined_policy_root(&self, uri: &str) -> Option<PathBuf> {
@@ -2398,5 +2400,44 @@ mod tests {
             responses.get(7).and_then(|v| v.pointer("/params/uri")),
             Some(&json!(exact_uri))
         );
+    }
+
+    #[test]
+    fn config_stamp_rejects_symlink_and_virtual_root_is_single_file_bounded() {
+        let state = LspSessionState::new();
+        assert!(!state.roots_from_init);
+        let root_parent_uri = if cfg!(windows) {
+            "file:///C:/nonexistent-uirapia-lsp-test.py"
+        } else {
+            "file:///etc/nonexistent-uirapia-lsp-test.py"
+        };
+        if Path::new(if cfg!(windows) { "C:/" } else { "/etc" }).exists() {
+            assert_eq!(state.resolve_open_target(root_parent_uri), None);
+        }
+        let virtual_path = if cfg!(windows) {
+            PathBuf::from("C:/nonexistent-virtual-dir-uirapia/app.py")
+        } else {
+            PathBuf::from("/nonexistent-virtual-dir-uirapia/app.py")
+        };
+        let virtual_uri = path_to_file_uri(&virtual_path);
+        assert_eq!(
+            state.resolve_open_target(&virtual_uri),
+            Some((virtual_path.clone(), virtual_path))
+        );
+
+        #[cfg(unix)]
+        {
+            let Some(tmp) = TestTempDir::new("lsp-stamp-symlink") else {
+                return;
+            };
+            let target = tmp.path.join("real.toml");
+            assert!(fs::write(&target, "[scan]\nmax_file_bytes = 128\n").is_ok());
+            let link = tmp.path.join("uirapia.toml");
+            assert!(std::os::unix::fs::symlink(&target, &link).is_ok());
+            assert_eq!(
+                ConfigFileStamp::capture(&tmp.path),
+                ConfigFileStamp::MissingOrInvalid
+            );
+        }
     }
 }

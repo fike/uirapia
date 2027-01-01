@@ -36,7 +36,7 @@ import tarfile
 import time
 import urllib.error
 import urllib.request
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Any
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -50,32 +50,45 @@ COMPETITOR_RELEASES = {
         "url": "https://github.com/opengrep/opengrep/releases/download/v2.2.0/opengrep_linux_x86",
         "archive": None,
         "binary": "opengrep",
+        "sha256": "c5c4eaa125fb86348107e90faedee4fb8dfcd69b02eede3d035a7dd798e73a74",
     },
     "gitleaks": {
         "version": "v8.30.1",
         "url": "https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz",
         "archive": "tar.gz",
         "binary": "gitleaks",
+        "sha256": "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb",
     },
     "osv-scanner": {
         "version": "v2.8.1",
         "url": "https://github.com/google/osv-scanner/releases/download/v2.8.1/osv-scanner_linux_amd64",
         "archive": None,
         "binary": "osv-scanner",
+        "sha256": "57f5f728d1d2e5fe74c38e9e900d3ce707316b206360cfc3a798eb997d183b1f",
     },
     "trufflehog": {
         "version": "v3.101.0",
         "url": "https://github.com/trufflesecurity/trufflehog/releases/download/v3.101.0/trufflehog_3.101.0_linux_amd64.tar.gz",
         "archive": "tar.gz",
         "binary": "trufflehog",
+        "sha256": "6e23e5a51c4be627243c31300c3b00f0aa8582d8de691c6be1d0a0b4e4108b67",
     },
     "syft": {
         "version": "v1.58.0",
         "url": "https://github.com/anchore/syft/releases/download/v1.58.0/syft_1.58.0_linux_amd64.tar.gz",
         "archive": "tar.gz",
         "binary": "syft",
+        "sha256": "8bf6b1b9f1cd0b9eaca595f8f4b45f5d2815850a5b0f78d31fac0023772d24e8",
     },
 }
+
+OPENGREP_RULES_REPO = "https://github.com/opengrep/opengrep-rules.git"
+OPENGREP_RULES_COMMIT = "f1d2b562b414783763fd02a6ed2736eaed622efa"
+
+MAX_TAR_MEMBERS = 10_000
+MAX_TAR_MEMBER_BYTES = 256 * 1024 * 1024
+MAX_TAR_TOTAL_BYTES = 512 * 1024 * 1024
+MAX_MANIFEST_JSON_BYTES = 16 * 1024 * 1024
 
 FLAGSHIP_REPOS = [
     ("django", "django/django", "refs/tags/6.0", "6.0"),
@@ -114,10 +127,22 @@ MEGA_REPOS = [
 ]
 
 OCI_IMAGES = [
-    ("alpine-3.20", "alpine:3.20"),
-    ("python-3.13-slim", "python:3.13-slim"),
-    ("node-24-slim", "node:24-slim"),
-    ("node-24-bookworm", "node:24-bookworm"),
+    (
+        "alpine-3.20",
+        "alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc",
+    ),
+    (
+        "python-3.13-slim",
+        "python:3.13-slim@sha256:8ecf205d1da0963036b80808e1d91b2a92c6eb305ecf9e663b5b4934e33d0f1f",
+    ),
+    (
+        "node-24-slim",
+        "node:24-slim@sha256:57701ab7c5e907b8a28c043c4ae5dad66156fc2016bc05602f07d688cf2c0202",
+    ),
+    (
+        "node-24-bookworm",
+        "node:24-bookworm@sha256:94e2ee3f505eff24c7ce2b866a6df9285f9652c42c9beefd1070ec3effc13e1f",
+    ),
 ]
 
 RSS_RE = re.compile(r"Maximum resident set size \(kbytes\):\s*(\d+)")
@@ -143,42 +168,170 @@ def load_json(path: Path, default: Any = None) -> Any:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
-def download_file(url: str, dest: Path) -> None:
+def sha256_file(path: Path) -> str:
+    h = hashlib.sha256()
+    with path.open("rb") as fh:
+        while chunk := fh.read(1024 * 1024):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+def verify_sha256(path: Path, expected_sha256: str) -> None:
+    expected = expected_sha256.strip().lower()
+    actual = sha256_file(path)
+    if actual != expected:
+        raise RuntimeError(
+            f"SHA-256 mismatch for {path}: expected {expected}, got {actual}"
+        )
+
+
+def download_file(url: str, dest: Path, expected_sha256: str | None = None) -> None:
     dest.parent.mkdir(parents=True, exist_ok=True)
     if dest.is_file() and dest.stat().st_size > 0:
+        if expected_sha256 is not None:
+            verify_sha256(dest, expected_sha256)
         return
     tmp = dest.with_suffix(dest.suffix + ".part")
     req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
     log(f"Downloading {url} -> {dest}")
-    with urllib.request.urlopen(req, timeout=300) as resp, tmp.open("wb") as out:
-        shutil.copyfileobj(resp, out, length=1024 * 1024)
-    tmp.replace(dest)
+    h = hashlib.sha256()
+    try:
+        with urllib.request.urlopen(req, timeout=300) as resp, tmp.open("wb") as out:
+            while chunk := resp.read(1024 * 1024):
+                h.update(chunk)
+                out.write(chunk)
+        if expected_sha256 is not None:
+            expected = expected_sha256.strip().lower()
+            actual = h.hexdigest()
+            if actual != expected:
+                raise RuntimeError(
+                    f"SHA-256 mismatch downloading {url}: expected {expected}, got {actual}"
+                )
+        tmp.replace(dest)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
-def safe_extract_tar(tar_path: Path, dest_dir: Path, strip_components: int = 0) -> None:
+def _validate_raw_tar_member_name(raw_name: str) -> list[str]:
+    if "\x00" in raw_name or "\\" in raw_name or raw_name.startswith("/"):
+        raise RuntimeError(f"Unsafe tar member path rejected: {raw_name!r}")
+    pure = PurePosixPath(raw_name)
+    if pure.is_absolute() or ".." in pure.parts:
+        raise RuntimeError(f"Unsafe tar member path rejected: {raw_name!r}")
+    return [part for part in pure.parts if part not in ("", ".")]
+
+
+def read_bounded_tar_member(
+    tf: tarfile.TarFile,
+    member_name: str,
+    max_bytes: int = MAX_MANIFEST_JSON_BYTES,
+) -> bytes | None:
+    try:
+        member = tf.getmember(member_name)
+    except KeyError:
+        return None
+    if not member.isreg():
+        raise RuntimeError(f"Tar member {member_name!r} is not a regular file")
+    src = tf.extractfile(member)
+    if src is None:
+        return None
+    with src:
+        data = src.read(max_bytes + 1)
+    if len(data) > max_bytes:
+        raise RuntimeError(
+            f"Tar member {member_name!r} exceeded byte cap ({max_bytes} bytes)"
+        )
+    return data
+
+
+def _sha256_tar_binary_member(
+    arc_path: Path,
+    binary_name: str,
+    max_members: int = MAX_TAR_MEMBERS,
+    max_member_bytes: int = MAX_TAR_MEMBER_BYTES,
+) -> str:
+    member_count = 0
+    with tarfile.open(arc_path, "r:*") as tf:
+        for member in tf:
+            member_count += 1
+            if member_count > max_members:
+                raise RuntimeError(
+                    f"Archive {arc_path} exceeded member limit ({max_members})"
+                )
+            parts = _validate_raw_tar_member_name(member.name)
+            if member.isreg() and parts and parts[-1] == binary_name:
+                src = tf.extractfile(member)
+                if src is None:
+                    continue
+                h = hashlib.sha256()
+                total = 0
+                with src:
+                    while chunk := src.read(65536):
+                        total += len(chunk)
+                        if total > max_member_bytes:
+                            raise RuntimeError(
+                                f"Archive member {member.name!r} exceeded {max_member_bytes} bytes"
+                            )
+                        h.update(chunk)
+                return h.hexdigest()
+    raise RuntimeError(f"Binary {binary_name!r} not found in {arc_path}")
+
+
+def safe_extract_tar(
+    tar_path: Path,
+    dest_dir: Path,
+    strip_components: int = 0,
+    max_members: int = MAX_TAR_MEMBERS,
+    max_member_bytes: int = MAX_TAR_MEMBER_BYTES,
+    max_total_bytes: int = MAX_TAR_TOTAL_BYTES,
+) -> None:
     dest_root = dest_dir.resolve()
     dest_root.mkdir(parents=True, exist_ok=True)
+    member_count = 0
+    total_bytes = 0
     with tarfile.open(tar_path, "r:*") as tf:
-        for member in tf.getmembers():
-            parts = Path(member.name).parts
+        for member in tf:
+            member_count += 1
+            if member_count > max_members:
+                raise RuntimeError(
+                    f"Archive {tar_path} exceeded member limit ({max_members})"
+                )
+            parts = _validate_raw_tar_member_name(member.name)
             if len(parts) <= strip_components:
                 continue
             rel = Path(*parts[strip_components:])
-            if rel.is_absolute() or ".." in rel.parts:
-                continue
             target = (dest_root / rel).resolve()
-            if not str(target).startswith(str(dest_root) + os.sep) and target != dest_root:
-                continue
+            if not target.is_relative_to(dest_root):
+                raise RuntimeError(
+                    f"Tar member {member.name!r} escapes extraction root {dest_root}"
+                )
             if member.isdir():
                 target.mkdir(parents=True, exist_ok=True)
             elif member.isreg():
                 target.parent.mkdir(parents=True, exist_ok=True)
                 src = tf.extractfile(member)
                 if src is not None:
-                    with src, target.open("wb") as out:
-                        shutil.copyfileobj(src, out)
+                    member_bytes = 0
+                    try:
+                        with src, target.open("wb") as out:
+                            while chunk := src.read(65536):
+                                member_bytes += len(chunk)
+                                total_bytes += len(chunk)
+                                if member_bytes > max_member_bytes:
+                                    raise RuntimeError(
+                                        f"Tar member {member.name!r} exceeded member byte limit ({max_member_bytes})"
+                                    )
+                                if total_bytes > max_total_bytes:
+                                    raise RuntimeError(
+                                        f"Archive {tar_path} exceeded total extracted byte limit ({max_total_bytes})"
+                                    )
+                                out.write(chunk)
+                    except BaseException:
+                        target.unlink(missing_ok=True)
+                        raise
                     os.chmod(target, stat.S_IMODE(member.mode) & 0o755)
-            # Skip symlinks/devices/FIFOs from untrusted archives.
+            # Skip symlinks/hardlinks/devices/FIFOs from untrusted archives.
 
 
 def make_executable(path: Path) -> None:
@@ -348,19 +501,23 @@ def suite_tools(work_dir: Path, results_dir: Path, uirapia_bin: Path, trivy_bin:
 
     for name, spec in COMPETITOR_RELEASES.items():
         dest_bin = bin_dir / spec["binary"]
-        if not dest_bin.is_file():
-            if spec["archive"] is None:
-                download_file(spec["url"], dest_bin)
-                make_executable(dest_bin)
+        expected_sha = spec["sha256"]
+        if spec["archive"] is None:
+            download_file(spec["url"], dest_bin, expected_sha256=expected_sha)
+            make_executable(dest_bin)
+        else:
+            arc_path = dl_dir / f"{name}-{spec['version']}.tar.gz"
+            download_file(spec["url"], arc_path, expected_sha256=expected_sha)
+            if dest_bin.is_file():
+                expected_bin_sha = _sha256_tar_binary_member(arc_path, spec["binary"])
+                verify_sha256(dest_bin, expected_bin_sha)
             else:
-                arc_path = dl_dir / f"{name}-{spec['version']}.tar.gz"
-                download_file(spec["url"], arc_path)
                 tmp_ext = dl_dir / f"extract-{name}"
                 shutil.rmtree(tmp_ext, ignore_errors=True)
                 safe_extract_tar(arc_path, tmp_ext)
                 found = None
                 for p in tmp_ext.rglob(spec["binary"]):
-                    if p.is_file():
+                    if p.is_file() and not p.is_symlink():
                         found = p
                         break
                 if found is None:
@@ -369,21 +526,37 @@ def suite_tools(work_dir: Path, results_dir: Path, uirapia_bin: Path, trivy_bin:
                 make_executable(dest_bin)
                 shutil.rmtree(tmp_ext, ignore_errors=True)
 
-    # Clone opengrep-rules shallowly
+    # Fetch opengrep-rules at pinned commit SHA
     rules_dir = work_dir / "opengrep-rules"
     if not (rules_dir / ".git").exists():
-        log("Cloning opengrep/opengrep-rules (depth 1)")
+        log(f"Fetching opengrep/opengrep-rules @ {OPENGREP_RULES_COMMIT}")
+        rules_dir.mkdir(parents=True, exist_ok=True)
+        subprocess.run(["git", "-C", str(rules_dir), "init"], check=True)
         subprocess.run(
-            [
-                "git",
-                "clone",
-                "--depth",
-                "1",
-                "https://github.com/opengrep/opengrep-rules.git",
-                str(rules_dir),
-            ],
+            ["git", "-C", str(rules_dir), "remote", "add", "origin", OPENGREP_RULES_REPO],
             check=True,
         )
+        subprocess.run(
+            ["git", "-C", str(rules_dir), "fetch", "--depth", "1", "origin", OPENGREP_RULES_COMMIT],
+            check=True,
+        )
+        subprocess.run(
+            ["git", "-C", str(rules_dir), "checkout", "--detach", "FETCH_HEAD"],
+            check=True,
+        )
+    else:
+        head_proc = subprocess.run(
+            ["git", "-C", str(rules_dir), "rev-parse", "HEAD"],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            check=True,
+        )
+        actual_head = head_proc.stdout.strip()
+        if actual_head != OPENGREP_RULES_COMMIT:
+            raise RuntimeError(
+                f"opengrep-rules HEAD mismatch: expected {OPENGREP_RULES_COMMIT}, got {actual_head}"
+            )
     clean_rules_dir = opengrep_clean_rules_dir(work_dir)
     og_yaml_count = sum(1 for p in clean_rules_dir.rglob("*") if p.suffix in (".yaml", ".yml"))
 
@@ -836,10 +1009,22 @@ def opengrep_clean_rules_dir(work_dir: Path) -> Path:
         shutil.rmtree(dst, ignore_errors=True)
     dst.mkdir(parents=True, exist_ok=True)
     for child in sorted(src.iterdir()):
-        if child.name.startswith(".") or child.name in excluded:
+        if child.name.startswith(".") or child.name in excluded or child.is_symlink():
             continue
         if child.is_dir():
-            shutil.copytree(child, dst / child.name, symlinks=False)
+            for dirpath, dirnames, filenames in os.walk(child, followlinks=False):
+                cur_dir = Path(dirpath)
+                rel_dir = cur_dir.relative_to(src)
+                target_dir = dst / rel_dir
+                target_dir.mkdir(parents=True, exist_ok=True)
+                dirnames[:] = [
+                    d for d in sorted(dirnames) if not (cur_dir / d).is_symlink()
+                ]
+                for fn in sorted(filenames):
+                    src_file = cur_dir / fn
+                    if src_file.is_symlink():
+                        continue
+                    shutil.copy2(src_file, target_dir / fn)
     return dst
 
 
@@ -1537,12 +1722,14 @@ def suite_oci(
             log(f"Saving docker image {image_ref} -> {tar_path}")
             subprocess.run(["docker", "save", "-o", str(tar_path), image_ref], check=True)
 
-        # Inspect layer count from manifest.json inside tar
+        # Inspect layer count from manifest.json inside tar with bounded read
         layers = 0
         with tarfile.open(tar_path, "r") as tf:
-            mf_file = tf.extractfile("manifest.json")
-            if mf_file is not None:
-                mf = json.loads(mf_file.read().decode("utf-8"))
+            mf_bytes = read_bounded_tar_member(
+                tf, "manifest.json", MAX_MANIFEST_JSON_BYTES
+            )
+            if mf_bytes is not None:
+                mf = json.loads(mf_bytes.decode("utf-8"))
                 if mf:
                     layers = len(mf[0].get("Layers", []))
 

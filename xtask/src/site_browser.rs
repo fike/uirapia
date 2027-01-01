@@ -428,6 +428,25 @@ fn read_http_header_block(stream: &mut TcpStream) -> io::Result<Vec<u8>> {
     Ok(buf)
 }
 
+fn serve_static_file(stream: &mut TcpStream, file_path: &Path, send_body: bool) -> io::Result<()> {
+    match fs::read(file_path) {
+        Ok(data) => write_http_response(
+            stream,
+            "200 OK",
+            content_type_for(file_path),
+            &data,
+            send_body,
+        ),
+        Err(_) => write_http_response(
+            stream,
+            "500 Internal Server Error",
+            "text/plain; charset=utf-8",
+            b"internal server error",
+            send_body,
+        ),
+    }
+}
+
 fn handle_http_request(mut stream: TcpStream, canonical_root: &Path) -> io::Result<()> {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let _ = stream.set_write_timeout(Some(Duration::from_secs(5)));
@@ -448,16 +467,7 @@ fn handle_http_request(mut stream: TcpStream, canonical_root: &Path) -> io::Resu
     }
     let send_body = method == "GET";
     match resolve_http_file(canonical_root, target) {
-        Ok(Some(file_path)) => {
-            let data = fs::read(&file_path).unwrap_or_default();
-            write_http_response(
-                &mut stream,
-                "200 OK",
-                content_type_for(&file_path),
-                &data,
-                send_body,
-            )
-        }
+        Ok(Some(file_path)) => serve_static_file(&mut stream, &file_path, send_body),
         Ok(None) => write_http_response(
             &mut stream,
             "404 Not Found",
@@ -650,10 +660,24 @@ fn parse_json_escaped_string(bytes: &[u8], start_quote: usize) -> Option<(String
                     b'u' => {
                         let hex = std::str::from_utf8(bytes.get(pos..pos + 4)?).ok()?;
                         let code = u32::from_str_radix(hex, 16).ok()?;
-                        if let Some(ch) = char::from_u32(code) {
-                            out.push(ch);
-                        }
                         pos += 4;
+                        if (0xD800..=0xDBFF).contains(&code) {
+                            if bytes.get(pos..pos + 2) != Some(b"\\u") {
+                                return None;
+                            }
+                            let low_hex = std::str::from_utf8(bytes.get(pos + 2..pos + 6)?).ok()?;
+                            let low = u32::from_str_radix(low_hex, 16).ok()?;
+                            if !(0xDC00..=0xDFFF).contains(&low) {
+                                return None;
+                            }
+                            pos += 6;
+                            let combined = 0x10000 + (((code - 0xD800) << 10) | (low - 0xDC00));
+                            out.push(char::from_u32(combined)?);
+                        } else if (0xDC00..=0xDFFF).contains(&code) {
+                            return None;
+                        } else {
+                            out.push(char::from_u32(code)?);
+                        }
                     }
                     _ => return None,
                 }
@@ -1661,6 +1685,60 @@ mod tests {
                 .is_some_and(|e| e.contains("horizontal overflow"))
         );
         let _ = bad_handle.join();
+        Ok(())
+    }
+
+    #[test]
+    fn serve_static_file_returns_500_on_read_error_and_parse_json_handles_surrogates()
+    -> Result<(), String> {
+        let dir = mk_tmp("uirapia-site-srv-500")?;
+        let _cleanup = TempCleanup(dir.clone());
+        let ok_file = dir.join("ok.txt");
+        fs::write(&ok_file, b"hello").map_err(|e| e.to_string())?;
+        let unreadable_dir = dir.join("is-a-dir");
+        fs::create_dir_all(&unreadable_dir).map_err(|e| e.to_string())?;
+
+        let capture = |path: &std::path::Path, send_body: bool| -> Result<String, String> {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|e| e.to_string())?;
+            let addr = listener.local_addr().map_err(|e| e.to_string())?;
+            let mut client = TcpStream::connect(addr).map_err(|e| e.to_string())?;
+            let (mut server, _) = listener.accept().map_err(|e| e.to_string())?;
+            super::serve_static_file(&mut server, path, send_body).map_err(|e| e.to_string())?;
+            drop(server);
+            let mut raw = String::new();
+            client.read_to_string(&mut raw).map_err(|e| e.to_string())?;
+            Ok(raw)
+        };
+
+        let ok_resp = capture(&ok_file, true)?;
+        assert!(ok_resp.starts_with("HTTP/1.1 200 OK\r\n") && ok_resp.ends_with("hello"));
+        let err_get = capture(&unreadable_dir, true)?;
+        assert!(
+            err_get.starts_with("HTTP/1.1 500 Internal Server Error\r\n")
+                && err_get.ends_with("internal server error")
+        );
+        let err_head = capture(&unreadable_dir, false)?;
+        assert!(
+            err_head.starts_with("HTTP/1.1 500 Internal Server Error\r\n")
+                && err_head.ends_with("\r\n\r\n")
+        );
+
+        assert_eq!(
+            super::parse_json_escaped_string(br#""\uD83D\uDE80""#, 0).map(|(s, _)| s),
+            Some("🚀".to_string())
+        );
+        assert_eq!(
+            super::parse_json_escaped_string(br#""\u00E9""#, 0).map(|(s, _)| s),
+            Some("é".to_string())
+        );
+        for bad in [
+            br#""\uD83D""#.as_slice(),
+            br#""\uD83D\u0041""#.as_slice(),
+            br#""\uDE80""#.as_slice(),
+            br#""\uD83Dx""#.as_slice(),
+        ] {
+            assert_eq!(super::parse_json_escaped_string(bad, 0), None);
+        }
         Ok(())
     }
 }

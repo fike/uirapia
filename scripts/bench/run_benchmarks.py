@@ -389,6 +389,60 @@ def host_info() -> dict[str, Any]:
     }
 
 
+def extract_stderr_tail(stderr: str, max_lines: int = 10) -> str:
+    body = stderr.split("\tCommand being timed:", 1)[0]
+    lines = [ln for ln in body.splitlines() if ln.strip()]
+    return "\n".join(lines[-max_lines:])
+
+
+def run_checked(
+    cmd: list[str],
+    *,
+    cwd: Path | None = None,
+    env: dict[str, str] | None = None,
+    timeout: int = 900,
+    allowed_rcs: tuple[int, ...] = (0,),
+    label: str = "",
+) -> subprocess.CompletedProcess[str]:
+    proc = subprocess.run(
+        cmd,
+        cwd=cwd,
+        env=env,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        errors="replace",
+        timeout=timeout,
+        check=False,
+    )
+    if proc.returncode not in allowed_rcs:
+        tail = extract_stderr_tail(proc.stderr)
+        desc = f" ({label})" if label else ""
+        raise RuntimeError(
+            f"Command failed{desc} rc={proc.returncode}: {' '.join(cmd[:6])}"
+            + (f"\nstderr:\n{tail}" if tail else "")
+        )
+    return proc
+
+
+def is_advisory_cache_fresh(
+    path: Path, ttl_hours: float = 24.0, force_refresh: bool = False
+) -> bool:
+    if force_refresh or not path.is_file() or path.stat().st_size == 0:
+        return False
+    if ttl_hours <= 0:
+        return False
+    age_seconds = time.time() - path.stat().st_mtime
+    return 0 <= age_seconds < ttl_hours * 3600.0
+
+
+def oci_fixture_slug(rel_key: str) -> str:
+    norm = rel_key.replace("\\", "/").lstrip("/")
+    if norm.endswith(".json"):
+        norm = norm[:-5]
+    return norm.replace("/", "__")
+
+
 def run_timed(
     cmd: list[str],
     runs: int = 3,
@@ -401,6 +455,7 @@ def run_timed(
     full_env = os.environ.copy()
     if env:
         full_env.update(env)
+    full_env["LC_ALL"] = "C"
 
     # Warmup run(s)
     for _ in range(warmup):
@@ -438,6 +493,12 @@ def run_timed(
         last_stderr = proc.stderr
         last_stdout = proc.stdout
         m = RSS_RE.search(proc.stderr)
+        if m is None and proc.returncode in allowed_rcs:
+            tail = extract_stderr_tail(proc.stderr)
+            raise RuntimeError(
+                f"Failed parsing Max RSS from `{TIME_BIN} -v` for {' '.join(cmd[:6])}"
+                + (f"\nstderr:\n{tail}" if tail else "")
+            )
         rss_kib = int(m.group(1)) if m else 0
         samples.append(
             {
@@ -475,7 +536,7 @@ def run_timed(
         "max_rss_kib": max_rss_kib,
         "max_rss_mib": round(max_rss_kib / 1024.0, 2),
         "files_scanned": files_scanned,
-        "stderr_tail": "\n".join(last_stderr.splitlines()[:10]) if not ok else "",
+        "stderr_tail": extract_stderr_tail(last_stderr) if not ok else "",
         "stdout_len": len(last_stdout),
     }
 
@@ -771,17 +832,19 @@ def stage_corpus(work_dir: Path) -> tuple[Path, list[dict[str, Any]], dict[str, 
         if scan_mode == "oci_config":
             for item in mf["expected_findings"]:
                 fn = item["file"]
-                tar_p = oci_dir / f"{Path(fn).stem}.tar"
-                if fn not in oci_tars:
+                rel_key = f"{rel_case.as_posix()}/{fn}"
+                tar_p = oci_dir / f"{oci_fixture_slug(rel_key)}.tar"
+                if rel_key not in oci_tars:
                     build_minimal_oci_tar((case_dir / fn).read_bytes(), tar_p)
-                    oci_tars[fn] = tar_p
-                record["expected"].append({**item, "staged_rel": f"oci/{fn}"})
+                    oci_tars[rel_key] = tar_p
+                record["expected"].append({**item, "staged_rel": f"oci/{rel_key}"})
             for fn in mf["must_be_clean_files"]:
-                tar_p = oci_dir / f"{Path(fn).stem}.tar"
-                if fn not in oci_tars:
+                rel_key = f"{rel_case.as_posix()}/{fn}"
+                tar_p = oci_dir / f"{oci_fixture_slug(rel_key)}.tar"
+                if rel_key not in oci_tars:
                     build_minimal_oci_tar((case_dir / fn).read_bytes(), tar_p)
-                    oci_tars[fn] = tar_p
-                record["clean"].append(f"oci/{fn}")
+                    oci_tars[rel_key] = tar_p
+                record["clean"].append(f"oci/{rel_key}")
         elif scan_mode == "assembled_pem":
             dst_case = staged / rel_case
             dst_case.mkdir(parents=True, exist_ok=True)
@@ -1113,33 +1176,55 @@ def run_timed_stdout_to_file(
     allowed_rcs: tuple[int, ...] = (0, 1),
 ) -> dict[str, Any]:
     out_file.parent.mkdir(parents=True, exist_ok=True)
+    full_env = os.environ.copy()
+    full_env["LC_ALL"] = "C"
     for _ in range(warmup):
-        with out_file.open("wb") as fh:
-            subprocess.run(
-                cmd,
-                stdout=fh,
-                stderr=subprocess.DEVNULL,
-                timeout=timeout,
-                check=False,
-            )
+        t_res = subprocess.run(
+            cmd,
+            env=full_env,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=timeout,
+            check=False,
+        )
+        if t_res.returncode not in allowed_rcs:
+            log(f"WARN warmup rc={t_res.returncode} cmd={' '.join(cmd[:6])}")
 
+    tmp_file = out_file.with_suffix(out_file.suffix + ".tmp")
     samples: list[dict[str, Any]] = []
+    last_stderr = ""
     last_rc = 0
     for _ in range(runs):
-        with out_file.open("wb") as fh:
-            t0 = time.perf_counter()
-            proc = subprocess.run(
-                [TIME_BIN, "-v", *cmd],
-                stdout=fh,
-                stderr=subprocess.PIPE,
-                text=True,
-                errors="replace",
-                timeout=timeout,
-                check=False,
-            )
-            elapsed_ms = (time.perf_counter() - t0) * 1000.0
-        last_rc = proc.returncode
+        try:
+            with tmp_file.open("wb") as fh:
+                t0 = time.perf_counter()
+                proc = subprocess.run(
+                    [TIME_BIN, "-v", *cmd],
+                    env=full_env,
+                    stdout=fh,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    errors="replace",
+                    timeout=timeout,
+                    check=False,
+                )
+                elapsed_ms = (time.perf_counter() - t0) * 1000.0
+            last_rc = proc.returncode
+            last_stderr = proc.stderr
+            if proc.returncode in allowed_rcs:
+                tmp_file.replace(out_file)
+            else:
+                tmp_file.unlink(missing_ok=True)
+        except BaseException:
+            tmp_file.unlink(missing_ok=True)
+            raise
         m = RSS_RE.search(proc.stderr)
+        if m is None and proc.returncode in allowed_rcs:
+            tail = extract_stderr_tail(proc.stderr)
+            raise RuntimeError(
+                f"Failed parsing Max RSS from `{TIME_BIN} -v` for {' '.join(cmd[:6])}"
+                + (f"\nstderr:\n{tail}" if tail else "")
+            )
         rss_kib = int(m.group(1)) if m else 0
         samples.append(
             {
@@ -1152,9 +1237,12 @@ def run_timed_stdout_to_file(
     walls = [s["wall_ms"] for s in samples]
     rsses = [s["max_rss_kib"] for s in samples]
     med_rss_kib = int(statistics.median(rsses))
+    ok = all(s["rc"] in allowed_rcs for s in samples)
+    if not ok:
+        log(f"WARN unexpected rc in {samples} for cmd={' '.join(cmd[:6])}")
     return {
         "cmd": cmd,
-        "ok": all(s["rc"] in allowed_rcs for s in samples),
+        "ok": ok,
         "rc": last_rc,
         "runs": samples,
         "median_wall_ms": round(statistics.median(walls), 2),
@@ -1164,6 +1252,7 @@ def run_timed_stdout_to_file(
         "median_rss_mib": round(med_rss_kib / 1024.0, 2),
         "max_rss_kib": max(rsses),
         "max_rss_mib": round(max(rsses) / 1024.0, 2),
+        "stderr_tail": extract_stderr_tail(last_stderr) if not ok else "",
     }
 
 
@@ -1285,20 +1374,19 @@ def suite_corpus(
     )
     u_parsed = parse_uirapia_hits(u_out, staged)
     u_by_file = dict(u_parsed["by_file"])
-    for fn, tar_p in oci_tars.items():
-        tmp_o = out_dir / f"uirapia-oci-{Path(fn).stem}.json"
-        subprocess.run(
+    for rel_key, tar_p in oci_tars.items():
+        tmp_o = out_dir / f"uirapia-oci-{oci_fixture_slug(rel_key)}.json"
+        run_checked(
             [str(paths["uirapia"]), "image", str(tar_p), "--format", "json", "--output", str(tmp_o)],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=False,
+            allowed_rcs=(0, 1),
+            label=f"uirapia image {rel_key}",
         )
         p_o = parse_uirapia_hits(tmp_o, tar_p)
         hits = []
         for lst in p_o["by_file"].values():
             hits.extend(lst)
         if hits:
-            u_by_file[f"oci/{fn}"] = hits
+            u_by_file[f"oci/{rel_key}"] = hits
     results["scanners"]["uirapia"] = {
         "timing": u_timing,
         "total_findings_static": u_parsed["total_findings"],
@@ -1353,9 +1441,9 @@ def suite_corpus(
     )
     tv_parsed = parse_trivy_hits(tv_out, staged)
     tv_by_file = dict(tv_parsed["by_file"])
-    for fn, tar_p in oci_tars.items():
-        tmp_o = out_dir / f"trivy-oci-{Path(fn).stem}.json"
-        subprocess.run(
+    for rel_key, tar_p in oci_tars.items():
+        tmp_o = out_dir / f"trivy-oci-{oci_fixture_slug(rel_key)}.json"
+        run_checked(
             [
                 str(paths["trivy"]),
                 "image",
@@ -1372,16 +1460,15 @@ def suite_corpus(
                 "--output",
                 str(tmp_o),
             ],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=False,
+            allowed_rcs=(0,),
+            label=f"trivy image {rel_key}",
         )
         p_o = parse_trivy_hits(tmp_o, tar_p)
         hits = []
         for lst in p_o["by_file"].values():
             hits.extend(lst)
         if hits:
-            tv_by_file[f"oci/{fn}"] = hits
+            tv_by_file[f"oci/{rel_key}"] = hits
     results["scanners"]["trivy"] = {
         "timing": tv_timing,
         "total_findings_static": tv_parsed["total_findings"],
@@ -1451,6 +1538,8 @@ def run_repo_suite(
     runs: int,
     sync_osv: bool = True,
     competitors: bool = True,
+    advisory_cache_ttl_hours: float = 24.0,
+    refresh_advisories: bool = False,
 ) -> None:
     paths = tool_paths(work_dir, uirapia_bin, trivy_bin)
     rules_dir = work_dir / "opengrep-rules-clean"
@@ -1493,11 +1582,10 @@ def run_repo_suite(
 
         # Attack chains via SARIF (separate quick run to extract chains cleanly)
         u_sarif = raw_dir / f"{slug}-uirapia-offline.sarif"
-        subprocess.run(
+        run_checked(
             [str(paths["uirapia"]), "scan", str(repo_dir), "--format", "sarif", "--output", str(u_sarif)],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-            check=False,
+            allowed_rcs=(0, 1),
+            label=f"uirapia sarif {slug}",
         )
         sarif_doc = load_json(u_sarif, {})
         chains = []
@@ -1508,7 +1596,9 @@ def run_repo_suite(
         # Uirapia advisories sync + (+OSV)
         if sync_osv:
             cache_p = adv_dir / f"{slug}.json"
-            if not cache_p.is_file():
+            if not is_advisory_cache_fresh(
+                cache_p, advisory_cache_ttl_hours, refresh_advisories
+            ):
                 t0 = time.perf_counter()
                 sync_proc = subprocess.run(
                     [str(paths["uirapia"]), "advisories", "sync", str(repo_dir), "-o", str(cache_p)],
@@ -1706,6 +1796,8 @@ def suite_oci(
     uirapia_bin: Path,
     trivy_bin: Path,
     runs: int,
+    advisory_cache_ttl_hours: float = 24.0,
+    refresh_advisories: bool = False,
 ) -> None:
     oci_dir = work_dir / "oci"
     raw_dir = work_dir / "raw" / "oci"
@@ -1779,11 +1871,10 @@ def suite_oci(
 
             # SBOM package count
             sbom_out = raw_dir / f"{label}-sbom.cdx.json"
-            subprocess.run(
+            run_checked(
                 [str(uirapia_bin), "sbom", "--image", str(arc_path), "--format", "cyclonedx", "-o", str(sbom_out)],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                check=False,
+                allowed_rcs=(0,),
+                label=f"uirapia sbom {label}",
             )
             sbom_doc = load_json(sbom_out, {})
             comps = sbom_doc.get("components", []) or []
@@ -1792,12 +1883,14 @@ def suite_oci(
 
             if run_trivy_and_osv:
                 adv_cache = work_dir / "advisories" / f"oci-{slug}.json"
-                if not adv_cache.is_file():
-                    subprocess.run(
+                if not is_advisory_cache_fresh(
+                    adv_cache, advisory_cache_ttl_hours, refresh_advisories
+                ):
+                    run_checked(
                         [str(uirapia_bin), "advisories", "sync", "--image", str(arc_path), "-o", str(adv_cache)],
-                        stdout=subprocess.DEVNULL,
-                        stderr=subprocess.DEVNULL,
-                        check=False,
+                        allowed_rcs=(0,),
+                        timeout=300,
+                        label=f"uirapia advisories sync --image {label}",
                     )
                 if adv_cache.is_file():
                     u_osv_out = raw_dir / f"{label}-uirapia-osv.json"
@@ -1859,16 +1952,22 @@ def suite_oci(
             save_json(out_path, all_res)
 
 
-def generate_custom_yaml_rules(rules_dir: Path, count: int) -> None:
+def generate_custom_yaml_rules(
+    rules_dir: Path, count: int, mode: str = "prefilter_skipped"
+) -> None:
+    if mode not in ("prefilter_skipped", "ast_evaluated"):
+        raise ValueError(f"Unsupported custom YAML benchmark mode: {mode!r}")
     shutil.rmtree(rules_dir, ignore_errors=True)
     rules_dir.mkdir(parents=True, exist_ok=True)
     for i in range(1, count + 1):
         target_fn = f"bench_never_exists_{i:03d}"
         if i % 2 == 0:
             lang = "python"
+            prefilter = target_fn if mode == "prefilter_skipped" else "def"
             query = f'(call function: (identifier) @fn (#eq? @fn "{target_fn}"))'
         else:
             lang = "rust"
+            prefilter = target_fn if mode == "prefilter_skipped" else "fn"
             query = f'(call_expression function: (identifier) @fn (#eq? @fn "{target_fn}"))'
         content = (
             "# SPDX-License-Identifier: Apache-2.0\n"
@@ -1880,9 +1979,9 @@ def generate_custom_yaml_rules(rules_dir: Path, count: int) -> None:
             "confidence: low\n"
             "cwe: CWE-710\n"
             'owasp: "A04:2021"\n'
-            f'message: "Synthetic rule {i:03d} for O(F + R) scaling measurement."\n'
+            f'message: "Synthetic rule {i:03d} ({mode}) for O(F + R) scaling measurement."\n'
             'remediation: "Benchmark placeholder remediation text."\n'
-            f'prefilters: ["{target_fn}"]\n'
+            f'prefilters: ["{prefilter}"]\n'
             f"query: |\n  {query}\n"
         )
         (rules_dir / f"CUSTOM-BENCH-{i:03d}.yaml").write_text(content, encoding="utf-8")
@@ -2112,24 +2211,35 @@ def suite_features(
         )
     res["git_history"] = gh_res
 
-    # 4. Custom YAML --rules O(F + R) scaling (0, 10, 50, 100)
+    # 4. Custom YAML --rules O(F + R) scaling (0, 10, 50, 100) across both modes
     log("=== features: custom YAML --rules O(F + R) scaling ===")
     yaml_res: dict[str, Any] = {}
     for slug in ("uv", "django"):
         rdir = work_dir / "repos" / slug
         if not rdir.is_dir():
             continue
-        series: dict[str, Any] = {}
-        for cnt in (0, 10, 50, 100):
-            cmd = [str(uirapia_bin), "scan", str(rdir), "--format", "json", "--output", str(raw_dir / f"yaml-{slug}-{cnt}.json")]
-            if cnt > 0:
-                cr_dir = work_dir / "custom-rules" / f"rules-{cnt}"
-                generate_custom_yaml_rules(cr_dir, cnt)
-                cmd.extend(["--rules", str(cr_dir)])
-            t = run_timed(cmd, runs=runs, warmup=1, allowed_rcs=(0, 1))
-            series[str(cnt)] = t
-            log(f"  --rules {slug} R={cnt}: {t['median_wall_ms']} ms, {t['max_rss_mib']} MiB")
-        yaml_res[slug] = series
+        by_mode: dict[str, Any] = {}
+        for mode in ("prefilter_skipped", "ast_evaluated"):
+            series: dict[str, Any] = {}
+            for cnt in (0, 10, 50, 100):
+                cmd = [
+                    str(uirapia_bin),
+                    "scan",
+                    str(rdir),
+                    "--format",
+                    "json",
+                    "--output",
+                    str(raw_dir / f"yaml-{slug}-{mode}-{cnt}.json"),
+                ]
+                if cnt > 0:
+                    cr_dir = work_dir / "custom-rules" / f"rules-{mode}-{cnt}"
+                    generate_custom_yaml_rules(cr_dir, cnt, mode=mode)
+                    cmd.extend(["--rules", str(cr_dir)])
+                t = run_timed(cmd, runs=runs, warmup=1, allowed_rcs=(0, 1))
+                series[str(cnt)] = t
+                log(f"  --rules {slug} [{mode}] R={cnt}: {t['median_wall_ms']} ms, {t['max_rss_mib']} MiB")
+            by_mode[mode] = series
+        yaml_res[slug] = by_mode
     res["custom_yaml_scaling"] = yaml_res
 
     # 5. Attack-chain correlation overhead (--no-chains vs default)
@@ -2183,6 +2293,17 @@ def main() -> int:
     parser.add_argument("--trivy-bin", type=Path, default=DEFAULT_TRIVY_BIN)
     parser.add_argument("--runs", type=int, default=3, help="Number of timed runs per measurement")
     parser.add_argument("--keep-mega", action="store_true", help="Retain extracted mega-repo trees")
+    parser.add_argument(
+        "--advisory-cache-ttl-hours",
+        type=float,
+        default=24.0,
+        help="Re-sync cached advisory DBs older than this many hours",
+    )
+    parser.add_argument(
+        "--refresh-advisories",
+        action="store_true",
+        help="Force re-syncing cached advisory DBs regardless of age",
+    )
     args = parser.parse_args()
 
     work_dir = args.work_dir.resolve()
@@ -2204,14 +2325,58 @@ def main() -> int:
         elif s == "corpus":
             suite_corpus(work_dir, results_dir, args.uirapia_bin.resolve(), args.trivy_bin.resolve(), args.runs)
         elif s == "flagship":
-            run_repo_suite("flagship", FLAGSHIP_REPOS, work_dir, results_dir, args.uirapia_bin.resolve(), args.trivy_bin.resolve(), args.runs, sync_osv=True, competitors=True)
-            run_repo_suite("extra_flagship", EXTRA_FLAGSHIP, work_dir, results_dir, args.uirapia_bin.resolve(), args.trivy_bin.resolve(), args.runs, sync_osv=False, competitors=False)
+            run_repo_suite(
+                "flagship",
+                FLAGSHIP_REPOS,
+                work_dir,
+                results_dir,
+                args.uirapia_bin.resolve(),
+                args.trivy_bin.resolve(),
+                args.runs,
+                sync_osv=True,
+                competitors=True,
+                advisory_cache_ttl_hours=args.advisory_cache_ttl_hours,
+                refresh_advisories=args.refresh_advisories,
+            )
+            run_repo_suite(
+                "extra_flagship",
+                EXTRA_FLAGSHIP,
+                work_dir,
+                results_dir,
+                args.uirapia_bin.resolve(),
+                args.trivy_bin.resolve(),
+                args.runs,
+                sync_osv=False,
+                competitors=False,
+                advisory_cache_ttl_hours=args.advisory_cache_ttl_hours,
+                refresh_advisories=args.refresh_advisories,
+            )
         elif s == "modern":
-            run_repo_suite("modern", MODERN_REPOS, work_dir, results_dir, args.uirapia_bin.resolve(), args.trivy_bin.resolve(), args.runs, sync_osv=True, competitors=True)
+            run_repo_suite(
+                "modern",
+                MODERN_REPOS,
+                work_dir,
+                results_dir,
+                args.uirapia_bin.resolve(),
+                args.trivy_bin.resolve(),
+                args.runs,
+                sync_osv=True,
+                competitors=True,
+                advisory_cache_ttl_hours=args.advisory_cache_ttl_hours,
+                refresh_advisories=args.refresh_advisories,
+            )
         elif s == "mega":
             suite_mega(work_dir, results_dir, args.uirapia_bin.resolve(), args.runs, keep_extracted=args.keep_mega)
         elif s == "oci":
-            suite_oci(work_dir, results_dir, args.uirapia_bin.resolve(), args.trivy_bin.resolve(), args.runs)
+            suite_oci(
+                work_dir,
+                results_dir,
+                args.uirapia_bin.resolve(),
+                args.trivy_bin.resolve(),
+                args.runs,
+                advisory_cache_ttl_hours=args.advisory_cache_ttl_hours,
+                refresh_advisories=args.refresh_advisories,
+            )
         elif s == "features":
             suite_features(work_dir, results_dir, args.uirapia_bin.resolve(), args.trivy_bin.resolve(), args.runs)
     return 0

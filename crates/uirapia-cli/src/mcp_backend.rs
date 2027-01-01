@@ -71,8 +71,19 @@ pub(crate) struct UirapiaMcpEngine {
 impl UirapiaMcpEngine {
     pub(crate) fn from_cwd() -> Result<Self, String> {
         let cwd = env::current_dir().map_err(|e| format!("failed resolving CWD: {e}"))?;
+        Self::from_working_dir(&cwd)
+    }
+
+    fn from_working_dir(cwd: &Path) -> Result<Self, String> {
+        let root = discover_workspace_root(cwd);
+        let allowed_root = fs::canonicalize(&root).map_err(|e| {
+            format!(
+                "failed canonicalizing workspace root `{}`: {e}",
+                root.display()
+            )
+        })?;
         Ok(Self {
-            allowed_root: discover_workspace_root(&cwd),
+            allowed_root,
             rule_cache: LspDocumentScanner::new(),
         })
     }
@@ -118,8 +129,15 @@ impl UirapiaMcpEngine {
 
     fn load_workspace_baseline(&self) -> Result<Option<Baseline>, String> {
         let baseline_path = self.allowed_root.join(DEFAULT_BASELINE_FILENAME);
-        if fs::symlink_metadata(&baseline_path).is_err() {
-            return Ok(None);
+        match fs::symlink_metadata(&baseline_path) {
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(err) => {
+                return Err(format!(
+                    "failed inspecting baseline `{}`: {err}",
+                    baseline_path.display()
+                ));
+            }
         }
         Baseline::load(&baseline_path).map(Some).map_err(|err| {
             format!(
@@ -632,6 +650,57 @@ query: |
         assert!(
             out.is_ok_and(|ok| !ok.findings.is_empty() && ok.asset_context.is_some()),
             "expected findings and asset_context from engine.scan"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn from_working_dir_canonicalizes_symlinked_root() {
+        let Ok(tmp) = TempDir::new() else { return };
+        let real_ws = tmp.path().join("real-ws");
+        let link_ws = tmp.path().join("link-ws");
+        assert!(fs::create_dir_all(&real_ws).is_ok());
+        assert!(fs::write(real_ws.join("uirapia.toml"), "").is_ok());
+        assert!(fs::write(real_ws.join("app.py"), "x = 1\n").is_ok());
+        assert!(std::os::unix::fs::symlink(&real_ws, &link_ws).is_ok());
+
+        let engine = UirapiaMcpEngine::from_working_dir(&link_ws);
+        assert!(engine.is_ok(), "from_working_dir failed: {engine:?}");
+        if let Ok(eng) = engine {
+            let expected_root = fs::canonicalize(&real_ws).ok();
+            assert_eq!(Some(eng.allowed_root.clone()), expected_root);
+            let resolved = eng.resolve_confined_path("app.py");
+            assert!(
+                resolved.is_ok_and(|p| p == eng.allowed_root.join("app.py")),
+                "expected confined path under canonical root"
+            );
+        }
+    }
+
+    #[test]
+    fn load_workspace_baseline_returns_none_on_not_found_and_errors_otherwise() {
+        let Ok(tmp) = TempDir::new() else { return };
+        let empty_dir = tmp.path().join("ws");
+        assert!(fs::create_dir_all(&empty_dir).is_ok());
+        let ok_engine = UirapiaMcpEngine::from_root(empty_dir);
+        assert!(
+            ok_engine
+                .load_workspace_baseline()
+                .is_ok_and(|b| b.is_none())
+        );
+
+        // Regular file as allowed_root yields ENOTDIR (non-NotFound) even when running as root.
+        let not_a_dir = tmp.path().join("regular-file");
+        assert!(fs::write(&not_a_dir, b"not a directory").is_ok());
+        let err_engine = UirapiaMcpEngine {
+            allowed_root: not_a_dir,
+            rule_cache: LspDocumentScanner::new(),
+        };
+        assert!(
+            err_engine
+                .load_workspace_baseline()
+                .is_err_and(|msg| msg.contains("failed inspecting baseline")),
+            "expected fail-closed error on non-NotFound symlink_metadata error"
         );
     }
 }

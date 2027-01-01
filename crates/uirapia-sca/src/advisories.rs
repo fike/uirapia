@@ -2663,4 +2663,36 @@ mod tests {
 
         let _ = fs::remove_dir_all(&dir);
     }
+
+    #[test]
+    fn summarize_advisories_counts_exact_kev_and_epss_boundaries() {
+        let mk = |cve: &str, kev: Option<bool>, epss: Option<f64>| AdvisoryEntry {
+            package: "pkg".to_string(),
+            ecosystem: Some("npm".to_string()),
+            fixed_version: Some("2.0.0".to_string()),
+            ranges: Vec::new(),
+            cve: cve.to_string(),
+            aliases: Vec::new(),
+            cwe: CweId::new(1395),
+            severity: Severity::High,
+            cvss_vector: None,
+            cvss_score: None,
+            epss,
+            epss_percentile: None,
+            kev,
+            kev_date_added: None,
+            kev_due_date: None,
+            kev_ransomware_use: None,
+            ssvc: None,
+            summary: "test".to_string(),
+        };
+        let summary = summarize_advisories(&[
+            mk("CVE-2026-0001", Some(true), Some(0.10)),
+            mk("CVE-2026-0002", Some(false), Some(0.09)),
+            mk("CVE-2026-0003", None, None),
+            mk("CVE-2026-0004", Some(false), Some(0.50)),
+        ]);
+        assert_eq!(summary.kev_count, 1);
+        assert_eq!(summary.high_epss_count, 2);
+    }
 }

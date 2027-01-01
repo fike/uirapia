@@ -829,9 +829,8 @@ fn prioritize_target_cves(advisories: &[AdvisoryEntry]) -> Vec<String> {
             slot.0 |= entry.kev == Some(true);
             if let Some(epss) = entry.epss
                 && epss.is_finite()
-                && epss > slot.1
             {
-                slot.1 = epss;
+                slot.1 = slot.1.max(epss);
             }
         }
     }

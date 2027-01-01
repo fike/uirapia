@@ -845,6 +845,7 @@ mod tests {
         let make = |epss, kev, ssvc| OsvSyncReport {
             lockfiles_scanned: 1,
             unique_packages_queried: 1,
+            skipped_non_public_packages: 0,
             epss_enriched_count: 0,
             kev_enriched_count: 0,
             ssvc_enriched_count: 0,
@@ -876,6 +877,14 @@ mod tests {
                 EnrichmentFeedStatus::SkippedLoopbackDefault,
             )),
             "EPSS skipped (loopback --api-url), 0 KEV, SSVC skipped (loopback --api-url)"
+        );
+        assert_eq!(
+            format_enrichment_summary(&make(
+                EnrichmentFeedStatus::Queried(2),
+                EnrichmentFeedStatus::SkippedNoEnrich,
+                EnrichmentFeedStatus::SkippedLoopbackDefault,
+            )),
+            "2 EPSS, KEV skipped (--no-enrich), SSVC skipped (loopback --api-url)"
         );
         assert_eq!(
             format_enrichment_summary(&make(

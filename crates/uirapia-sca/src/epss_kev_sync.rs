@@ -899,4 +899,38 @@ mod tests {
         assert!(entry.is_some());
         assert_eq!(entry.and_then(|e| e.percentile), None);
     }
+
+    #[test]
+    fn resolve_sync_urls_applies_loopback_default_only_for_loopback_osv() {
+        let loopback = resolve_sync_urls(
+            &AdvisorySyncOptions {
+                osv_api_url: Some("http://127.0.0.1:8080/v1"),
+                ..Default::default()
+            },
+            "https://api.osv.dev/v1",
+        );
+        assert!(loopback.is_ok());
+        if let Ok(urls) = loopback {
+            assert_eq!(urls.epss, None);
+            assert_eq!(urls.epss_skip, Some(EnrichmentSkipReason::LoopbackDefault));
+            assert_eq!(urls.kev, None);
+            assert_eq!(urls.kev_skip, Some(EnrichmentSkipReason::LoopbackDefault));
+            assert_eq!(urls.vulnrichment, None);
+            assert_eq!(
+                urls.vulnrichment_skip,
+                Some(EnrichmentSkipReason::LoopbackDefault)
+            );
+        }
+
+        let public = resolve_sync_urls(&AdvisorySyncOptions::default(), "https://api.osv.dev/v1");
+        assert!(public.is_ok());
+        if let Ok(urls) = public {
+            assert_eq!(urls.epss.as_deref(), Some(DEFAULT_EPSS_API_URL));
+            assert_eq!(urls.epss_skip, None);
+            assert_eq!(urls.kev.as_deref(), Some(DEFAULT_KEV_FEED_URL));
+            assert_eq!(urls.kev_skip, None);
+            assert_eq!(urls.vulnrichment.as_deref(), Some(DEFAULT_VULNRICHMENT_URL));
+            assert_eq!(urls.vulnrichment_skip, None);
+        }
+    }
 }

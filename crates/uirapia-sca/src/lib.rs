@@ -2109,4 +2109,63 @@ end
         }));
         assert_eq!(comps.get(2).map(|c| c.properties.len()), Some(0));
     }
+
+    #[test]
+    fn build_sca_finding_from_parts_tags_kev_only_when_some_true() {
+        let dep = ParsedDependency {
+            name: "lodash".to_string(),
+            osv_package: None,
+            version: "4.17.20".to_string(),
+            ecosystem: "npm",
+            pos: uirapia_core::SourcePosition::from_1_based(1, 1),
+            osv_eligibility: crate::lockfiles::OsvQueryEligibility::Public,
+        };
+        let mk_adv = |kev: Option<bool>| AdvisoryEntry {
+            package: "lodash".to_string(),
+            ecosystem: Some("npm".to_string()),
+            fixed_version: Some("4.17.21".to_string()),
+            ranges: Vec::new(),
+            cve: "CVE-2021-23337".to_string(),
+            aliases: Vec::new(),
+            cwe: CweId::new(1321),
+            severity: Severity::High,
+            cvss_vector: None,
+            cvss_score: None,
+            epss: None,
+            epss_percentile: None,
+            kev,
+            kev_date_added: None,
+            kev_due_date: None,
+            kev_ransomware_use: None,
+            ssvc: None,
+            summary: "prototype pollution".to_string(),
+        };
+        let f_true = build_sca_finding_from_parts(
+            Path::new("package-lock.json"),
+            "package-lock.json",
+            None,
+            &dep,
+            &mk_adv(Some(true)),
+            ReachabilityProvenance::Unknown,
+        );
+        let f_false = build_sca_finding_from_parts(
+            Path::new("package-lock.json"),
+            "package-lock.json",
+            None,
+            &dep,
+            &mk_adv(Some(false)),
+            ReachabilityProvenance::Unknown,
+        );
+        let f_none = build_sca_finding_from_parts(
+            Path::new("package-lock.json"),
+            "package-lock.json",
+            None,
+            &dep,
+            &mk_adv(None),
+            ReachabilityProvenance::Unknown,
+        );
+        assert!(f_true.message.contains("[CISA KEV]"));
+        assert!(!f_false.message.contains("[CISA KEV]"));
+        assert!(!f_none.message.contains("[CISA KEV]"));
+    }
 }

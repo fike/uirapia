@@ -148,4 +148,45 @@ fuzz_target!(|data: &[u8]| {
     .collect();
 
     let _ = collect_lockfile_components(&prefixed_js);
+
+    let prefixed_polyglot: Vec<ScannedFile> = [
+        (
+            "Cargo.lock",
+            format!("[[package]]\nname = \"a\"\nversion = \"1.0.0\"\nsource = \"{content}\"\n"),
+        ),
+        (
+            "Gemfile.lock",
+            format!("GEM\n  remote: {content}\n  specs:\n    rack (2.2.8)\n"),
+        ),
+        (
+            "composer.lock",
+            format!(
+                "{{\"packages\":[{{\"name\":\"v/p\",\"version\":\"1.0.0\",\"notification-url\":\"{content}\",\"dist\":{{\"type\":\"{content}\",\"url\":\"{content}\"}}}}]}}"
+            ),
+        ),
+        (
+            "pom.xml",
+            format!(
+                "<project><dependencies><dependency><groupId>{content}</groupId><artifactId>a</artifactId><version>{content}</version><scope>{content}</scope></dependency></dependencies></project>"
+            ),
+        ),
+        (
+            "build.gradle",
+            format!("dependencies {{\n  implementation 'com.acme:a:{content}'\n}}\n"),
+        ),
+        (
+            "go.mod",
+            format!("module demo\nrequire {content} v1.0.0\nreplace {content} => {content}\n"),
+        ),
+    ]
+    .into_iter()
+    .map(|(name, body)| ScannedFile {
+        abs_path: PathBuf::from(name),
+        rel_path: PathBuf::from(name),
+        content: body,
+        line_index: LineIndex::lazy(),
+    })
+    .collect();
+
+    let _ = collect_lockfile_components(&prefixed_polyglot);
 });

@@ -65,27 +65,41 @@ struct QueryTargetCollector {
     states: BTreeMap<QueryTarget, ResolvedTargetState>,
 }
 
+#[derive(Clone, Copy)]
+struct TargetOrigin<'a> {
+    eligibility: crate::lockfiles::OsvQueryEligibility,
+    registry_url: Option<&'a str>,
+    extra_registry_urls: &'a [String],
+}
+
 impl QueryTargetCollector {
     fn record(
         &mut self,
         target: QueryTarget,
         dep_ecosystem: &str,
         dep_raw_name: &str,
-        eligibility: crate::lockfiles::OsvQueryEligibility,
-        registry_url: Option<&str>,
+        origin: TargetOrigin<'_>,
         policy: Option<&uirapia_core::OsvPrivacyPolicy>,
     ) {
         let state = if policy
             .is_some_and(|p| p.is_package_excluded(dep_ecosystem, dep_raw_name, &target.osv_name))
         {
             ResolvedTargetState::PolicyExcluded
-        } else if eligibility == crate::lockfiles::OsvQueryEligibility::NonPublicLocalOrPrivate
-            && policy
-                .is_some_and(|p| registry_url.is_some_and(|url| p.matches_public_registry(url)))
+        } else if origin.eligibility
+            == crate::lockfiles::OsvQueryEligibility::NonPublicLocalOrPrivate
+            && policy.is_some_and(|p| {
+                origin
+                    .registry_url
+                    .is_some_and(|url| p.matches_public_registry(url))
+                    && origin
+                        .extra_registry_urls
+                        .iter()
+                        .all(|url| p.matches_public_registry(url))
+            })
         {
             ResolvedTargetState::VerifiedPublic
         } else {
-            match eligibility {
+            match origin.eligibility {
                 crate::lockfiles::OsvQueryEligibility::VerifiedPublic => {
                     ResolvedTargetState::VerifiedPublic
                 }
@@ -516,8 +530,11 @@ fn collect_query_targets(
                 target,
                 dep.ecosystem,
                 &dep_raw_name,
-                dep.osv_eligibility,
-                dep.registry_url.as_deref(),
+                TargetOrigin {
+                    eligibility: dep.osv_eligibility,
+                    registry_url: dep.registry_url.as_deref(),
+                    extra_registry_urls: &dep.extra_registry_urls,
+                },
                 policy,
             );
         }
@@ -1365,8 +1382,11 @@ pub fn sync_image_osv_advisories_with_options(
             target,
             dep.ecosystem,
             &dep_raw_name,
-            dep.osv_eligibility,
-            dep.registry_url.as_deref(),
+            TargetOrigin {
+                eligibility: dep.osv_eligibility,
+                registry_url: dep.registry_url.as_deref(),
+                extra_registry_urls: &dep.extra_registry_urls,
+            },
             opts.privacy_policy,
         );
     }
@@ -3450,16 +3470,22 @@ public_registries = ["https://cargo.corp.example/crates"]
             tgt.clone(),
             "npm",
             "@acme/priv",
-            crate::lockfiles::OsvQueryEligibility::NonPublicLocalOrPrivate,
-            None,
+            TargetOrigin {
+                eligibility: crate::lockfiles::OsvQueryEligibility::NonPublicLocalOrPrivate,
+                registry_url: None,
+                extra_registry_urls: &[],
+            },
             None,
         );
         collector.record(
             tgt,
             "npm",
             "@acme/priv",
-            crate::lockfiles::OsvQueryEligibility::UnknownOrigin,
-            None,
+            TargetOrigin {
+                eligibility: crate::lockfiles::OsvQueryEligibility::UnknownOrigin,
+                registry_url: None,
+                extra_registry_urls: &[],
+            },
             None,
         );
         let (dual_targets, dual_np, dual_pol) = collector.finish(false);
@@ -3491,8 +3517,11 @@ public_registries = ["https://cargo.corp.example/crates"]
                 apk_tgt,
                 "apk",
                 "acme-bin",
-                crate::lockfiles::OsvQueryEligibility::UnknownOrigin,
-                None,
+                TargetOrigin {
+                    eligibility: crate::lockfiles::OsvQueryEligibility::UnknownOrigin,
+                    registry_url: None,
+                    extra_registry_urls: &[],
+                },
                 Some(&p),
             );
             let (out, np, pol) = oci_collector.finish(false);
@@ -3923,5 +3952,223 @@ __metadata:
             collect_query_targets(&files, Some(&strict_policy));
         assert_eq!(strict_targets.len(), 9);
         assert_eq!(strict_skipped, 10);
+    }
+
+    fn polyglot_privacy_fixtures() -> Vec<ScannedFile> {
+        let cargo = "\
+[[package]]
+name = \"serde\"
+version = \"1.0.200\"
+source = \"REGISTRY+HTTPS://GITHUB.COM/rust-lang/crates.io-index\"
+[[package]]
+name = \"acme-cargo-git\"
+version = \"0.1.0\"
+source = \"git+https://git.corp.example/acme/lib.git#deadbeef\" # trailing comment
+[[package]]
+name = \"mirror-cargo\"
+version = \"0.2.0\"
+source = \"sparse+https://artifactory.corp.example/cargo/index\"
+";
+        let gemfile = "\
+GEM
+  remote: https://rubygems.org/
+  remote: https://index.rubygems.org/
+  specs:
+    rack (2.2.8)
+GEM
+  remote: https://artifactory.corp.example/gem-a
+  remote: https://artifactory.corp.example/gem-b
+  specs:
+    mirror-gem-ok (1.0.0)
+GEM
+  remote: https://artifactory.corp.example/gem-a
+  remote: https://other.corp.example/gem-c
+  specs:
+    acme-gem-partial (1.0.0)
+PATH
+  remote: ../local
+  specs:
+    acme-gem-path (0.1.0)
+";
+        let composer = r#"{"packages":[
+{"name":"vendor/pub-pack","version":"1.0.0","notification-url":"https://packagist.org/downloads/","dist":{"type":"zip","url":"https://api.github.com/repos/vendor/pub-pack/zipball/1"}},
+{"name":"vendor/gh-unknown","version":"1.0.0","dist":{"type":"zip","url":"https://api.github.com/repos/vendor/gh-unknown/zipball/1"}},
+{"name":"vendor/mirror-php","version":"1.0.0","notification-url":"https://artifactory.corp.example/php/notify"},
+{"name":"vendor/acme-php-path","version":"1.0.0","dist":{"type":"path","url":"../local"}},
+{"name":"vendor/acme-php-ssh","version":"1.0.0","source":{"type":"git","url":"git@github.com:acme/priv.git"}}
+]}"#;
+        let pom = "\
+<project><properties><pv>1.0.0</pv></properties><dependencies>
+  <dependency><groupId>org.apache.commons</groupId><artifactId>commons-lang3</artifactId><version>3.14.0</version></dependency>
+  <dependency><groupId>com.acme</groupId><artifactId>acme-snap</artifactId><version>1.0.0-SNAPSHOT</version></dependency>
+  <dependency><groupId>com.acme</groupId><artifactId>acme-prop</artifactId><version>${project.version}</version></dependency>
+  <dependency><groupId>com.acme</groupId><artifactId>acme-sys</artifactId><version>${pv}</version><scope>system</scope></dependency>
+</dependencies></project>";
+        let gradle = "dependencies {\n  implementation 'org.slf4j:slf4j-api:2.0.12'\n  implementation 'com.acme:acme-gradle-snap:2.0.0-snapshot'\n}\n";
+        let go_mod = "\
+module demo
+require (
+  github.com/acme/svc v1.0.0
+  github.com/acme-oss/lib v1.0.0
+  corp.internal/svc v1.0.0
+  10.0.0.5/private v1.0.0
+  github.com/local/mod v1.0.0
+)
+replace github.com/local/mod => C:\\local\\mod
+";
+        vec![
+            mem_file("Cargo.lock", cargo),
+            mem_file("Gemfile.lock", gemfile),
+            mem_file("composer.lock", composer),
+            mem_file("pom.xml", pom),
+            mem_file("build.gradle.kts", gradle),
+            mem_file("go.mod", go_mod),
+        ]
+    }
+
+    fn run_polyglot_privacy_mock_osv_server(listener: TcpListener) -> thread::JoinHandle<()> {
+        thread::spawn(move || {
+            let Some(mut stream) = accept_with_timeout(&listener, Duration::from_secs(2)) else {
+                return;
+            };
+            let Ok(cloned) = stream.try_clone() else {
+                return;
+            };
+            let mut reader = std::io::BufReader::new(cloned);
+            let mut content_len = 0usize;
+            loop {
+                let mut line = String::new();
+                if std::io::BufRead::read_line(&mut reader, &mut line).unwrap_or(0) == 0 {
+                    break;
+                }
+                if let Some((k, v)) = line.split_once(':')
+                    && k.trim().eq_ignore_ascii_case("content-length")
+                {
+                    content_len = v.trim().parse::<usize>().unwrap_or(0);
+                }
+                if line == "\r\n" || line == "\n" {
+                    break;
+                }
+            }
+            let mut body_buf = vec![0u8; content_len];
+            if content_len > 0 {
+                let _ = reader.read_exact(&mut body_buf);
+            }
+            let req_body = String::from_utf8_lossy(&body_buf);
+            for expected in [
+                "serde",
+                "mirror-cargo",
+                "rack",
+                "mirror-gem-ok",
+                "vendor/pub-pack",
+                "vendor/gh-unknown",
+                "vendor/mirror-php",
+                "org.apache.commons:commons-lang3",
+                "org.slf4j:slf4j-api",
+                "github.com/acme-oss/lib",
+            ] {
+                assert!(
+                    req_body.contains(expected),
+                    "expected `{expected}` in {req_body}"
+                );
+            }
+            for blocked in [
+                "acme-cargo-git",
+                "acme-gem-partial",
+                "acme-gem-path",
+                "acme-php-path",
+                "acme-php-ssh",
+                "acme-snap",
+                "acme-prop",
+                "acme-sys",
+                "acme-gradle-snap",
+                "github.com/acme/svc",
+                "corp.internal/svc",
+                "10.0.0.5/private",
+            ] {
+                assert!(
+                    !req_body.contains(blocked),
+                    "non-public package `{blocked}` leaked in {req_body}"
+                );
+            }
+            let body = r#"{"results":[{},{},{},{},{},{},{},{},{},{}]}"#;
+            let resp = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                body.len()
+            );
+            let _ = stream.write_all(resp.as_bytes());
+        })
+    }
+
+    #[test]
+    fn sync_osv_advisories_enforces_polyglot_privacy_multi_remote_goprivate_and_sbom() {
+        let files = polyglot_privacy_fixtures();
+        let sbom = crate::collect_lockfile_components(&files);
+        for pkg in [
+            "acme-cargo-git",
+            "acme-gem-partial",
+            "acme-gem-path",
+            "acme-php-path",
+            "acme-php-ssh",
+            "acme-snap",
+            "acme-prop",
+            "acme-sys",
+            "acme-gradle-snap",
+            "svc",
+            "private",
+        ] {
+            assert!(sbom.iter().any(|c| c.name == pkg), "SBOM dropped `{pkg}`");
+        }
+        let (_, default_targets, default_skipped, default_pol) =
+            collect_query_targets(&files, None);
+        assert_eq!(default_targets.len(), 8);
+        assert_eq!(default_skipped, 14);
+        assert_eq!(default_pol, 0);
+
+        let cfg = uirapia_core::parse_uirapia_config_toml(
+            "[advisories]\npublic_registries = [\
+\"https://artifactory.corp.example/cargo/index\",\
+\"https://artifactory.corp.example/gem-a\",\
+\"https://artifactory.corp.example/gem-b\",\
+\"https://artifactory.corp.example/php/notify\"]\n",
+        )
+        .map(|c| c.advisories)
+        .unwrap_or_default();
+        let Ok(mut policy) = uirapia_core::OsvPrivacyPolicy::from_advisories_config(&cfg) else {
+            return;
+        };
+        assert!(policy.with_goprivate("github.com/acme").is_ok());
+
+        let Ok(listener) = TcpListener::bind("127.0.0.1:0") else {
+            return;
+        };
+        let Ok(addr) = listener.local_addr() else {
+            return;
+        };
+        let handle = run_polyglot_privacy_mock_osv_server(listener);
+        let osv_url = format!("http://{addr}/v1");
+        let report = sync_osv_advisories_with_options(
+            &files,
+            &crate::AdvisorySyncOptions {
+                osv_api_url: Some(&osv_url),
+                skip_enrichment: true,
+                privacy_policy: Some(&policy),
+                ..Default::default()
+            },
+        );
+        let _ = handle.join();
+        assert!(report.is_ok(), "{report:?}");
+        if let Ok(rep) = report {
+            assert_eq!(rep.unique_packages_queried, 10);
+            assert_eq!(rep.skipped_non_public_packages, 11);
+            assert_eq!(rep.skipped_by_policy_packages, 1);
+        }
+
+        policy.set_only_verified_public(true);
+        let (_, strict_targets, strict_skipped, strict_pol) =
+            collect_query_targets(&files, Some(&policy));
+        assert_eq!(strict_targets.len(), 6);
+        assert_eq!(strict_skipped, 15);
+        assert_eq!(strict_pol, 1);
     }
 }

@@ -77,16 +77,19 @@ pub(crate) fn merge_dep_origin(
     existing: &mut ParsedDependency,
     new_elig: OsvQueryEligibility,
     new_url: Option<String>,
+    new_extra_urls: Vec<String>,
 ) {
     if eligibility_rank(new_elig) > eligibility_rank(existing.osv_eligibility) {
         existing.osv_eligibility = new_elig;
         existing.registry_url = new_url;
+        existing.extra_registry_urls = new_extra_urls;
     } else if new_elig == OsvQueryEligibility::NonPublicLocalOrPrivate
         && existing.osv_eligibility == OsvQueryEligibility::NonPublicLocalOrPrivate
         && existing.registry_url.is_none()
         && new_url.is_some()
     {
         existing.registry_url = new_url;
+        existing.extra_registry_urls = new_extra_urls;
     }
 }
 
@@ -98,7 +101,12 @@ pub(crate) fn upsert_parsed_dep(
     let key = (dep.name.clone(), dep.version.clone());
     if let Some(&idx) = seen.get(&key) {
         if let Some(existing) = deps.get_mut(idx) {
-            merge_dep_origin(existing, dep.osv_eligibility, dep.registry_url);
+            merge_dep_origin(
+                existing,
+                dep.osv_eligibility,
+                dep.registry_url,
+                dep.extra_registry_urls,
+            );
         }
         return;
     }
@@ -473,6 +481,7 @@ fn flush_pnpm_entry(
                 pos: SourcePosition::from_1_based(entry.line, 1),
                 osv_eligibility,
                 registry_url,
+                extra_registry_urls: Vec::new(),
             },
         );
     }
@@ -870,6 +879,7 @@ fn flush_yarn_entry(
                 pos: SourcePosition::from_1_based(line, 1),
                 osv_eligibility,
                 registry_url,
+                extra_registry_urls: Vec::new(),
             },
         );
     }
@@ -1599,6 +1609,7 @@ fn parse_bun_package_tuple(
                         pos: SourcePosition::from_1_based(line, 1),
                         osv_eligibility: origin.0,
                         registry_url: origin.1,
+                        extra_registry_urls: Vec::new(),
                     },
                 );
             }
@@ -2588,11 +2599,13 @@ __metadata:
             pos: SourcePosition::one(),
             osv_eligibility: OsvQueryEligibility::NonPublicLocalOrPrivate,
             registry_url: None,
+            extra_registry_urls: Vec::new(),
         };
         merge_dep_origin(
             &mut merged,
             OsvQueryEligibility::NonPublicLocalOrPrivate,
             Some("https://artifactory.corp.example/npm".to_string()),
+            Vec::new(),
         );
         assert_eq!(
             merged.registry_url.as_deref(),
@@ -2610,20 +2623,27 @@ __metadata:
             pos: SourcePosition::one(),
             osv_eligibility: elig,
             registry_url: url.map(str::to_string),
+            extra_registry_urls: Vec::new(),
         };
         let mut a = mk(
             OsvQueryEligibility::NonPublicLocalOrPrivate,
             Some("https://corp.example/a"),
         );
-        merge_dep_origin(&mut a, OsvQueryEligibility::NonPublicLocalOrPrivate, None);
+        merge_dep_origin(
+            &mut a,
+            OsvQueryEligibility::NonPublicLocalOrPrivate,
+            None,
+            Vec::new(),
+        );
         assert_eq!(a.registry_url.as_deref(), Some("https://corp.example/a"));
         merge_dep_origin(
             &mut a,
             OsvQueryEligibility::NonPublicLocalOrPrivate,
             Some("https://corp.example/b".to_string()),
+            Vec::new(),
         );
         assert_eq!(a.registry_url.as_deref(), Some("https://corp.example/a"));
-        merge_dep_origin(&mut a, OsvQueryEligibility::UnknownOrigin, None);
+        merge_dep_origin(&mut a, OsvQueryEligibility::UnknownOrigin, None, Vec::new());
         assert_eq!(
             a.osv_eligibility,
             OsvQueryEligibility::NonPublicLocalOrPrivate
@@ -2633,6 +2653,7 @@ __metadata:
             &mut v,
             OsvQueryEligibility::NonPublicLocalOrPrivate,
             Some("https://corp.example/c".to_string()),
+            Vec::new(),
         );
         assert_eq!(v.osv_eligibility, OsvQueryEligibility::VerifiedPublic);
         assert_eq!(v.registry_url, None);
@@ -2641,6 +2662,7 @@ __metadata:
             &mut u,
             OsvQueryEligibility::UnknownOrigin,
             Some("https://corp.example/u".to_string()),
+            Vec::new(),
         );
         assert_eq!(u.registry_url, None);
 

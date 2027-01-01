@@ -522,6 +522,37 @@ fn update_rbac_acc_from_scalar(acc: &mut RbacRuleAcc, parent_key: &str, item: &s
     }
 }
 
+fn eval_dangerous_caps(
+    file: &ScannedFile,
+    scope: &str,
+    val: &str,
+    line_no: usize,
+    findings: &mut Vec<Finding>,
+) {
+    for item in iter_flow_list_items(val) {
+        if let Some(cap) = is_dangerous_capability(item) {
+            push_k8s_finding(
+                file,
+                K8sFindingSpec {
+                    rule_id: RULE_K8S_PRIVILEGED_OR_CAPS,
+                    severity: Severity::Critical,
+                    cwe_num: 250,
+                    line_no,
+                    scope,
+                    v1_detail: cap,
+                    v2_token: cap,
+                    message: format!(
+                        "Container grants dangerous Linux capability `{cap}` in `securityContext.capabilities.add`."
+                    ),
+                    remediation: "Drop `ALL` Linux capabilities (`capabilities.drop: [\"ALL\"]`) and avoid `SYS_ADMIN`/`ALL`/`NET_ADMIN`.",
+                },
+                findings,
+            );
+            break;
+        }
+    }
+}
+
 fn eval_workload_key_value(
     file: &ScannedFile,
     stack: &[YamlFrame<'_>],
@@ -562,28 +593,7 @@ fn eval_workload_key_value(
         && val.starts_with('[')
         && val.contains(']')
     {
-        for item in iter_flow_list_items(val) {
-            if let Some(cap) = is_dangerous_capability(item) {
-                push_k8s_finding(
-                    file,
-                    K8sFindingSpec {
-                        rule_id: RULE_K8S_PRIVILEGED_OR_CAPS,
-                        severity: Severity::Critical,
-                        cwe_num: 250,
-                        line_no,
-                        scope,
-                        v1_detail: cap,
-                        v2_token: cap,
-                        message: format!(
-                            "Container grants dangerous Linux capability `{cap}` in `securityContext.capabilities.add`."
-                        ),
-                        remediation: "Drop `ALL` Linux capabilities (`capabilities.drop: [\"ALL\"]`) and avoid `SYS_ADMIN`/`ALL`/`NET_ADMIN`.",
-                    },
-                    findings,
-                );
-                break;
-            }
-        }
+        eval_dangerous_caps(file, scope, val, line_no, findings);
     } else if matches!(key, "hostNetwork" | "hostPID" | "hostIPC")
         && scalar.eq_ignore_ascii_case("true")
     {
@@ -628,23 +638,43 @@ fn eval_workload_key_value(
         );
     } else {
         eval_sec_ctx_and_image(
-            file, stack, scope, in_sec_ctx, key, val, scalar, line_no, findings,
+            &K8sScalarCtx {
+                file,
+                stack,
+                scope,
+                in_sec_ctx,
+                key,
+                raw_val: val,
+                scalar,
+                line_no,
+            },
+            findings,
         );
     }
 }
 
-#[allow(clippy::too_many_arguments)]
-fn eval_sec_ctx_and_image(
-    file: &ScannedFile,
-    stack: &[YamlFrame<'_>],
-    scope: &str,
+struct K8sScalarCtx<'a> {
+    file: &'a ScannedFile,
+    stack: &'a [YamlFrame<'a>],
+    scope: &'a str,
     in_sec_ctx: bool,
-    key: &str,
-    raw_val: &str,
-    scalar: &str,
+    key: &'a str,
+    raw_val: &'a str,
+    scalar: &'a str,
     line_no: usize,
-    findings: &mut Vec<Finding>,
-) {
+}
+
+fn eval_sec_ctx_and_image(ctx: &K8sScalarCtx<'_>, findings: &mut Vec<Finding>) {
+    let K8sScalarCtx {
+        file,
+        stack,
+        scope,
+        in_sec_ctx,
+        key,
+        raw_val,
+        scalar,
+        line_no,
+    } = *ctx;
     if in_sec_ctx && key == "runAsUser" && scalar == "0" {
         push_k8s_finding(
             file,

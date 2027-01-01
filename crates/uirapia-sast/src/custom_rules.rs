@@ -921,60 +921,70 @@ impl CustomRuleSet {
                 continue;
             }
             eval_rule_with_limits(
-                &rule.query,
-                &rule.meta,
-                rule.anchor_capture_idx,
+                &RuleEvalSpec {
+                    query: &rule.query,
+                    meta: &rule.meta,
+                    anchor_capture_idx: rule.anchor_capture_idx,
+                    file,
+                    rel_path: &rel_path,
+                    max_matches: MAX_RULE_FILE_MATCHES,
+                    max_progress_ticks: MAX_QUERY_PROGRESS_TICKS,
+                },
                 &mut cursor,
                 root,
-                file,
-                &rel_path,
                 findings,
-                MAX_RULE_FILE_MATCHES,
-                MAX_QUERY_PROGRESS_TICKS,
             );
         }
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+pub(crate) struct RuleEvalSpec<'a> {
+    pub(crate) query: &'a Query,
+    pub(crate) meta: &'a RuleMetadata,
+    pub(crate) anchor_capture_idx: u32,
+    pub(crate) file: &'a ScannedFile,
+    pub(crate) rel_path: &'a str,
+    pub(crate) max_matches: usize,
+    pub(crate) max_progress_ticks: usize,
+}
+
 pub(crate) fn eval_rule_with_limits(
-    query: &Query,
-    meta: &RuleMetadata,
-    anchor_capture_idx: u32,
+    spec: &RuleEvalSpec<'_>,
     cursor: &mut QueryCursor,
     root: Node<'_>,
-    file: &ScannedFile,
-    rel_path: &str,
     findings: &mut Vec<Finding>,
-    max_matches: usize,
-    max_progress_ticks: usize,
 ) {
-    let src_bytes = file.content.as_bytes();
+    let src_bytes = spec.file.content.as_bytes();
     let mut progress_ticks = 0usize;
     let mut progress_cb = |_state: &QueryCursorState| -> ControlFlow<()> {
         progress_ticks += 1;
-        if progress_ticks >= max_progress_ticks {
+        if progress_ticks >= spec.max_progress_ticks {
             ControlFlow::Break(())
         } else {
             ControlFlow::Continue(())
         }
     };
     let options = QueryCursorOptions::new().progress_callback(&mut progress_cb);
-    let mut matches = cursor.matches_with_options(query, root, src_bytes, options);
+    let mut matches = cursor.matches_with_options(spec.query, root, src_bytes, options);
     let mut emitted = 0usize;
     while let Some(m) = matches.next() {
-        if emitted >= max_matches {
+        if emitted >= spec.max_matches {
             break;
         }
         let capture = m
             .captures()
             .iter()
-            .find(|cap| cap.index == anchor_capture_idx)
+            .find(|cap| cap.index == spec.anchor_capture_idx)
             .or_else(|| m.captures().first());
         let Some(cap) = capture else {
             continue;
         };
-        findings.push(build_custom_finding(file, rel_path, meta, cap.node));
+        findings.push(build_custom_finding(
+            spec.file,
+            spec.rel_path,
+            spec.meta,
+            cap.node,
+        ));
         emitted += 1;
     }
 }
@@ -1239,16 +1249,18 @@ query: |
         cursor.set_match_limit(QUERY_MATCH_LIMIT);
         let mut limited_findings = Vec::new();
         eval_rule_with_limits(
-            &rule.query,
-            &rule.meta,
-            rule.anchor_capture_idx,
+            &RuleEvalSpec {
+                query: &rule.query,
+                meta: &rule.meta,
+                anchor_capture_idx: rule.anchor_capture_idx,
+                file: &large_file,
+                rel_path: "large.py",
+                max_matches: 10_000,
+                max_progress_ticks: 1,
+            },
             &mut cursor,
             tree.root_node(),
-            &large_file,
-            "large.py",
             &mut limited_findings,
-            10_000,
-            1,
         );
         assert!(
             limited_findings.len() < 3000,

@@ -810,18 +810,26 @@ struct TfEvalCtx<'a> {
     scope: &'a str,
 }
 
-#[allow(clippy::too_many_arguments)]
-fn push_tf_finding(
-    ctx: &TfEvalCtx<'_>,
-    rule_id: &str,
+struct TfFindingSpec<'a> {
+    rule_id: &'a str,
     severity: Severity,
     cwe_num: u32,
     byte_offset: usize,
-    fp_detail: &str,
+    fp_detail: &'a str,
     message: String,
-    remediation: &str,
-    findings: &mut Vec<Finding>,
-) {
+    remediation: &'a str,
+}
+
+fn push_tf_finding(ctx: &TfEvalCtx<'_>, spec: TfFindingSpec<'_>, findings: &mut Vec<Finding>) {
+    let TfFindingSpec {
+        rule_id,
+        severity,
+        cwe_num,
+        byte_offset,
+        fp_detail,
+        message,
+        remediation,
+    } = spec;
     let pos = ctx
         .file
         .line_index
@@ -932,15 +940,17 @@ fn check_aws_sg(
             {
                 push_tf_finding(
                     ctx,
-                    RULE_TF_OPEN_INGRESS,
-                    sev,
-                    284,
-                    off,
-                    "aws-sg-ingress",
-                    format!(
-                        "Security group `{res_name}` exposes {port_desc} to `0.0.0.0/0` or `::/0`."
-                    ),
-                    "Restrict `cidr_blocks` / `ipv6_cidr_blocks` to trusted private CIDRs or bastion ranges.",
+                    TfFindingSpec {
+                        rule_id: RULE_TF_OPEN_INGRESS,
+                        severity: sev,
+                        cwe_num: 284,
+                        byte_offset: off,
+                        fp_detail: "aws-sg-ingress",
+                        message: format!(
+                            "Security group `{res_name}` exposes {port_desc} to `0.0.0.0/0` or `::/0`."
+                        ),
+                        remediation: "Restrict `cidr_blocks` / `ipv6_cidr_blocks` to trusted private CIDRs or bastion ranges.",
+                    },
                     findings,
                 );
             }
@@ -960,15 +970,17 @@ fn check_aws_sg(
         {
             push_tf_finding(
                 ctx,
-                RULE_TF_OPEN_INGRESS,
-                sev,
-                284,
-                off,
-                "aws-sg-rule",
-                format!(
-                    "Security group rule `{res_name}` exposes {port_desc} to the public Internet."
-                ),
-                "Limit ingress `cidr_blocks` to specific internal prefixes.",
+                TfFindingSpec {
+                    rule_id: RULE_TF_OPEN_INGRESS,
+                    severity: sev,
+                    cwe_num: 284,
+                    byte_offset: off,
+                    fp_detail: "aws-sg-rule",
+                    message: format!(
+                        "Security group rule `{res_name}` exposes {port_desc} to the public Internet."
+                    ),
+                    remediation: "Limit ingress `cidr_blocks` to specific internal prefixes.",
+                },
                 findings,
             );
         }
@@ -986,15 +998,17 @@ fn check_aws_sg(
         {
             push_tf_finding(
                 ctx,
-                RULE_TF_OPEN_INGRESS,
-                sev,
-                284,
-                off,
-                "aws-vpc-sg-ingress",
-                format!(
-                    "VPC ingress rule `{res_name}` exposes {port_desc} to `0.0.0.0/0` or `::/0`."
-                ),
-                "Restrict `cidr_ipv4` / `cidr_ipv6` to trusted address blocks.",
+                TfFindingSpec {
+                    rule_id: RULE_TF_OPEN_INGRESS,
+                    severity: sev,
+                    cwe_num: 284,
+                    byte_offset: off,
+                    fp_detail: "aws-vpc-sg-ingress",
+                    message: format!(
+                        "VPC ingress rule `{res_name}` exposes {port_desc} to `0.0.0.0/0` or `::/0`."
+                    ),
+                    remediation: "Restrict `cidr_ipv4` / `cidr_ipv6` to trusted address blocks.",
+                },
                 findings,
             );
         }
@@ -1033,13 +1047,17 @@ fn check_gcp_firewall(
         if let Some((sev, desc)) = exposed {
             push_tf_finding(
                 ctx,
-                RULE_TF_OPEN_INGRESS,
-                sev,
-                284,
-                cidr_off,
-                "gcp-fw",
-                format!("GCP firewall `{res_name}` allows public `0.0.0.0/0` ingress on {desc}."),
-                "Restrict `source_ranges` away from `0.0.0.0/0` or `::/0` on management and database ports.",
+                TfFindingSpec {
+                    rule_id: RULE_TF_OPEN_INGRESS,
+                    severity: sev,
+                    cwe_num: 284,
+                    byte_offset: cidr_off,
+                    fp_detail: "gcp-fw",
+                    message: format!(
+                        "GCP firewall `{res_name}` allows public `0.0.0.0/0` ingress on {desc}."
+                    ),
+                    remediation: "Restrict `source_ranges` away from `0.0.0.0/0` or `::/0` on management and database ports.",
+                },
                 findings,
             );
             break;
@@ -1086,13 +1104,17 @@ fn check_azure_nsr(
     if let Some((sev, desc)) = port_hit {
         push_tf_finding(
             ctx,
-            RULE_TF_OPEN_INGRESS,
-            sev,
-            284,
-            off,
-            "azure-nsr",
-            format!("Azure NSG rule `{res_name}` allows public inbound traffic on {desc}."),
-            "Restrict `source_address_prefix` to trusted corporate or VNet ranges.",
+            TfFindingSpec {
+                rule_id: RULE_TF_OPEN_INGRESS,
+                severity: sev,
+                cwe_num: 284,
+                byte_offset: off,
+                fp_detail: "azure-nsr",
+                message: format!(
+                    "Azure NSG rule `{res_name}` allows public inbound traffic on {desc}."
+                ),
+                remediation: "Restrict `source_address_prefix` to trusted corporate or VNet ranges.",
+            },
             findings,
         );
     }
@@ -1141,13 +1163,15 @@ fn eval_tf_002_aws_and_gcp_public(
                 };
                 push_tf_finding(
                     ctx,
-                    RULE_TF_PUBLIC_STORAGE_OR_DB,
-                    sev,
-                    732,
-                    off,
-                    "s3-acl-public",
-                    format!("S3 bucket `{res_name}` configures public ACL `{acl}`."),
-                    "Use `acl = \"private\"` paired with `aws_s3_bucket_public_access_block`.",
+                    TfFindingSpec {
+                        rule_id: RULE_TF_PUBLIC_STORAGE_OR_DB,
+                        severity: sev,
+                        cwe_num: 732,
+                        byte_offset: off,
+                        fp_detail: "s3-acl-public",
+                        message: format!("S3 bucket `{res_name}` configures public ACL `{acl}`."),
+                        remediation: "Use `acl = \"private\"` paired with `aws_s3_bucket_public_access_block`.",
+                    },
                     findings,
                 );
             }
@@ -1162,13 +1186,17 @@ fn eval_tf_002_aws_and_gcp_public(
                 if let Some((false, off)) = block.attr_bool(flag) {
                     push_tf_finding(
                         ctx,
-                        RULE_TF_PUBLIC_STORAGE_OR_DB,
-                        Severity::High,
-                        732,
-                        off,
-                        flag,
-                        format!("S3 public access block `{res_name}` disables `{flag} = false`."),
-                        "Set all four `aws_s3_bucket_public_access_block` flags to `true`.",
+                        TfFindingSpec {
+                            rule_id: RULE_TF_PUBLIC_STORAGE_OR_DB,
+                            severity: Severity::High,
+                            cwe_num: 732,
+                            byte_offset: off,
+                            fp_detail: flag,
+                            message: format!(
+                                "S3 public access block `{res_name}` disables `{flag} = false`."
+                            ),
+                            remediation: "Set all four `aws_s3_bucket_public_access_block` flags to `true`.",
+                        },
                         findings,
                     );
                     break;
@@ -1179,13 +1207,17 @@ fn eval_tf_002_aws_and_gcp_public(
             if let Some((true, off)) = block.attr_bool("publicly_accessible") {
                 push_tf_finding(
                     ctx,
-                    RULE_TF_PUBLIC_STORAGE_OR_DB,
-                    Severity::High,
-                    732,
-                    off,
-                    "rds-public",
-                    format!("RDS resource `{res_name}` sets `publicly_accessible = true`."),
-                    "Set `publicly_accessible = false` and place database subnets inside private VPC tiers.",
+                    TfFindingSpec {
+                        rule_id: RULE_TF_PUBLIC_STORAGE_OR_DB,
+                        severity: Severity::High,
+                        cwe_num: 732,
+                        byte_offset: off,
+                        fp_detail: "rds-public",
+                        message: format!(
+                            "RDS resource `{res_name}` sets `publicly_accessible = true`."
+                        ),
+                        remediation: "Set `publicly_accessible = false` and place database subnets inside private VPC tiers.",
+                    },
                     findings,
                 );
             }
@@ -1200,15 +1232,17 @@ fn eval_tf_002_aws_and_gcp_public(
                 {
                     push_tf_finding(
                         ctx,
-                        RULE_TF_PUBLIC_STORAGE_OR_DB,
-                        Severity::Critical,
-                        732,
-                        off,
-                        "gcs-public-iam",
-                        format!(
-                            "GCS IAM `{res_name}` grants bucket access to `allUsers` or `allAuthenticatedUsers`."
-                        ),
-                        "Remove `allUsers` and `allAuthenticatedUsers` from GCS IAM bindings.",
+                        TfFindingSpec {
+                            rule_id: RULE_TF_PUBLIC_STORAGE_OR_DB,
+                            severity: Severity::Critical,
+                            cwe_num: 732,
+                            byte_offset: off,
+                            fp_detail: "gcs-public-iam",
+                            message: format!(
+                                "GCS IAM `{res_name}` grants bucket access to `allUsers` or `allAuthenticatedUsers`."
+                            ),
+                            remediation: "Remove `allUsers` and `allAuthenticatedUsers` from GCS IAM bindings.",
+                        },
                         findings,
                     );
                     break;
@@ -1234,15 +1268,17 @@ fn eval_tf_002_public_exposure(
             if let Some((true, off)) = block.attr_bool(flag) {
                 push_tf_finding(
                     ctx,
-                    RULE_TF_PUBLIC_STORAGE_OR_DB,
-                    Severity::High,
-                    732,
-                    off,
-                    flag,
-                    format!(
-                        "Azure Storage account `{res_name}` enables public blob access (`{flag} = true`)."
-                    ),
-                    "Set `allow_nested_items_to_be_public = false` on Azure Storage accounts.",
+                    TfFindingSpec {
+                        rule_id: RULE_TF_PUBLIC_STORAGE_OR_DB,
+                        severity: Severity::High,
+                        cwe_num: 732,
+                        byte_offset: off,
+                        fp_detail: flag,
+                        message: format!(
+                            "Azure Storage account `{res_name}` enables public blob access (`{flag} = true`)."
+                        ),
+                        remediation: "Set `allow_nested_items_to_be_public = false` on Azure Storage accounts.",
+                    },
                     findings,
                 );
                 break;
@@ -1255,15 +1291,17 @@ fn eval_tf_002_public_exposure(
         {
             push_tf_finding(
                 ctx,
-                RULE_TF_PUBLIC_STORAGE_OR_DB,
-                Severity::High,
-                732,
-                off,
-                "azure-container-public",
-                format!(
-                    "Azure Storage container `{res_name}` uses anonymous access `{access_type}`."
-                ),
-                "Set `container_access_type = \"private\"`.",
+                TfFindingSpec {
+                    rule_id: RULE_TF_PUBLIC_STORAGE_OR_DB,
+                    severity: Severity::High,
+                    cwe_num: 732,
+                    byte_offset: off,
+                    fp_detail: "azure-container-public",
+                    message: format!(
+                        "Azure Storage container `{res_name}` uses anonymous access `{access_type}`."
+                    ),
+                    remediation: "Set `container_access_type = \"private\"`.",
+                },
                 findings,
             );
         }
@@ -1286,27 +1324,33 @@ fn eval_tf_003_aws_encryption(
             if let Some((false, off)) = block.attr_bool("storage_encrypted") {
                 push_tf_finding(
                     ctx,
-                    RULE_TF_UNENCRYPTED_AT_REST,
-                    Severity::High,
-                    311,
-                    off,
-                    "rds-unencrypted",
-                    format!(
-                        "RDS resource `{res_name}` explicitly disables `storage_encrypted = false`."
-                    ),
-                    "Set `storage_encrypted = true` and configure a customer-managed KMS key.",
+                    TfFindingSpec {
+                        rule_id: RULE_TF_UNENCRYPTED_AT_REST,
+                        severity: Severity::High,
+                        cwe_num: 311,
+                        byte_offset: off,
+                        fp_detail: "rds-unencrypted",
+                        message: format!(
+                            "RDS resource `{res_name}` explicitly disables `storage_encrypted = false`."
+                        ),
+                        remediation: "Set `storage_encrypted = true` and configure a customer-managed KMS key.",
+                    },
                     findings,
                 );
             } else if block.attr_entry("storage_encrypted").is_none() && !is_replica {
                 push_tf_finding(
                     ctx,
-                    RULE_TF_UNENCRYPTED_AT_REST,
-                    Severity::High,
-                    311,
-                    block.offset,
-                    "rds-no-storage-encrypted",
-                    format!("RDS resource `{res_name}` omits `storage_encrypted = true`."),
-                    "Explicitly enable `storage_encrypted = true` with KMS encryption.",
+                    TfFindingSpec {
+                        rule_id: RULE_TF_UNENCRYPTED_AT_REST,
+                        severity: Severity::High,
+                        cwe_num: 311,
+                        byte_offset: block.offset,
+                        fp_detail: "rds-no-storage-encrypted",
+                        message: format!(
+                            "RDS resource `{res_name}` omits `storage_encrypted = true`."
+                        ),
+                        remediation: "Explicitly enable `storage_encrypted = true` with KMS encryption.",
+                    },
                     findings,
                 );
             }
@@ -1316,27 +1360,31 @@ fn eval_tf_003_aws_encryption(
             if let Some((false, off)) = block.attr_bool("encrypted") {
                 push_tf_finding(
                     ctx,
-                    RULE_TF_UNENCRYPTED_AT_REST,
-                    Severity::High,
-                    311,
-                    off,
-                    "ebs-efs-unencrypted",
-                    format!(
-                        "Storage volume `{res_name}` disables encryption (`encrypted = false`)."
-                    ),
-                    "Set `encrypted = true` on EBS volumes and EFS file systems.",
+                    TfFindingSpec {
+                        rule_id: RULE_TF_UNENCRYPTED_AT_REST,
+                        severity: Severity::High,
+                        cwe_num: 311,
+                        byte_offset: off,
+                        fp_detail: "ebs-efs-unencrypted",
+                        message: format!(
+                            "Storage volume `{res_name}` disables encryption (`encrypted = false`)."
+                        ),
+                        remediation: "Set `encrypted = true` on EBS volumes and EFS file systems.",
+                    },
                     findings,
                 );
             } else if block.attr_entry("encrypted").is_none() && !from_snap {
                 push_tf_finding(
                     ctx,
-                    RULE_TF_UNENCRYPTED_AT_REST,
-                    Severity::High,
-                    311,
-                    block.offset,
-                    "ebs-efs-missing-encrypted",
-                    format!("Storage volume `{res_name}` omits `encrypted = true`."),
-                    "Explicitly configure `encrypted = true`.",
+                    TfFindingSpec {
+                        rule_id: RULE_TF_UNENCRYPTED_AT_REST,
+                        severity: Severity::High,
+                        cwe_num: 311,
+                        byte_offset: block.offset,
+                        fp_detail: "ebs-efs-missing-encrypted",
+                        message: format!("Storage volume `{res_name}` omits `encrypted = true`."),
+                        remediation: "Explicitly configure `encrypted = true`.",
+                    },
                     findings,
                 );
             }
@@ -1345,13 +1393,17 @@ fn eval_tf_003_aws_encryption(
             if let Some((false, off)) = block.attr_bool("enabled") {
                 push_tf_finding(
                     ctx,
-                    RULE_TF_UNENCRYPTED_AT_REST,
-                    Severity::High,
-                    311,
-                    off,
-                    "ebs-default-disabled",
-                    format!("Account EBS default encryption `{res_name}` sets `enabled = false`."),
-                    "Set `enabled = true` on `aws_ebs_encryption_by_default`.",
+                    TfFindingSpec {
+                        rule_id: RULE_TF_UNENCRYPTED_AT_REST,
+                        severity: Severity::High,
+                        cwe_num: 311,
+                        byte_offset: off,
+                        fp_detail: "ebs-default-disabled",
+                        message: format!(
+                            "Account EBS default encryption `{res_name}` sets `enabled = false`."
+                        ),
+                        remediation: "Set `enabled = true` on `aws_ebs_encryption_by_default`.",
+                    },
                     findings,
                 );
             }
@@ -1373,15 +1425,17 @@ fn eval_tf_003_encryption(
                 if let Some((false, off)) = enc.attr_bool("enabled") {
                     push_tf_finding(
                         ctx,
-                        RULE_TF_UNENCRYPTED_AT_REST,
-                        Severity::High,
-                        311,
-                        off,
-                        "azure-disk-unencrypted",
-                        format!(
-                            "Azure managed disk `{res_name}` sets `encryption_settings.enabled = false`."
-                        ),
-                        "Enable encryption or host-based encryption on Azure managed disks.",
+                        TfFindingSpec {
+                            rule_id: RULE_TF_UNENCRYPTED_AT_REST,
+                            severity: Severity::High,
+                            cwe_num: 311,
+                            byte_offset: off,
+                            fp_detail: "azure-disk-unencrypted",
+                            message: format!(
+                                "Azure managed disk `{res_name}` sets `encryption_settings.enabled = false`."
+                            ),
+                            remediation: "Enable encryption or host-based encryption on Azure managed disks.",
+                        },
                         findings,
                     );
                 }
@@ -1391,15 +1445,17 @@ fn eval_tf_003_encryption(
             if let Some((false, off)) = block.attr_bool("infrastructure_encryption_enabled") {
                 push_tf_finding(
                     ctx,
-                    RULE_TF_UNENCRYPTED_AT_REST,
-                    Severity::High,
-                    311,
-                    off,
-                    "azure-infra-enc-false",
-                    format!(
-                        "Azure Storage `{res_name}` disables `infrastructure_encryption_enabled = false`."
-                    ),
-                    "Enable `infrastructure_encryption_enabled = true` on sensitive storage accounts.",
+                    TfFindingSpec {
+                        rule_id: RULE_TF_UNENCRYPTED_AT_REST,
+                        severity: Severity::High,
+                        cwe_num: 311,
+                        byte_offset: off,
+                        fp_detail: "azure-infra-enc-false",
+                        message: format!(
+                            "Azure Storage `{res_name}` disables `infrastructure_encryption_enabled = false`."
+                        ),
+                        remediation: "Enable `infrastructure_encryption_enabled = true` on sensitive storage accounts.",
+                    },
                     findings,
                 );
             }
@@ -1410,13 +1466,17 @@ fn eval_tf_003_encryption(
                     if let Some((false, off)) = ip_cfg.attr_bool("require_ssl") {
                         push_tf_finding(
                             ctx,
-                            RULE_TF_INSECURE_TLS_OR_HTTP,
-                            Severity::High,
-                            319,
-                            off,
-                            "gcp-sql-no-ssl",
-                            format!("Cloud SQL `{res_name}` disables `require_ssl = false`."),
-                            "Set `ip_configuration.require_ssl = true`.",
+                            TfFindingSpec {
+                                rule_id: RULE_TF_INSECURE_TLS_OR_HTTP,
+                                severity: Severity::High,
+                                cwe_num: 319,
+                                byte_offset: off,
+                                fp_detail: "gcp-sql-no-ssl",
+                                message: format!(
+                                    "Cloud SQL `{res_name}` disables `require_ssl = false`."
+                                ),
+                                remediation: "Set `ip_configuration.require_ssl = true`.",
+                            },
                             findings,
                         );
                     }
@@ -1536,15 +1596,17 @@ fn eval_tf_004_iam(
             if act_hit && res_hit {
                 push_tf_finding(
                     ctx,
-                    RULE_TF_IAM_WILDCARD,
-                    Severity::High,
-                    269,
-                    stmt.offset,
-                    "iam-doc-wildcard",
-                    format!(
-                        "IAM policy document `{res_name}` grants `Allow` on wildcard actions and resources (`*`)."
-                    ),
-                    "Scope `actions` and `resources` in `aws_iam_policy_document` to least-privilege ARNs.",
+                    TfFindingSpec {
+                        rule_id: RULE_TF_IAM_WILDCARD,
+                        severity: Severity::High,
+                        cwe_num: 269,
+                        byte_offset: stmt.offset,
+                        fp_detail: "iam-doc-wildcard",
+                        message: format!(
+                            "IAM policy document `{res_name}` grants `Allow` on wildcard actions and resources (`*`)."
+                        ),
+                        remediation: "Scope `actions` and `resources` in `aws_iam_policy_document` to least-privilege ARNs.",
+                    },
                     findings,
                 );
             }
@@ -1567,13 +1629,17 @@ fn eval_tf_004_iam(
         if hit {
             push_tf_finding(
                 ctx,
-                RULE_TF_IAM_WILDCARD,
-                Severity::High,
-                269,
-                off,
-                "iam-inline-wildcard",
-                format!("IAM policy `{res_name}` permits `Action: \"*\"` on `Resource: \"*\"`."),
-                "Replace `*` IAM wildcards with explicit service actions and resource ARNs.",
+                TfFindingSpec {
+                    rule_id: RULE_TF_IAM_WILDCARD,
+                    severity: Severity::High,
+                    cwe_num: 269,
+                    byte_offset: off,
+                    fp_detail: "iam-inline-wildcard",
+                    message: format!(
+                        "IAM policy `{res_name}` permits `Action: \"*\"` on `Resource: \"*\"`."
+                    ),
+                    remediation: "Replace `*` IAM wildcards with explicit service actions and resource ARNs.",
+                },
                 findings,
             );
         }
@@ -1598,15 +1664,17 @@ fn eval_tf_004_iam(
         if role.trim() == "roles/owner" || (role.trim() == "roles/editor" && public_member) {
             push_tf_finding(
                 ctx,
-                RULE_TF_IAM_WILDCARD,
-                Severity::High,
-                269,
-                off,
-                "gcp-iam-owner",
-                format!(
-                    "GCP IAM binding `{res_name}` assigns overly broad primitive role `{role}`."
-                ),
-                "Use granular predefined or custom GCP IAM roles instead of `roles/owner`.",
+                TfFindingSpec {
+                    rule_id: RULE_TF_IAM_WILDCARD,
+                    severity: Severity::High,
+                    cwe_num: 269,
+                    byte_offset: off,
+                    fp_detail: "gcp-iam-owner",
+                    message: format!(
+                        "GCP IAM binding `{res_name}` assigns overly broad primitive role `{role}`."
+                    ),
+                    remediation: "Use granular predefined or custom GCP IAM roles instead of `roles/owner`.",
+                },
                 findings,
             );
         }
@@ -1660,15 +1728,17 @@ fn eval_tf_005_aws_cloudfront(
         {
             push_tf_finding(
                 ctx,
-                RULE_TF_INSECURE_TLS_OR_HTTP,
-                Severity::Medium,
-                319,
-                off,
-                "cloudfront-legacy-tls",
-                format!(
-                    "CloudFront distribution `{res_name}` allows legacy `minimum_protocol_version = \"{ver}\"`."
-                ),
-                "Set `minimum_protocol_version = \"TLSv1.2_2021\"`.",
+                TfFindingSpec {
+                    rule_id: RULE_TF_INSECURE_TLS_OR_HTTP,
+                    severity: Severity::Medium,
+                    cwe_num: 319,
+                    byte_offset: off,
+                    fp_detail: "cloudfront-legacy-tls",
+                    message: format!(
+                        "CloudFront distribution `{res_name}` allows legacy `minimum_protocol_version = \"{ver}\"`."
+                    ),
+                    remediation: "Set `minimum_protocol_version = \"TLSv1.2_2021\"`.",
+                },
                 findings,
             );
         }
@@ -1690,15 +1760,17 @@ fn eval_tf_005_aws_tls(
             {
                 push_tf_finding(
                     ctx,
-                    RULE_TF_INSECURE_TLS_OR_HTTP,
-                    Severity::Medium,
-                    319,
-                    off,
-                    "lb-plaintext-http",
-                    format!(
-                        "Load balancer listener `{res_name}` serves unencrypted `HTTP` without redirecting to `HTTPS`."
-                    ),
-                    "Switch listener `protocol = \"HTTPS\"` or redirect `HTTP` traffic to `HTTPS`.",
+                    TfFindingSpec {
+                        rule_id: RULE_TF_INSECURE_TLS_OR_HTTP,
+                        severity: Severity::Medium,
+                        cwe_num: 319,
+                        byte_offset: off,
+                        fp_detail: "lb-plaintext-http",
+                        message: format!(
+                            "Load balancer listener `{res_name}` serves unencrypted `HTTP` without redirecting to `HTTPS`."
+                        ),
+                        remediation: "Switch listener `protocol = \"HTTPS\"` or redirect `HTTP` traffic to `HTTPS`.",
+                    },
                     findings,
                 );
             }
@@ -1707,15 +1779,17 @@ fn eval_tf_005_aws_tls(
             {
                 push_tf_finding(
                     ctx,
-                    RULE_TF_INSECURE_TLS_OR_HTTP,
-                    Severity::Medium,
-                    319,
-                    off,
-                    "lb-legacy-tls",
-                    format!(
-                        "Load balancer listener `{res_name}` configures legacy `ssl_policy = \"{policy}\"`."
-                    ),
-                    "Use a modern TLS 1.2+ or TLS 1.3 security policy (`ELBSecurityPolicy-TLS13-1-2-2021-06`).",
+                    TfFindingSpec {
+                        rule_id: RULE_TF_INSECURE_TLS_OR_HTTP,
+                        severity: Severity::Medium,
+                        cwe_num: 319,
+                        byte_offset: off,
+                        fp_detail: "lb-legacy-tls",
+                        message: format!(
+                            "Load balancer listener `{res_name}` configures legacy `ssl_policy = \"{policy}\"`."
+                        ),
+                        remediation: "Use a modern TLS 1.2+ or TLS 1.3 security policy (`ELBSecurityPolicy-TLS13-1-2-2021-06`).",
+                    },
                     findings,
                 );
             }
@@ -1727,15 +1801,17 @@ fn eval_tf_005_aws_tls(
                 {
                     push_tf_finding(
                         ctx,
-                        RULE_TF_INSECURE_TLS_OR_HTTP,
-                        Severity::Medium,
-                        319,
-                        off,
-                        "elb-plaintext-http",
-                        format!(
-                            "Classic ELB `{res_name}` exposes plaintext `HTTP` listener (`lb_protocol = \"{proto}\"`)."
-                        ),
-                        "Terminate TLS on the ELB listener (`lb_protocol = \"https\"`) or migrate to ALB with HTTPS redirection.",
+                        TfFindingSpec {
+                            rule_id: RULE_TF_INSECURE_TLS_OR_HTTP,
+                            severity: Severity::Medium,
+                            cwe_num: 319,
+                            byte_offset: off,
+                            fp_detail: "elb-plaintext-http",
+                            message: format!(
+                                "Classic ELB `{res_name}` exposes plaintext `HTTP` listener (`lb_protocol = \"{proto}\"`)."
+                            ),
+                            remediation: "Terminate TLS on the ELB listener (`lb_protocol = \"https\"`) or migrate to ALB with HTTPS redirection.",
+                        },
                         findings,
                     );
                 }
@@ -1747,13 +1823,17 @@ fn eval_tf_005_aws_tls(
             {
                 push_tf_finding(
                     ctx,
-                    RULE_TF_INSECURE_TLS_OR_HTTP,
-                    Severity::Medium,
-                    319,
-                    off,
-                    "apigw-tls10",
-                    format!("API Gateway domain `{res_name}` permits deprecated `TLS_1_0`."),
-                    "Upgrade `security_policy` to `TLS_1_2`.",
+                    TfFindingSpec {
+                        rule_id: RULE_TF_INSECURE_TLS_OR_HTTP,
+                        severity: Severity::Medium,
+                        cwe_num: 319,
+                        byte_offset: off,
+                        fp_detail: "apigw-tls10",
+                        message: format!(
+                            "API Gateway domain `{res_name}` permits deprecated `TLS_1_0`."
+                        ),
+                        remediation: "Upgrade `security_policy` to `TLS_1_2`.",
+                    },
                     findings,
                 );
             }
@@ -1778,15 +1858,17 @@ fn eval_tf_005_tls(
                 if let Some((false, off)) = block.attr_bool(flag) {
                     push_tf_finding(
                         ctx,
-                        RULE_TF_INSECURE_TLS_OR_HTTP,
-                        Severity::Medium,
-                        319,
-                        off,
-                        flag,
-                        format!(
-                            "Azure Storage `{res_name}` allows plaintext HTTP (`{flag} = false`)."
-                        ),
-                        "Set `https_traffic_only_enabled = true`.",
+                        TfFindingSpec {
+                            rule_id: RULE_TF_INSECURE_TLS_OR_HTTP,
+                            severity: Severity::Medium,
+                            cwe_num: 319,
+                            byte_offset: off,
+                            fp_detail: flag,
+                            message: format!(
+                                "Azure Storage `{res_name}` allows plaintext HTTP (`{flag} = false`)."
+                            ),
+                            remediation: "Set `https_traffic_only_enabled = true`.",
+                        },
                         findings,
                     );
                     break;
@@ -1797,15 +1879,17 @@ fn eval_tf_005_tls(
             {
                 push_tf_finding(
                     ctx,
-                    RULE_TF_INSECURE_TLS_OR_HTTP,
-                    Severity::Medium,
-                    319,
-                    off,
-                    "azure-legacy-tls",
-                    format!(
-                        "Azure Storage `{res_name}` allows deprecated `min_tls_version = \"{tls}\"`."
-                    ),
-                    "Set `min_tls_version = \"TLS1_2\"`.",
+                    TfFindingSpec {
+                        rule_id: RULE_TF_INSECURE_TLS_OR_HTTP,
+                        severity: Severity::Medium,
+                        cwe_num: 319,
+                        byte_offset: off,
+                        fp_detail: "azure-legacy-tls",
+                        message: format!(
+                            "Azure Storage `{res_name}` allows deprecated `min_tls_version = \"{tls}\"`."
+                        ),
+                        remediation: "Set `min_tls_version = \"TLS1_2\"`.",
+                    },
                     findings,
                 );
             }
@@ -1816,15 +1900,17 @@ fn eval_tf_005_tls(
             {
                 push_tf_finding(
                     ctx,
-                    RULE_TF_INSECURE_TLS_OR_HTTP,
-                    Severity::Medium,
-                    319,
-                    off,
-                    "gcp-ssl-legacy-tls",
-                    format!(
-                        "GCP SSL policy `{res_name}` permits deprecated `min_tls_version = \"{tls}\"`."
-                    ),
-                    "Upgrade `min_tls_version` to `TLS_1_2`.",
+                    TfFindingSpec {
+                        rule_id: RULE_TF_INSECURE_TLS_OR_HTTP,
+                        severity: Severity::Medium,
+                        cwe_num: 319,
+                        byte_offset: off,
+                        fp_detail: "gcp-ssl-legacy-tls",
+                        message: format!(
+                            "GCP SSL policy `{res_name}` permits deprecated `min_tls_version = \"{tls}\"`."
+                        ),
+                        remediation: "Upgrade `min_tls_version` to `TLS_1_2`.",
+                    },
                     findings,
                 );
             }

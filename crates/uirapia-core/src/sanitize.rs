@@ -180,6 +180,81 @@ pub const fn is_bidi_override(ch: char) -> bool {
     )
 }
 
+/// Computes the `Levenshtein` edit distance between `a` and `b` over Unicode scalar values
+/// using ASCII case-insensitive comparison.
+///
+/// # Examples
+///
+/// ```
+/// use uirapia_core::levenshtein_distance_ascii_ci;
+///
+/// assert_eq!(levenshtein_distance_ascii_ci("--Formt", "--format"), 1);
+/// assert_eq!(levenshtein_distance_ascii_ci("JSON", "json"), 0);
+/// ```
+#[must_use]
+pub fn levenshtein_distance_ascii_ci(a: &str, b: &str) -> usize {
+    let a_chars: Vec<char> = a.chars().map(|ch| ch.to_ascii_lowercase()).collect();
+    let b_chars: Vec<char> = b.chars().map(|ch| ch.to_ascii_lowercase()).collect();
+    let mut prev: Vec<usize> = (0..=b_chars.len()).collect();
+    let mut curr = vec![0usize; b_chars.len() + 1];
+
+    for (i, a_ch) in a_chars.iter().enumerate() {
+        if let Some(first) = curr.first_mut() {
+            *first = i + 1;
+        }
+        for (j, b_ch) in b_chars.iter().enumerate() {
+            let cost = usize::from(a_ch != b_ch);
+            let del = prev
+                .get(j + 1)
+                .copied()
+                .unwrap_or(usize::MAX)
+                .saturating_add(1);
+            let ins = curr.get(j).copied().unwrap_or(usize::MAX).saturating_add(1);
+            let sub = prev
+                .get(j)
+                .copied()
+                .unwrap_or(usize::MAX)
+                .saturating_add(cost);
+            if let Some(slot) = curr.get_mut(j + 1) {
+                *slot = del.min(ins).min(sub);
+            }
+        }
+        std::mem::swap(&mut prev, &mut curr);
+    }
+    prev.last().copied().unwrap_or(usize::MAX)
+}
+
+/// Returns the first candidate with the minimum ASCII case-insensitive `Levenshtein` distance
+/// within `min_distance..=max_distance(input_len, candidate_len)` (lengths counted in Unicode
+/// scalar values).
+///
+/// # Examples
+///
+/// ```
+/// use uirapia_core::suggest_closest_by;
+///
+/// let hint = suggest_closest_by("sarf", &["text", "json", "sarif"], 1, |_, _| 2);
+/// assert_eq!(hint, Some("sarif"));
+/// ```
+#[must_use]
+pub fn suggest_closest_by<'a>(
+    input: &str,
+    candidates: &[&'a str],
+    min_distance: usize,
+    max_distance: impl Fn(usize, usize) -> usize,
+) -> Option<&'a str> {
+    let input_len = input.chars().count();
+    let mut best: Option<(&'a str, usize)> = None;
+    for &cand in candidates {
+        let dist = levenshtein_distance_ascii_ci(input, cand);
+        let limit = max_distance(input_len, cand.chars().count());
+        if dist >= min_distance && dist <= limit && best.is_none_or(|(_, best_d)| dist < best_d) {
+            best = Some((cand, dist));
+        }
+    }
+    best.map(|(cand, _)| cand)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -238,5 +313,59 @@ mod tests {
         assert!(validate_plugin_name("BadCase").is_err());
         assert!(validate_plugin_name("scan").is_err());
         assert!(validate_plugin_name("plugin").is_err());
+    }
+
+    #[test]
+    fn levenshtein_and_suggest_closest_by_cover_unicode_bounds_and_ties() {
+        assert_eq!(levenshtein_distance_ascii_ci("", ""), 0);
+        assert_eq!(levenshtein_distance_ascii_ci("", "abc"), 3);
+        assert_eq!(levenshtein_distance_ascii_ci("abc", ""), 3);
+        assert_eq!(levenshtein_distance_ascii_ci("café", "cafe"), 1);
+        assert_eq!(levenshtein_distance_ascii_ci("SARIF", "sarif"), 0);
+        assert_eq!(levenshtein_distance_ascii_ci("kitten", "sitting"), 3);
+        assert_eq!(levenshtein_distance_ascii_ci("ab", "ba"), 2);
+        assert_eq!(levenshtein_distance_ascii_ci("abcd", "abc"), 1);
+        assert_eq!(levenshtein_distance_ascii_ci("abc", "abcd"), 1);
+
+        // Exact match excluded when min_distance = 1, included when min_distance = 0.
+        assert_eq!(
+            suggest_closest_by("JSON", &["json", "jxon"], 1, |_, _| 2),
+            Some("jxon")
+        );
+        assert_eq!(
+            suggest_closest_by("JSON", &["json", "jxon"], 0, |_, _| 2),
+            Some("json")
+        );
+        // Boundary: dist == limit matches; dist > limit rejected.
+        assert_eq!(
+            suggest_closest_by("ab", &["ac", "xy"], 1, |in_l, c_l| {
+                assert_eq!(in_l, 2);
+                assert_eq!(c_l, 2);
+                1
+            }),
+            Some("ac")
+        );
+        assert_eq!(suggest_closest_by("ab", &["ad"], 1, |_, _| 0), None);
+        // Tie-breaking keeps first candidate at equal distance; strictly smaller wins.
+        assert_eq!(
+            suggest_closest_by("cat", &["bat", "hat", "cat"], 1, |_, _| 2),
+            Some("bat")
+        );
+        assert_eq!(
+            suggest_closest_by("sarf", &["text", "sarif"], 1, |_, _| 2),
+            Some("sarif")
+        );
+        assert_eq!(
+            suggest_closest_by("sarf", &["text", "sarif"], 1, |_, _| 0),
+            None
+        );
+        assert_eq!(
+            suggest_closest_by("a", &["ab", "abc"], 1, |_, _| 1),
+            Some("ab")
+        );
+        assert_eq!(
+            suggest_closest_by("xyz", &["xya", "xyz"], 0, |_, _| 1),
+            Some("xyz")
+        );
     }
 }

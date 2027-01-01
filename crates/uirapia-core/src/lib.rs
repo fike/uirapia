@@ -70,8 +70,9 @@ pub use privacy::{
 };
 pub use purl::{ParsedCpe, ParsedPurl, build_purl, parse_cpe23, parse_purl};
 pub use sanitize::{
-    is_bidi_override, redact_secret, sanitize_metadata_field, sanitize_snippet,
-    sanitize_terminal_text, sanitize_text_with_limit, validate_plugin_name,
+    is_bidi_override, levenshtein_distance_ascii_ci, redact_secret, sanitize_metadata_field,
+    sanitize_snippet, sanitize_terminal_text, sanitize_text_with_limit, suggest_closest_by,
+    validate_plugin_name,
 };
 pub use sbom::{
     ReachabilityProvenance, SbomComponent, SbomComponentType, SbomDependencyEdge,

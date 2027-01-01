@@ -636,6 +636,7 @@ impl Finding {
     /// assert_eq!(finding.rule_id, "UIRAPIA-PY-001");
     /// assert!(finding.scope.is_none());
     /// ```
+    // Preserved for SemVer compatibility with published v0.4.0 public API (#452 / #272).
     #[allow(clippy::too_many_arguments)]
     #[must_use]
     pub const fn new(

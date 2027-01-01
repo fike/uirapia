@@ -2027,18 +2027,34 @@ mod tests {
             uirapia_core::SourcePosition::one(),
             "f".repeat(64),
         );
-        if let Ok(chain_summary) = serde_json::from_value(serde_json::json!({
-            "attack_chain_id": format!("chain\x1b[31m\u{202E}-{tok}"),
-            "pattern_id": format!("UIRAPIA-CHAIN-003\x1b[31m\u{202E}-{tok}"),
-            "effective_priority": "critical",
-            "role": "credential",
-            "chain_steps": 2,
-            "related_fingerprints": [format!("rfp\x1b[31m\u{202E}-{tok}"), "\x1b[31m\u{202E}"]
-        })) {
-            f.attack_chains = vec![chain_summary];
+        let mk_chain = |chain_id: &str, pat_id: &str, fps: serde_json::Value| {
+            serde_json::from_value(serde_json::json!({
+                "attack_chain_id": chain_id,
+                "pattern_id": pat_id,
+                "effective_priority": "critical",
+                "role": "credential",
+                "chain_steps": 2,
+                "related_fingerprints": fps
+            }))
+        };
+        let sanitized_chain = mk_chain(
+            &format!("chain\x1b[31m\u{202E}-{tok}"),
+            &format!("UIRAPIA-CHAIN-003\x1b[31m\u{202E}-{tok}"),
+            serde_json::json!([format!("rfp\x1b[31m\u{202E}-{tok}"), "\x1b[31m\u{202E}"]),
+        );
+        let empty_chain = mk_chain("\x1b[31m\u{202E}", "\u{202E}", serde_json::json!([]));
+        let id_only_chain = mk_chain("CHAIN-1", "", serde_json::json!([]));
+        let pattern_only_chain = mk_chain("", "UIRAPIA-CHAIN-001", serde_json::json!([]));
+        if let (Ok(c1), Ok(c2), Ok(c3), Ok(c4)) = (
+            sanitized_chain,
+            empty_chain,
+            id_only_chain,
+            pattern_only_chain,
+        ) {
+            f.attack_chains = vec![c1, c2, c3, c4];
         }
         let clean = scrub_plugin_finding(f);
-        assert_eq!(clean.attack_chains.len(), 1);
+        assert_eq!(clean.attack_chains.len(), 3);
         if let Some(chain) = clean.attack_chains.first() {
             assert_eq!(chain.related_fingerprints.len(), 1);
             for cval in [
@@ -2055,6 +2071,20 @@ mod tests {
                 assert!(!cval.contains('\u{202E}'));
             }
         }
+        assert_eq!(
+            clean
+                .attack_chains
+                .get(1)
+                .map(|c| (c.attack_chain_id.as_str(), c.pattern_id.as_str())),
+            Some(("CHAIN-1", ""))
+        );
+        assert_eq!(
+            clean
+                .attack_chains
+                .get(2)
+                .map(|c| (c.attack_chain_id.as_str(), c.pattern_id.as_str())),
+            Some(("", "UIRAPIA-CHAIN-001"))
+        );
     }
 
     #[cfg(unix)]

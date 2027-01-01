@@ -45,12 +45,86 @@ pub(crate) fn check_release_binary_budget(
     }
 }
 
+fn check_binary_size_file(bin_path: &Path, in_gha: bool) -> Result<(), String> {
+    let meta = match fs::metadata(bin_path) {
+        Ok(m) => m,
+        Err(err) => {
+            let msg = format!("failed stating {}: {err}", bin_path.display());
+            if in_gha {
+                let _ = writeln!(io::stderr(), "::error::{msg}");
+            }
+            return Err(msg);
+        }
+    };
+    if !meta.is_file() {
+        let msg = format!(
+            "release binary path {} is not a regular file",
+            bin_path.display()
+        );
+        if in_gha {
+            let _ = writeln!(io::stderr(), "::error::{msg}");
+        }
+        return Err(msg);
+    }
+    let size = meta.len();
+    let verdict = match check_release_binary_budget(bin_path, size) {
+        Ok(v) => v,
+        Err(msg) => {
+            if in_gha {
+                let _ = writeln!(io::stderr(), "::error::{msg}");
+            }
+            return Err(msg);
+        }
+    };
+    let (whole_mib, frac_mib) = format_mib_parts(size);
+    let _ = writeln!(
+        io::stdout(),
+        "xtask check-binary-size: {} = {size} B ({whole_mib}.{frac_mib:02} MiB; warn >= 18.50 MiB, hard cap < 20.00 MiB)",
+        bin_path.display()
+    );
+    if verdict == BinarySizeVerdict::Warn {
+        let warn_msg = format!(
+            "release binary {} ({size} B / {whole_mib}.{frac_mib:02} MiB) exceeds 18.50 MiB ({WARN_RELEASE_BINARY_BYTES} B) early-warning threshold (hard cap: < 20.00 MiB / {MAX_RELEASE_BINARY_BYTES} B)",
+            bin_path.display()
+        );
+        if in_gha {
+            let _ = writeln!(io::stderr(), "::warning::{warn_msg}");
+        } else {
+            let _ = writeln!(io::stderr(), "warning: {warn_msg}");
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn run_check_binary_size(root: &Path, args: &[String]) -> Result<(), String> {
     let rest = args.get(1..).unwrap_or(&[]);
     if rest.is_empty() {
-        return Err("usage: cargo xtask check-binary-size <PATH> [...]".to_string());
+        return Err("usage: cargo xtask check-binary-size <--build | <PATH> [...]>".to_string());
     }
     let in_gha = env::var_os("GITHUB_ACTIONS").is_some();
+    if rest.len() == 1 && rest.first().map(String::as_str) == Some("--build") {
+        crate::run_cmd(
+            root,
+            "cargo",
+            &["build", "--release", "--locked", "-p", "uirapia"],
+        )?;
+        let bin_name = if cfg!(windows) {
+            "uirapia.exe"
+        } else {
+            "uirapia"
+        };
+        let target_root =
+            resolve_cargo_target_dir(root, env::var_os("CARGO_TARGET_DIR").as_deref());
+        let bin_path = target_root.join("release").join(bin_name);
+        return check_binary_size_file(&bin_path, in_gha);
+    }
+    for raw in rest {
+        if raw.starts_with('-') {
+            return Err(format!(
+                "invalid argument `{raw}` (usage: cargo xtask check-binary-size <--build | <PATH> [...]>)"
+            ));
+        }
+    }
     for raw in rest {
         let candidate = Path::new(raw);
         let bin_path = if candidate.is_absolute() {
@@ -58,54 +132,84 @@ pub(crate) fn run_check_binary_size(root: &Path, args: &[String]) -> Result<(), 
         } else {
             root.join(candidate)
         };
-        let meta = match fs::metadata(&bin_path) {
-            Ok(m) => m,
-            Err(err) => {
-                let msg = format!("failed stating {}: {err}", bin_path.display());
-                if in_gha {
-                    let _ = writeln!(io::stderr(), "::error::{msg}");
-                }
-                return Err(msg);
-            }
-        };
-        if !meta.is_file() {
-            let msg = format!(
-                "release binary path {} is not a regular file",
-                bin_path.display()
-            );
-            if in_gha {
-                let _ = writeln!(io::stderr(), "::error::{msg}");
-            }
-            return Err(msg);
+        check_binary_size_file(&bin_path, in_gha)?;
+    }
+    Ok(())
+}
+
+fn normalize_msrv_toolchain(rust_version: &str) -> Result<String, String> {
+    let trimmed = rust_version.trim();
+    if trimmed.is_empty() {
+        return Err("empty MSRV `rust-version` in Cargo.toml".to_string());
+    }
+    let parts: Vec<&str> = trimmed.split('.').collect();
+    if !matches!(parts.len(), 2 | 3)
+        || parts
+            .iter()
+            .any(|seg| seg.is_empty() || !seg.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return Err(format!(
+            "invalid MSRV `rust-version` `{trimmed}` (expected `MAJOR.MINOR` or `MAJOR.MINOR.PATCH`)"
+        ));
+    }
+    if parts.len() == 2 {
+        Ok(format!("{trimmed}.0"))
+    } else {
+        Ok(trimmed.to_string())
+    }
+}
+
+pub(crate) fn run_check_msrv(root: &Path, args: &[String]) -> Result<(), String> {
+    let rest = args.get(1..).unwrap_or(&[]);
+    let require = match rest {
+        [] => false,
+        [flag] if flag == "--require" => true,
+        _ => return Err("usage: cargo xtask check-msrv [--require]".to_string()),
+    };
+    let cargo_toml = read_text(&root.join("Cargo.toml"))?;
+    let rust_version = extract_section_value(&cargo_toml, "[workspace.package]", "rust-version")
+        .ok_or_else(|| "Cargo.toml missing `[workspace.package].rust-version`".to_string())?;
+    let toolchain = normalize_msrv_toolchain(&rust_version)?;
+    if !command_succeeds(root, "rustup", &["run", &toolchain, "rustc", "--version"]) {
+        if require {
+            return Err(format!(
+                "MSRV toolchain `{toolchain}` is not installed; install it via `rustup toolchain install {toolchain}`"
+            ));
         }
-        let size = meta.len();
-        let verdict = match check_release_binary_budget(&bin_path, size) {
-            Ok(v) => v,
-            Err(msg) => {
-                if in_gha {
-                    let _ = writeln!(io::stderr(), "::error::{msg}");
-                }
-                return Err(msg);
-            }
-        };
-        let (whole_mib, frac_mib) = format_mib_parts(size);
         let _ = writeln!(
             io::stdout(),
-            "xtask check-binary-size: {} = {size} B ({whole_mib}.{frac_mib:02} MiB; warn >= 18.50 MiB, hard cap < 20.00 MiB)",
-            bin_path.display()
+            "xtask check-msrv: note: rustup toolchain {toolchain} not installed on this runner; run 'rustup toolchain install {toolchain}' or rely on .github/workflows/ci.yml msrv job"
         );
-        if verdict == BinarySizeVerdict::Warn {
-            let warn_msg = format!(
-                "release binary {} ({size} B / {whole_mib}.{frac_mib:02} MiB) exceeds 18.50 MiB ({WARN_RELEASE_BINARY_BYTES} B) early-warning threshold (hard cap: < 20.00 MiB / {MAX_RELEASE_BINARY_BYTES} B)",
-                bin_path.display()
-            );
-            if in_gha {
-                let _ = writeln!(io::stderr(), "::warning::{warn_msg}");
-            } else {
-                let _ = writeln!(io::stderr(), "warning: {warn_msg}");
-            }
-        }
+        return Ok(());
     }
+    let plus_toolchain = format!("+{toolchain}");
+    crate::run_cmd(
+        root,
+        "cargo",
+        &[
+            &plus_toolchain,
+            "check",
+            "--workspace",
+            "--all-targets",
+            "--locked",
+        ],
+    )?;
+    crate::run_cmd(
+        root,
+        "cargo",
+        &[
+            &plus_toolchain,
+            "check",
+            "--manifest-path",
+            "fuzz/Cargo.toml",
+            "--bins",
+            "--locked",
+        ],
+    )?;
+    let _ = writeln!(
+        io::stdout(),
+        "xtask check-msrv: verified workspace and fuzz targets compile on MSRV {toolchain}."
+    );
     Ok(())
 }
 
@@ -2321,6 +2425,24 @@ path = "fuzz_targets/fuzz_iac_and_oci.rs"
             run_check_binary_size(root, &["check-binary-size".to_string(), ".".to_string()])
                 .is_err()
         );
+        assert!(
+            run_check_binary_size(
+                root,
+                &[
+                    "check-binary-size".to_string(),
+                    "--build".to_string(),
+                    "bin-ok".to_string(),
+                ]
+            )
+            .is_err()
+        );
+        assert!(
+            run_check_binary_size(
+                root,
+                &["check-binary-size".to_string(), "--unknown".to_string()]
+            )
+            .is_err()
+        );
         run_check_binary_size(
             root,
             &[
@@ -2329,6 +2451,35 @@ path = "fuzz_targets/fuzz_iac_and_oci.rs"
                 root.join("bin-ok-2").display().to_string(),
             ],
         )?;
+        Ok(())
+    }
+
+    #[test]
+    fn check_msrv_helper_normalizes_and_enforces_missing_toolchain() -> Result<(), String> {
+        use super::{normalize_msrv_toolchain, run_check_msrv};
+
+        assert_eq!(normalize_msrv_toolchain("1.90")?, "1.90.0");
+        assert_eq!(normalize_msrv_toolchain("1.90.2")?, "1.90.2");
+        assert!(normalize_msrv_toolchain("").is_err());
+        assert!(normalize_msrv_toolchain("1").is_err());
+        assert!(normalize_msrv_toolchain("1.90.0.1").is_err());
+        assert!(normalize_msrv_toolchain("1.90-beta").is_err());
+
+        let scratch = create_scratch_dir("uirapia-rc-msrv")?;
+        let root = scratch.path();
+        write_rel(
+            root,
+            "Cargo.toml",
+            "[workspace.package]\nrust-version = \"0.0.1\"\n",
+        )?;
+
+        assert!(run_check_msrv(root, &["check-msrv".to_string(), "--bad".to_string()]).is_err());
+        run_check_msrv(root, &["check-msrv".to_string()])?;
+        assert!(
+            run_check_msrv(root, &["check-msrv".to_string(), "--require".to_string()])
+                .err()
+                .is_some_and(|e| e.contains("0.0.1"))
+        );
         Ok(())
     }
 

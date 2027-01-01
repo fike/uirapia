@@ -32,6 +32,19 @@ pub const MAX_PLUGIN_ARG_BYTES: usize = 4_096;
 /// Maximum serialized JSON payload byte budget emitted inside a single MCP tool response (`2 MiB`).
 pub const MAX_MCP_RESPONSE_BYTES: usize = 2 * 1024 * 1024;
 
+/// Maximum single newline-delimited JSON-RPC request frame size accepted by `uirapia mcp` (`4 MiB`).
+pub const MAX_MCP_LINE_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Canonical error message returned when an MCP request line exceeds [`MAX_MCP_LINE_BYTES`].
+pub const OVERSIZED_MCP_LINE_ERROR: &str = "MCP request line exceeds 4 MiB limit";
+
+/// Returns `true` when `err` represents an MCP client input/protocol error (mapping to CLI exit
+/// code `2`) rather than an internal engine or stream I/O failure (exit code `3`).
+#[must_use]
+pub fn is_mcp_input_error(err: &str) -> bool {
+    err == OVERSIZED_MCP_LINE_ERROR
+}
+
 /// Extensible request parameters passed to [`McpBackend::scan`].
 ///
 /// # Examples
@@ -360,7 +373,8 @@ fn process_line<B: McpBackend>(raw_line: &str, backend: &B, server_version: &str
 /// Runs the newline-delimited `JSON-RPC` 2.0 `MCP` server loop over `reader` and `writer`.
 ///
 /// Non-UTF-8 request lines emit a `-32700` parse error without terminating the server loop, while
-/// lines exceeding the 4 MiB frame cap return an error.
+/// lines exceeding [`MAX_MCP_LINE_BYTES`] (`4 MiB`) emit a `-32600` JSON-RPC error frame before
+/// returning [`OVERSIZED_MCP_LINE_ERROR`].
 ///
 /// # Examples
 ///
@@ -401,7 +415,6 @@ pub fn run_mcp_loop<R: BufRead, W: Write, B: McpBackend>(
     backend: &B,
     server_version: &str,
 ) -> Result<(), String> {
-    const MAX_MCP_LINE_BYTES: u64 = 4 * 1024 * 1024;
     let mut buf = Vec::new();
     loop {
         buf.clear();
@@ -413,7 +426,9 @@ pub fn run_mcp_loop<R: BufRead, W: Write, B: McpBackend>(
             break;
         }
         if buf.len() as u64 > MAX_MCP_LINE_BYTES {
-            return Err("MCP request line exceeds 4 MiB limit".to_string());
+            let err_frame = jsonrpc_err(&Value::Null, -32600, OVERSIZED_MCP_LINE_ERROR);
+            let _ = write_response(&mut writer, &err_frame);
+            return Err(OVERSIZED_MCP_LINE_ERROR.to_string());
         }
         let resp = match std::str::from_utf8(&buf) {
             Ok(line) => {
@@ -953,5 +968,30 @@ mod tests {
             ..Default::default()
         };
         assert!(StubBackend.scan_image_with_request(&vex_img_req).is_err());
+    }
+
+    #[test]
+    fn oversized_request_line_emits_invalid_request_frame_and_input_error() {
+        let len = usize::try_from(MAX_MCP_LINE_BYTES).unwrap_or(4 * 1024 * 1024) + 100;
+        let mut payload = vec![b'A'; len];
+        payload.push(b'\n');
+        let mut out = Vec::new();
+        let res = run_mcp_loop(Cursor::new(payload), &mut out, &StubBackend, "0.4.0");
+        assert!(res.is_err_and(|err| is_mcp_input_error(&err)));
+        assert!(!is_mcp_input_error("failed reading MCP input stream: eof"));
+
+        let parsed: Result<Value, _> = serde_json::from_slice(&out);
+        assert!(parsed.is_ok(), "expected JSON-RPC error frame, got {out:?}");
+        if let Ok(frame) = parsed {
+            assert_eq!(frame.get("jsonrpc"), Some(&json!("2.0")));
+            assert_eq!(frame.get("id"), Some(&Value::Null));
+            assert_eq!(frame.pointer("/error/code"), Some(&json!(-32600)));
+            assert!(
+                frame
+                    .pointer("/error/message")
+                    .and_then(Value::as_str)
+                    .is_some_and(|m| m.contains("4 MiB"))
+            );
+        }
     }
 }

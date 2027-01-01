@@ -168,7 +168,7 @@ query: |
 
 `uirapia mcp` implements JSON-RPC 2.0 (`2024-11-05`) over `stdio` (`initialize`, `tools/list`, `tools/call`) with zero outbound network access, canonical workspace-root + no-symlink confinement, strict JSON Schemas (`additionalProperties: false` and MCP tool `annotations`: `readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), non-truncating `sanitize_metadata_field` + `<untrusted_code_snippet>` prompt-injection fencing across all `Finding`, `RuleMetadata`, and `uirapia_sbom` fields, and `2 MiB` serialized response caps (`DEFAULT_MAX_FINDINGS = 200`, max `1,000`).
 
-- **Unified error channels & recovery:** Schema/argument validation errors (non-object `arguments`, unknown keys with typo hints, wrong-typed optional fields, invalid enums/patterns/ranges, or `> 64` plugin args / `> 4 KiB` each) return JSON-RPC **`-32602`**; runtime, confinement, not-found, and oversized-response failures return tool results with **`isError: true`**. Invalid UTF-8 request lines emit **`-32700`** without terminating the server loop.
+- **Unified error channels & recovery:** Schema/argument validation errors (non-object `arguments`, unknown keys with typo hints, wrong-typed optional fields, invalid enums/patterns/ranges, or `> 64` plugin args / `> 4 KiB` each) return JSON-RPC **`-32602`**; runtime, confinement, not-found, and oversized-response failures return tool results with **`isError: true`**. Invalid UTF-8 request lines emit **`-32700`** without terminating the server loop, and request lines exceeding `4 MiB` (`MAX_MCP_LINE_BYTES`) emit a JSON-RPC **`-32600`** error frame before exiting with code **`2`**.
 
 | Tool | Required Params | Optional Params | Description |
 | :--- | :--- | :--- | :--- |

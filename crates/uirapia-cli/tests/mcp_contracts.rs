@@ -609,3 +609,50 @@ fn mcp_image_scan_forwards_include_chains_and_returns_attack_chains_and_context(
     assert!(off.get("attack_chains").is_none());
     assert!(off.get("asset_context").is_some());
 }
+
+#[test]
+fn mcp_oversized_line_emits_jsonrpc_error_and_exits_two() {
+    use std::io::Write as _;
+    use std::process::Stdio;
+
+    let Ok(dir) = TempDir::new() else {
+        return;
+    };
+    let mut cmd = Command::new(uirapia_bin());
+    cmd.arg("mcp")
+        .current_dir(dir.path())
+        .env("HOME", dir.path())
+        .env("NO_COLOR", "1")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let Ok(mut child) = cmd.spawn() else {
+        return;
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        let len = usize::try_from(uirapia_mcp::MAX_MCP_LINE_BYTES).unwrap_or(4 * 1024 * 1024) + 100;
+        let mut payload = vec![b'A'; len];
+        payload.push(b'\n');
+        let _ = stdin.write_all(&payload);
+    }
+    let Ok(out) = child.wait_with_output() else {
+        return;
+    };
+    assert_eq!(out.status.code(), Some(2));
+    let parsed: Result<Value, _> = serde_json::from_slice(&out.stdout);
+    assert!(
+        parsed.is_ok(),
+        "expected JSON-RPC error on stdout, got {:?}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    if let Ok(frame) = parsed {
+        assert_eq!(frame.get("id"), Some(&Value::Null));
+        assert_eq!(frame.pointer("/error/code"), Some(&json!(-32600)));
+        assert!(
+            frame
+                .pointer("/error/message")
+                .and_then(Value::as_str)
+                .is_some_and(|m| m.contains("4 MiB"))
+        );
+    }
+}

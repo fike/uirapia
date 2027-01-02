@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-PY-004
+license: Apache-2.0
+engine: sast
+languages:
+  - python
+severity: high
+confidence: high
+cwe: CWE-502
+owasp: "LLM03:2025"
+message: "Unsafe ML model deserialization or remote code loading (`torch.load` without `weights_only=True`, `joblib.load`, `numpy.load(allow_pickle=True)`, or `trust_remote_code=True`)."
+remediation: "Pass `weights_only=True` to `torch.load()`, prefer `.safetensors` over `joblib`/`cloudpickle`, keep `allow_pickle=False`, and set `trust_remote_code=False`."
+ast_matcher:
+  node_kind: call
+  callees:
+    - torch.load
+    - torch.serialization.load
+    - joblib.load
+    - cloudpickle.load
+    - cloudpickle.loads
+    - numpy.load
+    - from_pretrained
+  safe_exclusions:
+    - "torch.load(..., weights_only=True)"
+    - "numpy.load(..., allow_pickle=False)"
+    - "from_pretrained(..., trust_remote_code=False)"
+references:
+  - "https://cwe.mitre.org/data/definitions/502.html"
+  - "https://cwe.mitre.org/data/definitions/829.html"
+  - "https://genai.owasp.org/llmrisk/llm032025-supply-chain/"

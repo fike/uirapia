@@ -1,0 +1,65 @@
+{
+  "license": "Apache-2.0",
+  "case": "python-ml-llm-security",
+  "expected_findings": [
+    {
+      "file": "unsafe.py",
+      "rule_id": "UIRAPIA-PY-004",
+      "line": 8,
+      "column": 5,
+      "cwe": "CWE-502",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe.py",
+      "rule_id": "UIRAPIA-PY-004",
+      "line": 9,
+      "column": 5,
+      "cwe": "CWE-502",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe.py",
+      "rule_id": "UIRAPIA-PY-004",
+      "line": 10,
+      "column": 5,
+      "cwe": "CWE-502",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe.py",
+      "rule_id": "UIRAPIA-PY-004",
+      "line": 11,
+      "column": 5,
+      "cwe": "CWE-829",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe.py",
+      "rule_id": "UIRAPIA-PY-005",
+      "line": 12,
+      "column": 5,
+      "cwe": "CWE-94",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe.py",
+      "rule_id": "UIRAPIA-PY-005",
+      "line": 13,
+      "column": 46,
+      "cwe": "CWE-74",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe.py",
+      "rule_id": "UIRAPIA-PY-005",
+      "line": 14,
+      "column": 12,
+      "cwe": "CWE-74",
+      "severity": "high"
+    }
+  ],
+  "must_be_clean_files": [
+    "safe.py"
+  ]
+}

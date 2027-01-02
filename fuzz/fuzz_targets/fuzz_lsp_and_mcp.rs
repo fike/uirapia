@@ -199,6 +199,13 @@ fn build_lsp_session(text: &str, data: &[u8]) -> Vec<u8> {
             }
         }),
         json!({
+            "jsonrpc": "2.0", "id": 99, "method": "textDocument/hover",
+            "params": {
+                "textDocument": { "uri": uri },
+                "position": { "line": sl, "character": sc }
+            }
+        }),
+        json!({
             "jsonrpc": "2.0", "method": "textDocument/didSave",
             "params": { "textDocument": { "uri": uri }, "text": &probe }
         }),

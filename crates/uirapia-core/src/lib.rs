@@ -91,8 +91,8 @@ pub use text::{
     is_probably_binary,
 };
 pub use vex::{
-    Baseline, BaselineEntry, OpenVexRule, SuppressedFinding, VexAuthority, VexDecision,
-    VexJustification, VexPolicy, VexResolver, VexStatus, extract_uirapia_fingerprint,
+    Baseline, BaselineAuditResult, BaselineEntry, OpenVexRule, SuppressedFinding, VexAuthority,
+    VexDecision, VexJustification, VexPolicy, VexResolver, VexStatus, extract_uirapia_fingerprint,
 };
 pub use walker::{
     ScannedFile, WalkConfig, collect_workspace_files, discover_workspace_candidates,

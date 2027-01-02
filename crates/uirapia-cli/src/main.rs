@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Uirapia single-binary CLI (`scan`, `image`, `sbom`, `advisories`, `plugin`, `rules`, `merge`, `diff`, `doctor`, `mcp`, `lsp`, `init`, `completions`).
+//! Uirapia single-binary CLI (`scan`, `image`, `sbom`, `advisories`, `plugin`, `rules`, `merge`, `diff`, `doctor`, `baseline`, `mcp`, `lsp`, `init`, `completions`).
 //!
 //! Stream hygiene: structured outputs (`json`, `sarif`, `cyclonedx`, `openvex`, `text` report)
 //! go to `stdout`; progress summaries and errors go to `stderr`; honors `NO_COLOR`, `TERM=dumb`,
 //! and `--color <auto|always|never>`.
 
 mod advisories_cmd;
+mod baseline_cmd;
 mod cli_args;
 mod completions_cmd;
 mod diff_cmd;
@@ -61,6 +62,7 @@ pub(crate) const TOP_LEVEL_COMMANDS: &[&str] = &[
     "merge",
     "diff",
     "doctor",
+    "baseline",
     "mcp",
     "lsp",
     "init",
@@ -158,6 +160,7 @@ COMMANDS:
     merge <SARIF...>          Deduplicate and merge multiple SARIF 2.1.0 reports
     diff <OLD> <NEW>          Compare two SARIF 2.1.0 snapshots offline and gate on new findings
     doctor [PATH] [OPTIONS]   Run offline diagnostics for config, git, advisories, plugins, and env
+    baseline audit [PATH]     Detect and optionally prune orphaned baseline/OpenVEX suppressions
     mcp                       Start Model Context Protocol (MCP) JSON-RPC server over stdio
     lsp                       Start Language Server Protocol (LSP) server over stdio
     init [PATH] [OPTIONS]     Create uirapia.toml and optionally install AppSec Agent Skills & reviewer
@@ -1484,7 +1487,7 @@ fn dispatch_help(rest: &[String]) -> Result<ExitCode, CliError> {
     let Some(target) = rest.first().map(String::as_str) else {
         return write_help(USAGE);
     };
-    let nested = matches!(target, "advisories" | "plugin" | "rules");
+    let nested = matches!(target, "advisories" | "plugin" | "rules" | "baseline");
     if !nested && let Some(extra) = rest.get(1) {
         return Err(CliError::Usage(format!(
             "unexpected help argument `{extra}` for `uirapia help {target}`"
@@ -1509,6 +1512,7 @@ fn dispatch_help(rest: &[String]) -> Result<ExitCode, CliError> {
         "merge" => cmd_merge(&help_args),
         "diff" => diff_cmd::cmd_diff(&help_args),
         "doctor" => doctor_cmd::cmd_doctor(&help_args),
+        "baseline" => baseline_cmd::cmd_baseline(&help_args),
         "init" => cmd_init(&help_args),
         "completions" => completions_cmd::cmd_completions(&help_args),
         "mcp" => cmd_mcp(&help_args),
@@ -1550,6 +1554,7 @@ fn dispatch() -> Result<ExitCode, CliError> {
         "merge" => cmd_merge(rest),
         "diff" => diff_cmd::cmd_diff(rest),
         "doctor" => doctor_cmd::cmd_doctor(rest),
+        "baseline" => baseline_cmd::cmd_baseline(rest),
         "init" => cmd_init(rest),
         "completions" => completions_cmd::cmd_completions(rest),
         "mcp" => cmd_mcp(rest),

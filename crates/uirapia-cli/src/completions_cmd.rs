@@ -10,6 +10,7 @@ use std::io::{self, Write};
 use std::process::ExitCode;
 
 use crate::advisories_cmd::{ADVISORIES_STATUS_KNOWN_FLAGS, ADVISORIES_SYNC_KNOWN_FLAGS};
+use crate::baseline_cmd::BASELINE_AUDIT_KNOWN_FLAGS;
 use crate::cli_args::{format_invalid_value, format_unknown_option, has_help_flag};
 use crate::diff_cmd::DIFF_KNOWN_FLAGS;
 use crate::doctor_cmd::DOCTOR_KNOWN_FLAGS;
@@ -125,6 +126,12 @@ const PLUGIN_SUBS: &[SubcommandSpec] = &[
     },
 ];
 
+const BASELINE_SUBS: &[SubcommandSpec] = &[SubcommandSpec {
+    name: "audit",
+    summary: "Detect and optionally prune orphaned baseline/OpenVEX suppressions",
+    flags: BASELINE_AUDIT_KNOWN_FLAGS,
+}];
+
 const RULES_SUBS: &[SubcommandSpec] = &[SubcommandSpec {
     name: "explain",
     summary: "Show detailed metadata and remediation for one rule",
@@ -213,6 +220,12 @@ const COMMAND_SPECS: &[CommandSpec] = &[
         summary: "Run offline workspace and environment diagnostics",
         flags: DOCTOR_KNOWN_FLAGS,
         subcommands: &[],
+    },
+    CommandSpec {
+        name: "baseline",
+        summary: "Audit or prune orphaned baseline/OpenVEX suppressions",
+        flags: HELP_ONLY_FLAGS,
+        subcommands: BASELINE_SUBS,
     },
     CommandSpec {
         name: "mcp",

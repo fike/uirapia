@@ -20,6 +20,7 @@
 | `uirapia completions <SHELL>` | Emit zero-dependency shell completions to `stdout` for `bash`, `zsh`, `fish`, `powershell`, or `elvish` ([Shell Completions](#shell-completions-uirapia-completions)). |
 | `uirapia diff <OLD.sarif> <NEW.sarif>` | Compare two `SARIF 2.1.0` snapshots offline (`uirapia/v2` + `v1` fallback fingerprints) and gate on newly introduced findings ([SARIF Snapshot Diff](#sarif-snapshot-diff-uirapia-diff)). |
 | `uirapia doctor [PATH] [OPTIONS]` | Run offline diagnostics for `uirapia.toml`, `git`, advisory cache health, `SHA-256` plugins, and environment variables ([Environment Diagnostics](#environment-diagnostics-uirapia-doctor)). |
+| `uirapia baseline audit [PATH] [OPTIONS]` | Detect orphaned entries in `.uirapia-baseline.json` or `OpenVEX v0.2.0` against live scan findings, with opt-in atomic `--prune` ([Baseline Audit](#baseline-audit-uirapia-baseline-audit)). |
 | `uirapia version` (`-V`, `--version`) | Print `uirapia` version and exit `0`. |
 | `uirapia help` (`-h`, `--help`) | Print CLI usage help and exit `0`. |
 
@@ -144,6 +145,20 @@ uirapia doctor . --format json --strict -o doctor.json
 - Checks `uirapia.toml` schema validity, `git` binary/version and `.git` presence, advisory cache freshness/corruption/future-`mtime` (honoring `--advisory-db`), trusted plugin directory permissions and `SHA-256` digests (honoring `--plugin-dir` / `UIRAPIA_PLUGIN_DIR`), and recognized environment settings (`NO_COLOR`, `TERM`, `RAYON_NUM_THREADS`, `UIRAPIA_PLUGIN_PASS_ENV`).
 - Supports `--format|-f <text|json>`, `--strict`, `--advisory-db <FILE>`, `--plugin-dir <DIR>`, `-o|--output <FILE|->`, `--color <auto|always|never>`, and `--`.
 - Exits `0` when healthy (or warnings without `--strict`), `1` on errors (or warnings with `--strict`), and `2` on invalid CLI invocation or non-directory target with empty `stdout`.
+
+## Baseline Audit (`uirapia baseline audit`)
+
+Detect stale or orphaned entries in `.uirapia-baseline.json` or `OpenVEX v0.2.0` documents against live scan findings:
+
+```bash
+uirapia baseline audit .
+uirapia baseline audit . --baseline triage.openvex.json --format json
+uirapia baseline audit . --prune
+```
+
+- Read-only by default: exits `1` when one or more entries/statements no longer match any active or suppressed finding (using `uirapia/v2` + `v1` fallback fingerprints and `PURL` matching).
+- Pass `--prune` to atomically rewrite the baseline or `OpenVEX` file via `safe_write_file_atomic_no_symlink` (removing orphaned entries/statements, incrementing `OpenVEX` numeric `version`, and updating `timestamp`); fails closed (`exit 2`, empty `stdout`) on missing, corrupt, or symlinked baseline files.
+- Supports `--baseline <FILE>`, `--advisory-db <FILE>`, repeatable `--rules <PATH>`, `--format|-f <text|json>`, `--prune`, `-o|--output <FILE|->`, `--color <auto|always|never>`, and `--`.
 
 ## Configuration (`uirapia.toml`)
 

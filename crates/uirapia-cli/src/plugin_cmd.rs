@@ -32,8 +32,19 @@ use crate::workspace_ctx::{ScanError, all_builtin_rules, resolve_default_baselin
 use crate::{CliError, OutputFormat, write_scan_report};
 
 const PLUGIN_LIST_VALUE_FLAGS: &[&str] = &["--plugin-dir", "--format", "-f"];
+pub(crate) const PLUGIN_LIST_KNOWN_FLAGS: &[&str] =
+    &["--plugin-dir", "--format", "-f", "--help", "-h"];
 const PLUGIN_TRUST_VALUE_FLAGS: &[&str] = &["--name", "--version", "--description", "--plugin-dir"];
+pub(crate) const PLUGIN_TRUST_KNOWN_FLAGS: &[&str] = &[
+    "--name",
+    "--version",
+    "--description",
+    "--plugin-dir",
+    "--help",
+    "-h",
+];
 const PLUGIN_TARGET_VALUE_FLAGS: &[&str] = &["--plugin-dir"];
+pub(crate) const PLUGIN_TARGET_KNOWN_FLAGS: &[&str] = &["--plugin-dir", "--help", "-h"];
 const PLUGIN_RUN_VALUE_FLAGS: &[&str] = &[
     "--plugin-dir",
     "--format",
@@ -1131,7 +1142,7 @@ fn parse_plugin_list_args(args: &[String]) -> Result<PluginListArgs, CliError> {
                 return Err(CliError::Usage(format_unknown_option(
                     "`plugin list` option",
                     other,
-                    &["--plugin-dir", "--format", "-f", "--help", "-h"],
+                    PLUGIN_LIST_KNOWN_FLAGS,
                 )));
             }
         }
@@ -1255,14 +1266,7 @@ fn parse_plugin_trust_args(args: &[String]) -> Result<PluginTrustArgs, CliError>
                 return Err(CliError::Usage(format_unknown_option(
                     "`plugin trust` option",
                     other,
-                    &[
-                        "--name",
-                        "--version",
-                        "--description",
-                        "--plugin-dir",
-                        "--help",
-                        "-h",
-                    ],
+                    PLUGIN_TRUST_KNOWN_FLAGS,
                 )));
             }
             _ => {
@@ -1535,7 +1539,7 @@ fn parse_plugin_target_args(args: &[String], subcmd: &str) -> Result<PluginTarge
                 return Err(CliError::Usage(format_unknown_option(
                     &format!("`plugin {subcmd}` option"),
                     other,
-                    &["--plugin-dir", "--help", "-h"],
+                    PLUGIN_TARGET_KNOWN_FLAGS,
                 )));
             }
             _ => {
@@ -1690,7 +1694,7 @@ struct PluginRunArgs {
     passthrough: Vec<String>,
 }
 
-const PLUGIN_RUN_KNOWN_FLAGS: &[&str] = &[
+pub(crate) const PLUGIN_RUN_KNOWN_FLAGS: &[&str] = &[
     "--plugin-dir",
     "--format",
     "-f",

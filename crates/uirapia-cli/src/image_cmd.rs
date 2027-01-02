@@ -39,7 +39,7 @@ const IMAGE_VALUE_FLAGS: &[&str] = &[
     "--color",
 ];
 
-const IMAGE_KNOWN_FLAGS: &[&str] = &[
+pub(crate) const IMAGE_KNOWN_FLAGS: &[&str] = &[
     "--format",
     "-f",
     "--fail-on",

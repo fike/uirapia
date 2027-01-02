@@ -36,7 +36,7 @@ const SBOM_VALUE_FLAGS: &[&str] = &[
     "-o",
 ];
 
-const SBOM_KNOWN_FLAGS: &[&str] = &[
+pub(crate) const SBOM_KNOWN_FLAGS: &[&str] = &[
     "--image",
     "--format",
     "-f",

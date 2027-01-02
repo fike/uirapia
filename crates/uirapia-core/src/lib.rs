@@ -40,7 +40,10 @@ pub use chains::{
 };
 pub use config::{
     AdvisoriesSectionConfig, ChainsSectionConfig, ContextSectionConfig, GitHistoryMode,
-    MissionImpact, RulesSectionConfig, ScanSectionConfig, UirapiaConfig, parse_uirapia_config_toml,
+    MAX_OVERRIDE_PATHS, MAX_RULE_OVERRIDES, MAX_RULE_POLICY_ENTRIES, MissionImpact,
+    RulePathOverrideConfig, RulePolicyAudit, RulesSectionConfig, ScanSectionConfig, UirapiaConfig,
+    apply_rule_policy, parse_uirapia_config_toml, rule_override_path_matches,
+    validate_rule_policy_against_catalog,
 };
 pub use error::CoreError;
 pub use fingerprint::{

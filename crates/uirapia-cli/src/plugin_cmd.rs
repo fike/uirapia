@@ -1882,6 +1882,7 @@ fn cmd_plugin_run(args: &[String]) -> Result<ExitCode, CliError> {
         effective_max_line_bytes: None,
         skipped_long_line_files: Vec::new(),
         slow_files: Vec::new(),
+        rule_policy_audit: uirapia_core::RulePolicyAudit::default(),
     };
 
     let color = parsed.color.should_color(parsed.output.is_stdout());

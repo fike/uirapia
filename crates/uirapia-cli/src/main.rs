@@ -931,6 +931,16 @@ fn cmd_scan(args: &[String]) -> Result<ExitCode, CliError> {
         let _ = write_slow_files_report(&report.slow_files, threshold_ms, &mut io::stderr());
     }
 
+    if report.rule_policy_audit.disabled_count > 0
+        || report.rule_policy_audit.severity_overridden_count > 0
+    {
+        let _ = writeln!(
+            io::stderr(),
+            "uirapia policy: disabled {} finding(s), overrode severity on {} finding(s) via uirapia.toml [rules]",
+            report.rule_policy_audit.disabled_count,
+            report.rule_policy_audit.severity_overridden_count
+        );
+    }
     let skipped_suffix = if report.skipped_long_line_files.is_empty() {
         String::new()
     } else {
@@ -1880,6 +1890,7 @@ mod tests {
             effective_max_line_bytes: Some(256),
             skipped_long_line_files: Vec::new(),
             slow_files: Vec::new(),
+            rule_policy_audit: uirapia_core::RulePolicyAudit::default(),
         };
         let mut buf = Vec::new();
         assert!(write_skipped_long_line_warning(&report, &mut buf).is_ok());
@@ -2098,6 +2109,7 @@ mod tests {
             effective_max_line_bytes: None,
             skipped_long_line_files: Vec::new(),
             slow_files: Vec::new(),
+            rule_policy_audit: uirapia_core::RulePolicyAudit::default(),
         };
 
         let rendered = render_scan_report(OutputFormat::CycloneDx, &report, false);

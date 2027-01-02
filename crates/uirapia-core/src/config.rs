@@ -2,6 +2,7 @@
 
 //! `uirapia.toml` configuration schema, TOML parser, and fail-closed validator.
 
+use std::collections::{BTreeMap, HashSet};
 use std::fmt;
 use std::fs;
 use std::path::Path;
@@ -10,7 +11,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::error::CoreError;
 use crate::fs_safe::read_bounded_regular_file;
-use crate::model::Severity;
+use crate::model::{EngineKind, Finding, RuleMetadata, Severity};
 
 /// Controls how `.git` commit history secret scanning behaves when `.git` metadata is absent.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
@@ -184,12 +185,373 @@ pub struct ScanSectionConfig {
     pub exclude: Vec<String>,
 }
 
-/// Custom declarative rule directory configuration (`[rules]` section in `uirapia.toml`).
+/// Maximum combined rule ID entries accepted across `[rules].disable`, `severity_override`, and
+/// `[[rules.overrides]]`.
+pub const MAX_RULE_POLICY_ENTRIES: usize = 512;
+
+/// Maximum `[[rules.overrides]]` blocks accepted in `uirapia.toml`.
+pub const MAX_RULE_OVERRIDES: usize = 128;
+
+/// Maximum `paths` patterns accepted inside a single `[[rules.overrides]]` block.
+pub const MAX_OVERRIDE_PATHS: usize = 64;
+
+const MAX_RULE_ID_BYTES: usize = 128;
+const MAX_OVERRIDE_PATH_BYTES: usize = 256;
+const MAX_OVERRIDE_PATH_WILDCARDS: usize = 8;
+
+/// Path-scoped rule policy override entry (`[[rules.overrides]]` in `uirapia.toml`).
+#[derive(Debug, Clone, Default, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RulePathOverrideConfig {
+    pub paths: Vec<String>,
+    #[serde(default)]
+    pub disable: Vec<String>,
+    #[serde(default)]
+    pub severity_override: BTreeMap<String, Severity>,
+}
+
+/// Custom declarative rule directory and rule-policy override configuration (`[rules]` section in
+/// `uirapia.toml`).
 #[derive(Debug, Clone, Default, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RulesSectionConfig {
     #[serde(default)]
     pub dirs: Vec<String>,
+    #[serde(default)]
+    pub allow_disable_critical_secrets: bool,
+    #[serde(default)]
+    pub disable: Vec<String>,
+    #[serde(default)]
+    pub severity_override: BTreeMap<String, Severity>,
+    #[serde(default)]
+    pub overrides: Vec<RulePathOverrideConfig>,
+}
+
+/// Summary counts of findings modified or suppressed by `[rules]` policy overrides.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct RulePolicyAudit {
+    pub disabled_count: usize,
+    pub severity_overridden_count: usize,
+}
+
+fn validate_policy_rule_id(raw: &str, field: &str) -> Result<(), CoreError> {
+    if raw.is_empty() || raw.len() > MAX_RULE_ID_BYTES {
+        return Err(CoreError::InvalidInput(format!(
+            "invalid `{field}` rule ID: must be 1..={MAX_RULE_ID_BYTES} bytes"
+        )));
+    }
+    if !raw
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        return Err(CoreError::InvalidInput(format!(
+            "invalid `{field}` rule ID `{raw}`: allowed ASCII chars are [A-Za-z0-9._-]"
+        )));
+    }
+    Ok(())
+}
+
+fn normalize_policy_path(raw: &str) -> String {
+    let slash = raw.trim().replace('\\', "/");
+    let mut s = slash.as_str();
+    while let Some(rest) = s.strip_prefix("./") {
+        s = rest;
+    }
+    s.trim_end_matches('/').to_string()
+}
+
+fn validate_override_path_pattern(raw: &str) -> Result<(), CoreError> {
+    if raw.len() > MAX_OVERRIDE_PATH_BYTES {
+        return Err(CoreError::InvalidInput(format!(
+            "invalid `rules.overrides.paths` entry: exceeds {MAX_OVERRIDE_PATH_BYTES} bytes"
+        )));
+    }
+    if raw.chars().any(char::is_control) {
+        return Err(CoreError::InvalidInput(
+            "invalid `rules.overrides.paths` entry: control characters are disallowed".to_string(),
+        ));
+    }
+    let norm = normalize_policy_path(raw);
+    if norm.is_empty() {
+        return Err(CoreError::InvalidInput(
+            "invalid `rules.overrides.paths` entry: pattern cannot be empty".to_string(),
+        ));
+    }
+    if norm.split('/').any(|seg| seg == "..") {
+        return Err(CoreError::InvalidInput(format!(
+            "invalid `rules.overrides.paths` entry `{raw}`: parent traversal `..` is disallowed"
+        )));
+    }
+    let wildcards = norm.chars().filter(|ch| matches!(ch, '*' | '?')).count();
+    if wildcards > MAX_OVERRIDE_PATH_WILDCARDS {
+        return Err(CoreError::InvalidInput(format!(
+            "invalid `rules.overrides.paths` entry `{raw}`: exceeds {MAX_OVERRIDE_PATH_WILDCARDS} wildcards"
+        )));
+    }
+    Ok(())
+}
+
+impl RulesSectionConfig {
+    /// Returns `true` when any rule disable, severity override, or path override is configured.
+    #[must_use]
+    pub fn has_policy_rules(&self) -> bool {
+        !self.disable.is_empty() || !self.severity_override.is_empty() || !self.overrides.is_empty()
+    }
+
+    /// Validates structural bounds and syntax on `[rules]` policy fields.
+    pub fn validate(&self) -> Result<(), CoreError> {
+        if self.overrides.len() > MAX_RULE_OVERRIDES {
+            return Err(CoreError::InvalidInput(format!(
+                "invalid `rules.overrides`: exceeds {MAX_RULE_OVERRIDES} override blocks"
+            )));
+        }
+        let mut total_entries = self
+            .disable
+            .len()
+            .saturating_add(self.severity_override.len());
+        for id in &self.disable {
+            validate_policy_rule_id(id, "rules.disable")?;
+        }
+        for id in self.severity_override.keys() {
+            validate_policy_rule_id(id, "rules.severity_override")?;
+        }
+        for ov in &self.overrides {
+            if ov.paths.is_empty() || ov.paths.len() > MAX_OVERRIDE_PATHS {
+                return Err(CoreError::InvalidInput(format!(
+                    "invalid `rules.overrides.paths`: expected 1..={MAX_OVERRIDE_PATHS} paths"
+                )));
+            }
+            if ov.disable.is_empty() && ov.severity_override.is_empty() {
+                return Err(CoreError::InvalidInput(
+                    "invalid `rules.overrides` block: must specify `disable` and/or `severity_override`"
+                        .to_string(),
+                ));
+            }
+            for pat in &ov.paths {
+                validate_override_path_pattern(pat)?;
+            }
+            total_entries = total_entries
+                .saturating_add(ov.disable.len())
+                .saturating_add(ov.severity_override.len());
+            for id in &ov.disable {
+                validate_policy_rule_id(id, "rules.overrides.disable")?;
+            }
+            for id in ov.severity_override.keys() {
+                validate_policy_rule_id(id, "rules.overrides.severity_override")?;
+            }
+        }
+        if total_entries > MAX_RULE_POLICY_ENTRIES {
+            return Err(CoreError::InvalidInput(format!(
+                "invalid `[rules]` policy: exceeds {MAX_RULE_POLICY_ENTRIES} total rule entries"
+            )));
+        }
+        Ok(())
+    }
+}
+
+fn check_rule_id_in_catalog(
+    rule_id: &str,
+    field: &str,
+    active_ids: &HashSet<&str>,
+    candidates: &[&str],
+) -> Result<(), CoreError> {
+    if active_ids.contains(rule_id) {
+        return Ok(());
+    }
+    let hint = crate::sanitize::suggest_closest_by(rule_id, candidates, 1, |in_len, _| {
+        if in_len >= 7 { 3 } else { 2 }
+    })
+    .map_or_else(String::new, |s| format!(" (did you mean `{s}`?)"));
+    Err(CoreError::InvalidInput(format!(
+        "unknown rule ID `{rule_id}` in `{field}`{hint}"
+    )))
+}
+
+fn check_disable_allowed(
+    rule_id: &str,
+    field: &str,
+    allow_critical_secrets: bool,
+    critical_secret_ids: &HashSet<&str>,
+) -> Result<(), CoreError> {
+    if !allow_critical_secrets && critical_secret_ids.contains(rule_id) {
+        return Err(CoreError::InvalidInput(format!(
+            "refusing to disable critical secret rule `{rule_id}` in `{field}` without `rules.allow_disable_critical_secrets = true`"
+        )));
+    }
+    Ok(())
+}
+
+/// Validates every rule ID referenced in `[rules]` against the active built-in + custom catalog
+/// and enforces the opt-in guard for disabling `Critical` secret rules.
+pub fn validate_rule_policy_against_catalog(
+    rules_cfg: &RulesSectionConfig,
+    active_rules: &[RuleMetadata],
+) -> Result<(), CoreError> {
+    if !rules_cfg.has_policy_rules() {
+        return Ok(());
+    }
+    let active_ids: HashSet<&str> = active_rules.iter().map(|r| r.id.as_str()).collect();
+    let candidates: Vec<&str> = active_rules.iter().map(|r| r.id.as_str()).collect();
+    let critical_secret_ids: HashSet<&str> = active_rules
+        .iter()
+        .filter(|r| r.engine == EngineKind::Secrets && r.severity == Severity::Critical)
+        .map(|r| r.id.as_str())
+        .collect();
+
+    for id in &rules_cfg.disable {
+        check_rule_id_in_catalog(id, "rules.disable", &active_ids, &candidates)?;
+        check_disable_allowed(
+            id,
+            "rules.disable",
+            rules_cfg.allow_disable_critical_secrets,
+            &critical_secret_ids,
+        )?;
+    }
+    for id in rules_cfg.severity_override.keys() {
+        check_rule_id_in_catalog(id, "rules.severity_override", &active_ids, &candidates)?;
+    }
+    for ov in &rules_cfg.overrides {
+        for id in &ov.disable {
+            check_rule_id_in_catalog(id, "rules.overrides.disable", &active_ids, &candidates)?;
+            check_disable_allowed(
+                id,
+                "rules.overrides.disable",
+                rules_cfg.allow_disable_critical_secrets,
+                &critical_secret_ids,
+            )?;
+        }
+        for id in ov.severity_override.keys() {
+            check_rule_id_in_catalog(
+                id,
+                "rules.overrides.severity_override",
+                &active_ids,
+                &candidates,
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// Returns `true` when `rel_path` matches a normalized `[rules.overrides].paths` pattern.
+///
+/// Patterns containing `*` or `?` match segment-by-segment (`**` matches zero or more path
+/// segments); literal patterns match exact paths or directory prefixes on `/` boundaries.
+#[must_use]
+pub fn rule_override_path_matches(rel_path: &Path, raw_pattern: &str) -> bool {
+    let norm_path = normalize_policy_path(&rel_path.to_string_lossy());
+    let norm_pat = normalize_policy_path(raw_pattern);
+    if norm_pat.is_empty() {
+        return false;
+    }
+    if !norm_pat.contains(['*', '?']) {
+        return norm_path == norm_pat
+            || norm_path
+                .strip_prefix(&norm_pat)
+                .is_some_and(|rest| rest.starts_with('/'));
+    }
+    let path_segs: Vec<&str> = norm_path.split('/').filter(|s| !s.is_empty()).collect();
+    let glob_segs: Vec<&str> = norm_pat.split('/').filter(|s| !s.is_empty()).collect();
+    let mut dp = vec![false; path_segs.len() + 1];
+    if let Some(first) = dp.first_mut() {
+        *first = true;
+    }
+    for pat_seg in glob_segs {
+        let mut next = vec![false; path_segs.len() + 1];
+        if pat_seg == "**" {
+            if let Some(slot) = next.first_mut() {
+                *slot = dp.first().copied().unwrap_or(false);
+            }
+            for j in 0..path_segs.len() {
+                let matched = dp.get(j + 1).copied().unwrap_or(false)
+                    || next.get(j).copied().unwrap_or(false);
+                if let Some(slot) = next.get_mut(j + 1) {
+                    *slot = matched;
+                }
+            }
+        } else {
+            for (j, path_seg) in path_segs.iter().enumerate() {
+                let matched = dp.get(j).copied().unwrap_or(false)
+                    && crate::privacy::match_package_glob(pat_seg, path_seg);
+                if let Some(slot) = next.get_mut(j + 1) {
+                    *slot = matched;
+                }
+            }
+        }
+        dp = next;
+    }
+    dp.last().copied().unwrap_or(false)
+}
+
+/// Applies `[rules]` `disable`, `severity_override`, and path-scoped `[[rules.overrides]]`
+/// policies to collected findings, returning the kept findings and audit counts.
+///
+/// # Examples
+///
+/// ```
+/// use std::path::PathBuf;
+/// use uirapia_core::{
+///     Confidence, EngineKind, Finding, RulesSectionConfig, Severity, SourcePosition,
+///     apply_rule_policy,
+/// };
+///
+/// let f = Finding::new(
+///     "UIRAPIA-PY-001".to_string(),
+///     EngineKind::Sast,
+///     Severity::High,
+///     Confidence::High,
+///     "shell=True".to_string(),
+///     PathBuf::from("app.py"),
+///     SourcePosition::one(),
+///     "1".repeat(64),
+/// );
+/// let mut cfg = RulesSectionConfig::default();
+/// cfg.severity_override.insert("UIRAPIA-PY-001".to_string(), Severity::Low);
+/// let (out, audit) = apply_rule_policy(vec![f], &cfg);
+/// assert_eq!(out.first().map(|x| x.severity), Some(Severity::Low));
+/// assert_eq!(audit.severity_overridden_count, 1);
+/// assert_eq!(audit.disabled_count, 0);
+/// ```
+#[must_use]
+pub fn apply_rule_policy(
+    findings: Vec<Finding>,
+    rules_cfg: &RulesSectionConfig,
+) -> (Vec<Finding>, RulePolicyAudit) {
+    if !rules_cfg.has_policy_rules() {
+        return (findings, RulePolicyAudit::default());
+    }
+    let mut audit = RulePolicyAudit::default();
+    let mut kept = Vec::with_capacity(findings.len());
+    for mut finding in findings {
+        let mut disabled = rules_cfg.disable.iter().any(|id| id == &finding.rule_id);
+        let mut target_sev = rules_cfg.severity_override.get(&finding.rule_id).copied();
+        for ov in &rules_cfg.overrides {
+            if !ov
+                .paths
+                .iter()
+                .any(|pat| rule_override_path_matches(&finding.path, pat))
+            {
+                continue;
+            }
+            if ov.disable.iter().any(|id| id == &finding.rule_id) {
+                disabled = true;
+            }
+            if let Some(&sev) = ov.severity_override.get(&finding.rule_id) {
+                target_sev = Some(sev);
+            }
+        }
+        if disabled {
+            audit.disabled_count += 1;
+            continue;
+        }
+        if let Some(new_sev) = target_sev
+            && new_sev != finding.severity
+        {
+            finding.severity = new_sev;
+            audit.severity_overridden_count += 1;
+        }
+        kept.push(finding);
+    }
+    (kept, audit)
 }
 
 /// Offline `OSV` advisory freshness gate and outbound sync privacy policy configuration
@@ -241,6 +603,7 @@ impl UirapiaConfig {
                 crate::chains::MAX_ATTACK_CHAINS_CAP
             )));
         }
+        self.rules.validate()?;
         let _ = crate::privacy::OsvPrivacyPolicy::from_advisories_config(&self.advisories)?;
         Ok(())
     }
@@ -530,5 +893,267 @@ respect_goprivate = true
                 "expected rejection for:\n{bad}"
             );
         }
+    }
+
+    #[test]
+    fn rules_policy_validation_glob_matching_and_application() {
+        let valid = parse_uirapia_config_toml(
+            r#"
+[rules]
+allow_disable_critical_secrets = false
+disable = ["UIRAPIA-DOCKER-002"]
+severity_override = { UIRAPIA-PY-001 = "medium" }
+
+[[rules.overrides]]
+paths = ["tests/**/*.py", "fixtures"]
+disable = ["UIRAPIA-JS-001"]
+severity_override = { UIRAPIA-PY-001 = "low" }
+"#,
+        );
+        assert!(valid.is_ok(), "got {valid:?}");
+        let Ok(cfg) = valid else {
+            return;
+        };
+        assert!(cfg.rules.has_policy_rules());
+
+        assert!(rule_override_path_matches(
+            Path::new("tests/a.py"),
+            "tests/**/*.py"
+        ));
+        assert!(rule_override_path_matches(
+            Path::new("tests/sub/dir/a.py"),
+            "./tests/**/*.py"
+        ));
+        assert!(!rule_override_path_matches(
+            Path::new("tests/sub/a.py"),
+            "tests/*.py"
+        ));
+        assert!(rule_override_path_matches(
+            Path::new("fixtures/a.yml"),
+            "fixtures/"
+        ));
+        assert!(!rule_override_path_matches(
+            Path::new("fixtures_extra/a.yml"),
+            "fixtures"
+        ));
+        assert!(rule_override_path_matches(Path::new("a\\b.py"), "a/b.py"));
+        assert!(!rule_override_path_matches(Path::new("a.py"), "  "));
+
+        for bad in [
+            "[rules]\ndisable = [\"\"]\n".to_string(),
+            "[rules]\ndisable = [\"bad rule\"]\n".to_string(),
+            format!(
+                "[rules]\ndisable = [\"{}\"]\n",
+                "A".repeat(MAX_RULE_ID_BYTES + 1)
+            ),
+            "[rules]\nseverity_override = { \"bad/id\" = \"low\" }\n".to_string(),
+            "[[rules.overrides]]\npaths = []\ndisable = [\"R\"]\n".to_string(),
+            "[[rules.overrides]]\npaths = [\"tests\"]\n".to_string(),
+            "[[rules.overrides]]\npaths = [\"../outside\"]\ndisable = [\"R\"]\n".to_string(),
+            "[[rules.overrides]]\npaths = [\"  \"]\ndisable = [\"R\"]\n".to_string(),
+            "[[rules.overrides]]\npaths = [\"a\\tb\"]\ndisable = [\"R\"]\n".to_string(),
+            "[[rules.overrides]]\npaths = [\"*/*/*/*/*/*/*/*/*\"]\ndisable = [\"R\"]\n".to_string(),
+            format!(
+                "[[rules.overrides]]\npaths = [\"{}\"]\ndisable = [\"R\"]\n",
+                "a".repeat(MAX_OVERRIDE_PATH_BYTES + 1)
+            ),
+            format!(
+                "[rules]\ndisable = [{}]\n",
+                (0..=MAX_RULE_POLICY_ENTRIES)
+                    .map(|i| format!("\"R-{i}\""))
+                    .collect::<Vec<_>>()
+                    .join(",")
+            ),
+            "[[rules.overrides]]\npaths = [\"a\"]\ndisable = [\"R\"]\n"
+                .repeat(MAX_RULE_OVERRIDES + 1),
+        ] {
+            assert!(
+                parse_uirapia_config_toml(&bad).is_err(),
+                "expected rejection for:\n{bad}"
+            );
+        }
+    }
+
+    #[test]
+    fn rules_policy_catalog_validation_and_application() {
+        let cfg = parse_uirapia_config_toml(
+            r#"
+[rules]
+allow_disable_critical_secrets = false
+disable = ["UIRAPIA-DOCKER-002"]
+severity_override = { UIRAPIA-PY-001 = "medium" }
+
+[[rules.overrides]]
+paths = ["tests/**/*.py", "fixtures"]
+disable = ["UIRAPIA-JS-001"]
+severity_override = { UIRAPIA-PY-001 = "low" }
+"#,
+        )
+        .ok()
+        .unwrap_or_default();
+        let mk_rule = |id: &str, engine: EngineKind, severity: Severity, cwe: u32| RuleMetadata {
+            id: id.to_string(),
+            engine,
+            languages: vec!["*".to_string()],
+            severity,
+            confidence: crate::model::Confidence::High,
+            cwe: crate::model::CweId::new(cwe),
+            owasp: None,
+            message: "m".to_string(),
+            remediation: "r".to_string(),
+            references: Vec::new(),
+        };
+        let catalog = vec![
+            mk_rule("UIRAPIA-PY-001", EngineKind::Sast, Severity::High, 78),
+            mk_rule("UIRAPIA-JS-001", EngineKind::Sast, Severity::High, 95),
+            mk_rule("UIRAPIA-DOCKER-002", EngineKind::Iac, Severity::Medium, 250),
+            mk_rule(
+                "UIRAPIA-SEC-001",
+                EngineKind::Secrets,
+                Severity::Critical,
+                798,
+            ),
+        ];
+        assert!(validate_rule_policy_against_catalog(&cfg.rules, &catalog).is_ok());
+
+        let typo_cfg = parse_uirapia_config_toml("[rules]\ndisable = [\"UIRAPIA-PY-01\"]\n")
+            .ok()
+            .unwrap_or_default();
+        let typo_err = validate_rule_policy_against_catalog(&typo_cfg.rules, &catalog).err();
+        assert!(matches!(
+            typo_err,
+            Some(CoreError::InvalidInput(m)) if m.contains("did you mean `UIRAPIA-PY-001`")
+        ));
+
+        let sec_cfg = parse_uirapia_config_toml("[rules]\ndisable = [\"UIRAPIA-SEC-001\"]\n")
+            .ok()
+            .unwrap_or_default();
+        assert!(matches!(
+            validate_rule_policy_against_catalog(&sec_cfg.rules, &catalog).err(),
+            Some(CoreError::InvalidInput(m)) if m.contains("allow_disable_critical_secrets")
+        ));
+
+        let sec_ok = parse_uirapia_config_toml(
+            "[rules]\nallow_disable_critical_secrets = true\ndisable = [\"UIRAPIA-SEC-001\"]\n",
+        )
+        .ok()
+        .unwrap_or_default();
+        assert!(validate_rule_policy_against_catalog(&sec_ok.rules, &catalog).is_ok());
+
+        let mk_f = |rule_id: &str, path: &str, sev: Severity| {
+            Finding::new(
+                rule_id.to_string(),
+                EngineKind::Sast,
+                sev,
+                crate::model::Confidence::High,
+                "m".to_string(),
+                std::path::PathBuf::from(path),
+                crate::model::SourcePosition::one(),
+                "a".repeat(64),
+            )
+        };
+        let (kept, audit) = apply_rule_policy(
+            vec![
+                mk_f("UIRAPIA-DOCKER-002", "Dockerfile", Severity::Medium),
+                mk_f("UIRAPIA-PY-001", "src/app.py", Severity::High),
+                mk_f("UIRAPIA-PY-001", "tests/unit/t.py", Severity::High),
+                mk_f("UIRAPIA-JS-001", "tests/unit/t.py", Severity::High),
+                mk_f("UIRAPIA-PY-001", "src/same.py", Severity::Medium),
+            ],
+            &cfg.rules,
+        );
+        assert_eq!(audit.disabled_count, 2);
+        assert_eq!(audit.severity_overridden_count, 2);
+        assert_eq!(
+            kept.iter().map(|f| f.severity).collect::<Vec<_>>(),
+            vec![Severity::Medium, Severity::Low, Severity::Medium]
+        );
+    }
+
+    #[test]
+    fn rules_policy_exact_boundaries_and_non_critical_secrets() {
+        assert!(!RulesSectionConfig::default().has_policy_rules());
+        let ov_only = parse_uirapia_config_toml(
+            "[[rules.overrides]]\npaths = [\"tests\"]\nseverity_override = { R = \"low\" }\n",
+        );
+        assert!(ov_only.is_ok_and(|c| c.rules.has_policy_rules()));
+
+        let exact_id = format!(
+            "[rules]\ndisable = [\"{}\"]\n",
+            "A".repeat(MAX_RULE_ID_BYTES)
+        );
+        assert!(parse_uirapia_config_toml(&exact_id).is_ok());
+
+        let exact_path = format!(
+            "[[rules.overrides]]\npaths = [\"{}\"]\ndisable = [\"R\"]\n",
+            "a".repeat(MAX_OVERRIDE_PATH_BYTES)
+        );
+        assert!(parse_uirapia_config_toml(&exact_path).is_ok());
+
+        let exact_wildcards =
+            "[[rules.overrides]]\npaths = [\"*/*/*/*/*/*/*/*\"]\ndisable = [\"R\"]\n";
+        assert!(parse_uirapia_config_toml(exact_wildcards).is_ok());
+
+        let exact_overrides =
+            "[[rules.overrides]]\npaths = [\"a\"]\ndisable = [\"R\"]\n".repeat(MAX_RULE_OVERRIDES);
+        assert!(parse_uirapia_config_toml(&exact_overrides).is_ok());
+
+        let ok_paths = (0..MAX_OVERRIDE_PATHS)
+            .map(|i| format!("\"p{i}\""))
+            .collect::<Vec<_>>()
+            .join(",");
+        assert!(
+            parse_uirapia_config_toml(&format!(
+                "[[rules.overrides]]\npaths = [{ok_paths}]\ndisable = [\"R\"]\n"
+            ))
+            .is_ok()
+        );
+        let too_many_paths = (0..=MAX_OVERRIDE_PATHS)
+            .map(|i| format!("\"p{i}\""))
+            .collect::<Vec<_>>()
+            .join(",");
+        assert!(
+            parse_uirapia_config_toml(&format!(
+                "[[rules.overrides]]\npaths = [{too_many_paths}]\ndisable = [\"R\"]\n"
+            ))
+            .is_err()
+        );
+
+        let exact_entries = (0..MAX_RULE_POLICY_ENTRIES)
+            .map(|i| format!("\"R-{i}\""))
+            .collect::<Vec<_>>()
+            .join(",");
+        assert!(
+            parse_uirapia_config_toml(&format!("[rules]\ndisable = [{exact_entries}]\n")).is_ok()
+        );
+
+        // Distance-3 typo on a >=7 char ID must suggest; High (non-Critical) secret may be disabled.
+        let mk_rule = |id: &str, engine: EngineKind, severity: Severity, cwe: u32| RuleMetadata {
+            id: id.to_string(),
+            engine,
+            languages: vec!["*".to_string()],
+            severity,
+            confidence: crate::model::Confidence::High,
+            cwe: crate::model::CweId::new(cwe),
+            owasp: None,
+            message: "m".to_string(),
+            remediation: "r".to_string(),
+            references: Vec::new(),
+        };
+        let catalog = vec![
+            mk_rule("UIRAPIA-PY-001", EngineKind::Sast, Severity::High, 78),
+            mk_rule("UIRAPIA-SEC-004", EngineKind::Secrets, Severity::High, 798),
+        ];
+        let dist3_cfg = parse_uirapia_config_toml("[rules]\ndisable = [\"UIRAPIA-PY-XXX\"]\n")
+            .ok()
+            .unwrap_or_default();
+        assert!(matches!(
+            validate_rule_policy_against_catalog(&dist3_cfg.rules, &catalog).err(),
+            Some(CoreError::InvalidInput(m)) if m.contains("did you mean `UIRAPIA-PY-001`")
+        ));
+        let high_sec = parse_uirapia_config_toml("[rules]\ndisable = [\"UIRAPIA-SEC-004\"]\n")
+            .ok()
+            .unwrap_or_default();
+        assert!(validate_rule_policy_against_catalog(&high_sec.rules, &catalog).is_ok());
     }
 }

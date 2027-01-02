@@ -11,11 +11,12 @@ use rayon::prelude::*;
 use uirapia_core::{
     AttackChain, Baseline, ChainCorrelationConfig, ChainScopeMode, ContextSectionConfig,
     DEFAULT_MAX_ADVISORY_AGE_HOURS, DEFAULT_MAX_ATTACK_CHAINS, Finding, GitHistoryMode,
-    RuleMetadata, SbomComponent, SbomExternalReference, SbomReport, SbomService,
+    RuleMetadata, RulePolicyAudit, SbomComponent, SbomExternalReference, SbomReport, SbomService,
     ScanAdvisoriesStatus, ScannedFile, Severity, SsvcDecision, SuppressedFinding, UirapiaConfig,
-    VexAuthority, VexPolicy, WalkConfig, apply_ssvc_assessment, apply_ssvc_assessments,
-    correlate_attack_chains, discover_workspace_candidates, first_line_exceeding_bytes,
-    load_scanned_file, sort_findings_deterministic,
+    VexAuthority, VexPolicy, WalkConfig, apply_rule_policy, apply_ssvc_assessment,
+    apply_ssvc_assessments, correlate_attack_chains, discover_workspace_candidates,
+    first_line_exceeding_bytes, load_scanned_file, sort_findings_deterministic,
+    validate_rule_policy_against_catalog,
 };
 use uirapia_iac::{
     AibomExtraction, extract_aibom_from_file, extract_aibom_from_weight_file,
@@ -146,6 +147,7 @@ pub(crate) struct ScanReport {
     pub(crate) effective_max_line_bytes: Option<u64>,
     pub(crate) skipped_long_line_files: Vec<SkippedLongLineFile>,
     pub(crate) slow_files: Vec<SlowFileTiming>,
+    pub(crate) rule_policy_audit: RulePolicyAudit,
 }
 
 /// Output returned by [`generate_workspace_sbom`].
@@ -1129,6 +1131,8 @@ pub(crate) fn execute_scan(inv: &ScanInvocation) -> Result<ScanReport, ScanError
         Some(&prep.repo_cfg),
         &inv.custom_rule_paths,
     )?;
+    validate_rule_policy_against_catalog(&prep.repo_cfg.rules, &active_rules)
+        .map_err(|e| ScanError::ConfigOrInput(e.to_string()))?;
     let (advisories_status, preloaded_advisories) = evaluate_scan_advisories_gate(inv, &prep)?;
 
     let diff_reach_cfg = inv.diff_ref.is_some().then(|| {
@@ -1167,6 +1171,7 @@ pub(crate) fn execute_scan(inv: &ScanInvocation) -> Result<ScanReport, ScanError
             prep.single_file_rel,
         )?;
     all_findings.extend(history_findings);
+    let (all_findings, rule_policy_audit) = apply_rule_policy(all_findings, &prep.repo_cfg.rules);
 
     let (mut finalized, vex_policy) = finalize_with_vex_and_ssvc(
         all_findings,
@@ -1199,6 +1204,7 @@ pub(crate) fn execute_scan(inv: &ScanInvocation) -> Result<ScanReport, ScanError
         effective_max_line_bytes,
         skipped_long_line_files,
         slow_files,
+        rule_policy_audit,
     })
 }
 

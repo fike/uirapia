@@ -536,6 +536,11 @@ impl LspDocumentScanner {
                 &snapshot.advisories,
             ));
         }
+        let out = if let Some(cfg) = snapshot.config.as_ref() {
+            uirapia_core::apply_rule_policy(out, &cfg.rules).0
+        } else {
+            out
+        };
         let mut finalized = finalize_findings(out, snapshot.baseline.as_ref()).findings;
         let context = snapshot
             .config

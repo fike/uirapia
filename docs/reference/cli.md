@@ -19,6 +19,7 @@
 | `uirapia init [PATH] [--agents] [--force]` | Generate starter `uirapia.toml` and (with `--agents`) install the 6 Apache-2.0 AppSec skills (`.agents/skills/`) and read-only reviewer subagent (`.agents/subagents/uirapia-appsec-reviewer.md`). Existing regular files are preserved with a `stderr` notice unless `--force` is passed. |
 | `uirapia completions <SHELL>` | Emit zero-dependency shell completions to `stdout` for `bash`, `zsh`, `fish`, `powershell`, or `elvish` ([Shell Completions](#shell-completions-uirapia-completions)). |
 | `uirapia diff <OLD.sarif> <NEW.sarif>` | Compare two `SARIF 2.1.0` snapshots offline (`uirapia/v2` + `v1` fallback fingerprints) and gate on newly introduced findings ([SARIF Snapshot Diff](#sarif-snapshot-diff-uirapia-diff)). |
+| `uirapia doctor [PATH] [OPTIONS]` | Run offline diagnostics for `uirapia.toml`, `git`, advisory cache health, `SHA-256` plugins, and environment variables ([Environment Diagnostics](#environment-diagnostics-uirapia-doctor)). |
 | `uirapia version` (`-V`, `--version`) | Print `uirapia` version and exit `0`. |
 | `uirapia help` (`-h`, `--help`) | Print CLI usage help and exit `0`. |
 
@@ -130,6 +131,19 @@ uirapia diff base.sarif head.sarif --format sarif -o new-only.sarif
 - Matches active (unsuppressed) results across all non-empty `partialFingerprints` values (`uirapia/v2`, `uirapia/v1` fallback, and third-party fingerprints), falling back to `(rule_id, location, normalized message)` for unfingerprinted results.
 - Supports `--format|-f <text|json|sarif>`, `--fail-on <info|low|medium|high|critical>` (default `high`), `--include-resolved`, `-o|--output <FILE|->`, `--color <auto|always|never>`, and `--`.
 - Emits `uirapia diff: <N> new, <R> resolved, <U> unchanged (<B> >= <SEV>)` to `stderr`, returning exit `1` when any newly introduced finding meets or exceeds `--fail-on`.
+
+## Environment Diagnostics (`uirapia doctor`)
+
+Run a single zero-network diagnostic pass over a workspace or CI runner before scanning:
+
+```bash
+uirapia doctor .
+uirapia doctor . --format json --strict -o doctor.json
+```
+
+- Checks `uirapia.toml` schema validity, `git` binary/version and `.git` presence, advisory cache freshness/corruption/future-`mtime` (honoring `--advisory-db`), trusted plugin directory permissions and `SHA-256` digests (honoring `--plugin-dir` / `UIRAPIA_PLUGIN_DIR`), and recognized environment settings (`NO_COLOR`, `TERM`, `RAYON_NUM_THREADS`, `UIRAPIA_PLUGIN_PASS_ENV`).
+- Supports `--format|-f <text|json>`, `--strict`, `--advisory-db <FILE>`, `--plugin-dir <DIR>`, `-o|--output <FILE|->`, `--color <auto|always|never>`, and `--`.
+- Exits `0` when healthy (or warnings without `--strict`), `1` on errors (or warnings with `--strict`), and `2` on invalid CLI invocation or non-directory target with empty `stdout`.
 
 ## Configuration (`uirapia.toml`)
 

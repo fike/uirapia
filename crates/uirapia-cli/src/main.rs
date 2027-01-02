@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Uirapia single-binary CLI (`scan`, `image`, `sbom`, `advisories`, `plugin`, `rules`, `merge`, `diff`, `mcp`, `lsp`, `init`, `completions`).
+//! Uirapia single-binary CLI (`scan`, `image`, `sbom`, `advisories`, `plugin`, `rules`, `merge`, `diff`, `doctor`, `mcp`, `lsp`, `init`, `completions`).
 //!
 //! Stream hygiene: structured outputs (`json`, `sarif`, `cyclonedx`, `openvex`, `text` report)
 //! go to `stdout`; progress summaries and errors go to `stderr`; honors `NO_COLOR`, `TERM=dumb`,
@@ -10,6 +10,7 @@ mod advisories_cmd;
 mod cli_args;
 mod completions_cmd;
 mod diff_cmd;
+mod doctor_cmd;
 mod image_cmd;
 mod init_cmd;
 mod io_out;
@@ -59,6 +60,7 @@ pub(crate) const TOP_LEVEL_COMMANDS: &[&str] = &[
     "rules",
     "merge",
     "diff",
+    "doctor",
     "mcp",
     "lsp",
     "init",
@@ -155,6 +157,7 @@ COMMANDS:
     rules [explain|OPTIONS]   List or explain built-in and custom YAML detection rules
     merge <SARIF...>          Deduplicate and merge multiple SARIF 2.1.0 reports
     diff <OLD> <NEW>          Compare two SARIF 2.1.0 snapshots offline and gate on new findings
+    doctor [PATH] [OPTIONS]   Run offline diagnostics for config, git, advisories, plugins, and env
     mcp                       Start Model Context Protocol (MCP) JSON-RPC server over stdio
     lsp                       Start Language Server Protocol (LSP) server over stdio
     init [PATH] [OPTIONS]     Create uirapia.toml and optionally install AppSec Agent Skills & reviewer
@@ -1495,6 +1498,7 @@ fn dispatch_help(rest: &[String]) -> Result<ExitCode, CliError> {
         "rules" => cmd_rules(&help_args),
         "merge" => cmd_merge(&help_args),
         "diff" => diff_cmd::cmd_diff(&help_args),
+        "doctor" => doctor_cmd::cmd_doctor(&help_args),
         "init" => cmd_init(&help_args),
         "completions" => completions_cmd::cmd_completions(&help_args),
         "mcp" => cmd_mcp(&help_args),
@@ -1535,6 +1539,7 @@ fn dispatch() -> Result<ExitCode, CliError> {
         "rules" => cmd_rules(rest),
         "merge" => cmd_merge(rest),
         "diff" => diff_cmd::cmd_diff(rest),
+        "doctor" => doctor_cmd::cmd_doctor(rest),
         "init" => cmd_init(rest),
         "completions" => completions_cmd::cmd_completions(rest),
         "mcp" => cmd_mcp(rest),

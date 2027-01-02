@@ -12,6 +12,7 @@ use std::process::ExitCode;
 use crate::advisories_cmd::{ADVISORIES_STATUS_KNOWN_FLAGS, ADVISORIES_SYNC_KNOWN_FLAGS};
 use crate::cli_args::{format_invalid_value, format_unknown_option, has_help_flag};
 use crate::diff_cmd::DIFF_KNOWN_FLAGS;
+use crate::doctor_cmd::DOCTOR_KNOWN_FLAGS;
 use crate::image_cmd::IMAGE_KNOWN_FLAGS;
 use crate::plugin_cmd::{
     PLUGIN_LIST_KNOWN_FLAGS, PLUGIN_RUN_KNOWN_FLAGS, PLUGIN_TARGET_KNOWN_FLAGS,
@@ -205,6 +206,12 @@ const COMMAND_SPECS: &[CommandSpec] = &[
         name: "diff",
         summary: "Compare two SARIF 2.1.0 snapshots",
         flags: DIFF_KNOWN_FLAGS,
+        subcommands: &[],
+    },
+    CommandSpec {
+        name: "doctor",
+        summary: "Run offline workspace and environment diagnostics",
+        flags: DOCTOR_KNOWN_FLAGS,
         subcommands: &[],
     },
     CommandSpec {

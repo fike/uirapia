@@ -91,7 +91,8 @@ jobs:
                   assert sha_re.search(step["uses"]), f"action.yml step {idx} uses unpinned action: {step['uses']}"
               if "run" in step:
                   script = step["run"]
-                  assert "${{" not in script, f"action.yml step {idx} interpolates expression inside run:"
+                  expr_open = "$" + "{{"
+                  assert expr_open not in script, f"action.yml step {idx} interpolates expression inside run:"
                   with tempfile.NamedTemporaryFile("w", suffix=".sh", delete=False) as tf:
                       tf.write(script)
                       tmp_path = tf.name

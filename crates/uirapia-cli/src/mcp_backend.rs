@@ -184,6 +184,7 @@ impl McpBackend for UirapiaMcpEngine {
             max_advisory_age_hours: None,
             max_line_bytes_override: None,
             slow_files_ms: None,
+            ignore_inline_suppressions: crate::scan_engine::InlineSuppressionMode::Honor,
         };
         execute_scan(&inv)
             .map(scan_report_to_mcp_outcome)

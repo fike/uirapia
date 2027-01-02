@@ -16,6 +16,7 @@ mod purl;
 mod sanitize;
 mod sbom;
 mod ssvc;
+mod suppression;
 mod text;
 pub mod vex;
 mod walker;
@@ -85,6 +86,10 @@ pub use sbom::{
 pub use ssvc::{
     Bod2604Sla, SsvcAssessment, SsvcDecision, apply_ssvc_assessment, apply_ssvc_assessments,
     evaluate_cisa_ssvc_table, evaluate_finding_ssvc,
+};
+pub use suppression::{
+    InlineSuppression, MAX_INLINE_REASON_CHARS, MAX_INLINE_RULE_IDS_PER_COMMENT,
+    MIN_INLINE_REASON_CHARS, apply_inline_suppressions, parse_inline_suppressions,
 };
 pub use text::{
     LineIndex, apply_lsp_utf16_change, decode_text_bytes, first_line_exceeding_bytes,

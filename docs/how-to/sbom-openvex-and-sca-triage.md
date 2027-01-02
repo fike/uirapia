@@ -232,6 +232,19 @@ uirapia baseline audit . --baseline triage.openvex.json --prune
 
 Matching reuses the exact `uirapia/v2` + `v1` fallback fingerprint and `PURL` rules used during scanning, while honoring `uirapia.toml`, `--advisory-db`, and repeatable `--rules`.
 
+### Audited Inline Suppressions (`uirapia:ignore`)
+
+For narrowly scoped, reviewed exceptions directly beside the flagged line, use an explicit rule ID (or comma-separated list up to `16` IDs) and a non-empty justification separated by `--` (minimum `3` characters, capped at `256`):
+
+```javascript
+// uirapia:ignore UIRAPIA-JS-001 -- constant expression inside audited sandbox
+eval(sandboxCode);
+```
+
+- Supported comment markers: `//`, `#`, `-- ` (whitespace after `--`), `/* ... */`, and `<!-- ... -->` (quote-aware; string literals are ignored). Standalone comments suppress the next line; trailing comments suppress the same line.
+- **Fail-safe rejections:** Blanket ignores, `*` wildcards, malformed IDs, missing `--`, and reasons shorter than `3` characters leave the finding active. Secrets are never silenced without an explicit rule ID (e.g., `UIRAPIA-SEC-001`), and matched secret values are scrubbed from SARIF snippets and justifications.
+- **Audit visibility:** Suppressed items are omitted from `text`/`json` active findings, reported on `stderr` (`N suppressed (M inline)`), and exported in `SARIF 2.1.0` `suppressions[]` with `kind: "inSource"`, `status: "accepted"`, and `properties.comment_line`. Pass `--ignore-inline-suppressions` in strict CI pipelines to force all findings active.
+
 ---
 
 ## 5. Deduplicate Multiple SARIF Reports (`uirapia merge`)

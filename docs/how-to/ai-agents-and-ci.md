@@ -205,9 +205,11 @@ Any generic VS Code LSP client extension can launch Uirapia directly over `stdio
 
 ---
 
-## 4. GitHub Actions SARIF Code Scanning Pipeline
+## 4. GitHub Actions & Pre-Commit CI/CD
 
-Always pin third-party GitHub Actions to full 40-character commit SHAs (`UIRAPIA-GHA-001`) and verify the downloaded `uirapia` release tarball against `SHA256SUMS.txt` before executing it:
+### 4.1. Official Composite GitHub Action (`action.yml`)
+
+Always pin third-party GitHub Actions (including Uirapia itself) to full 40-character commit SHAs (`UIRAPIA-GHA-001`). Uirapia's root [`action.yml`](https://github.com/fike/uirapia/blob/main/action.yml) downloads the matching release archive for Linux, macOS, or Windows, verifies `SHA256SUMS.txt` (with `SHA256SUMS.macos.txt` fallback on macOS and optional keyless Sigstore `cosign verify-blob` checking), passes every workflow input strictly via `env:` (zero shell interpolation), and runs `uirapia scan`:
 
 ```yaml
 name: Uirapia Security Scan
@@ -223,36 +225,65 @@ permissions:
 jobs:
   appsec:
     runs-on: ubuntu-latest
-    env:
-      UIRAPIA_VERSION: v0.4.0
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Install verified Uirapia binary
-        run: |
-          ARCHIVE="uirapia-${UIRAPIA_VERSION}-x86_64-unknown-linux-gnu.tar.gz"
-          BASE="https://github.com/fike/uirapia/releases/download/${UIRAPIA_VERSION}"
-          curl -fsSLO "${BASE}/${ARCHIVE}"
-          curl -fsSLO "${BASE}/SHA256SUMS.txt"
-          sha256sum --check --ignore-missing SHA256SUMS.txt
-          tar -xzf "${ARCHIVE}"
-          sudo install -m 755 "uirapia-${UIRAPIA_VERSION}-x86_64-unknown-linux-gnu/uirapia" /usr/local/bin/uirapia
-          rm -rf "${ARCHIVE}" SHA256SUMS.txt "uirapia-${UIRAPIA_VERSION}-x86_64-unknown-linux-gnu"
-
-      - name: Sync live OSV, EPSS & CISA KEV advisories
-        run: uirapia advisories sync .
-
       - name: Run Uirapia SARIF scan
-        run: uirapia scan . --require-fresh-advisories --format sarif --fail-on high > uirapia.sarif
+        uses: fike/uirapia@<40-char-COMMIT_SHA> # replace with full commit SHA for your pinned release
+        with:
+          version: v0.4.0
+          path: .
+          format: sarif
+          sarif-file: uirapia.sarif
+          fail-on: high
+          sync-advisories: "true"
+          require-fresh-advisories: "true"
 
       - name: Upload SARIF to GitHub Code Scanning
         if: always()
-        uses: github/codeql-action/upload-sarif@915412ff23e8b7659517e607487dbeae018f2934 # v4.39.5
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
         with:
           sarif_file: uirapia.sarif
 ```
 
-To enforce org-specific custom YAML SAST rules or external `SHA-256`-pinned plugins alongside this pipeline, see [How-To: Custom YAML SAST Rules & Zero-Trust Plugins](./custom-rules-and-plugins.md).
+Key action inputs (`outputs`: `version`, `sarif-file`, `exit-code`):
+
+| Input | Default | Description |
+| :--- | :--- | :--- |
+| `version` | `latest` | Strict `SemVer` tag (`vX.Y.Z[-pre]`) or `latest`. |
+| `path` | `.` | Workspace-relative or absolute target path. |
+| `format` | `text` | `text`, `json`, or `sarif`. |
+| `fail-on` | `high` | Minimum severity threshold (`info`, `low`, `medium`, `high`, `critical`). |
+| `fail-on-ssvc` | `""` | Optional `SSVC v2.1` gate (`act`, `attend`, `track-star`). |
+| `diff` | `""` | Optional Git ref for diff-aware scanning (e.g. `origin/main`). |
+| `git-history` | `never` | Git history secret scan mode (`never`, `auto`, `always`, `true`, `false`). |
+| `rules` | `""` | Newline-separated custom YAML rule files/directories (repeated `--rules`). |
+| `vex` | `""` | Newline-separated OpenVEX/CSAF VEX files/directories (repeated `--vex`). |
+| `sarif-file` | `""` | Writes `SARIF 2.1.0` directly to this file (`--format sarif --output <file>`). |
+| `sync-advisories` | `false` | Runs `uirapia advisories sync` before scanning. |
+| `require-fresh-advisories` | `false` | Fails closed when advisory cache is missing or stale. |
+| `verify-cosign` | `false` | Verifies the checksum manifest using Sigstore `cosign verify-blob` (requires `cosign` on `PATH`). |
+
+*Manual / air-gapped alternative:* If your CI environment forbids composite actions, download the release tarball and `SHA256SUMS.txt` directly (see [Releases & Pre-Built Binaries](../reference/releases.md#2-pre-built-archives-v040)), verify with `sha256sum --check --ignore-missing SHA256SUMS.txt`, run `uirapia advisories sync .` + `uirapia scan . --require-fresh-advisories --format sarif --fail-on high > uirapia.sarif`, and upload with `github/codeql-action/upload-sarif`.
+
+### 4.2. Local `pre-commit` Hooks (`.pre-commit-hooks.yaml`)
+
+Install the verified `uirapia` binary on `PATH` (via `install.sh` or `cargo install uirapia --locked`), then add the official [`.pre-commit-hooks.yaml`](https://github.com/fike/uirapia/blob/main/.pre-commit-hooks.yaml) hooks to `.pre-commit-config.yaml` (using `language: system` and `pass_filenames: false` because `uirapia scan` takes a single workspace path):
+
+```yaml
+repos:
+  - repo: https://github.com/fike/uirapia
+    rev: v0.4.0 # pin to a release tag or commit SHA
+    hooks:
+      - id: uirapia-scan
+```
+
+Available hooks:
+- `uirapia-scan` (`pre-commit`): `uirapia scan . --diff HEAD --fail-on high`
+- `uirapia-scan-git-history` (`pre-push`, `manual`): `uirapia scan . --diff HEAD --git-history=auto --fail-on high`
+- `uirapia-scan-full` (`pre-push`, `manual`): `uirapia scan . --fail-on high`
+
+To enforce org-specific custom YAML SAST rules or external `SHA-256`-pinned plugins alongside these CI/CD gates, see [How-To: Custom YAML SAST Rules & Zero-Trust Plugins](./custom-rules-and-plugins.md).
 
 ---
 

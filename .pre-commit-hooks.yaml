@@ -1,0 +1,30 @@
+# SPDX-License-Identifier: Apache-2.0
+# Official pre-commit hook definitions for Uirapia (https://github.com/fike/uirapia).
+# Requires the `uirapia` binary on PATH (install via `install.sh` or `cargo install uirapia`).
+
+- id: uirapia-scan
+  name: Uirapia Security Scan (working diff)
+  description: Fast zero-network scan of the current diff against HEAD, blocking high/critical findings.
+  entry: uirapia scan . --diff HEAD --fail-on high
+  language: system
+  pass_filenames: false
+  always_run: true
+  stages: [pre-commit]
+
+- id: uirapia-scan-git-history
+  name: Uirapia Security Scan (diff + git history)
+  description: Scans the diff against HEAD plus commit history for leaked secrets (skips cleanly if .git is absent).
+  entry: uirapia scan . --diff HEAD --git-history=auto --fail-on high
+  language: system
+  pass_filenames: false
+  always_run: true
+  stages: [pre-push, manual]
+
+- id: uirapia-scan-full
+  name: Uirapia Security Scan (full workspace)
+  description: Full single-pass offline scan across SAST, Secrets, Reachable SCA, and IaC/MCP rules.
+  entry: uirapia scan . --fail-on high
+  language: system
+  pass_filenames: false
+  always_run: true
+  stages: [pre-push, manual]

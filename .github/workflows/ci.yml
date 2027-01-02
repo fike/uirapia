@@ -56,6 +56,75 @@ jobs:
           target/release/uirapia scan . --git-history=auto --fail-on high --format sarif > uirapia.sarif
       - name: Enforce < 20 MiB release binary budget (warn >= 18.5 MiB)
         run: cargo run --locked --package xtask -- check-binary-size target/release/uirapia
+      - name: Validate .pre-commit-hooks.yaml and action.yml
+        run: |
+          set -euo pipefail
+          python3 - <<'PY'
+          import pathlib, re, subprocess, tempfile, yaml
+
+          for name in (".pre-commit-hooks.yaml", "action.yml"):
+              head = "\n".join(pathlib.Path(name).read_text(encoding="utf-8").splitlines()[:5])
+              assert "SPDX-License-Identifier: Apache-2.0" in head, f"{name}: missing Apache-2.0 SPDX header"
+
+          hooks = yaml.safe_load(pathlib.Path(".pre-commit-hooks.yaml").read_text(encoding="utf-8"))
+          assert isinstance(hooks, list) and len(hooks) >= 1, ".pre-commit-hooks.yaml must be a non-empty list"
+          for hook in hooks:
+              assert isinstance(hook, dict), f"hook entry must be a mapping: {hook!r}"
+              for field in ("id", "name", "entry", "language"):
+                  assert hook.get(field), f"hook missing {field}: {hook!r}"
+              assert hook["language"] == "system", f"hook {hook['id']} must use language: system"
+              assert hook.get("pass_filenames") is False, f"hook {hook['id']} must set pass_filenames: false"
+              assert str(hook["entry"]).startswith("uirapia scan"), f"hook {hook['id']} entry must start with 'uirapia scan'"
+
+          action = yaml.safe_load(pathlib.Path("action.yml").read_text(encoding="utf-8"))
+          assert action["runs"]["using"] == "composite", "action.yml must use runs.using: composite"
+          required_inputs = {
+              "version", "path", "format", "fail-on", "fail-on-ssvc",
+              "diff", "git-history", "rules", "vex", "sarif-file",
+          }
+          missing = required_inputs - set(action.get("inputs", {}).keys())
+          assert not missing, f"action.yml missing required inputs: {sorted(missing)}"
+
+          sha_re = re.compile(r"@[0-9a-f]{40}$")
+          for idx, step in enumerate(action["runs"]["steps"]):
+              if "uses" in step:
+                  assert sha_re.search(step["uses"]), f"action.yml step {idx} uses unpinned action: {step['uses']}"
+              if "run" in step:
+                  script = step["run"]
+                  assert "${{" not in script, f"action.yml step {idx} interpolates expression inside run:"
+                  with tempfile.NamedTemporaryFile("w", suffix=".sh", delete=False) as tf:
+                      tf.write(script)
+                      tmp_path = tf.name
+                  try:
+                      subprocess.run(["bash", "-n", tmp_path], check=True)
+                  finally:
+                      pathlib.Path(tmp_path).unlink(missing_ok=True)
+          print(f"Validated {len(hooks)} pre-commit hook(s) and {len(action['runs']['steps'])} composite action step(s).")
+          PY
+          target/release/uirapia scan . --diff HEAD --fail-on high
+      - name: Prepare composite action smoke fixture
+        run: |
+          mkdir -p "$RUNNER_TEMP/action-smoke"
+          printf '# Smoke Test\n\nClean markdown fixture for composite action validation.\n' > "$RUNNER_TEMP/action-smoke/sample.md"
+      - name: Smoke-test composite action.yml
+        uses: ./
+        with:
+          version: v0.4.0
+          path: ${{ runner.temp }}/action-smoke
+          format: sarif
+          sarif-file: ${{ runner.temp }}/action-smoke.sarif
+          fail-on: high
+      - name: Assert composite action SARIF output
+        run: |
+          python3 - <<'PY'
+          import json, os, pathlib
+          sarif_path = pathlib.Path(os.environ["RUNNER_TEMP"]) / "action-smoke.sarif"
+          assert sarif_path.is_file(), f"missing {sarif_path}"
+          doc = json.loads(sarif_path.read_text(encoding="utf-8"))
+          assert doc.get("version") == "2.1.0", f"unexpected SARIF version: {doc.get('version')}"
+          assert isinstance(doc.get("runs"), list) and len(doc["runs"]) >= 1, "SARIF missing runs[]"
+          print(f"Composite action smoke test produced valid SARIF 2.1.0 ({sarif_path.stat().st_size} bytes).")
+          PY
       - name: Upload Uirapia SARIF to GitHub Code Scanning
         if: (success() || failure()) && hashFiles('uirapia.sarif') != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
         uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7

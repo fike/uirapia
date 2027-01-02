@@ -18,6 +18,7 @@
 | `uirapia lsp` | Start the JSON-RPC 2.0 Language Server Protocol (`Content-Length` stdio) server ([LSP Methods](#lsp-protocol-methods-uirapia-lsp)). |
 | `uirapia init [PATH] [--agents] [--force]` | Generate starter `uirapia.toml` and (with `--agents`) install the 6 Apache-2.0 AppSec skills (`.agents/skills/`) and read-only reviewer subagent (`.agents/subagents/uirapia-appsec-reviewer.md`). Existing regular files are preserved with a `stderr` notice unless `--force` is passed. |
 | `uirapia completions <SHELL>` | Emit zero-dependency shell completions to `stdout` for `bash`, `zsh`, `fish`, `powershell`, or `elvish` ([Shell Completions](#shell-completions-uirapia-completions)). |
+| `uirapia diff <OLD.sarif> <NEW.sarif>` | Compare two `SARIF 2.1.0` snapshots offline (`uirapia/v2` + `v1` fallback fingerprints) and gate on newly introduced findings ([SARIF Snapshot Diff](#sarif-snapshot-diff-uirapia-diff)). |
 | `uirapia version` (`-V`, `--version`) | Print `uirapia` version and exit `0`. |
 | `uirapia help` (`-h`, `--help`) | Print CLI usage help and exit `0`. |
 
@@ -115,6 +116,20 @@ uirapia completions fish | source            # Fish
 uirapia completions powershell | Invoke-Expression  # PowerShell
 eval (uirapia completions elvish | slurp)    # Elvish
 ```
+
+## SARIF Snapshot Diff (`uirapia diff`)
+
+Compare two `SARIF 2.1.0` reports offline without Git history (each capped at `MAX_SARIF_INPUT_BYTES = 64 MiB` via `read_bounded_regular_file`, refusing symlinks and failing closed with exit `2` and empty `stdout` on malformed inputs):
+
+```bash
+uirapia diff base.sarif head.sarif --format text --fail-on high
+uirapia diff base.sarif head.sarif --format json --include-resolved -o delta.json
+uirapia diff base.sarif head.sarif --format sarif -o new-only.sarif
+```
+
+- Matches active (unsuppressed) results across all non-empty `partialFingerprints` values (`uirapia/v2`, `uirapia/v1` fallback, and third-party fingerprints), falling back to `(rule_id, location, normalized message)` for unfingerprinted results.
+- Supports `--format|-f <text|json|sarif>`, `--fail-on <info|low|medium|high|critical>` (default `high`), `--include-resolved`, `-o|--output <FILE|->`, `--color <auto|always|never>`, and `--`.
+- Emits `uirapia diff: <N> new, <R> resolved, <U> unchanged (<B> >= <SEV>)` to `stderr`, returning exit `1` when any newly introduced finding meets or exceeds `--fail-on`.
 
 ## Configuration (`uirapia.toml`)
 

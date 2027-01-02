@@ -1257,6 +1257,204 @@ fn normalized_driver_identity(raw_name: &str) -> (String, String) {
     }
 }
 
+/// Result of comparing two OASIS SARIF 2.1.0 snapshots via [`diff_sarif_logs`].
+#[non_exhaustive]
+#[derive(Debug, Clone)]
+pub struct SarifDiffReport {
+    /// Active findings present in `new` whose identity keys did not match any active finding in `old`.
+    pub new_findings: Vec<Finding>,
+    /// Active findings present in `old` whose identity keys did not match any active finding in `new`.
+    pub resolved_findings: Vec<Finding>,
+    /// Count of active findings in `new` matching at least one identity key from `old`.
+    pub unchanged_count: usize,
+    /// Filtered SARIF 2.1.0 log containing only newly introduced active findings from `new`.
+    pub new_log: SarifLog,
+}
+
+fn extract_result_identity_keys(
+    res: &SarifResult,
+    rules: &[SarifReportingDescriptor],
+) -> Vec<String> {
+    let mut keys = Vec::new();
+    for raw in res.partial_fingerprints.values() {
+        let clean = sanitize_snippet(raw);
+        let trimmed = clean.trim();
+        if !trimmed.is_empty() {
+            let key = format!("fp:{trimmed}");
+            if !keys.contains(&key) {
+                keys.push(key);
+            }
+        }
+    }
+    if keys.is_empty() {
+        let effective_rule_id = resolve_result_rule_id(res, rules);
+        let loc_key = result_location_key(res);
+        let msg =
+            sanitize_text_with_limit(res.message.best_text().unwrap_or(""), SARIF_NOTE_MAX_CHARS);
+        let norm_msg = msg.split_whitespace().collect::<Vec<_>>().join(" ");
+        keys.push(format!("unfp:{effective_rule_id}|{loc_key}|{norm_msg}"));
+    }
+    keys
+}
+
+fn collect_active_identity_keys(log: &SarifLog) -> HashSet<String> {
+    let mut keys = HashSet::new();
+    for run in &log.runs {
+        for res in &run.results {
+            if !res.suppressions.is_empty() {
+                continue;
+            }
+            keys.extend(extract_result_identity_keys(res, &run.tool.driver.rules));
+        }
+    }
+    keys
+}
+
+/// Compares two OASIS SARIF 2.1.0 snapshots offline, identifying newly introduced and resolved
+/// active findings using all non-empty `partialFingerprints` (`uirapia/v2`, `uirapia/v1` fallback,
+/// and third-party fingerprints) with an unfingerprinted `(rule_id, location, message)` fallback.
+///
+/// Results carrying non-empty `suppressions[]` are treated as inactive on both sides, so
+/// unsuppressing an existing finding flags it as new and newly suppressing one marks it resolved.
+///
+/// # Examples
+///
+/// ```
+/// use std::path::PathBuf;
+/// use uirapia_core::{Confidence, EngineKind, Finding, Severity, SourcePosition};
+/// use uirapia_sarif::{diff_sarif_logs, findings_to_sarif};
+///
+/// let f1 = Finding::new(
+///     "UIRAPIA-PY-001".to_string(),
+///     EngineKind::Sast,
+///     Severity::High,
+///     Confidence::High,
+///     "Unsafe shell call".to_string(),
+///     PathBuf::from("app.py"),
+///     SourcePosition::one(),
+///     "1".repeat(64),
+/// );
+/// let f2 = Finding::new(
+///     "UIRAPIA-JS-001".to_string(),
+///     EngineKind::Sast,
+///     Severity::High,
+///     Confidence::High,
+///     "Unsafe eval".to_string(),
+///     PathBuf::from("app.js"),
+///     SourcePosition::one(),
+///     "2".repeat(64),
+/// );
+/// let old = findings_to_sarif(&[f1.clone()], &[], "0.4.0");
+/// let new = findings_to_sarif(&[f1, f2], &[], "0.4.0");
+/// let diff = diff_sarif_logs(&old, &new, "0.4.0");
+/// assert_eq!(diff.unchanged_count, 1);
+/// assert_eq!(diff.new_findings.len(), 1);
+/// assert_eq!(diff.resolved_findings.len(), 0);
+/// ```
+#[must_use]
+pub fn diff_sarif_logs(old: &SarifLog, new: &SarifLog, tool_version: &str) -> SarifDiffReport {
+    let old_keys = collect_active_identity_keys(old);
+
+    let mut new_keys: HashSet<String> = HashSet::new();
+    let mut new_findings = Vec::new();
+    let mut unchanged_count = 0usize;
+    let mut new_runs = Vec::with_capacity(new.runs.len());
+
+    for run in &new.runs {
+        let ctx = RunRuleContext::from_rules(&run.tool.driver.rules);
+        let mut rule_index_by_id: HashMap<&str, usize> = HashMap::new();
+        for (idx, rule) in run.tool.driver.rules.iter().enumerate() {
+            rule_index_by_id.entry(rule.id.as_str()).or_insert(idx);
+        }
+        let mut kept_results = Vec::new();
+
+        for res in &run.results {
+            if !res.suppressions.is_empty() {
+                continue;
+            }
+            let keys = extract_result_identity_keys(res, &run.tool.driver.rules);
+            let matched_old = keys.iter().any(|k| old_keys.contains(k));
+            new_keys.extend(keys);
+            if matched_old {
+                unchanged_count += 1;
+            } else {
+                new_findings.push(sarif_result_to_finding(res, &ctx));
+                let mut cloned = res.clone();
+                let effective_rule_id =
+                    resolve_result_rule_id(res, &run.tool.driver.rules).to_string();
+                if cloned
+                    .rule_id
+                    .as_deref()
+                    .is_none_or(|s| s.trim().is_empty())
+                    && effective_rule_id != "unknown-rule"
+                {
+                    cloned.rule_id = Some(effective_rule_id.clone());
+                }
+                if cloned.rule_index.is_some() {
+                    cloned.rule_index = rule_index_by_id.get(effective_rule_id.as_str()).copied();
+                }
+                kept_results.push(cloned);
+            }
+        }
+
+        new_runs.push(SarifRun {
+            tool: run.tool.clone(),
+            results: kept_results,
+            invocations: run.invocations.clone(),
+            extra: run.extra.clone(),
+        });
+    }
+
+    let mut resolved_findings = Vec::new();
+    for run in &old.runs {
+        let ctx = RunRuleContext::from_rules(&run.tool.driver.rules);
+        for res in &run.results {
+            if !res.suppressions.is_empty() {
+                continue;
+            }
+            let keys = extract_result_identity_keys(res, &run.tool.driver.rules);
+            if !keys.iter().any(|k| new_keys.contains(k)) {
+                resolved_findings.push(sarif_result_to_finding(res, &ctx));
+            }
+        }
+    }
+
+    uirapia_core::sort_findings_deterministic(&mut new_findings);
+    uirapia_core::sort_findings_deterministic(&mut resolved_findings);
+
+    if new_runs.is_empty() {
+        new_runs.push(SarifRun {
+            tool: SarifTool {
+                driver: SarifDriver {
+                    name: "Uirapia SARIF Diff".to_string(),
+                    version: Some(tool_version.to_string()),
+                    information_uri: Some("https://github.com/fike/uirapia".to_string()),
+                    rules: Vec::new(),
+                    extra: BTreeMap::new(),
+                },
+                extra: BTreeMap::new(),
+            },
+            results: Vec::new(),
+            invocations: Vec::new(),
+            extra: BTreeMap::new(),
+        });
+    }
+
+    let new_log = SarifLog {
+        schema: SARIF_SCHEMA_URL.to_string(),
+        version: SARIF_VERSION.to_string(),
+        runs: new_runs,
+        extra: new.extra.clone(),
+    };
+
+    SarifDiffReport {
+        new_findings,
+        resolved_findings,
+        unchanged_count,
+        new_log,
+    }
+}
+
 /// Deduplicates and merges multiple SARIF 2.1.0 logs while preserving per-driver rule namespaces
 /// and deep-merging `run.properties` (deduplicating `attack_chains` by `attack_chain_id`).
 ///
@@ -3100,5 +3298,301 @@ mod tests {
         f.dependency_scope = None;
         let res_none = finding_to_sarif_result_with_chains(&f, &HashMap::new());
         assert!(!res_none.properties.contains_key("dependency_scope"));
+    }
+
+    fn mk_sarif_result(
+        rule_id: Option<&str>,
+        rule_index: Option<usize>,
+        uri: &str,
+        line: usize,
+        msg: &str,
+        fps: &[(&str, &str)],
+        suppressed: bool,
+    ) -> SarifResult {
+        let mut partial_fingerprints = BTreeMap::new();
+        for (k, v) in fps {
+            partial_fingerprints.insert((*k).to_string(), (*v).to_string());
+        }
+        SarifResult {
+            rule_id: rule_id.map(str::to_string),
+            rule_index,
+            level: Some("error".to_string()),
+            message: SarifMessage::from_text(msg),
+            locations: vec![SarifLocation {
+                physical_location: Some(SarifPhysicalLocation {
+                    artifact_location: Some(SarifArtifactLocation {
+                        uri: Some(uri.to_string()),
+                        ..SarifArtifactLocation::default()
+                    }),
+                    region: Some(SarifRegion {
+                        start_line: Some(line),
+                        start_column: Some(1),
+                        ..SarifRegion::default()
+                    }),
+                    ..SarifPhysicalLocation::default()
+                }),
+                ..SarifLocation::default()
+            }],
+            suppressions: if suppressed {
+                vec![serde_json::json!({"kind": "external"})]
+            } else {
+                Vec::new()
+            },
+            partial_fingerprints,
+            ..SarifResult::default()
+        }
+    }
+
+    fn mk_sarif_log(rules: Vec<&str>, results: Vec<SarifResult>) -> SarifLog {
+        SarifLog {
+            schema: SARIF_SCHEMA_URL.to_string(),
+            version: SARIF_VERSION.to_string(),
+            runs: vec![SarifRun {
+                tool: SarifTool {
+                    driver: SarifDriver {
+                        name: "TestTool".to_string(),
+                        version: Some("1.0.0".to_string()),
+                        information_uri: None,
+                        rules: rules
+                            .into_iter()
+                            .map(|id| SarifReportingDescriptor {
+                                id: id.to_string(),
+                                ..SarifReportingDescriptor::default()
+                            })
+                            .collect(),
+                        extra: BTreeMap::new(),
+                    },
+                    extra: BTreeMap::new(),
+                },
+                results,
+                invocations: Vec::new(),
+                extra: BTreeMap::new(),
+            }],
+            extra: BTreeMap::new(),
+        }
+    }
+
+    #[test]
+    fn diff_sarif_logs_handles_v2_line_shift_v1_fallback_and_unchanged() {
+        let v2 = "a".repeat(64);
+        let v1 = "b".repeat(64);
+        let old_v2 = mk_sarif_log(
+            vec!["UIRAPIA-PY-001"],
+            vec![mk_sarif_result(
+                Some("UIRAPIA-PY-001"),
+                None,
+                "app.py",
+                10,
+                "shell",
+                &[("uirapia/v2", &v2)],
+                false,
+            )],
+        );
+        let new_shifted = mk_sarif_log(
+            vec!["UIRAPIA-PY-001"],
+            vec![mk_sarif_result(
+                Some("UIRAPIA-PY-001"),
+                None,
+                "app.py",
+                42,
+                "shell",
+                &[("uirapia/v2", &v2)],
+                false,
+            )],
+        );
+        let d_shift = diff_sarif_logs(&old_v2, &new_shifted, "0.4.0");
+        assert_eq!(d_shift.unchanged_count, 1);
+        assert_eq!(d_shift.new_findings.len(), 0);
+        assert_eq!(d_shift.resolved_findings.len(), 0);
+
+        let old_v1 = mk_sarif_log(
+            vec!["UIRAPIA-PY-001"],
+            vec![mk_sarif_result(
+                Some("UIRAPIA-PY-001"),
+                None,
+                "app.py",
+                10,
+                "shell",
+                &[("uirapia/v1", &v1)],
+                false,
+            )],
+        );
+        let new_v2_v1 = mk_sarif_log(
+            vec!["UIRAPIA-PY-001"],
+            vec![mk_sarif_result(
+                Some("UIRAPIA-PY-001"),
+                None,
+                "app.py",
+                20,
+                "shell",
+                &[("uirapia/v2", &v2), ("uirapia/v1", &v1)],
+                false,
+            )],
+        );
+        let d_fwd = diff_sarif_logs(&old_v1, &new_v2_v1, "0.4.0");
+        assert_eq!(d_fwd.unchanged_count, 1);
+        assert_eq!(d_fwd.new_findings.len(), 0);
+        assert_eq!(d_fwd.resolved_findings.len(), 0);
+
+        let d_rev = diff_sarif_logs(&new_v2_v1, &old_v1, "0.4.0");
+        assert_eq!(d_rev.unchanged_count, 1);
+        assert_eq!(d_rev.new_findings.len(), 0);
+        assert_eq!(d_rev.resolved_findings.len(), 0);
+    }
+
+    #[test]
+    fn diff_sarif_logs_handles_unfingerprinted_suppressions_rule_index_and_empty_runs() {
+        let old = mk_sarif_log(
+            vec!["R-OLD", "R-SUP"],
+            vec![
+                mk_sarif_result(
+                    Some("R-OLD"),
+                    None,
+                    "a.py",
+                    1,
+                    "alpha   beta",
+                    &[("uirapia/v2", "   ")],
+                    false,
+                ),
+                mk_sarif_result(
+                    Some("R-SUP"),
+                    None,
+                    "b.py",
+                    2,
+                    "was suppressed",
+                    &[("uirapia/v2", &"c".repeat(64))],
+                    true,
+                ),
+                mk_sarif_result(
+                    Some("R-OLD"),
+                    None,
+                    "gone.py",
+                    5,
+                    "resolved",
+                    &[("uirapia/v2", &"d".repeat(64))],
+                    false,
+                ),
+            ],
+        );
+        let new = mk_sarif_log(
+            vec!["R-OLD", "R-SUP"],
+            vec![
+                mk_sarif_result(Some("R-OLD"), None, "a.py", 1, "alpha beta", &[], false),
+                mk_sarif_result(
+                    None,
+                    Some(1),
+                    "b.py",
+                    2,
+                    "was suppressed",
+                    &[("uirapia/v2", &"c".repeat(64))],
+                    false,
+                ),
+                mk_sarif_result(
+                    Some("R-OLD"),
+                    None,
+                    "c.py",
+                    3,
+                    "newly suppressed",
+                    &[("uirapia/v2", &"e".repeat(64))],
+                    true,
+                ),
+            ],
+        );
+        let d = diff_sarif_logs(&old, &new, "0.4.0");
+        assert_eq!(d.unchanged_count, 1);
+        assert_eq!(d.new_findings.len(), 1);
+        assert_eq!(
+            d.new_findings.first().map(|f| f.rule_id.as_str()),
+            Some("R-SUP")
+        );
+        assert_eq!(d.resolved_findings.len(), 1);
+        assert_eq!(
+            d.resolved_findings.first().map(|f| f.rule_id.as_str()),
+            Some("R-OLD")
+        );
+        let kept = d.new_log.runs.first().and_then(|r| r.results.first());
+        assert_eq!(kept.and_then(|r| r.rule_id.as_deref()), Some("R-SUP"));
+        assert_eq!(kept.and_then(|r| r.rule_index), Some(1));
+    }
+
+    #[test]
+    fn diff_sarif_logs_handles_dup_fps_whitespace_rule_id_and_empty_runs() {
+        let old = mk_sarif_log(
+            vec!["R-OLD"],
+            vec![mk_sarif_result(
+                Some("R-OLD"),
+                None,
+                "gone.py",
+                5,
+                "resolved",
+                &[("uirapia/v2", &"d".repeat(64))],
+                false,
+            )],
+        );
+        // Duplicate fingerprint key in `partial_fingerprints` must still yield 1 match cleanly.
+        let dup_fp_res = mk_sarif_result(
+            Some("R-OLD"),
+            None,
+            "x.py",
+            1,
+            "dup",
+            &[
+                ("uirapia/v2", &"f".repeat(64)),
+                ("primaryLocationLineHash", &"f".repeat(64)),
+            ],
+            false,
+        );
+        assert_eq!(extract_result_identity_keys(&dup_fp_res, &[]).len(), 1);
+
+        // `rule_id` whitespace-only resolves from `rule_index`; empty `runs` builds fallback driver.
+        let ws_rule_new = mk_sarif_log(
+            vec!["R-IDX"],
+            vec![
+                mk_sarif_result(Some("   "), Some(0), "z.py", 9, "idx", &[], false),
+                mk_sarif_result(None, None, "u.py", 1, "unknown", &[], false),
+            ],
+        );
+        let empty = SarifLog {
+            schema: SARIF_SCHEMA_URL.to_string(),
+            version: SARIF_VERSION.to_string(),
+            runs: Vec::new(),
+            extra: BTreeMap::new(),
+        };
+        let d_ws = diff_sarif_logs(&empty, &ws_rule_new, "0.4.0");
+        assert_eq!(
+            d_ws.new_log
+                .runs
+                .first()
+                .and_then(|r| r.results.first())
+                .and_then(|r| r.rule_id.as_deref()),
+            Some("R-IDX")
+        );
+        assert_eq!(
+            d_ws.new_log
+                .runs
+                .first()
+                .and_then(|r| r.results.get(1))
+                .and_then(|r| r.rule_id.as_deref()),
+            None
+        );
+        let d_empty = diff_sarif_logs(&old, &empty, "0.4.0");
+        assert_eq!(
+            d_empty
+                .new_log
+                .runs
+                .first()
+                .map(|r| r.tool.driver.name.as_str()),
+            Some("Uirapia SARIF Diff")
+        );
+        assert_eq!(
+            d_empty
+                .new_log
+                .runs
+                .first()
+                .and_then(|r| r.tool.driver.version.as_deref()),
+            Some("0.4.0")
+        );
+        assert_eq!(d_empty.new_findings.len(), 0);
+        assert_eq!(d_empty.resolved_findings.len(), 1);
     }
 }

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Uirapia single-binary CLI (`scan`, `image`, `sbom`, `advisories`, `plugin`, `rules`, `merge`, `mcp`, `lsp`, `init`, `completions`).
+//! Uirapia single-binary CLI (`scan`, `image`, `sbom`, `advisories`, `plugin`, `rules`, `merge`, `diff`, `mcp`, `lsp`, `init`, `completions`).
 //!
 //! Stream hygiene: structured outputs (`json`, `sarif`, `cyclonedx`, `openvex`, `text` report)
 //! go to `stdout`; progress summaries and errors go to `stderr`; honors `NO_COLOR`, `TERM=dumb`,
@@ -9,6 +9,7 @@
 mod advisories_cmd;
 mod cli_args;
 mod completions_cmd;
+mod diff_cmd;
 mod image_cmd;
 mod init_cmd;
 mod io_out;
@@ -57,6 +58,7 @@ pub(crate) const TOP_LEVEL_COMMANDS: &[&str] = &[
     "plugin",
     "rules",
     "merge",
+    "diff",
     "mcp",
     "lsp",
     "init",
@@ -152,6 +154,7 @@ COMMANDS:
     plugin <SUBCMD>           Manage & run SHA-256 verified plugins (list, trust, verify, remove, run)
     rules [explain|OPTIONS]   List or explain built-in and custom YAML detection rules
     merge <SARIF...>          Deduplicate and merge multiple SARIF 2.1.0 reports
+    diff <OLD> <NEW>          Compare two SARIF 2.1.0 snapshots offline and gate on new findings
     mcp                       Start Model Context Protocol (MCP) JSON-RPC server over stdio
     lsp                       Start Language Server Protocol (LSP) server over stdio
     init [PATH] [OPTIONS]     Create uirapia.toml and optionally install AppSec Agent Skills & reviewer
@@ -326,7 +329,7 @@ pub(crate) enum CliError {
     Engine(String),
 }
 
-fn format_severity_badge(sev: Severity, color: bool) -> String {
+pub(crate) fn format_severity_badge(sev: Severity, color: bool) -> String {
     let label = sev.as_str().to_ascii_uppercase();
     if !color {
         return format!("[{label}]");
@@ -340,7 +343,7 @@ fn format_severity_badge(sev: Severity, color: bool) -> String {
     format!("{ansi}[{label}]\x1b[0m")
 }
 
-fn write_text_report_with_chains(
+pub(crate) fn write_text_report_with_chains(
     findings: &[Finding],
     attack_chains: &[uirapia_core::AttackChain],
     out: &mut dyn Write,
@@ -1491,6 +1494,7 @@ fn dispatch_help(rest: &[String]) -> Result<ExitCode, CliError> {
         "plugin" => plugin_cmd::cmd_plugin(&help_args),
         "rules" => cmd_rules(&help_args),
         "merge" => cmd_merge(&help_args),
+        "diff" => diff_cmd::cmd_diff(&help_args),
         "init" => cmd_init(&help_args),
         "completions" => completions_cmd::cmd_completions(&help_args),
         "mcp" => cmd_mcp(&help_args),
@@ -1530,6 +1534,7 @@ fn dispatch() -> Result<ExitCode, CliError> {
         "plugin" => plugin_cmd::cmd_plugin(rest),
         "rules" => cmd_rules(rest),
         "merge" => cmd_merge(rest),
+        "diff" => diff_cmd::cmd_diff(rest),
         "init" => cmd_init(rest),
         "completions" => completions_cmd::cmd_completions(rest),
         "mcp" => cmd_mcp(rest),

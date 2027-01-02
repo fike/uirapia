@@ -1,0 +1,2 @@
+# Cursor rules fixture
+Document safe AWS_PROFILE usage instead of committing ~/.aws/credentials.

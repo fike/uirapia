@@ -25,7 +25,7 @@ Documentation in Uirapia follows the four **Diátaxis** quadrants so developers,
 
 ## 3. Reference (`docs/reference/`)
 - **[CLI Subcommands, Flags, `uirapia.toml` & MCP/LSP Reference](./reference/cli.md)** — Exact command specification, exit codes, environment variables, custom YAML rule schema, and all 9 MCP tool input schemas.
-- **[Built-in Detection Rules Catalog (66 Rules)](./reference/rules.md)** — Complete table of SAST (`32`), Secrets (`4`), Reachable SCA (`1`), and Cloud/IaC/Container/Agentic (`29`) rules plus `UIRAPIA-CHAIN-001..005` attack-chain patterns.
+- **[Built-in Detection Rules Catalog (72 Rules)](./reference/rules.md)** — Complete table of SAST (`38`), Secrets (`4`), Reachable SCA (`1`), and Cloud/IaC/Container/Agentic (`29`) rules plus `UIRAPIA-CHAIN-001..005` attack-chain patterns.
 - **[Releases, Pre-Built Binaries & Changelog](./reference/releases.md)** — Published versions, 6-target binary checksums, SLSA Build Provenance & Sigstore Cosign verification, and release notes history.
 
 ## 4. Explanation, Security & ADRs (`docs/explanation/`, `docs/security/`, `docs/adr/`)

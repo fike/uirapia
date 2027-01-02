@@ -19,7 +19,7 @@ use std::path::PathBuf;
 use uirapia_core::{LineIndex, ScannedFile};
 use uirapia_sast::{builtin_rules, scan_file};
 
-assert!(builtin_rules().len() >= 29);
+assert!(builtin_rules().len() >= 38);
 
 let content = "import subprocess\nsubprocess.run(user_cmd, shell=True)\n";
 let file = ScannedFile {

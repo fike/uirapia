@@ -1,0 +1,57 @@
+{
+  "license": "Apache-2.0",
+  "case": "python-tls-crypto",
+  "expected_findings": [
+    {
+      "file": "unsafe.py",
+      "rule_id": "UIRAPIA-PY-006",
+      "line": 8,
+      "column": 5,
+      "cwe": "CWE-295",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe.py",
+      "rule_id": "UIRAPIA-PY-006",
+      "line": 9,
+      "column": 11,
+      "cwe": "CWE-295",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe.py",
+      "rule_id": "UIRAPIA-PY-006",
+      "line": 10,
+      "column": 5,
+      "cwe": "CWE-295",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe.py",
+      "rule_id": "UIRAPIA-PY-006",
+      "line": 11,
+      "column": 5,
+      "cwe": "CWE-295",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe.py",
+      "rule_id": "UIRAPIA-PY-006",
+      "line": 12,
+      "column": 12,
+      "cwe": "CWE-327",
+      "severity": "medium"
+    },
+    {
+      "file": "unsafe.py",
+      "rule_id": "UIRAPIA-PY-006",
+      "line": 12,
+      "column": 46,
+      "cwe": "CWE-327",
+      "severity": "medium"
+    }
+  ],
+  "must_be_clean_files": [
+    "safe.py"
+  ]
+}

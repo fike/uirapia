@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Structural `Ruby` and `Ruby on Rails` `SAST` rules powered by `tree-sitter-ruby`
-//! (`UIRAPIA-RB-001..004`).
+//! (`UIRAPIA-RB-001..005`).
 
 use std::collections::HashSet;
 use std::sync::LazyLock;
@@ -44,6 +44,12 @@ static RUBY_PREFILTER: LazyLock<Option<AhoCorasick>> = LazyLock::new(|| {
             "raw",
             "skip_before_action",
             "skip_forgery_protection",
+            "verify_mode",
+            "VERIFY_NONE",
+            "MD5",
+            "SHA1",
+            "Digest",
+            "HMAC",
         ],
         false,
     )
@@ -89,6 +95,16 @@ const RB_004: RuleSpec = RuleSpec {
     remediation: "Escape dynamic values with `ERB::Util.html_escape` / `sanitize` and keep `verify_authenticity_token` enabled.",
 };
 
+const RB_005: RuleSpec = RuleSpec {
+    id: "UIRAPIA-RB-005",
+    severity: Severity::High,
+    confidence: Confidence::High,
+    cwe: 295,
+    owasp: "A02:2021",
+    message: "Disabled `TLS` certificate verification (`VERIFY_NONE`) or weak hash (`MD5`/`SHA-1`).",
+    remediation: "Use `OpenSSL::SSL::VERIFY_PEER` with a trusted CA store, and replace `MD5`/`SHA-1` digests with `SHA256`.",
+};
+
 pub(crate) fn rules() -> Vec<RuleMetadata> {
     let langs = ["ruby"];
     vec![
@@ -106,6 +122,13 @@ pub(crate) fn rules() -> Vec<RuleMetadata> {
             &[
                 "https://cwe.mitre.org/data/definitions/79.html",
                 "https://cwe.mitre.org/data/definitions/352.html",
+            ],
+        ),
+        RB_005.to_metadata(
+            &langs,
+            &[
+                "https://cwe.mitre.org/data/definitions/295.html",
+                "https://cwe.mitre.org/data/definitions/327.html",
             ],
         ),
     ]
@@ -162,7 +185,12 @@ fn walk_ruby(
                 findings.push(make_finding(file, &RB_001, node, None, None, None));
             }
         }
-        "call" => check_ruby_call(node, file, scope, findings),
+        "assignment" => check_ruby_tls_assignment(node, file, findings),
+        "pair" => check_ruby_tls_pair(node, file, findings),
+        "call" => {
+            check_ruby_call(node, file, scope, findings);
+            check_ruby_weak_hash_call(node, file, findings);
+        }
         "identifier"
             if node_text(node, &file.content) == "skip_forgery_protection"
                 && node
@@ -633,6 +661,102 @@ fn check_ruby_xss_or_csrf(
     }
 }
 
+fn is_verify_none(txt: &str) -> bool {
+    let clean = txt.trim();
+    clean == "VERIFY_NONE" || clean.ends_with("::VERIFY_NONE")
+}
+
+fn is_weak_hash_alg_rb(raw: &str) -> bool {
+    let alg = raw
+        .trim_matches(|c| matches!(c, '"' | '\'' | ':'))
+        .to_ascii_uppercase();
+    matches!(alg.as_str(), "MD5" | "SHA1" | "SHA-1")
+}
+
+fn check_ruby_tls_assignment(node: Node<'_>, file: &ScannedFile, findings: &mut Vec<Finding>) {
+    let src = &file.content;
+    let (Some(left), Some(right)) = (
+        node.child_by_field_name("left"),
+        node.child_by_field_name("right"),
+    ) else {
+        return;
+    };
+    let is_verify_mode = left.kind() == "call"
+        && left
+            .child_by_field_name("method")
+            .is_some_and(|m| node_text(m, src) == "verify_mode");
+    if is_verify_mode && is_verify_none(node_text(right, src)) {
+        findings.push(make_finding(
+            file,
+            &RB_005,
+            node,
+            Some(Severity::High),
+            Some(295),
+            Some("`TLS` peer verification disabled via `verify_mode = OpenSSL::SSL::VERIFY_NONE`."),
+        ));
+    }
+}
+
+fn check_ruby_tls_pair(node: Node<'_>, file: &ScannedFile, findings: &mut Vec<Finding>) {
+    let src = &file.content;
+    let (Some(key), Some(val)) = (
+        node.child_by_field_name("key"),
+        node.child_by_field_name("value"),
+    ) else {
+        return;
+    };
+    let key_name = node_text(key, src)
+        .trim()
+        .trim_matches(|c| matches!(c, ':' | '"' | '\''));
+    if matches!(key_name, "verify_mode" | "ssl_verify_mode") && is_verify_none(node_text(val, src))
+    {
+        findings.push(make_finding(
+            file,
+            &RB_005,
+            node,
+            Some(Severity::High),
+            Some(295),
+            Some("`TLS` peer verification disabled via `VERIFY_NONE` option."),
+        ));
+    }
+}
+
+fn check_ruby_weak_hash_call(node: Node<'_>, file: &ScannedFile, findings: &mut Vec<Finding>) {
+    let src = &file.content;
+    let (Some(receiver), Some(method_node)) = (
+        node.child_by_field_name("receiver"),
+        node.child_by_field_name("method"),
+    ) else {
+        return;
+    };
+    let recv_txt = node_text(receiver, src).trim_start_matches("::");
+    let method = node_text(method_node, src);
+    let direct = matches!(
+        recv_txt,
+        "Digest::MD5" | "Digest::SHA1" | "OpenSSL::Digest::MD5" | "OpenSSL::Digest::SHA1"
+    );
+    let first_arg_weak = node.child_by_field_name("arguments").is_some_and(|args| {
+        let mut c = args.walk();
+        args.named_children(&mut c)
+            .find(|n| n.kind() != "comment")
+            .is_some_and(|a| is_weak_hash_alg_rb(node_text(a, src)))
+    });
+    let dynamic_weak = (recv_txt == "OpenSSL::Digest" && method == "new" && first_arg_weak)
+        || (recv_txt == "OpenSSL::HMAC"
+            && matches!(method, "hexdigest" | "digest")
+            && first_arg_weak);
+    if direct || dynamic_weak {
+        findings.push(make_finding(
+            file,
+            &RB_005,
+            node,
+            Some(Severity::Medium),
+            Some(327),
+            Some("Use of cryptographically weak hash function (`MD5` or `SHA-1`)."),
+        ));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -729,5 +853,47 @@ end
 "#;
         let safe_hits = scan_rb(safe);
         assert_eq!(safe_hits.len(), 0, "unexpected FPs: {safe_hits:?}");
+    }
+
+    #[test]
+    fn rb_005_detects_tls_bypass_and_weak_hashes_with_guards() {
+        let bad = r#"
+http.verify_mode = OpenSSL::SSL::VERIFY_NONE
+http.verify_mode = VERIFY_NONE
+opts = { verify_mode: VERIFY_NONE, "ssl_verify_mode" => OpenSSL::SSL::VERIFY_NONE }
+::Digest::MD5.hexdigest(d)
+Digest::SHA1.digest(d)
+OpenSSL::Digest::MD5.new
+OpenSSL::Digest::SHA1.new
+OpenSSL::Digest.new("md5")
+OpenSSL::HMAC.hexdigest("SHA1", k, d)
+OpenSSL::HMAC.digest(:md5, k, d)
+"#;
+        let hits = scan_rb(bad);
+        assert_eq!(
+            hits.iter()
+                .filter(|f| f.rule_id == "UIRAPIA-RB-005" && f.cwe == uirapia_core::CweId::new(295))
+                .count(),
+            4,
+            "got: {hits:?}"
+        );
+        assert_eq!(
+            hits.iter()
+                .filter(|f| f.rule_id == "UIRAPIA-RB-005" && f.cwe == uirapia_core::CweId::new(327))
+                .count(),
+            7,
+            "got: {hits:?}"
+        );
+
+        let safe = r#"
+http.verify_mode = OpenSSL::SSL::VERIFY_PEER
+http.other = VERIFY_NONE
+opts = { verify_mode: OpenSSL::SSL::VERIFY_PEER, other: VERIFY_NONE }
+Digest::SHA256.hexdigest(d)
+OpenSSL::Digest.new("SHA256")
+OpenSSL::HMAC.other("SHA1", k, d)
+http.verify_mode = OTHER_VERIFY_NONE
+"#;
+        assert_eq!(scan_rb(safe).len(), 0);
     }
 }

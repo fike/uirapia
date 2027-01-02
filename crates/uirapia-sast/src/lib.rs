@@ -38,12 +38,12 @@ pub const fn default_engine_kind() -> EngineKind {
 /// use uirapia_sast::builtin_rules;
 ///
 /// let rules = builtin_rules();
-/// assert!(rules.len() >= 32);
+/// assert!(rules.len() >= 38);
 /// assert!(rules.iter().any(|r| r.id == "UIRAPIA-PY-001"));
 /// ```
 #[must_use]
 pub fn builtin_rules() -> Vec<RuleMetadata> {
-    let mut all = Vec::with_capacity(32);
+    let mut all = Vec::with_capacity(38);
     all.extend(python::rules());
     all.extend(js::rules());
     all.extend(go::rules());
@@ -223,7 +223,7 @@ mod tests {
     #[test]
     fn builtin_rules_exposes_all_sast_rules() {
         let rules = builtin_rules();
-        assert_eq!(rules.len(), 32);
+        assert_eq!(rules.len(), 38);
         assert_eq!(subsystem_name(), "uirapia-sast");
         assert_eq!(default_engine_kind(), EngineKind::Sast);
     }
@@ -356,14 +356,20 @@ fn safe(host: &str) {
         verify_corpus_dir("testdata/corpus/python/cmd-injection");
         verify_corpus_dir("testdata/corpus/python/sqli-and-deser");
         verify_corpus_dir("testdata/corpus/python/ml-llm-security");
+        verify_corpus_dir("testdata/corpus/python/tls-crypto");
         verify_corpus_dir("testdata/corpus/go/tls-and-cmd");
         verify_corpus_dir("testdata/corpus/javascript/dom-xss-and-exec");
         verify_corpus_dir("testdata/corpus/javascript/llm-security");
+        verify_corpus_dir("testdata/corpus/javascript/tls-crypto");
         verify_corpus_dir("testdata/corpus/java/sqli-crypto-deser");
         verify_corpus_dir("testdata/corpus/php/web-vulns");
+        verify_corpus_dir("testdata/corpus/php/tls-crypto");
         verify_corpus_dir("testdata/corpus/cpp/memory-and-format");
+        verify_corpus_dir("testdata/corpus/cpp/tls-crypto");
         verify_corpus_dir("testdata/corpus/ruby/rails-vulns");
+        verify_corpus_dir("testdata/corpus/ruby/tls-crypto");
         verify_corpus_dir("testdata/corpus/rust/tls-and-crypto");
+        verify_corpus_dir("testdata/corpus/rust/weak-hash");
     }
 
     #[test]
@@ -404,13 +410,18 @@ def handler(x):
     return h
 ";
         let py_findings = scan_file_with_custom(&mem_file("svc.py", unsafe_py), Some(&rules));
-        assert_eq!(py_findings.len(), 2);
+        assert_eq!(py_findings.len(), 3);
         assert!(py_findings.iter().any(|f| {
             f.rule_id == "ORG-PY-001"
                 && f.start.line.get() == 3
                 && f.start.column.get() == 9
                 && f.cwe == CweId::new(327)
         }));
+        assert!(
+            py_findings
+                .iter()
+                .any(|f| f.rule_id == "UIRAPIA-PY-006" && f.start.line.get() == 3)
+        );
         assert!(
             py_findings
                 .iter()

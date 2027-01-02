@@ -44,6 +44,14 @@ static PY_PREFILTER: LazyLock<Option<AhoCorasick>> = LazyLock::new(|| {
             "messages",
             "instructions",
             "compile",
+            "verify",
+            "_create_unverified_context",
+            "CERT_NONE",
+            "check_hostname",
+            "ssl",
+            "hashlib",
+            "md5",
+            "sha1",
         ],
         false,
     )
@@ -99,6 +107,16 @@ const PY_005: RuleSpec = RuleSpec {
     remediation: "Keep system prompts static and isolate user input in `user` role messages; parse LLM output as structured data instead of executing it.",
 };
 
+const PY_006: RuleSpec = RuleSpec {
+    id: "UIRAPIA-PY-006",
+    severity: Severity::High,
+    confidence: Confidence::High,
+    cwe: 295,
+    owasp: "A02:2021",
+    message: "Disabled `TLS` certificate verification (`verify=False`, `CERT_NONE`, `_create_unverified_context`) or weak hash (`MD5`/`SHA-1`).",
+    remediation: "Keep `TLS` certificate and hostname verification enabled, and replace `MD5`/`SHA-1` with `SHA-256`/`SHA-512` (or pass `usedforsecurity=False` for non-security checksums).",
+};
+
 pub(crate) fn rules() -> Vec<RuleMetadata> {
     vec![
         PY_001.to_metadata(
@@ -138,6 +156,13 @@ pub(crate) fn rules() -> Vec<RuleMetadata> {
                 "https://genai.owasp.org/llmrisk/llm012025-prompt-injection/",
             ],
         ),
+        PY_006.to_metadata(
+            &["python"],
+            &[
+                "https://cwe.mitre.org/data/definitions/295.html",
+                "https://cwe.mitre.org/data/definitions/327.html",
+            ],
+        ),
     ]
 }
 
@@ -158,6 +183,10 @@ struct PyImports {
     cloudpickle_load_funcs: HashSet<String>,
     numpy_modules: HashSet<String>,
     numpy_load_funcs: HashSet<String>,
+    hashlib_modules: HashSet<String>,
+    hashlib_weak_funcs: HashSet<String>,
+    ssl_modules: HashSet<String>,
+    ssl_unverified_funcs: HashSet<String>,
 }
 
 impl Default for PyImports {
@@ -182,6 +211,10 @@ impl Default for PyImports {
         let mut numpy_modules = HashSet::new();
         numpy_modules.insert("numpy".to_string());
         numpy_modules.insert("np".to_string());
+        let mut hashlib_modules = HashSet::new();
+        hashlib_modules.insert("hashlib".to_string());
+        let mut ssl_modules = HashSet::new();
+        ssl_modules.insert("ssl".to_string());
         Self {
             subprocess_modules,
             subprocess_funcs,
@@ -198,6 +231,10 @@ impl Default for PyImports {
             cloudpickle_load_funcs: HashSet::new(),
             numpy_modules,
             numpy_load_funcs: HashSet::new(),
+            hashlib_modules,
+            hashlib_weak_funcs: HashSet::new(),
+            ssl_modules,
+            ssl_unverified_funcs: HashSet::new(),
         }
     }
 }
@@ -249,6 +286,12 @@ fn record_py_module_alias(imports: &mut PyImports, mod_name: &str, alias: &str) 
         "numpy" => {
             imports.numpy_modules.insert(alias.to_string());
         }
+        "hashlib" => {
+            imports.hashlib_modules.insert(alias.to_string());
+        }
+        "ssl" => {
+            imports.ssl_modules.insert(alias.to_string());
+        }
         _ => {}
     }
 }
@@ -278,6 +321,12 @@ fn record_py_from_import(imports: &mut PyImports, module: &str, orig: &str, loca
         }
         ("numpy", "load") => {
             imports.numpy_load_funcs.insert(local.to_string());
+        }
+        ("hashlib", "md5" | "sha1") => {
+            imports.hashlib_weak_funcs.insert(local.to_string());
+        }
+        ("ssl", "_create_unverified_context") => {
+            imports.ssl_unverified_funcs.insert(local.to_string());
         }
         _ => {}
     }
@@ -383,7 +432,10 @@ fn walk_py(
         "import_statement" | "import_from_statement" => {
             record_py_import(node, src, &mut scope.imports);
         }
-        "assignment" => record_py_assignment(node, src, scope),
+        "assignment" => {
+            record_py_assignment(node, src, scope);
+            check_py_tls_assignment(node, file, findings);
+        }
         "augmented_assignment" => {
             if let Some(left) = node.child_by_field_name("left")
                 && left.kind() == "identifier"
@@ -402,6 +454,7 @@ fn walk_py(
             check_ml_deser_and_remote_code_call(node, file, &scope.imports, findings);
             check_llm_prompt_call(node, file, scope, findings);
             check_eval_or_deser_call(node, file, scope, findings);
+            check_py_tls_and_crypto_call(node, file, &scope.imports, findings);
         }
         _ => {}
     }
@@ -1077,6 +1130,122 @@ fn has_safe_yaml_loader(positional: &[Node<'_>], kwargs: &[Node<'_>], src: &str)
     kw_safe || pos_safe
 }
 
+fn check_py_tls_assignment(node: Node<'_>, file: &ScannedFile, findings: &mut Vec<Finding>) {
+    let src = &file.content;
+    let (Some(left), Some(right)) = (
+        node.child_by_field_name("left"),
+        node.child_by_field_name("right"),
+    ) else {
+        return;
+    };
+    if left.kind() != "attribute" {
+        return;
+    }
+    let attr = left
+        .child_by_field_name("attribute")
+        .map_or("", |n| node_text(n, src));
+    let rhs = node_text(right, src);
+    let msg = if attr == "verify_mode" && (rhs == "CERT_NONE" || rhs.ends_with(".CERT_NONE")) {
+        "`TLS` peer verification disabled via `verify_mode = ssl.CERT_NONE`."
+    } else if attr == "check_hostname" && rhs == "False" {
+        "`TLS` hostname verification disabled via `check_hostname = False`."
+    } else {
+        return;
+    };
+    findings.push(make_finding(
+        file,
+        &PY_006,
+        node,
+        Some(Severity::High),
+        Some(295),
+        Some(msg),
+    ));
+}
+
+fn check_py_tls_and_crypto_call(
+    node: Node<'_>,
+    file: &ScannedFile,
+    imports: &PyImports,
+    findings: &mut Vec<Finding>,
+) {
+    let src = &file.content;
+    let (Some(func), Some(args_node)) = (
+        node.child_by_field_name("function"),
+        node.child_by_field_name("arguments"),
+    ) else {
+        return;
+    };
+    let (positional, kwargs) = positional_and_kwargs(args_node);
+    let (obj, attr, is_ident) = match func.kind() {
+        "attribute" => (
+            func.child_by_field_name("object")
+                .map_or("", |n| node_text(n, src)),
+            func.child_by_field_name("attribute")
+                .map_or("", |n| node_text(n, src)),
+            false,
+        ),
+        "identifier" => ("", node_text(func, src), true),
+        _ => return,
+    };
+
+    let unverified_ctx = (is_ident && imports.ssl_unverified_funcs.contains(attr))
+        || (!is_ident && imports.ssl_modules.contains(obj) && attr == "_create_unverified_context");
+    let verify_false = kwarg_value(&kwargs, "verify", src)
+        .is_some_and(|v| node_text(v, src) == "False")
+        && (matches!(
+            attr,
+            "get"
+                | "post"
+                | "put"
+                | "delete"
+                | "patch"
+                | "head"
+                | "options"
+                | "request"
+                | "Client"
+                | "AsyncClient"
+        ) || matches!(obj, "requests" | "httpx" | "session" | "client"));
+    let ssl_false = kwarg_value(&kwargs, "ssl", src).is_some_and(|v| node_text(v, src) == "False");
+    if unverified_ctx || verify_false || ssl_false {
+        findings.push(make_finding(
+            file,
+            &PY_006,
+            node,
+            Some(Severity::High),
+            Some(295),
+            Some("`TLS` certificate verification disabled in Python HTTP/SSL client."),
+        ));
+        return;
+    }
+
+    let non_security =
+        kwarg_value(&kwargs, "usedforsecurity", src).is_some_and(|v| node_text(v, src) == "False");
+    if non_security {
+        return;
+    }
+    let direct_weak = (is_ident && imports.hashlib_weak_funcs.contains(attr))
+        || (!is_ident && imports.hashlib_modules.contains(obj) && matches!(attr, "md5" | "sha1"));
+    let new_weak = !is_ident
+        && imports.hashlib_modules.contains(obj)
+        && attr == "new"
+        && positional.first().is_some_and(|a| {
+            let alg = node_text(*a, src)
+                .trim_matches(|c| matches!(c, '"' | '\''))
+                .to_ascii_lowercase();
+            matches!(alg.as_str(), "md5" | "sha1" | "sha-1")
+        });
+    if direct_weak || new_weak {
+        findings.push(make_finding(
+            file,
+            &PY_006,
+            node,
+            Some(Severity::Medium),
+            Some(327),
+            Some("Use of cryptographically weak hash function (`MD5` or `SHA-1`)."),
+        ));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -1441,5 +1610,65 @@ def run(c, b, path, other, resp, client, user_input, cursor):
                 assert_eq!(fn_node.map(|n| n.kind()), Some("function_definition"));
             }
         }
+    }
+
+    #[test]
+    fn py_006_detects_tls_bypass_and_weak_hashes_with_aliases_and_guards() {
+        let code = r#"
+import hashlib as hl
+import ssl as s
+from hashlib import md5 as m5, sha1
+from ssl import _create_unverified_context as uctx
+import requests
+
+def bad(url, d, custom, session, ctx):
+    requests.fetch(url, verify=False)
+    custom.get(url, verify=False)
+    session.get(url, ssl=False)
+    s._create_unverified_context()
+    uctx()
+    ctx.verify_mode = CERT_NONE
+    ctx.verify_mode = ssl.CERT_NONE
+    ctx.check_hostname = False
+    hl.md5(d)
+    hashlib.sha1(d, usedforsecurity=True)
+    m5(d)
+    sha1(d)
+    hl.new("md5", d)
+    hashlib.new('SHA-1', d)
+"#;
+        let hits = scan_py(code);
+        assert_eq!(
+            hits.iter()
+                .filter(|f| f.rule_id == "UIRAPIA-PY-006" && f.cwe == uirapia_core::CweId::new(295))
+                .count(),
+            8,
+            "got: {hits:?}"
+        );
+        assert_eq!(
+            hits.iter()
+                .filter(|f| f.rule_id == "UIRAPIA-PY-006" && f.cwe == uirapia_core::CweId::new(327))
+                .count(),
+            6,
+            "got: {hits:?}"
+        );
+
+        let safe = r#"
+import hashlib, ssl, requests
+def ok(url, d, other, ctx):
+    requests.get(url, verify=True)
+    other.fetch(url, verify=False)
+    other.get(url, ssl=True)
+    ctx.verify_mode = ssl.CERT_REQUIRED
+    ctx.check_hostname = True
+    ctx.other = False
+    verify_mode = CERT_NONE
+    fake._create_unverified_context()
+    fake.md5(d)
+    hashlib.md5(d, usedforsecurity=False)
+    hashlib.new("sha256", d)
+    hashlib.sha256(d)
+"#;
+        assert_eq!(scan_py(safe).len(), 0);
     }
 }

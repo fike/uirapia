@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-PHP-006
+license: Apache-2.0
+engine: sast
+languages:
+  - php
+severity: high
+confidence: high
+cwe: CWE-295
+owasp: "A02:2021"
+message: "Disabled `TLS` certificate verification (`CURLOPT_SSL_VERIFYPEER`, `verify_peer`) or weak hash (`md5`/`sha1`)."
+remediation: "Keep `CURLOPT_SSL_VERIFYPEER=true` / `CURLOPT_SSL_VERIFYHOST=2` and `verify_peer=true`, and use `hash('sha256', ...)` or `password_hash()`."
+references:
+  - "https://cwe.mitre.org/data/definitions/295.html"
+  - "https://cwe.mitre.org/data/definitions/327.html"

@@ -37,6 +37,11 @@ static JS_PREFILTER: LazyLock<Option<AhoCorasick>> = LazyLock::new(|| {
             "messages",
             "instructions",
             "completions",
+            "rejectUnauthorized",
+            "NODE_TLS_REJECT_UNAUTHORIZED",
+            "createHash",
+            "subtle",
+            "digest",
         ],
         false,
     )
@@ -82,6 +87,16 @@ const JS_004: RuleSpec = RuleSpec {
     remediation: "Keep system prompts static and isolate user input in `user` role messages; parse LLM output with `JSON.parse()` instead of `eval`/`Function`/`vm`.",
 };
 
+const JS_005: RuleSpec = RuleSpec {
+    id: "UIRAPIA-JS-005",
+    severity: Severity::High,
+    confidence: Confidence::High,
+    cwe: 295,
+    owasp: "A02:2021",
+    message: "Disabled `TLS` certificate verification (`rejectUnauthorized: false`, `NODE_TLS_REJECT_UNAUTHORIZED=0`) or weak hash (`MD5`/`SHA-1`).",
+    remediation: "Keep `TLS` verification enabled with a trusted CA bundle, and replace `MD5`/`SHA-1` with `SHA-256` or `SHA-512`.",
+};
+
 pub(crate) fn rules() -> Vec<RuleMetadata> {
     let langs = ["javascript", "typescript"];
     vec![
@@ -112,6 +127,13 @@ pub(crate) fn rules() -> Vec<RuleMetadata> {
                 "https://cwe.mitre.org/data/definitions/94.html",
                 "https://cwe.mitre.org/data/definitions/74.html",
                 "https://genai.owasp.org/llmrisk/llm012025-prompt-injection/",
+            ],
+        ),
+        JS_005.to_metadata(
+            &langs,
+            &[
+                "https://cwe.mitre.org/data/definitions/295.html",
+                "https://cwe.mitre.org/data/definitions/327.html",
             ],
         ),
     ]
@@ -201,6 +223,7 @@ fn walk_js(
             check_llm_prompt_call_js(node, file, scope, findings);
             check_exec_call(node, file, scope, findings);
             check_spawn_shell_call(node, file, scope, findings);
+            check_js_weak_hash_call(node, file, findings);
         }
         "new_expression" => {
             check_new_function(node, file, scope, findings);
@@ -209,9 +232,15 @@ fn walk_js(
         "object" => check_js_system_prompt_object(node, file, scope, findings),
         "assignment_expression" | "augmented_assignment_expression" => {
             check_inner_html_assignment(node, file, scope, findings);
+            if node.kind() == "assignment_expression" {
+                check_js_tls_env_assignment(node, file, findings);
+            }
         }
         "jsx_attribute" => check_jsx_dangerously_set_inner_html(node, file, scope, findings),
-        "pair" => check_object_dangerously_set_inner_html(node, file, scope, findings),
+        "pair" => {
+            check_object_dangerously_set_inner_html(node, file, scope, findings);
+            check_js_reject_unauthorized_pair(node, file, findings);
+        }
         _ => {}
     }
 
@@ -1320,6 +1349,105 @@ fn check_spawn_shell_call(
     }
 }
 
+fn is_weak_hash_alg_js(raw: &str) -> bool {
+    let alg = raw
+        .trim_matches(|c| matches!(c, '"' | '\'' | '`'))
+        .to_ascii_lowercase();
+    matches!(alg.as_str(), "md5" | "sha1" | "sha-1")
+}
+
+fn check_js_reject_unauthorized_pair(
+    node: Node<'_>,
+    file: &ScannedFile,
+    findings: &mut Vec<Finding>,
+) {
+    let src = &file.content;
+    let (Some(key), Some(val)) = (
+        node.child_by_field_name("key"),
+        node.child_by_field_name("value"),
+    ) else {
+        return;
+    };
+    if unquote_js_key(node_text(key, src)) == "rejectUnauthorized"
+        && unwrap_js_value(val).kind() == "false"
+    {
+        findings.push(make_finding(
+            file,
+            &JS_005,
+            node,
+            Some(Severity::High),
+            Some(295),
+            Some("`TLS` certificate verification disabled via `rejectUnauthorized: false`."),
+        ));
+    }
+}
+
+fn check_js_tls_env_assignment(node: Node<'_>, file: &ScannedFile, findings: &mut Vec<Finding>) {
+    let src = &file.content;
+    let (Some(left), Some(right)) = (
+        node.child_by_field_name("left"),
+        node.child_by_field_name("right"),
+    ) else {
+        return;
+    };
+    if node_text(left, src) == "process.env.NODE_TLS_REJECT_UNAUTHORIZED" {
+        let rhs =
+            node_text(unwrap_js_value(right), src).trim_matches(|c| matches!(c, '"' | '\'' | '`'));
+        if rhs == "0" {
+            findings.push(make_finding(
+                file,
+                &JS_005,
+                node,
+                Some(Severity::High),
+                Some(295),
+                Some("Global `TLS` verification disabled via `NODE_TLS_REJECT_UNAUTHORIZED = \"0\"`."),
+            ));
+        }
+    }
+}
+
+fn check_js_weak_hash_call(node: Node<'_>, file: &ScannedFile, findings: &mut Vec<Finding>) {
+    let src = &file.content;
+    let (Some(func), Some(args)) = (
+        node.child_by_field_name("function"),
+        node.child_by_field_name("arguments"),
+    ) else {
+        return;
+    };
+    let func_txt = node_text(func, src);
+    let Some(first) = first_arg(args) else {
+        return;
+    };
+    let arg = unwrap_js_value(first);
+    let is_create_hash = func_txt == "createHash" || func_txt.ends_with(".createHash");
+    let is_subtle_digest = func_txt == "subtle.digest" || func_txt.ends_with(".subtle.digest");
+    let weak = if is_create_hash {
+        matches!(arg.kind(), "string" | "template_string")
+            && is_weak_hash_alg_js(node_text(arg, src))
+    } else if is_subtle_digest {
+        if matches!(arg.kind(), "string" | "template_string") {
+            is_weak_hash_alg_js(node_text(arg, src))
+        } else if arg.kind() == "object" {
+            object_pair_value(arg, "name", src)
+                .is_some_and(|v| is_weak_hash_alg_js(node_text(unwrap_js_value(v), src)))
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+    if weak {
+        findings.push(make_finding(
+            file,
+            &JS_005,
+            node,
+            Some(Severity::Medium),
+            Some(327),
+            Some("Use of cryptographically weak hash function (`MD5` or `SHA-1`)."),
+        ));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -1784,5 +1912,54 @@ export async function more(userInput: string, resp: any, client: any) {
                 assert_eq!(found_ident.map(|n| n.kind()), Some("identifier"));
             }
         }
+    }
+
+    #[test]
+    fn js_005_detects_tls_bypass_and_weak_hashes_with_guards() {
+        let code = r#"
+const crypto = require("node:crypto");
+function bad(url, d, https) {
+  https.get(url, { rejectUnauthorized: false, "rejectUnauthorized": false });
+  process.env.NODE_TLS_REJECT_UNAUTHORIZED = "0";
+  process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0';
+  process.env.NODE_TLS_REJECT_UNAUTHORIZED = `0`;
+  createHash("md5");
+  crypto.createHash('sha1');
+  crypto.createHash(`SHA-1`);
+  subtle.digest("SHA-1", d);
+  crypto.subtle.digest({ name: "sha1" }, d);
+}
+"#;
+        let hits = scan_js("app.js", code);
+        assert_eq!(
+            hits.iter()
+                .filter(|f| f.rule_id == "UIRAPIA-JS-005" && f.cwe == uirapia_core::CweId::new(295))
+                .count(),
+            5,
+            "got: {hits:?}"
+        );
+        assert_eq!(
+            hits.iter()
+                .filter(|f| f.rule_id == "UIRAPIA-JS-005" && f.cwe == uirapia_core::CweId::new(327))
+                .count(),
+            5,
+            "got: {hits:?}"
+        );
+
+        let safe = r#"
+function ok(url, d, alg, https) {
+  https.get(url, { rejectUnauthorized: true, other: false });
+  process.env.NODE_TLS_REJECT_UNAUTHORIZED = "1";
+  process.env.NODE_TLS_REJECT_UNAUTHORIZED += "0";
+  other.NODE_TLS_REJECT_UNAUTHORIZED = "0";
+  createHash();
+  createHash("sha256");
+  createHash(alg);
+  crypto.subtle.digest({ name: "SHA-256" }, d);
+  crypto.subtle.digest(123, d);
+  other("md5");
+}
+"#;
+        assert_eq!(scan_js("app.js", safe).len(), 0);
     }
 }

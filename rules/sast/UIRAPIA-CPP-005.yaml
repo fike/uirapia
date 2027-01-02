@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-CPP-005
+license: Apache-2.0
+engine: sast
+languages:
+  - c
+  - cpp
+severity: high
+confidence: high
+cwe: CWE-295
+owasp: "A02:2021"
+message: "Disabled `TLS` certificate verification (`CURLOPT_SSL_VERIFYPEER=0`, `SSL_VERIFY_NONE`) or weak hash (`MD5`/`SHA-1`)."
+remediation: "Keep `libcurl` / `OpenSSL` peer and hostname verification enabled, and replace `MD5`/`SHA-1`/`EVP_md5`/`EVP_sha1` with `EVP_sha256()`."
+references:
+  - "https://cwe.mitre.org/data/definitions/295.html"
+  - "https://cwe.mitre.org/data/definitions/327.html"

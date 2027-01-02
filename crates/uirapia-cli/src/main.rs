@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Uirapia single-binary CLI (`scan`, `image`, `sbom`, `advisories`, `plugin`, `rules`, `merge`, `mcp`, `lsp`, `init`).
+//! Uirapia single-binary CLI (`scan`, `image`, `sbom`, `advisories`, `plugin`, `rules`, `merge`, `mcp`, `lsp`, `init`, `completions`).
 //!
 //! Stream hygiene: structured outputs (`json`, `sarif`, `cyclonedx`, `openvex`, `text` report)
 //! go to `stdout`; progress summaries and errors go to `stderr`; honors `NO_COLOR`, `TERM=dumb`,
@@ -8,6 +8,7 @@
 
 mod advisories_cmd;
 mod cli_args;
+mod completions_cmd;
 mod image_cmd;
 mod init_cmd;
 mod io_out;
@@ -48,7 +49,7 @@ use workspace_ctx::{ScanError, resolve_custom_rules};
 
 pub(crate) const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-const TOP_LEVEL_COMMANDS: &[&str] = &[
+pub(crate) const TOP_LEVEL_COMMANDS: &[&str] = &[
     "scan",
     "image",
     "sbom",
@@ -59,6 +60,7 @@ const TOP_LEVEL_COMMANDS: &[&str] = &[
     "mcp",
     "lsp",
     "init",
+    "completions",
     "version",
     "help",
 ];
@@ -82,7 +84,7 @@ const SCAN_VALUE_FLAGS: &[&str] = &[
     "--color",
 ];
 
-const SCAN_KNOWN_FLAGS: &[&str] = &[
+pub(crate) const SCAN_KNOWN_FLAGS: &[&str] = &[
     "--format",
     "-f",
     "--fail-on",
@@ -116,7 +118,7 @@ const RULES_VALUE_FLAGS: &[&str] = &[
     "--language",
 ];
 
-const RULES_KNOWN_FLAGS: &[&str] = &[
+pub(crate) const RULES_KNOWN_FLAGS: &[&str] = &[
     "--format",
     "-f",
     "--rules",
@@ -128,6 +130,13 @@ const RULES_KNOWN_FLAGS: &[&str] = &[
 ];
 
 const RULES_EXPLAIN_VALUE_FLAGS: &[&str] = &["--format", "-f", "--rules"];
+
+pub(crate) const RULES_EXPLAIN_KNOWN_FLAGS: &[&str] =
+    &["--format", "-f", "--rules", "--help", "-h"];
+
+pub(crate) const MERGE_KNOWN_FLAGS: &[&str] = &["--output", "-o", "--help", "-h"];
+
+pub(crate) const INIT_KNOWN_FLAGS: &[&str] = &["--agents", "--force", "--help", "-h"];
 
 const USAGE: &str = "\
 Uirapia — Agentic-First Rust AppSec Engine (Apache-2.0)
@@ -146,6 +155,7 @@ COMMANDS:
     mcp                       Start Model Context Protocol (MCP) JSON-RPC server over stdio
     lsp                       Start Language Server Protocol (LSP) server over stdio
     init [PATH] [OPTIONS]     Create uirapia.toml and optionally install AppSec Agent Skills & reviewer
+    completions <SHELL>       Generate shell completions (bash, zsh, fish, powershell, elvish)
     version                   Print version information
     help                      Print this help message
 
@@ -1038,7 +1048,7 @@ fn cmd_rules_explain(args: &[String]) -> Result<ExitCode, CliError> {
                 return Err(CliError::Usage(format_unknown_option(
                     "`rules explain` option",
                     other,
-                    &["--format", "-f", "--rules", "--help", "-h"],
+                    RULES_EXPLAIN_KNOWN_FLAGS,
                 )));
             }
             positional => {
@@ -1293,7 +1303,7 @@ fn parse_merge_args(args: &[String]) -> Result<MergeArgs<'_>, CliError> {
                 return Err(CliError::Usage(format_unknown_option(
                     "merge flag",
                     other,
-                    &["--output", "-o", "--help", "-h"],
+                    MERGE_KNOWN_FLAGS,
                 )));
             }
             _ => paths.push(arg.as_str()),
@@ -1368,7 +1378,7 @@ fn parse_init_args(args: &[String]) -> Result<InitArgs, CliError> {
                 return Err(CliError::Usage(format_unknown_option(
                     "init flag",
                     other,
-                    &["--agents", "--force", "--help", "-h"],
+                    INIT_KNOWN_FLAGS,
                 )));
             }
             _ => {
@@ -1482,6 +1492,7 @@ fn dispatch_help(rest: &[String]) -> Result<ExitCode, CliError> {
         "rules" => cmd_rules(&help_args),
         "merge" => cmd_merge(&help_args),
         "init" => cmd_init(&help_args),
+        "completions" => completions_cmd::cmd_completions(&help_args),
         "mcp" => cmd_mcp(&help_args),
         "lsp" => cmd_lsp(&help_args),
         "version" => {
@@ -1520,6 +1531,7 @@ fn dispatch() -> Result<ExitCode, CliError> {
         "rules" => cmd_rules(rest),
         "merge" => cmd_merge(rest),
         "init" => cmd_init(rest),
+        "completions" => completions_cmd::cmd_completions(rest),
         "mcp" => cmd_mcp(rest),
         "lsp" => cmd_lsp(rest),
         unknown => Err(CliError::Usage(format!(

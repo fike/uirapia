@@ -17,6 +17,7 @@
 | `uirapia mcp` | Start the JSON-RPC 2.0 Model Context Protocol (`2024-11-05`) server over `stdio` ([9 tools](#mcp-protocol-tools-uirapia-mcp); see [MCP Setup Guide](../how-to/ai-agents-and-ci.md#2-configure-the-model-context-protocol-mcp-server)). |
 | `uirapia lsp` | Start the JSON-RPC 2.0 Language Server Protocol (`Content-Length` stdio) server ([LSP Methods](#lsp-protocol-methods-uirapia-lsp)). |
 | `uirapia init [PATH] [--agents] [--force]` | Generate starter `uirapia.toml` and (with `--agents`) install the 6 Apache-2.0 AppSec skills (`.agents/skills/`) and read-only reviewer subagent (`.agents/subagents/uirapia-appsec-reviewer.md`). Existing regular files are preserved with a `stderr` notice unless `--force` is passed. |
+| `uirapia completions <SHELL>` | Emit zero-dependency shell completions to `stdout` for `bash`, `zsh`, `fish`, `powershell`, or `elvish` ([Shell Completions](#shell-completions-uirapia-completions)). |
 | `uirapia version` (`-V`, `--version`) | Print `uirapia` version and exit `0`. |
 | `uirapia help` (`-h`, `--help`) | Print CLI usage help and exit `0`. |
 
@@ -102,6 +103,18 @@ Plugins live in `~/.uirapia/plugins/` by default (`0o700` directory and binaries
   - **Pre-spawn checks:** Validates `uirapia.toml` `[scan].fail_on` and `--baseline` before execution and verifies `SHA-256` against `plugins.toml` (exiting `2` on mismatch).
   - **Bounded execution & timeouts:** Runs `uirapia-<NAME>` via `stdio` (`--timeout-secs >= 1`, default `120`; `0` exits `2`) while draining `stderr` safely under the shared deadline.
   - **Output ingestion & scrubbing:** Parses `SARIF 2.1.0` / `Finding` JSON (rejecting `--format cyclonedx|openvex` with exit `2`) and scrubs ANSI/BiDi/secret strings across all finding fields (`rule_id`, `path`, `owasp`, `message`, `remediation`, `snippet`, `fingerprint`, `legacy_fingerprint`, `purl`, `vex_status`) and `stderr`.
+
+## Shell Completions (`uirapia completions`)
+
+Generate static completion scripts straight from the CLI's canonical `TOP_LEVEL_COMMANDS` and `*_KNOWN_FLAGS` tables with zero extra dependencies (`stdout` only; exits `2` with typo suggestions on unknown shells):
+
+```bash
+source <(uirapia completions bash)           # Bash
+uirapia completions zsh > _uirapia           # Zsh (place in fpath)
+uirapia completions fish | source            # Fish
+uirapia completions powershell | Invoke-Expression  # PowerShell
+eval (uirapia completions elvish | slurp)    # Elvish
+```
 
 ## Configuration (`uirapia.toml`)
 

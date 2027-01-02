@@ -45,7 +45,7 @@ const ADVISORIES_SYNC_VALUE_FLAGS: &[&str] = &[
     "--exclude-package",
 ];
 
-const ADVISORIES_SYNC_KNOWN_FLAGS: &[&str] = &[
+pub(crate) const ADVISORIES_SYNC_KNOWN_FLAGS: &[&str] = &[
     "--image",
     "--output",
     "-o",
@@ -66,7 +66,8 @@ const ADVISORIES_SYNC_KNOWN_FLAGS: &[&str] = &[
 
 const ADVISORIES_STATUS_VALUE_FLAGS: &[&str] = &["--advisory-db", "--format", "-f"];
 
-const ADVISORIES_STATUS_KNOWN_FLAGS: &[&str] = &["--advisory-db", "--format", "-f", "--help", "-h"];
+pub(crate) const ADVISORIES_STATUS_KNOWN_FLAGS: &[&str] =
+    &["--advisory-db", "--format", "-f", "--help", "-h"];
 
 const ADVISORIES_USAGE: &str = "\
 Sync OSV.dev + EPSS/KEV/Vulnrichment SSVC advisories or inspect offline cache freshness.

@@ -295,50 +295,11 @@ fn sbom_call_result(sanitized_json: &str) -> Value {
     })
 }
 
-fn levenshtein_distance(a: &str, b: &str) -> usize {
-    let a_chars: Vec<char> = a.chars().collect();
-    let b_chars: Vec<char> = b.chars().collect();
-    let mut prev: Vec<usize> = (0..=b_chars.len()).collect();
-    let mut curr = vec![0usize; b_chars.len() + 1];
-
-    for (i, a_ch) in a_chars.iter().enumerate() {
-        if let Some(first) = curr.first_mut() {
-            *first = i + 1;
-        }
-        for (j, b_ch) in b_chars.iter().enumerate() {
-            let cost = usize::from(a_ch != b_ch);
-            let insert_cost = curr.get(j).copied().unwrap_or(usize::MAX).saturating_add(1);
-            let delete_cost = prev
-                .get(j + 1)
-                .copied()
-                .unwrap_or(usize::MAX)
-                .saturating_add(1);
-            let subst_cost = prev
-                .get(j)
-                .copied()
-                .unwrap_or(usize::MAX)
-                .saturating_add(cost);
-            if let Some(slot) = curr.get_mut(j + 1) {
-                *slot = insert_cost.min(delete_cost).min(subst_cost);
-            }
-        }
-        std::mem::swap(&mut prev, &mut curr);
-    }
-    prev.get(b_chars.len()).copied().unwrap_or(usize::MAX)
-}
-
+// MCP intentionally allows distance 0 (case-only mismatches) and uses `(max_len / 2).clamp(2, 4)`.
 fn suggest_closest<'a>(needle: &str, candidates: &[&'a str]) -> Option<&'a str> {
-    let lower = needle.to_ascii_lowercase();
-    let mut best: Option<(&'a str, usize)> = None;
-    for &cand in candidates {
-        let dist = levenshtein_distance(&lower, &cand.to_ascii_lowercase());
-        let max_len = lower.chars().count().max(cand.chars().count());
-        let threshold = (max_len / 2).clamp(2, 4);
-        if dist <= threshold && best.is_none_or(|(_, best_dist)| dist < best_dist) {
-            best = Some((cand, dist));
-        }
-    }
-    best.map(|(cand, _)| cand)
+    uirapia_core::suggest_closest_by(needle, candidates, 0, |in_len, cand_len| {
+        (in_len.max(cand_len) / 2).clamp(2, 4)
+    })
 }
 
 fn reject_unknown_keys(args: Option<&Map<String, Value>>, allowed: &[&str]) -> Result<(), String> {
@@ -1919,5 +1880,18 @@ mod tests {
                 .and_then(Value::as_str)
                 .is_some_and(|m| m.contains("did you mean `UIRAPIA-CHAIN-001`?"))
         );
+    }
+
+    #[test]
+    fn mcp_suggest_closest_enforces_clamped_half_length_thresholds() {
+        use super::suggest_closest;
+
+        assert_eq!(suggest_closest("pzzz", &["path"]), None);
+        assert_eq!(suggest_closest("paaa", &["path"]), Some("path"));
+        assert_eq!(suggest_closest("Path", &["path"]), Some("path"));
+        assert_eq!(suggest_closest("abcxxx", &["abcdef"]), Some("abcdef"));
+        assert_eq!(suggest_closest("abxxxx", &["abcdef"]), None);
+        assert_eq!(suggest_closest("abcdxxxx", &["abcdefgh"]), Some("abcdefgh"));
+        assert_eq!(suggest_closest("abcxxxxx", &["abcdefgh"]), None);
     }
 }

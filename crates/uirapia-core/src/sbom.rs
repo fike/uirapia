@@ -321,6 +321,7 @@ impl SbomVulnerability {
     /// Constructs an [`SbomVulnerability`] with required core triage fields and optional fields
     /// (`aliases`, `cwe`, `reachability_provenance`, `epss_percentile`, `legacy_fingerprint`)
     /// initialized empty or to `None`.
+    // Preserved for SemVer compatibility with published v0.4.0 public API (#452 / #272).
     #[allow(clippy::too_many_arguments)]
     #[must_use]
     pub const fn new(

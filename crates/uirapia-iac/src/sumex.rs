@@ -1446,17 +1446,27 @@ fn build_sumex_finding(file: &ScannedFile, spec: SumexFindingSpec<'_>) -> Findin
     finding
 }
 
-#[allow(clippy::too_many_arguments)]
+struct CommandAuditCtx<'a> {
+    file: &'a ScannedFile,
+    bindings: &'a HashMap<&'a str, Option<Node<'a>>>,
+    label: &'a str,
+    tok_prefix: Option<&'a str>,
+    scope: &'a str,
+}
+
 fn audit_command_entry<'a>(
-    file: &ScannedFile,
-    bindings: &HashMap<&'a str, Option<Node<'a>>>,
+    ctx: &CommandAuditCtx<'a>,
     entry_node: Node<'a>,
-    label: &str,
-    tok_prefix: Option<&str>,
-    scope: &str,
     findings: &mut Vec<Finding>,
     cmd_strings: &mut Vec<String>,
 ) {
+    let CommandAuditCtx {
+        file,
+        bindings,
+        label,
+        tok_prefix,
+        scope,
+    } = *ctx;
     let src = &file.content;
     if let Some(items) = extract_string_array(entry_node, src, bindings, true) {
         for (_, s) in &items {
@@ -1565,12 +1575,14 @@ fn audit_command_rules<'a>(
     let mut cmd_strings = Vec::new();
     if let Some((_, cmd_val)) = props.props.get("command") {
         audit_command_entry(
-            file,
-            bindings,
+            &CommandAuditCtx {
+                file,
+                bindings,
+                label: "command",
+                tok_prefix: None,
+                scope,
+            },
             *cmd_val,
-            "command",
-            None,
-            scope,
             findings,
             &mut cmd_strings,
         );
@@ -1583,12 +1595,14 @@ fn audit_command_rules<'a>(
             for (idx, sub_node) in entries.into_iter().enumerate() {
                 let label = format!("commands[{idx}]");
                 audit_command_entry(
-                    file,
-                    bindings,
+                    &CommandAuditCtx {
+                        file,
+                        bindings,
+                        label: &label,
+                        tok_prefix: Some(&label),
+                        scope,
+                    },
                     sub_node,
-                    &label,
-                    Some(&label),
-                    scope,
                     findings,
                     &mut cmd_strings,
                 );
@@ -1740,17 +1754,28 @@ fn audit_path_escapes<'a>(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+struct CachePolicyAuditSpec<'a> {
+    props: &'a ObjectLookup<'a>,
+    step_name: &'a str,
+    stage: Option<&'a str>,
+    cache_policy: Option<&'a str>,
+    cmd_strings: &'a [String],
+    scope: &'a str,
+}
+
 fn audit_side_effect_cache_policy(
     file: &ScannedFile,
-    props: &ObjectLookup<'_>,
-    step_name: &str,
-    stage: Option<&str>,
-    cache_policy: Option<&str>,
-    cmd_strings: &[String],
-    scope: &str,
+    spec: &CachePolicyAuditSpec<'_>,
     findings: &mut Vec<Finding>,
 ) {
+    let CachePolicyAuditSpec {
+        props,
+        step_name,
+        stage,
+        cache_policy,
+        cmd_strings,
+        scope,
+    } = *spec;
     let stage_lower = stage.map(|s| s.trim().to_ascii_lowercase());
     let cache_lower = cache_policy.map(|s| s.trim().to_ascii_lowercase());
     if cache_lower.as_deref() == Some("disabled") {
@@ -2128,12 +2153,14 @@ pub(crate) fn scan_sumex_pipeline(file: &ScannedFile) -> Vec<Finding> {
             audit_path_escapes(file, &bindings, &props, &scope, &mut out);
             audit_side_effect_cache_policy(
                 file,
-                &props,
-                &step_name,
-                stage.as_deref(),
-                cache_policy.as_deref(),
-                &cmd_strings,
-                &scope,
+                &CachePolicyAuditSpec {
+                    props: &props,
+                    step_name: &step_name,
+                    stage: stage.as_deref(),
+                    cache_policy: cache_policy.as_deref(),
+                    cmd_strings: &cmd_strings,
+                    scope: &scope,
+                },
                 &mut out,
             );
             match kind {

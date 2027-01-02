@@ -158,46 +158,48 @@ fn parse_gha_scalar_key<'a>(step_trimmed: &'a str, key_prefix: &str) -> Option<&
     (!clean.is_empty()).then_some(clean)
 }
 
-#[allow(clippy::too_many_arguments)]
-fn emit_gha_finding(
-    file: &ScannedFile,
-    rule_id: &str,
+struct GhaFindingSpec<'a> {
+    rule_id: &'a str,
     severity: Severity,
     cwe_num: u32,
     line_no: usize,
-    scope: &str,
+    scope: &'a str,
     message: String,
-    remediation: &str,
-) -> Finding {
-    let pos = SourcePosition::from_1_based(line_no, 1);
+    remediation: &'a str,
+}
+
+fn emit_gha_finding(file: &ScannedFile, spec: GhaFindingSpec<'_>) -> Finding {
+    let pos = SourcePosition::from_1_based(spec.line_no, 1);
     let rel = file.rel_path_str();
     let snippet = file.line_index.sanitized_line(&file.content, pos.line);
-    let v1_token = snippet.clone().unwrap_or_else(|| format!("line:{line_no}"));
-    let legacy_v1 = compute_fingerprint(rule_id, &rel, &v1_token);
-    let v2_tok = snippet.as_deref().unwrap_or(rule_id);
-    let fp_v2 = compute_fingerprint_v2(rule_id, &rel, scope, v2_tok, 0);
-    let owasp = if cwe_num == 78 {
+    let v1_token = snippet
+        .clone()
+        .unwrap_or_else(|| format!("line:{}", spec.line_no));
+    let legacy_v1 = compute_fingerprint(spec.rule_id, &rel, &v1_token);
+    let v2_tok = snippet.as_deref().unwrap_or(spec.rule_id);
+    let fp_v2 = compute_fingerprint_v2(spec.rule_id, &rel, spec.scope, v2_tok, 0);
+    let owasp = if spec.cwe_num == 78 {
         "A03:2021"
     } else {
         "A08:2021"
     };
     let mut finding = Finding::new(
-        rule_id.to_string(),
+        spec.rule_id.to_string(),
         EngineKind::Iac,
-        severity,
+        spec.severity,
         Confidence::High,
-        message,
+        spec.message,
         file.rel_path.clone(),
         pos,
         fp_v2,
     );
-    finding.cwe = CweId::new(cwe_num);
+    finding.cwe = CweId::new(spec.cwe_num);
     finding.owasp = Some(owasp.to_string());
-    finding.remediation = Some(remediation.to_string());
+    finding.remediation = Some(spec.remediation.to_string());
     finding.end_line = Some(pos.line);
     finding.snippet = snippet;
     finding.legacy_fingerprint = Some(legacy_v1);
-    let clean_scope = uirapia_core::sanitize_snippet(scope);
+    let clean_scope = uirapia_core::sanitize_snippet(spec.scope);
     finding.scope = (!clean_scope.is_empty()).then_some(clean_scope);
     finding
 }
@@ -225,15 +227,17 @@ fn check_gha_uses_line(
     ) {
         return Some(emit_gha_finding(
             file,
-            RULE_GHA_UNPINNED_ACTION,
-            Severity::Medium,
-            829,
-            line_no,
-            scope,
-            format!(
-                "GitHub Action `{action_repo}` is referenced by mutable ref `@{git_ref}` instead of a full commit SHA or version tag."
-            ),
-            "Pin third-party GitHub Actions to a full 40-character commit SHA (with an optional version comment, e.g., `@<40-char-sha> # v4`).",
+            GhaFindingSpec {
+                rule_id: RULE_GHA_UNPINNED_ACTION,
+                severity: Severity::Medium,
+                cwe_num: 829,
+                line_no,
+                scope,
+                message: format!(
+                    "GitHub Action `{action_repo}` is referenced by mutable ref `@{git_ref}` instead of a full commit SHA or version tag."
+                ),
+                remediation: "Pin third-party GitHub Actions to a full 40-character commit SHA (with an optional version comment, e.g., `@<40-char-sha> # v4`).",
+            },
         ));
     }
     None
@@ -265,13 +269,15 @@ pub(crate) fn scan_github_workflow(file: &ScannedFile) -> Vec<Finding> {
                     let scope = gha_scope(current_job.as_deref(), current_step_id.as_deref());
                     findings.push(emit_gha_finding(
                         file,
-                        RULE_GHA_SCRIPT_INJECTION,
-                        Severity::High,
-                        78,
-                        line_no,
-                        &scope,
-                        "Untrusted `${{ github.event.* }}` context interpolated directly inside `run:` shell script.".to_string(),
-                        "Bind `${{ github.event.* }}` to a step `env:` variable and reference `\"$ENV_VAR\"` inside `run:`.",
+                        GhaFindingSpec {
+                            rule_id: RULE_GHA_SCRIPT_INJECTION,
+                            severity: Severity::High,
+                            cwe_num: 78,
+                            line_no,
+                            scope: &scope,
+                            message: "Untrusted `${{ github.event.* }}` context interpolated directly inside `run:` shell script.".to_string(),
+                            remediation: "Bind `${{ github.event.* }}` to a step `env:` variable and reference `\"$ENV_VAR\"` inside `run:`.",
+                        },
                     ));
                 }
                 continue;
@@ -323,13 +329,15 @@ pub(crate) fn scan_github_workflow(file: &ScannedFile) -> Vec<Finding> {
             if has_untrusted_gha_event_expr(inline_script) {
                 findings.push(emit_gha_finding(
                     file,
-                    RULE_GHA_SCRIPT_INJECTION,
-                    Severity::High,
-                    78,
-                    line_no,
-                    &scope,
-                    "Untrusted `${{ github.event.* }}` context interpolated directly inside `run:` shell command.".to_string(),
-                    "Bind `${{ github.event.* }}` to a step `env:` variable and reference `\"$ENV_VAR\"` inside `run:`.",
+                    GhaFindingSpec {
+                        rule_id: RULE_GHA_SCRIPT_INJECTION,
+                        severity: Severity::High,
+                        cwe_num: 78,
+                        line_no,
+                        scope: &scope,
+                        message: "Untrusted `${{ github.event.* }}` context interpolated directly inside `run:` shell command.".to_string(),
+                        remediation: "Bind `${{ github.event.* }}` to a step `env:` variable and reference `\"$ENV_VAR\"` inside `run:`.",
+                    },
                 ));
             }
             let min_indent = if is_seq_item { indent + 1 } else { indent };
@@ -484,42 +492,45 @@ fn parse_from_stage_scope<'a>(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+struct DockerfileFindingSpec<'a> {
+    rule_id: &'a str,
+    severity: Severity,
+    cwe_num: u32,
+    owasp: &'a str,
+    line_no: usize,
+    message: String,
+    remediation: &'a str,
+    v1_token: &'a str,
+    stage_scope: &'a str,
+    v2_token: &'a str,
+}
+
 fn build_dockerfile_finding(
     file: &ScannedFile,
     rel: &str,
-    rule_id: &str,
-    severity: Severity,
-    cwe_num: u32,
-    owasp: &str,
-    line_no: usize,
-    message: String,
-    remediation: &str,
-    v1_token: &str,
-    stage_scope: &str,
-    v2_token: &str,
+    spec: DockerfileFindingSpec<'_>,
 ) -> Finding {
-    let pos = SourcePosition::from_1_based(line_no, 1);
+    let pos = SourcePosition::from_1_based(spec.line_no, 1);
     let snippet = file.line_index.sanitized_line(&file.content, pos.line);
-    let legacy_v1 = compute_fingerprint(rule_id, rel, v1_token);
-    let fp_v2 = compute_fingerprint_v2(rule_id, rel, stage_scope, v2_token, 0);
+    let legacy_v1 = compute_fingerprint(spec.rule_id, rel, spec.v1_token);
+    let fp_v2 = compute_fingerprint_v2(spec.rule_id, rel, spec.stage_scope, spec.v2_token, 0);
     let mut finding = Finding::new(
-        rule_id.to_string(),
+        spec.rule_id.to_string(),
         EngineKind::Iac,
-        severity,
+        spec.severity,
         Confidence::High,
-        message,
+        spec.message,
         file.rel_path.clone(),
         pos,
         fp_v2,
     );
-    finding.cwe = CweId::new(cwe_num);
-    finding.owasp = Some(owasp.to_string());
-    finding.remediation = Some(remediation.to_string());
+    finding.cwe = CweId::new(spec.cwe_num);
+    finding.owasp = Some(spec.owasp.to_string());
+    finding.remediation = Some(spec.remediation.to_string());
     finding.end_line = Some(pos.line);
     finding.snippet = snippet;
     finding.legacy_fingerprint = Some(legacy_v1);
-    let clean_scope = uirapia_core::sanitize_snippet(stage_scope);
+    let clean_scope = uirapia_core::sanitize_snippet(spec.stage_scope);
     finding.scope = (!clean_scope.is_empty()).then_some(clean_scope);
     finding
 }
@@ -537,16 +548,18 @@ pub(crate) fn scan_dockerfile(file: &ScannedFile) -> Vec<Finding> {
             findings.push(build_dockerfile_finding(
                 file,
                 &rel,
-                RULE_DOCKER_TLS_BYPASS,
-                Severity::High,
-                295,
-                "A02:2021",
-                line_no,
-                format!("Dockerfile {reason}."),
-                "Enforce HTTPS with system/custom CA certificates instead of disabling TLS verification.",
-                &format!("{line_no}:{reason}"),
-                &current_stage,
-                trimmed,
+                DockerfileFindingSpec {
+                    rule_id: RULE_DOCKER_TLS_BYPASS,
+                    severity: Severity::High,
+                    cwe_num: 295,
+                    owasp: "A02:2021",
+                    line_no,
+                    message: format!("Dockerfile {reason}."),
+                    remediation: "Enforce HTTPS with system/custom CA certificates instead of disabling TLS verification.",
+                    v1_token: &format!("{line_no}:{reason}"),
+                    stage_scope: &current_stage,
+                    v2_token: trimmed,
+                },
             ));
         }
 
@@ -571,18 +584,20 @@ pub(crate) fn scan_dockerfile(file: &ScannedFile) -> Vec<Finding> {
         findings.push(build_dockerfile_finding(
             file,
             &rel,
-            RULE_DOCKER_ROOT_USER,
-            Severity::Medium,
-            250,
-            "A05:2021",
-            line_no,
-            format!(
-                "Final `USER` directive in Dockerfile explicitly runs container as privileged `{user_name}`."
-            ),
-            "Create a dedicated unprivileged user (`USER nonroot` or `USER 65532:65532`) for the final runtime stage.",
-            &format!("{line_no}:{user_name}"),
-            &stage_scope,
-            &format!("USER {user_name}"),
+            DockerfileFindingSpec {
+                rule_id: RULE_DOCKER_ROOT_USER,
+                severity: Severity::Medium,
+                cwe_num: 250,
+                owasp: "A05:2021",
+                line_no,
+                message: format!(
+                    "Final `USER` directive in Dockerfile explicitly runs container as privileged `{user_name}`."
+                ),
+                remediation: "Create a dedicated unprivileged user (`USER nonroot` or `USER 65532:65532`) for the final runtime stage.",
+                v1_token: &format!("{line_no}:{user_name}"),
+                stage_scope: &stage_scope,
+                v2_token: &format!("USER {user_name}"),
+            },
         ));
     }
     disambiguate_v2_fingerprints(&mut findings);
@@ -706,5 +721,31 @@ ENV GIT_SSL_NO_VERIFY=false
 USER nonroot
 ";
         assert_eq!(scan_df(safe_df).len(), 0);
+    }
+
+    #[test]
+    fn gha_findings_emit_expected_owasp_categories() {
+        let wf = "\
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@main
+      - run: echo ${{ github.event.pull_request.title }}
+";
+        let hits = scan_wf(wf);
+        let unpinned = hits.iter().find(|f| f.rule_id == RULE_GHA_UNPINNED_ACTION);
+        let injection = hits.iter().find(|f| f.rule_id == RULE_GHA_SCRIPT_INJECTION);
+        assert_eq!(
+            unpinned.and_then(|f| f.owasp.as_deref()),
+            Some("A08:2021"),
+            "got: {hits:?}"
+        );
+        assert_eq!(
+            injection.and_then(|f| f.owasp.as_deref()),
+            Some("A03:2021"),
+            "got: {hits:?}"
+        );
     }
 }

@@ -74,52 +74,20 @@ pub(crate) fn has_help_flag(args: &[String], value_flags: &[&str]) -> bool {
     false
 }
 
-fn levenshtein_ascii_ci(a: &str, b: &str) -> usize {
-    let a_bytes: Vec<u8> = a.bytes().map(|c| c.to_ascii_lowercase()).collect();
-    let b_bytes: Vec<u8> = b.bytes().map(|c| c.to_ascii_lowercase()).collect();
-    let mut prev: Vec<usize> = (0..=b_bytes.len()).collect();
-    let mut curr: Vec<usize> = vec![0; b_bytes.len() + 1];
-
-    for (i, &ac) in a_bytes.iter().enumerate() {
-        if let Some(first) = curr.first_mut() {
-            *first = i + 1;
-        }
-        for (j, &bc) in b_bytes.iter().enumerate() {
-            let cost = usize::from(ac != bc);
-            let del = prev
-                .get(j + 1)
-                .copied()
-                .unwrap_or(usize::MAX)
-                .saturating_add(1);
-            let ins = curr.get(j).copied().unwrap_or(usize::MAX).saturating_add(1);
-            let sub = prev
-                .get(j)
-                .copied()
-                .unwrap_or(usize::MAX)
-                .saturating_add(cost);
-            if let Some(slot) = curr.get_mut(j + 1) {
-                *slot = del.min(ins).min(sub);
-            }
-        }
-        std::mem::swap(&mut prev, &mut curr);
-    }
-    prev.last().copied().unwrap_or(usize::MAX)
-}
-
-/// Returns the closest candidate string within a small edit distance, if any.
+/// Returns the closest candidate string within the CLI typo threshold (`<= 3` for inputs of at
+/// least 7 chars, `<= 2` otherwise, excluding exact matches), if any.
 pub(crate) fn suggest_closest<'a>(input: &str, candidates: &[&'a str]) -> Option<&'a str> {
     if input.is_empty() {
         return None;
     }
-    let max_dist = if input.len() >= 7 { 3 } else { 2 };
-    let mut best: Option<(&'a str, usize)> = None;
-    for &cand in candidates {
-        let dist = levenshtein_ascii_ci(input, cand);
-        if dist > 0 && dist <= max_dist && best.is_none_or(|(_, best_d)| dist < best_d) {
-            best = Some((cand, dist));
-        }
-    }
-    best.map(|(cand, _)| cand)
+    uirapia_core::suggest_closest_by(
+        input,
+        candidates,
+        1,
+        |in_len, _| {
+            if in_len >= 7 { 3 } else { 2 }
+        },
+    )
 }
 
 /// Formats an unknown-option usage error with an optional `did you mean` suggestion.
@@ -312,6 +280,8 @@ mod tests {
             Some("sarif")
         );
         assert_eq!(suggest_closest("zzzzzzzz", &["text", "json"]), None);
+        assert_eq!(suggest_closest("abcdefg", &["abcdxyz"]), Some("abcdxyz"));
+        assert_eq!(suggest_closest("abcdef", &["abcxyz"]), None);
         assert!(
             format_unknown_option("scan option", "--formt", &["--format"])
                 .contains("did you mean `--format`?")

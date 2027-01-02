@@ -152,6 +152,13 @@ respect_goprivate = false
 
 [rules]
 dirs = ["rules/custom"]
+# allow_disable_critical_secrets = false
+# disable = ["UIRAPIA-DOCKER-002"]
+# severity_override = { UIRAPIA-PY-001 = "medium" }
+# [[rules.overrides]]
+# paths = ["tests/**/*.py"]
+# disable = ["UIRAPIA-PY-001"]
+# severity_override = { UIRAPIA-JS-001 = "low" }
 
 [context]
 internet_exposed = false # true uplifts mission impact by 1 tier on reachable/unknown findings
@@ -168,6 +175,7 @@ max_chains = 64 # integer in 1..=256 (default 64)
 - **Opt-in minified-file guard (`[scan].max_line_bytes`):** Disabled by default (`None`) so hostile inputs cannot evade detection by placing payloads on a single `> 64 KiB` line. Prefer `[scan].exclude` for known build/vendor directories. When `[scan].max_line_bytes` (or `--max-line-bytes <BYTES>`) is enabled, skipped files are never silently dropped: CLI emits `uirapia warning: skipped ...` plus `, N skipped (max_line_bytes)` on `stderr` (with up to 5 sanitized preview paths), and `uirapia lsp` clears diagnostics and logs a sanitized `uirapia lsp: skipped ...` warning.
 - `[scan].exclude` entries normalize Windows `\` separators and `./` segments and rebase automatically when scanning a subdirectory (for example, `exclude = ["apps/api/gen"]` still excludes `apps/api/gen` when running `uirapia scan apps`), while explicitly targeting an excluded directory or single file bypasses that exclusion so targeted checks still work.
 - `[rules].dirs` accepts both directories and individual `.yaml`/`.yml` file paths strictly confined inside the workspace root with no symlink traversal.
+- **`[rules]` policy overrides (`disable`, `severity_override`, `[[rules.overrides]]`):** Validated fail-closed (`exit 2`) before scanning: unknown keys, `..` path traversal, empty override blocks, unknown rule IDs (with `did you mean` hints), and disabling `Critical` secret rules without `allow_disable_critical_secrets = true` are rejected. Path patterns support exact/prefix boundaries and segment globs (`*`, `?`, `**`; bounded to `128` override blocks, `64` paths/block, `8` wildcards/pattern, `512` total rule entries). Any active adjustment prints `uirapia policy: disabled <N> finding(s), overrode severity on <M> finding(s) via uirapia.toml [rules]` to `stderr`.
 
 ## Declarative YAML Custom SAST Rules ([ADR 0011](../adr/0011-declarative-yaml-custom-sast-rules.md))
 

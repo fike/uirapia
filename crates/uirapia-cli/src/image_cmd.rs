@@ -101,6 +101,26 @@ pub(crate) struct ImageCmdReport {
     pub(crate) packages_inventoried: usize,
 }
 
+fn correlate_image_chains(
+    findings: &mut [uirapia_core::Finding],
+    repo_cfg: &uirapia_core::UirapiaConfig,
+    chains_mode: ChainsMode,
+) -> Vec<uirapia_core::AttackChain> {
+    let max_chains = repo_cfg
+        .chains
+        .max_chains
+        .unwrap_or(uirapia_core::DEFAULT_MAX_ATTACK_CHAINS);
+    uirapia_core::correlate_attack_chains(
+        findings,
+        uirapia_core::ChainCorrelationConfig::new(
+            repo_cfg.chains.enabled && chains_mode.is_enabled(),
+            max_chains,
+            repo_cfg.context.internet_exposed,
+        )
+        .with_scope_mode(uirapia_core::ChainScopeMode::SingleWorkload),
+    )
+}
+
 pub(crate) fn execute_image_scan(inv: &ImageScanInvocation) -> Result<ImageCmdReport, ScanError> {
     if !inv.archive.is_file() {
         return Err(ScanError::ConfigOrInput(format!(
@@ -158,19 +178,7 @@ pub(crate) fn execute_image_scan(inv: &ImageScanInvocation) -> Result<ImageCmdRe
         VendorVexMode::from_ignore_flag(inv.ignore_vendor_vex),
         repo_cfg.context,
     )?;
-    let max_chains = repo_cfg
-        .chains
-        .max_chains
-        .unwrap_or(uirapia_core::DEFAULT_MAX_ATTACK_CHAINS);
-    let attack_chains = uirapia_core::correlate_attack_chains(
-        &mut finalized.findings,
-        uirapia_core::ChainCorrelationConfig::new(
-            repo_cfg.chains.enabled && inv.chains_mode.is_enabled(),
-            max_chains,
-            repo_cfg.context.internet_exposed,
-        )
-        .with_scope_mode(uirapia_core::ChainScopeMode::SingleWorkload),
-    );
+    let attack_chains = correlate_image_chains(&mut finalized.findings, &repo_cfg, inv.chains_mode);
 
     let packages_inventoried = report
         .sbom_report
@@ -203,6 +211,7 @@ pub(crate) fn execute_image_scan(inv: &ImageScanInvocation) -> Result<ImageCmdRe
             effective_max_line_bytes: None,
             skipped_long_line_files: Vec::new(),
             slow_files: Vec::new(),
+            rule_policy_audit: uirapia_core::RulePolicyAudit::default(),
         },
         layers_scanned: report.layers_scanned,
         packages_inventoried,

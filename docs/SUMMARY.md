@@ -52,3 +52,4 @@
 - [ADR 0017: CycloneDX 1.6 AIBOM & OmniBOR (`gitoid:blob:sha256`) Hashes](adr/0017-cyclonedx-1-6-aibom-and-omnibor-artifact-hashes.md)
 - [ADR 0018: Deterministic Multi-Domain Attack-Chain Correlation](adr/0018-deterministic-multi-domain-attack-chain-correlation.md)
 - [ADR 0019: Cross-Ecosystem OSV.dev Sync Privacy & Policy](adr/0019-cross-ecosystem-osv-sync-privacy-policy.md)
+- [ADR 0020: Air-Gapped Advisory and Policy Mirror Evaluation](adr/0020-air-gapped-advisory-and-policy-mirror.md)

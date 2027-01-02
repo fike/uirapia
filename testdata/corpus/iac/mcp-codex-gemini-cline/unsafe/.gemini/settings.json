@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "home_mount": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem@0.6.2", "~"]
+    },
+    "gemini_sse": {
+      "httpUrl": "http://api.example.org/mcp"
+    }
+  }
+}

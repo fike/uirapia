@@ -5,11 +5,12 @@ engine: iac
 languages:
   - json
   - jsonc
+  - toml
 severity: high
 confidence: high
 cwe: CWE-829
 owasp: "LLM03:2025"
-message: "MCP server executes unpinned remote package (`@latest` / unpinned `npx -y`) or shell/fetcher command."
-remediation: "Pin MCP server packages to an immutable `@X.Y.Z` version or invoke a local audited binary."
+message: "MCP server executes unpinned remote package (`@latest` / unpinned `npx -y`), broad filesystem/shell scope, or plaintext remote `http://` endpoint."
+remediation: "Pin MCP server packages to an immutable `@X.Y.Z` version, scope filesystem mounts to the project directory, and use TLS (`https://`) for remote endpoints."
 references:
   - "https://cwe.mitre.org/data/definitions/829.html"

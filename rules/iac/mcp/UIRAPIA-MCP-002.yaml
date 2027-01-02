@@ -5,11 +5,12 @@ engine: iac
 languages:
   - json
   - jsonc
+  - toml
 severity: critical
 confidence: high
 cwe: CWE-798
 owasp: "A07:2021"
-message: "Hardcoded credential literal stored inside MCP server `env` block."
+message: "Hardcoded credential literal stored inside MCP server `env`/`headers` block."
 remediation: "Replace literal secrets with `${ENV_VAR}` interpolation or secret manager references."
 references:
   - "https://cwe.mitre.org/data/definitions/798.html"

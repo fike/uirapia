@@ -18,7 +18,8 @@ use uirapia_core::{
 
 use crate::mcp_audit::{
     detect_unpinned_or_unsafe_exec, extract_command_and_args, is_agent_markdown_path,
-    is_mcp_config_file_path, is_mcp_server_entry, is_sensitive_env_key,
+    is_codex_toml_mcp_config_path, is_mcp_config_file_path, is_mcp_config_file_path_with_abs,
+    is_mcp_server_entry, is_sensitive_env_key, parse_codex_toml_servers,
     strip_jsonc_preserving_lines,
 };
 use crate::{ends_with_ascii_ci, starts_with_ascii_ci, sumex};
@@ -597,17 +598,26 @@ fn append_mcp_auth_and_tool_props(svc: &mut SbomService, server_obj: &Map<String
             env_keys.into_iter().collect::<Vec<_>>().join(","),
         ));
     }
-    if let Some(headers_map) = server_obj.get("headers").and_then(Value::as_object) {
-        let header_names = extract_safe_key_list(headers_map);
-        if !headers_map.is_empty() {
-            has_auth = true;
+    for hdr_key in ["headers", "http_headers"] {
+        if let Some(headers_map) = server_obj.get(hdr_key).and_then(Value::as_object) {
+            let header_names = extract_safe_key_list(headers_map);
+            if !headers_map.is_empty() {
+                has_auth = true;
+            }
+            if !header_names.is_empty() {
+                svc.properties.push(SbomProperty::new(
+                    "uirapia:mcp_header_names".to_string(),
+                    header_names.join(","),
+                ));
+            }
         }
-        if !header_names.is_empty() {
-            svc.properties.push(SbomProperty::new(
-                "uirapia:mcp_header_names".to_string(),
-                header_names.join(","),
-            ));
-        }
+    }
+    if server_obj
+        .get("bearer_token_env_var")
+        .and_then(Value::as_str)
+        .is_some_and(|s| !s.trim().is_empty())
+    {
+        has_auth = true;
     }
     if has_auth {
         svc.authenticated = Some(true);
@@ -661,7 +671,7 @@ fn build_mcp_service(
     svc.external_references.push(ext_ref.clone());
 
     let mut endpoints = Vec::new();
-    for url_key in ["url", "serverUrl", "httpUrl"] {
+    for url_key in ["url", "serverUrl", "httpUrl", "sseUrl"] {
         if let Some(raw_url) = server_obj.get(url_key).and_then(Value::as_str)
             && let Some(clean_url) = sanitize_aibom_endpoint_url(raw_url)
             && !endpoints.contains(&clean_url)
@@ -754,7 +764,36 @@ fn push_declared_model(
     }
 }
 
+fn extract_codex_toml_aibom(file: &ScannedFile) -> AibomExtraction {
+    let rel_str = file.rel_path_str();
+    let (_, _, ext_ref) = build_file_evidence_ref(
+        &rel_str,
+        file.content.as_bytes(),
+        "build-meta",
+        "AI/MCP config",
+    );
+    let mut out = AibomExtraction::default();
+    for (_, server_name, server_obj) in parse_codex_toml_servers(&file.content) {
+        if out.services.len() >= MAX_AIBOM_ENTRIES_PER_FILE {
+            break;
+        }
+        out.services.push(build_mcp_service(
+            &rel_str,
+            &server_name,
+            &server_obj,
+            &ext_ref,
+        ));
+    }
+    if !out.services.is_empty() {
+        out.root_external_references.push(ext_ref);
+    }
+    out
+}
+
 fn extract_mcp_and_declared_models(file: &ScannedFile) -> AibomExtraction {
+    if is_codex_toml_mcp_config_path(&file.rel_path, Some(&file.abs_path)) {
+        return extract_codex_toml_aibom(file);
+    }
     let cleaned = strip_jsonc_preserving_lines(&file.content);
     if !check_json_depth(&cleaned, MAX_AIBOM_JSON_DEPTH) {
         return AibomExtraction::default();
@@ -1154,7 +1193,7 @@ fn extract_hf_config_component(file: &ScannedFile) -> AibomExtraction {
 /// ```
 #[must_use]
 pub fn extract_aibom_from_file(file: &ScannedFile) -> AibomExtraction {
-    if is_mcp_config_file_path(&file.rel_path) {
+    if is_mcp_config_file_path_with_abs(&file.rel_path, Some(&file.abs_path)) {
         extract_mcp_and_declared_models(file)
     } else if is_agent_markdown_path(&file.rel_path, Some(&file.abs_path)) {
         extract_agent_markdown_component(file)
@@ -1928,5 +1967,88 @@ mod tests {
                     .is_none()
             );
         }
+    }
+
+    #[test]
+    fn aibom_extracts_and_redacts_codex_gemini_and_cline_mcp_configs() {
+        let codex_raw = "\
+[mcp_servers.remote]
+url = \"https://mcp.example.org/sse?token=codex-secret-q\"
+bearer_token_env_var = \"MCP_BEARER\"
+[mcp_servers.remote.http_headers]
+X-Custom-Auth = \"codex-header-secret-999\"
+[mcp_servers.remote.env]
+API_KEY = \"codex-env-secret-999\"
+";
+        let codex = ScannedFile {
+            abs_path: PathBuf::from(".codex/config.toml"),
+            rel_path: PathBuf::from(".codex/config.toml"),
+            content: codex_raw.to_string(),
+            line_index: LineIndex::lazy(),
+        };
+        let ext_codex = extract_aibom_from_file(&codex);
+        assert_eq!(ext_codex.services.len(), 1);
+        let codex_dbg = format!("{ext_codex:?}");
+        assert!(codex_dbg.contains("X-Custom-Auth"));
+        assert!(!codex_dbg.contains("codex-header-secret-999"));
+        assert!(!codex_dbg.contains("codex-env-secret-999"));
+        assert!(!codex_dbg.contains("codex-secret-q"));
+        assert_eq!(
+            ext_codex.services.first().and_then(|s| s.authenticated),
+            Some(true)
+        );
+
+        let gemini_raw = r#"{"mcpServers":{"g":{"httpUrl":"https://api.example.org/mcp","headers":{"Authorization":"Bearer gemini-secret-999"}}}}"#;
+        let gemini = ScannedFile {
+            abs_path: PathBuf::from(".gemini/settings.json"),
+            rel_path: PathBuf::from(".gemini/settings.json"),
+            content: gemini_raw.to_string(),
+            line_index: LineIndex::lazy(),
+        };
+        let ext_gemini = extract_aibom_from_file(&gemini);
+        assert_eq!(ext_gemini.services.len(), 1);
+        assert!(!format!("{ext_gemini:?}").contains("gemini-secret-999"));
+
+        let cline_raw = r#"{"mcpServers":{"c":{"sseUrl":"https://cline.example.org/sse","env":{"TOKEN":"cline-secret-999"}}}}"#;
+        let cline = ScannedFile {
+            abs_path: PathBuf::from("cline_mcp_settings.json"),
+            rel_path: PathBuf::from("cline_mcp_settings.json"),
+            content: cline_raw.to_string(),
+            line_index: LineIndex::lazy(),
+        };
+        let ext_cline = extract_aibom_from_file(&cline);
+        assert_eq!(ext_cline.services.len(), 1);
+        assert!(!format!("{ext_cline:?}").contains("cline-secret-999"));
+
+        let blank_bearer = ScannedFile {
+            abs_path: PathBuf::from(".codex/config.toml"),
+            rel_path: PathBuf::from(".codex/config.toml"),
+            content: "[mcp_servers.a]\nurl = \"https://mcp.example.org\"\nbearer_token_env_var = \"   \"\n[mcp_servers.b]\nurl = \"https://mcp.example.org\"\nbearer_token_env_var = \"MY_TOK\"\n".to_string(),
+            line_index: LineIndex::lazy(),
+        };
+        let ext_bearer = extract_aibom_from_file(&blank_bearer);
+        assert_eq!(ext_bearer.services.len(), 2);
+        let auth_a = ext_bearer
+            .services
+            .iter()
+            .find(|s| s.name == "a")
+            .and_then(|s| s.authenticated);
+        let auth_b = ext_bearer
+            .services
+            .iter()
+            .find(|s| s.name == "b")
+            .and_then(|s| s.authenticated);
+        assert_eq!(auth_a, None);
+        assert_eq!(auth_b, Some(true));
+
+        let empty_codex = ScannedFile {
+            abs_path: PathBuf::from(".codex/config.toml"),
+            rel_path: PathBuf::from(".codex/config.toml"),
+            content: "model = \"gpt-5\"\n".to_string(),
+            line_index: LineIndex::lazy(),
+        };
+        let ext_empty = extract_aibom_from_file(&empty_codex);
+        assert_eq!(ext_empty.services.len(), 0);
+        assert_eq!(ext_empty.root_external_references.len(), 0);
     }
 }

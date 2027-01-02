@@ -1,0 +1,15 @@
+[mcp_servers.fs_bad]
+command = "npx"
+args = ["-y", "@modelcontextprotocol/server-filesystem", "/"]
+
+[mcp_servers.fs_bad.env]
+API_TOKEN = "hardcoded-demo-pass"
+
+[mcp_servers.remote_bad]
+url = "http://mcp.remote.example/sse"
+
+[mcp_servers.remote_bad.http_headers]
+X-API-Key = "header-demo-pass"
+
+[mcp_servers.shell_bad]
+command = "bash"

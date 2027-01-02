@@ -19,6 +19,7 @@ description = "Infrastructure-as-Code and AI Agent/MCP configuration security au
 [dependencies]
 aho-corasick.workspace = true
 serde_json.workspace = true
+toml.workspace = true
 tree-sitter.workspace = true
 tree-sitter-typescript.workspace = true
 uirapia-core.workspace = true

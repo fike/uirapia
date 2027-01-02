@@ -8,7 +8,7 @@ severity: high
 confidence: high
 cwe: CWE-74
 owasp: "LLM01:2025"
-message: "Indirect prompt injection or covert shell exfiltration detected in AI Agent skill/rules file."
-remediation: "Strip hidden HTML comment overrides, invisible Unicode tags, and untrusted shell commands."
+message: "Indirect prompt injection, encoded override, or covert exfiltration detected in AI Agent skill/rules file."
+remediation: "Strip hidden/visible prompt overrides, encoded injection payloads, invisible Unicode tags, and covert exfiltration commands or Markdown image beacons."
 references:
   - "https://cwe.mitre.org/data/definitions/74.html"

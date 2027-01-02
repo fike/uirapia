@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "cline_ok": {
+      "command": "uirapia",
+      "args": ["mcp"],
+      "env": {
+        "SERVICE_PASSWORD": "${SERVICE_PASSWORD}"
+      }
+    },
+    "cline_local": {
+      "sseUrl": "http://localhost:9000/sse"
+    }
+  }
+}

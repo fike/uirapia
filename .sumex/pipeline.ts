@@ -76,6 +76,8 @@ const POLICY_ROOT_INPUTS = [
   "ROADMAP.md",
   "DESIGN.md",
   "changelog.d/**/*",
+  ".pre-commit-hooks.yaml",
+  "action.yml",
 ] as const;
 const FULL_REPO_AUDIT_INPUTS = [
   ...XTASK_INPUTS,

@@ -1,0 +1,355 @@
+# SPDX-License-Identifier: Apache-2.0
+name: Uirapia Security Scan
+description: >-
+  Install a SHA-256-verified Uirapia release binary and run a single-pass offline
+  AppSec scan (SAST, Secrets, Reachable SCA, IaC/MCP) with optional SARIF 2.1.0 output.
+branding:
+  icon: shield
+  color: blue
+
+inputs:
+  version:
+    description: Release tag to install (strict SemVer vX.Y.Z[-pre] or 'latest').
+    required: false
+    default: latest
+  path:
+    description: Repository-relative or absolute path to scan.
+    required: false
+    default: .
+  format:
+    description: Output format ('text', 'json', or 'sarif').
+    required: false
+    default: text
+  fail-on:
+    description: Minimum severity that fails the scan ('info', 'low', 'medium', 'high', or 'critical').
+    required: false
+    default: high
+  fail-on-ssvc:
+    description: Optional SSVC v2.1 threshold ('act', 'attend', or 'track-star').
+    required: false
+    default: ""
+  diff:
+    description: Optional git ref to scope diff-aware scanning (e.g. origin/main or HEAD).
+    required: false
+    default: ""
+  git-history:
+    description: Git history secret scan mode ('never', 'auto', 'always', 'true', or 'false').
+    required: false
+    default: never
+  rules:
+    description: Newline-separated custom YAML rule file or directory paths (passed as repeated --rules).
+    required: false
+    default: ""
+  vex:
+    description: Newline-separated OpenVEX/CSAF VEX file or directory paths (passed as repeated --vex).
+    required: false
+    default: ""
+  sarif-file:
+    description: Optional output file path for SARIF 2.1.0 output (implies --format sarif --output <file>).
+    required: false
+    default: ""
+  sync-advisories:
+    description: Run 'uirapia advisories sync' before scanning ('true' or 'false').
+    required: false
+    default: "false"
+  require-fresh-advisories:
+    description: Pass --require-fresh-advisories to 'uirapia scan' ('true' or 'false').
+    required: false
+    default: "false"
+  verify-cosign:
+    description: Verify downloaded checksum manifest with Sigstore cosign verify-blob ('true' or 'false').
+    required: false
+    default: "false"
+
+outputs:
+  version:
+    description: Resolved Uirapia release tag installed by this action.
+    value: ${{ steps.install.outputs.version }}
+  sarif-file:
+    description: Path to the written SARIF 2.1.0 file when sarif-file input was provided.
+    value: ${{ steps.scan.outputs.sarif-file }}
+  exit-code:
+    description: Exit code returned by 'uirapia scan'.
+    value: ${{ steps.scan.outputs.exit-code }}
+
+runs:
+  using: composite
+  steps:
+    - id: install
+      name: Install SHA-256-verified Uirapia binary
+      shell: bash
+      env:
+        INPUT_VERSION: ${{ inputs.version }}
+        INPUT_VERIFY_COSIGN: ${{ inputs.verify-cosign }}
+        UIRAPIA_RUNNER_OS: ${{ runner.os }}
+        UIRAPIA_RUNNER_ARCH: ${{ runner.arch }}
+      run: |
+        set -euo pipefail
+
+        REPO="fike/uirapia"
+        VERSION="$INPUT_VERSION"
+        VERIFY_COSIGN="$(printf '%s' "$INPUT_VERIFY_COSIGN" | tr '[:upper:]' '[:lower:]')"
+        if [ "$VERIFY_COSIGN" != "true" ] && [ "$VERIFY_COSIGN" != "false" ]; then
+          echo "::error::Invalid verify-cosign input (expected 'true' or 'false')." >&2
+          exit 2
+        fi
+
+        case "$UIRAPIA_RUNNER_OS" in
+          Linux)
+            OS_TRIPLE="unknown-linux-gnu"
+            EXT="tar.gz"
+            BIN_NAME="uirapia"
+            ;;
+          macOS)
+            OS_TRIPLE="apple-darwin"
+            EXT="tar.gz"
+            BIN_NAME="uirapia"
+            ;;
+          Windows)
+            OS_TRIPLE="pc-windows-msvc"
+            EXT="zip"
+            BIN_NAME="uirapia.exe"
+            ;;
+          *)
+            echo "::error::Unsupported runner OS: ${UIRAPIA_RUNNER_OS}" >&2
+            exit 1
+            ;;
+        esac
+
+        case "$UIRAPIA_RUNNER_ARCH" in
+          X64) ARCH_TRIPLE="x86_64" ;;
+          ARM64) ARCH_TRIPLE="aarch64" ;;
+          *)
+            echo "::error::Unsupported runner architecture: ${UIRAPIA_RUNNER_ARCH}" >&2
+            exit 1
+            ;;
+        esac
+
+        if [ "$VERSION" = "latest" ]; then
+          EFFECTIVE_URL="$(curl --proto '=https' --tlsv1.2 -fsSLI -o /dev/null -w '%{url_effective}' "https://github.com/${REPO}/releases/latest")"
+          VERSION="${EFFECTIVE_URL##*/}"
+        fi
+
+        SEMVER_RE='^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-((0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(\.(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*))?$'
+        if ! printf '%s\n' "$VERSION" | grep -Eq "$SEMVER_RE"; then
+          echo "::error::Invalid release tag '${VERSION}' (expected strict SemVer vMAJOR.MINOR.PATCH[-PRERELEASE] or 'latest')." >&2
+          exit 2
+        fi
+
+        TARGET="${ARCH_TRIPLE}-${OS_TRIPLE}"
+        STAGE_NAME="uirapia-${VERSION}-${TARGET}"
+        ARCHIVE="${STAGE_NAME}.${EXT}"
+        BASE_URL="https://github.com/${REPO}/releases/download/${VERSION}"
+
+        TMP_DIR="$(mktemp -d)"
+        cleanup() {
+          rm -rf "$TMP_DIR"
+        }
+        trap cleanup EXIT INT TERM
+
+        curl --proto '=https' --tlsv1.2 -fsSL --retry 3 -o "${TMP_DIR}/${ARCHIVE}" "${BASE_URL}/${ARCHIVE}"
+
+        MANIFEST_NAME="SHA256SUMS.txt"
+        EXPECTED_SHA=""
+        if curl --proto '=https' --tlsv1.2 -fsSL --retry 3 -o "${TMP_DIR}/${MANIFEST_NAME}" "${BASE_URL}/${MANIFEST_NAME}" 2>/dev/null; then
+          EXPECTED_SHA="$(awk -v f="$ARCHIVE" '$2 == f || $2 == "*"f { print $1; exit }' "${TMP_DIR}/${MANIFEST_NAME}")"
+        elif [ "$UIRAPIA_RUNNER_OS" != "macOS" ]; then
+          echo "::error::Failed downloading ${BASE_URL}/${MANIFEST_NAME}" >&2
+          exit 1
+        fi
+
+        if [ -z "$EXPECTED_SHA" ] && [ "$UIRAPIA_RUNNER_OS" = "macOS" ]; then
+          MANIFEST_NAME="SHA256SUMS.macos.txt"
+          curl --proto '=https' --tlsv1.2 -fsSL --retry 3 -o "${TMP_DIR}/${MANIFEST_NAME}" "${BASE_URL}/${MANIFEST_NAME}"
+          EXPECTED_SHA="$(awk -v f="$ARCHIVE" '$2 == f || $2 == "*"f { print $1; exit }' "${TMP_DIR}/${MANIFEST_NAME}")"
+        fi
+
+        EXPECTED_SHA="$(printf '%s' "$EXPECTED_SHA" | tr 'A-F' 'a-f')"
+        if ! printf '%s\n' "$EXPECTED_SHA" | grep -Eq '^[0-9a-f]{64}$'; then
+          echo "::error::Valid SHA-256 entry for '${ARCHIVE}' not found in ${MANIFEST_NAME}." >&2
+          exit 1
+        fi
+
+        if [ "$VERIFY_COSIGN" = "true" ]; then
+          if ! command -v cosign >/dev/null 2>&1; then
+            echo "::error::verify-cosign is enabled, but 'cosign' is not installed on PATH." >&2
+            exit 1
+          fi
+          BUNDLE_NAME="${MANIFEST_NAME}.sigstore.json"
+          curl --proto '=https' --tlsv1.2 -fsSL --retry 3 -o "${TMP_DIR}/${BUNDLE_NAME}" "${BASE_URL}/${BUNDLE_NAME}"
+          cosign verify-blob \
+            --use-signed-timestamps \
+            --bundle "${TMP_DIR}/${BUNDLE_NAME}" \
+            --certificate-oidc-issuer "https://token.actions.githubusercontent.com" \
+            --certificate-identity-regexp 'https://github\.com/fike/uirapia/\.github/workflows/release\.yml@refs/tags/v.*' \
+            "${TMP_DIR}/${MANIFEST_NAME}"
+        fi
+
+        if command -v sha256sum >/dev/null 2>&1; then
+          ACTUAL_SHA="$(sha256sum "${TMP_DIR}/${ARCHIVE}" | awk '{ print $1 }')"
+        elif command -v shasum >/dev/null 2>&1; then
+          ACTUAL_SHA="$(shasum -a 256 "${TMP_DIR}/${ARCHIVE}" | awk '{ print $1 }')"
+        elif command -v openssl >/dev/null 2>&1; then
+          ACTUAL_SHA="$(openssl dgst -sha256 "${TMP_DIR}/${ARCHIVE}" | awk '{ print $NF }')"
+        else
+          echo "::error::None of sha256sum, shasum, or openssl found to verify SHA-256 checksum." >&2
+          exit 1
+        fi
+
+        ACTUAL_SHA="$(printf '%s' "$ACTUAL_SHA" | tr 'A-F' 'a-f')"
+        if [ "$EXPECTED_SHA" != "$ACTUAL_SHA" ]; then
+          echo "::error::SHA-256 mismatch for ${ARCHIVE} (expected ${EXPECTED_SHA}, got ${ACTUAL_SHA})." >&2
+          exit 1
+        fi
+
+        EXTRACT_DIR="${TMP_DIR}/extract"
+        mkdir -p "$EXTRACT_DIR"
+        if [ "$EXT" = "zip" ]; then
+          if command -v unzip >/dev/null 2>&1; then
+            unzip -q "${TMP_DIR}/${ARCHIVE}" -d "$EXTRACT_DIR"
+          else
+            ARCHIVE_PATH="${TMP_DIR}/${ARCHIVE}" \
+            EXTRACT_DIR="$EXTRACT_DIR" \
+              powershell.exe -NoProfile -NonInteractive -Command 'Expand-Archive -LiteralPath $env:ARCHIVE_PATH -DestinationPath $env:EXTRACT_DIR -Force'
+          fi
+        else
+          tar -xzf "${TMP_DIR}/${ARCHIVE}" -C "$EXTRACT_DIR"
+        fi
+
+        BIN_DIR="${RUNNER_TEMP}/uirapia-action-bin"
+        mkdir -p "$BIN_DIR"
+        cp "${EXTRACT_DIR}/${STAGE_NAME}/${BIN_NAME}" "${BIN_DIR}/${BIN_NAME}"
+        chmod 755 "${BIN_DIR}/${BIN_NAME}"
+
+        if command -v cygpath >/dev/null 2>&1; then
+          cygpath -w "$BIN_DIR" >> "$GITHUB_PATH"
+        else
+          printf '%s\n' "$BIN_DIR" >> "$GITHUB_PATH"
+        fi
+        printf 'version=%s\n' "$VERSION" >> "$GITHUB_OUTPUT"
+        printf 'bin=%s\n' "${BIN_DIR}/${BIN_NAME}" >> "$GITHUB_OUTPUT"
+
+    - id: scan
+      name: Run Uirapia security scan
+      shell: bash
+      env:
+        UIRAPIA_BIN: ${{ steps.install.outputs.bin }}
+        INPUT_PATH: ${{ inputs.path }}
+        INPUT_FORMAT: ${{ inputs.format }}
+        INPUT_FAIL_ON: ${{ inputs.fail-on }}
+        INPUT_FAIL_ON_SSVC: ${{ inputs.fail-on-ssvc }}
+        INPUT_DIFF: ${{ inputs.diff }}
+        INPUT_GIT_HISTORY: ${{ inputs.git-history }}
+        INPUT_RULES: ${{ inputs.rules }}
+        INPUT_VEX: ${{ inputs.vex }}
+        INPUT_SARIF_FILE: ${{ inputs.sarif-file }}
+        INPUT_SYNC_ADVISORIES: ${{ inputs.sync-advisories }}
+        INPUT_REQUIRE_FRESH_ADVISORIES: ${{ inputs.require-fresh-advisories }}
+      run: |
+        set -euo pipefail
+
+        BIN="$UIRAPIA_BIN"
+        FORMAT="$(printf '%s' "$INPUT_FORMAT" | tr '[:upper:]' '[:lower:]')"
+        FAIL_ON="$(printf '%s' "$INPUT_FAIL_ON" | tr '[:upper:]' '[:lower:]')"
+        GIT_HISTORY="$(printf '%s' "$INPUT_GIT_HISTORY" | tr '[:upper:]' '[:lower:]')"
+        SYNC_ADVISORIES="$(printf '%s' "$INPUT_SYNC_ADVISORIES" | tr '[:upper:]' '[:lower:]')"
+        REQUIRE_FRESH="$(printf '%s' "$INPUT_REQUIRE_FRESH_ADVISORIES" | tr '[:upper:]' '[:lower:]')"
+
+        case "$FORMAT" in
+          text|json|sarif) ;;
+          *)
+            echo "::error::Invalid format '${INPUT_FORMAT}' (expected text, json, or sarif)." >&2
+            exit 2
+            ;;
+        esac
+
+        case "$FAIL_ON" in
+          info|low|medium|high|critical) ;;
+          *)
+            echo "::error::Invalid fail-on '${INPUT_FAIL_ON}' (expected info, low, medium, high, or critical)." >&2
+            exit 2
+            ;;
+        esac
+
+        case "$GIT_HISTORY" in
+          never|false) GIT_HISTORY="never" ;;
+          auto|true) GIT_HISTORY="auto" ;;
+          always) GIT_HISTORY="always" ;;
+          *)
+            echo "::error::Invalid git-history '${INPUT_GIT_HISTORY}' (expected never, auto, always, true, or false)." >&2
+            exit 2
+            ;;
+        esac
+
+        if [ "$SYNC_ADVISORIES" != "true" ] && [ "$SYNC_ADVISORIES" != "false" ]; then
+          echo "::error::Invalid sync-advisories input (expected 'true' or 'false')." >&2
+          exit 2
+        fi
+        if [ "$REQUIRE_FRESH" != "true" ] && [ "$REQUIRE_FRESH" != "false" ]; then
+          echo "::error::Invalid require-fresh-advisories input (expected 'true' or 'false')." >&2
+          exit 2
+        fi
+
+        if [ -n "$INPUT_SARIF_FILE" ]; then
+          if [ "$FORMAT" = "json" ]; then
+            echo "::error::Cannot combine format='json' with sarif-file." >&2
+            exit 2
+          fi
+          FORMAT="sarif"
+        fi
+
+        if [ "$SYNC_ADVISORIES" = "true" ]; then
+          "$BIN" advisories sync -- "$INPUT_PATH"
+        fi
+
+        ARGS=("scan" "--format" "$FORMAT" "--fail-on" "$FAIL_ON" "--git-history=${GIT_HISTORY}")
+
+        if [ -n "$INPUT_FAIL_ON_SSVC" ]; then
+          FAIL_ON_SSVC="$(printf '%s' "$INPUT_FAIL_ON_SSVC" | tr '[:upper:]' '[:lower:]')"
+          case "$FAIL_ON_SSVC" in
+            act|attend|track-star)
+              ARGS+=("--fail-on-ssvc" "$FAIL_ON_SSVC")
+              ;;
+            *)
+              echo "::error::Invalid fail-on-ssvc '${INPUT_FAIL_ON_SSVC}' (expected act, attend, or track-star)." >&2
+              exit 2
+              ;;
+          esac
+        fi
+
+        if [ -n "$INPUT_DIFF" ]; then
+          ARGS+=("--diff" "$INPUT_DIFF")
+        fi
+
+        if [ "$REQUIRE_FRESH" = "true" ]; then
+          ARGS+=("--require-fresh-advisories")
+        fi
+
+        if [ -n "$INPUT_RULES" ]; then
+          while IFS= read -r rule_path || [ -n "$rule_path" ]; do
+            rule_path="${rule_path%$'\r'}"
+            [ -z "$rule_path" ] && continue
+            ARGS+=("--rules" "$rule_path")
+          done <<< "$INPUT_RULES"
+        fi
+
+        if [ -n "$INPUT_VEX" ]; then
+          while IFS= read -r vex_path || [ -n "$vex_path" ]; do
+            vex_path="${vex_path%$'\r'}"
+            [ -z "$vex_path" ] && continue
+            ARGS+=("--vex" "$vex_path")
+          done <<< "$INPUT_VEX"
+        fi
+
+        if [ -n "$INPUT_SARIF_FILE" ]; then
+          ARGS+=("--output" "$INPUT_SARIF_FILE")
+        fi
+
+        ARGS+=("--" "$INPUT_PATH")
+
+        SCAN_EXIT=0
+        "$BIN" "${ARGS[@]}" || SCAN_EXIT=$?
+
+        printf 'exit-code=%s\n' "$SCAN_EXIT" >> "$GITHUB_OUTPUT"
+        printf 'sarif-file=%s\n' "$INPUT_SARIF_FILE" >> "$GITHUB_OUTPUT"
+        exit "$SCAN_EXIT"

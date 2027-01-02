@@ -114,6 +114,8 @@ Streaming `docker save` archives directly in memory with zero disk extraction ke
 
 **Honest speed-vs-RAM trade-off:** On large multi-layer tarballs (`node:24-bookworm`, `407 MiB`), `Trivy` is `3.8×` faster (`849.8 ms` vs `3.24 s`) while using **`24.2×` more RAM** (`393.8 MiB` vs `16.3 MiB` offline; `12.1×` more vs `32.5 MiB` with `3,809` `+OSV` findings).
 
+> **`v0.5.0` OCI decoding update (`#476`):** Added bounded parallel multi-layer decoding (`SeekableOuterTarReader` + `FileExt::read_at`, up to `4` threads on seekable uncompressed `.tar` archives with shared `StreamBudget` and `Mutex<LayerMemoryBudget>`), reusable `64 KiB` drain buffers, tracked-only `touched_paths`, allocation-free path/extension fast paths, and `opt-level = 3` for `miniz_oxide`, `ruzstd`, and `sha2`. Measured on `postgres:18-alpine` (`118 MiB`, `8` layers, `53` packages, byte-identical JSON output): plain `.tar` improved `0.95 s -> 0.70 s` median (`-26.3%`, `14.8 MiB` Peak RSS), and RFC 8878 skippable-frame `.tar.zst` improved `0.96 s -> 0.77 s` median (`-19.8%`, `13.0 MiB` Peak RSS), with release binary `18.03 MiB` (`+64 KiB`).
+
 ### 3.3. Modern `v0.4.0` Workloads & Comparative Findings Caught
 
 | Workload (Files) | Uirapia Offline | Uirapia (`+OSV`) | Trivy `v0.77` | Gitleaks `v8.30` | TruffleHog `v3.101` | OpenGrep `v2.2` | OSV-Scanner `v2.8` |

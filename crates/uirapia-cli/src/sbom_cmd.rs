@@ -256,9 +256,10 @@ fn load_sbom_source(
         } else {
             None
         };
-        let mut img = uirapia_sca::scan_oci_image_archive_with_visitor(
+        let mut img = uirapia_sca::scan_oci_image_archive_parallel_with_visitor_checked(
             archive_path,
             resolved_adv.as_deref(),
+            false,
             |_, _, _| Vec::new(),
         )
         .map_err(|err| match classify_oci_image_error(err) {

@@ -139,7 +139,7 @@ pub(crate) fn execute_image_scan(inv: &ImageScanInvocation) -> Result<ImageCmdRe
     };
     let vex_files = discover_vex_files(&inv.vex_paths).map_err(ScanError::ConfigOrInput)?;
 
-    let mut report = uirapia_sca::scan_oci_image_archive_with_visitor_checked(
+    let mut report = uirapia_sca::scan_oci_image_archive_parallel_with_visitor_checked(
         &inv.archive,
         resolved_adv.as_deref(),
         inv.reject_symlink,

@@ -3,7 +3,7 @@
 //! Bounded-memory, zero-`unsafe` streaming `tar` + `gzip` (`flate2`) + `zstd` (`ruzstd`) reader.
 
 use std::collections::BTreeMap;
-use std::io::{self, Read};
+use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -29,6 +29,7 @@ pub(crate) const MAX_TOTAL_STREAM_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 const MAX_LONGNAME_BYTES: usize = 4_096;
 const MAX_PAX_BYTES: usize = 64 * 1024;
 const DISCARD_BUF_BYTES: usize = 8_192;
+const DRAIN_BUF_BYTES: usize = 64 * 1024;
 const INITIAL_PAYLOAD_VEC_CAP: usize = 64 * 1024;
 
 /// Shared cumulative byte budget across an outer container archive and all inner layers.
@@ -357,6 +358,17 @@ pub(crate) fn open_decompressed_stream_with_ratio_limits<R: Read>(
     })
 }
 
+pub(crate) fn probe_uncompressed_tar(file: &mut std::fs::File) -> Result<bool, String> {
+    let mut magic = [0u8; 4];
+    let len = read_up_to(file, &mut magic)
+        .map_err(|err| format!("failed probing archive compression header: {err}"))?;
+    file.seek(SeekFrom::Start(0))
+        .map_err(|err| format!("failed rewinding archive stream: {err}"))?;
+    let is_gzip = len >= 2 && magic[0] == 0x1F && magic[1] == 0x8B;
+    let is_zstd = len == 4 && is_zstd_magic(magic);
+    Ok(!is_gzip && !is_zstd)
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct TarEntryMeta {
     pub(crate) path: String,
@@ -402,6 +414,7 @@ pub(crate) struct TarReader<R: Read> {
     eof: bool,
     global_pax: BTreeMap<String, String>,
     global_pax_bytes: usize,
+    discard_buf: Vec<u8>,
 }
 
 impl<R: Read> TarReader<R> {
@@ -420,6 +433,7 @@ impl<R: Read> TarReader<R> {
             eof: false,
             global_pax: BTreeMap::new(),
             global_pax_bytes: 0,
+            discard_buf: Vec::new(),
         }
     }
 
@@ -442,12 +456,17 @@ impl<R: Read> TarReader<R> {
         let mut to_skip = self.pending_remaining.saturating_add(self.pending_pad);
         self.pending_remaining = 0;
         self.pending_pad = 0;
-        let mut discard = [0u8; DISCARD_BUF_BYTES];
+        if to_skip == 0 {
+            return Ok(());
+        }
+        if self.discard_buf.is_empty() {
+            self.discard_buf.resize(DRAIN_BUF_BYTES, 0);
+        }
         while to_skip > 0 {
             let chunk_len = usize::try_from(to_skip)
-                .unwrap_or(DISCARD_BUF_BYTES)
-                .min(DISCARD_BUF_BYTES);
-            let Some(dst) = discard.get_mut(..chunk_len) else {
+                .unwrap_or(DRAIN_BUF_BYTES)
+                .min(DRAIN_BUF_BYTES);
+            let Some(dst) = self.discard_buf.get_mut(..chunk_len) else {
                 break;
             };
             let n = self
@@ -658,6 +677,51 @@ impl<R: Read> TarReader<R> {
             budget: &self.budget,
         };
         func(&mut reader)
+    }
+}
+
+impl<R: Read + Seek> TarReader<R> {
+    pub(crate) fn current_payload_offset(&mut self) -> Result<u64, String> {
+        self.reader
+            .stream_position()
+            .map_err(|err| format!("failed reading tar stream offset: {err}"))
+    }
+
+    pub(crate) fn peek_current_prefix(&mut self, buf: &mut [u8]) -> Result<usize, String> {
+        let start = self.current_payload_offset()?;
+        let want = usize::try_from(self.pending_remaining)
+            .unwrap_or(usize::MAX)
+            .min(buf.len());
+        let Some(dst) = buf.get_mut(..want) else {
+            return Ok(0);
+        };
+        let got = read_up_to(&mut self.reader, dst)
+            .map_err(|err| format!("failed reading tar entry prefix: {err}"))?;
+        self.reader
+            .seek(SeekFrom::Start(start))
+            .map_err(|err| format!("failed rewinding tar entry prefix: {err}"))?;
+        Ok(got)
+    }
+
+    pub(crate) fn skip_current_by_seek(&mut self, file_len: u64) -> Result<(), String> {
+        let start = self.current_payload_offset()?;
+        let data_end = start
+            .checked_add(self.pending_remaining)
+            .ok_or_else(|| "tar entry offset overflow".to_string())?;
+        if data_end > file_len {
+            return Err("unexpected EOF inside tar entry payload".to_string());
+        }
+        let next_pos = data_end.saturating_add(self.pending_pad);
+        self.pending_remaining = 0;
+        self.pending_pad = 0;
+        if next_pos <= file_len {
+            self.reader
+                .seek(SeekFrom::Start(next_pos))
+                .map_err(|err| format!("failed seeking past tar entry: {err}"))?;
+        } else {
+            self.eof = true;
+        }
+        Ok(())
     }
 }
 
@@ -1697,5 +1761,100 @@ mod tests {
             r2.read_current_to_vec(64).ok().flatten().as_deref(),
             Some(b"ok".as_slice())
         );
+    }
+
+    #[test]
+    fn probe_uncompressed_tar_and_seekable_outer_reader_handle_edges() {
+        assert_eq!(DRAIN_BUF_BYTES, 64 * 1024);
+        let tar_bytes = make_simple_tar(&[
+            ("a.bin", b'0', &[b'X'; 700], ""),
+            ("meta.json", b'0', b"{\"ok\":true}", ""),
+        ]);
+        let tmp = tempfile::NamedTempFile::new();
+        assert!(tmp.is_ok());
+        let Ok(mut tf) = tmp else {
+            return;
+        };
+        assert!(tf.write_all(&tar_bytes).is_ok());
+        assert!(tf.seek(SeekFrom::Start(0)).is_ok());
+        assert_eq!(probe_uncompressed_tar(tf.as_file_mut()).ok(), Some(true));
+
+        let file_len = u64::try_from(tar_bytes.len()).unwrap_or(0);
+        let mut sr = TarReader::with_budget(tf.as_file_mut(), StreamBudget::default_limit());
+        let first = sr.next_entry().ok().flatten();
+        assert_eq!(first.as_ref().map(|e| e.path.as_str()), Some("a.bin"));
+        if first.is_some() {
+            assert_eq!(sr.current_payload_offset().ok(), Some(512));
+            let mut pfx = [0u8; 4];
+            assert_eq!(sr.peek_current_prefix(&mut pfx).ok(), Some(4));
+            assert_eq!(&pfx, b"XXXX");
+            assert!(sr.skip_current_by_seek(file_len).is_ok());
+        }
+        let second = sr.next_entry().ok().flatten();
+        assert_eq!(second.as_ref().map(|e| e.path.as_str()), Some("meta.json"));
+        if second.is_some() {
+            assert_eq!(sr.read_current_to_vec(4).ok(), Some(None));
+            let body = sr.read_current_to_vec(64);
+            assert_eq!(
+                body.ok().flatten().as_deref(),
+                Some(b"{\"ok\":true}".as_slice())
+            );
+        }
+        assert!(matches!(sr.next_entry(), Ok(None)));
+
+        // Gzip & Zstd magics detected as compressed; partial 0x1F header stays plain.
+        let gz_tmp = tempfile::NamedTempFile::new();
+        assert!(gz_tmp.is_ok());
+        if let Ok(mut gf) = gz_tmp {
+            assert!(gf.write_all(&[0x1F, 0x8B, 0x08, 0x00]).is_ok());
+            assert!(gf.seek(SeekFrom::Start(0)).is_ok());
+            assert_eq!(probe_uncompressed_tar(gf.as_file_mut()).ok(), Some(false));
+        }
+        let partial_tmp = tempfile::NamedTempFile::new();
+        assert!(partial_tmp.is_ok());
+        if let Ok(mut pf) = partial_tmp {
+            assert!(pf.write_all(&[0x1F, 0x00, 0x00, 0x00]).is_ok());
+            assert!(pf.seek(SeekFrom::Start(0)).is_ok());
+            assert_eq!(probe_uncompressed_tar(pf.as_file_mut()).ok(), Some(true));
+        }
+        let zst_tmp = tempfile::NamedTempFile::new();
+        assert!(zst_tmp.is_ok());
+        if let Ok(mut zf) = zst_tmp {
+            assert!(
+                zf.write_all(&ZSTD_SKIPPABLE_MAGIC_MIN.to_le_bytes())
+                    .is_ok()
+            );
+            assert!(zf.seek(SeekFrom::Start(0)).is_ok());
+            assert_eq!(probe_uncompressed_tar(zf.as_file_mut()).ok(), Some(false));
+        }
+
+        // Truncated payload returns Err on skip_current_by_seek.
+        let mut trunc = make_tar_header("t.bin", b'0', 1024, "", true, "").to_vec();
+        trunc.extend_from_slice(b"short");
+        let t_tmp = tempfile::NamedTempFile::new();
+        assert!(t_tmp.is_ok());
+        if let Ok(mut trf) = t_tmp {
+            assert!(trf.write_all(&trunc).is_ok());
+            assert!(trf.seek(SeekFrom::Start(0)).is_ok());
+            let tlen = u64::try_from(trunc.len()).unwrap_or(0);
+            let mut tr = TarReader::with_budget(trf.as_file_mut(), StreamBudget::default_limit());
+            assert!(matches!(tr.next_entry(), Ok(Some(_))));
+            assert!(tr.skip_current_by_seek(tlen).is_err());
+        }
+
+        // Unpadded valid entry at exact EOF sets eof cleanly without error.
+        let mut unpadded = make_tar_header("u.bin", b'0', 5, "", true, "").to_vec();
+        unpadded.extend_from_slice(b"hello");
+        let u_tmp = tempfile::NamedTempFile::new();
+        assert!(u_tmp.is_ok());
+        if let Ok(mut uf) = u_tmp {
+            assert!(uf.write_all(&unpadded).is_ok());
+            assert!(uf.seek(SeekFrom::Start(0)).is_ok());
+            let ulen = u64::try_from(unpadded.len()).unwrap_or(0);
+            let mut ur = TarReader::with_budget(uf.as_file_mut(), StreamBudget::default_limit());
+            assert!(matches!(ur.next_entry(), Ok(Some(_))));
+            assert!(ur.skip_current_by_seek(ulen).is_ok());
+            assert!(matches!(ur.next_entry(), Ok(None)));
+        }
     }
 }

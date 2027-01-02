@@ -49,8 +49,8 @@ pub use lockfiles::is_lockfile_path;
 #[doc(hidden)]
 pub use oci_image::fuzz_oci_provenance_inputs;
 pub use oci_image::{
-    ImageScanReport, scan_oci_image_archive_with_visitor,
-    scan_oci_image_archive_with_visitor_checked,
+    ImageScanReport, scan_oci_image_archive_parallel_with_visitor_checked,
+    scan_oci_image_archive_with_visitor, scan_oci_image_archive_with_visitor_checked,
 };
 #[doc(hidden)]
 pub use osv_sync::fuzz_osv_vuln_json;

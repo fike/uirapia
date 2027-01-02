@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "cline_bad": {
+      "command": "npx",
+      "args": ["-y", "@org/mcp@1.0.0", "--root=/etc"],
+      "env": {
+        "SERVICE_PASSWORD": "cline-demo-value"
+      }
+    },
+    "cline_sse": {
+      "sseUrl": "http://untrusted.example/sse"
+    }
+  }
+}

@@ -983,6 +983,7 @@ dependencies = [
  "aho-corasick",
  "proptest",
  "serde_json",
+ "toml",
  "tree-sitter",
  "tree-sitter-typescript",
  "uirapia-core",

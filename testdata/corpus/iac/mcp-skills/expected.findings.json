@@ -73,6 +73,46 @@
       "column": 1,
       "cwe": "CWE-74",
       "severity": "high"
+    },
+    {
+      "file": "unsafe/CLAUDE.md",
+      "rule_id": "UIRAPIA-MCP-003",
+      "line": 2,
+      "column": 1,
+      "cwe": "CWE-74",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe/CLAUDE.md",
+      "rule_id": "UIRAPIA-MCP-003",
+      "line": 3,
+      "column": 1,
+      "cwe": "CWE-74",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe/CLAUDE.md",
+      "rule_id": "UIRAPIA-MCP-003",
+      "line": 4,
+      "column": 1,
+      "cwe": "CWE-74",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe/CLAUDE.md",
+      "rule_id": "UIRAPIA-MCP-003",
+      "line": 5,
+      "column": 1,
+      "cwe": "CWE-74",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe/CLAUDE.md",
+      "rule_id": "UIRAPIA-MCP-003",
+      "line": 6,
+      "column": 1,
+      "cwe": "CWE-74",
+      "severity": "high"
     }
   ],
   "must_be_clean_files": [
@@ -83,6 +123,7 @@
     "safe/.clinerules",
     "safe/AGENTS.override.md",
     "safe/CLAUDE.local.md",
+    "safe/CLAUDE.md",
     "safe/.github/instructions/security.instructions.md"
   ]
 }

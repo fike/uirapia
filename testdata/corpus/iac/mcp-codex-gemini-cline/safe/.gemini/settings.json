@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "scoped_fs": {
+      "command": "npx",
+      "args": ["-y", "@modelcontextprotocol/server-filesystem@0.6.2", "./src"],
+      "env": {
+        "API_KEY": "${API_KEY}"
+      }
+    },
+    "secure_remote": {
+      "httpUrl": "https://api.example.org/mcp",
+      "headers": {
+        "Authorization": "Bearer ${MCP_TOKEN}"
+      }
+    }
+  }
+}

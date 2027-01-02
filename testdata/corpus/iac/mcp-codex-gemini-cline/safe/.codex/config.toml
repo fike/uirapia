@@ -1,0 +1,14 @@
+[mcp_servers.fs_ok]
+command = "npx"
+args = ["-y", "@modelcontextprotocol/server-filesystem@0.6.2", "/workspace"]
+bearer_token_env_var = "MCP_TOKEN"
+
+[mcp_servers.fs_ok.env_http_headers]
+Authorization = "MCP_AUTH_HEADER"
+
+[mcp_servers.local_sse]
+url = "http://127.0.0.1:8080/sse"
+
+[mcp_servers.remote_ok]
+url = "https://mcp.remote.example/sse"
+bearer_token_env_var = "REMOTE_MCP_TOKEN"

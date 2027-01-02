@@ -29,10 +29,17 @@ pub use git_history::{
 /// Minimum `Shannon` entropy (bits per character) required for generic secret assignments.
 pub const MIN_GENERIC_ENTROPY: f64 = 3.5;
 
-const MASK_SEC_001: u8 = 0b0001;
-const MASK_SEC_002: u8 = 0b0010;
-const MASK_SEC_003: u8 = 0b0100;
-const MASK_SEC_004: u8 = 0b1000;
+const MASK_SEC_001: u8 = 0b0000_0001;
+const MASK_SEC_002: u8 = 0b0000_0010;
+const MASK_SEC_003: u8 = 0b0000_0100;
+const MASK_SEC_004: u8 = 0b0000_1000;
+const MASK_SEC_001_DB_URL: u8 = 0b0001_0000;
+const MASK_SEC_001_AZURE_GCP: u8 = 0b0010_0000;
+const ALL_MASKS: u8 = 0b0011_1111;
+
+const fn has_mask(mask: u8, bit: u8) -> bool {
+    (mask & bit) != 0
+}
 
 const MAX_SNIPPET_WINDOW_BYTES: usize = 1024;
 
@@ -45,6 +52,26 @@ const PREFILTER_NEEDLES: &[(&str, u8)] = &[
     ("ghs_", MASK_SEC_001),
     ("ghr_", MASK_SEC_001),
     ("github_pat_", MASK_SEC_001),
+    ("aiza", MASK_SEC_001),
+    ("glpat-", MASK_SEC_001),
+    ("npm_", MASK_SEC_001),
+    ("pypi-", MASK_SEC_001),
+    ("rubygems_", MASK_SEC_001),
+    ("dckr_pat_", MASK_SEC_001),
+    ("dop_v1_", MASK_SEC_001),
+    ("hvs.", MASK_SEC_001),
+    ("tskey-", MASK_SEC_001),
+    ("postgres://", MASK_SEC_001_DB_URL),
+    ("postgresql://", MASK_SEC_001_DB_URL),
+    ("mysql://", MASK_SEC_001_DB_URL),
+    ("mongodb://", MASK_SEC_001_DB_URL),
+    ("mongodb+srv://", MASK_SEC_001_DB_URL),
+    ("redis://", MASK_SEC_001_DB_URL),
+    ("rediss://", MASK_SEC_001_DB_URL),
+    ("amqp://", MASK_SEC_001_DB_URL),
+    ("amqps://", MASK_SEC_001_DB_URL),
+    ("accountkey=", MASK_SEC_001_AZURE_GCP),
+    ("service_account", MASK_SEC_001_AZURE_GCP),
     ("sk-ant-", MASK_SEC_002),
     ("sk-live-", MASK_SEC_002),
     ("sk-proj-", MASK_SEC_002),
@@ -57,6 +84,14 @@ const PREFILTER_NEEDLES: &[(&str, u8)] = &[
     ("xoxp-", MASK_SEC_002),
     ("xoxr-", MASK_SEC_002),
     ("xoxs-", MASK_SEC_002),
+    ("hf_", MASK_SEC_002),
+    ("whsec_", MASK_SEC_002),
+    ("sk-or-v1-", MASK_SEC_002),
+    ("gsk_", MASK_SEC_002),
+    ("pplx-", MASK_SEC_002),
+    ("xai-", MASK_SEC_002),
+    ("r8_", MASK_SEC_002),
+    ("sg.", MASK_SEC_002),
     ("private key-----", MASK_SEC_003),
     ("api_key", MASK_SEC_004),
     ("api-key", MASK_SEC_004),
@@ -73,14 +108,39 @@ const PREFILTER_NEEDLES: &[(&str, u8)] = &[
     ("jwt_secret", MASK_SEC_004),
     ("jwt-secret", MASK_SEC_004),
     ("jwtsecret", MASK_SEC_004),
+    ("password", MASK_SEC_004),
+    ("passwd", MASK_SEC_004),
+    ("auth_token", MASK_SEC_004),
+    ("auth-token", MASK_SEC_004),
+    ("authtoken", MASK_SEC_004),
+    ("bearer_token", MASK_SEC_004),
+    ("bearer-token", MASK_SEC_004),
+    ("bearertoken", MASK_SEC_004),
+    ("webhook_secret", MASK_SEC_004),
+    ("webhook-secret", MASK_SEC_004),
+    ("webhooksecret", MASK_SEC_004),
+    ("signing_secret", MASK_SEC_004),
+    ("signing-secret", MASK_SEC_004),
+    ("signingsecret", MASK_SEC_004),
+    ("encryption_key", MASK_SEC_004),
+    ("encryption-key", MASK_SEC_004),
+    ("encryptionkey", MASK_SEC_004),
+    ("master_key", MASK_SEC_004),
+    ("master-key", MASK_SEC_004),
+    ("masterkey", MASK_SEC_004),
+    ("private_key", MASK_SEC_004),
+    ("private-key", MASK_SEC_004),
+    ("privatekey", MASK_SEC_004),
 ];
 
-const PATTERN_SEC_001: &str =
-    r"\b(?:(?:AKIA|ASIA)[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{50,})\b";
-const PATTERN_SEC_002: &str = r"\b(?:sk-ant-(?:api|admin)[A-Za-z0-9_-]{20,}|sk-(?:live|proj|svcacct|admin)-[A-Za-z0-9_-]{16,}|(?:sk|rk)_live_[A-Za-z0-9]{16,}|xox[baprs]-[A-Za-z0-9-]{16,})\b";
+const PATTERN_SEC_001: &str = r"\b(?:(?:AKIA|ASIA)[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{50,}|AIza[0-9A-Za-z_-]{35}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{36}|pypi-[A-Za-z0-9_-]{40,}|rubygems_[a-fA-F0-9]{48}|dckr_pat_[A-Za-z0-9_-]{20,}|dop_v1_[a-fA-F0-9]{64}|hvs\.[A-Za-z0-9_-]{24,}|tskey-(?:auth|api)-[A-Za-z0-9_-]{20,})\b";
+const PATTERN_SEC_001_DB_URL: &str = r#"(?i)\b(?:postgres(?:ql)?|mysql|mongodb(?:\+srv)?|rediss?|amqps?)://[^:\s/"'@]{0,64}:([^\s/"'@#?]{8,})@[^\s/"']+"#;
+const PATTERN_SEC_001_AZURE_KEY: &str = r"(?i)\bAccountKey=([A-Za-z0-9+/]{40,}={0,2})";
+const PATTERN_SEC_001_GCP_SA: &str = r#""private_key_id"[ \t]*:[ \t]*"([a-fA-F0-9]{32,})""#;
+const PATTERN_SEC_002: &str = r"\b(?:sk-ant-(?:api|admin)[A-Za-z0-9_-]{20,}|sk-(?:live|proj|svcacct|admin)-[A-Za-z0-9_-]{16,}|(?:sk|rk)_live_[A-Za-z0-9]{16,}|xox[baprs]-[A-Za-z0-9-]{16,}|hf_[A-Za-z0-9]{30,}|whsec_[A-Za-z0-9]{24,}|sk-or-v1-[a-fA-F0-9]{48,}|gsk_[A-Za-z0-9]{40,}|pplx-[A-Za-z0-9]{40,}|xai-[A-Za-z0-9]{40,}|r8_[A-Za-z0-9]{36,}|SG\.[A-Za-z0-9_-]{22}\.[A-Za-z0-9_-]{43})\b";
 const PATTERN_SEC_003: &str = r#"-----BEGIN (?:RSA |EC |OPENSSH |DSA |ENCRYPTED |PRIVATE )?PRIVATE KEY-----(?:(?:\\r\\n|\\n)(?:Proc-Type:[ \t]*4,ENCRYPTED|[A-Za-z0-9+/=]{24,})[^\\\r\n"']*|(?:\r?\n)(?:Proc-Type:[ \t]*4,ENCRYPTED|[A-Za-z0-9+/=]{24,})[^\r\n]*)"#;
-const PATTERN_SEC_004: &str = r#"(?i)(?:api[_-]?key|secret[_-]?key|client[_-]?secret|access[_-]?token|jwt[_-]?secret)["']?[ \t]*(?::|=>|=)[ \t]*["']([^"'\s]{16,})["']"#;
-const PATTERN_SEC_004_UNQUOTED: &str = r#"(?im)^[ \t]*(?:export[ \t]+|-[ \t]+)?["']?(?:[A-Za-z0-9_.-]*[_.-])?(?:api[_-]?key|secret[_-]?key|client[_-]?secret|access[_-]?token|jwt[_-]?secret)["']?[ \t]*[:=][ \t]*([^\s"'#`()\[\]{}<>;,|&!?*\\:=][^\s"'#`()\[\]{}<>;,|&!?*\\]{15,})[ \t]*(?:#[^\r\n]*)?\r?$"#;
+const PATTERN_SEC_004: &str = r#"(?i)(?:api[_-]?key|secret[_-]?key|client[_-]?secret|access[_-]?token|jwt[_-]?secret|password|passwd|auth[_-]?token|bearer[_-]?token|webhook[_-]?secret|signing[_-]?secret|encryption[_-]?key|master[_-]?key|private[_-]?key)["']?[ \t]*(?::|=>|=)[ \t]*["']([^"'\s]{16,})["']"#;
+const PATTERN_SEC_004_UNQUOTED: &str = r#"(?im)^[ \t]*(?:export[ \t]+|-[ \t]+)?["']?(?:[A-Za-z0-9_.-]*[_.-])?(?:api[_-]?key|secret[_-]?key|client[_-]?secret|access[_-]?token|jwt[_-]?secret|password|passwd|auth[_-]?token|bearer[_-]?token|webhook[_-]?secret|signing[_-]?secret|encryption[_-]?key|master[_-]?key|private[_-]?key)["']?[ \t]*[:=][ \t]*([^\s"'#`()\[\]{}<>;,|&!?*\\:=][^\s"'#`()\[\]{}<>;,|&!?*\\]{15,})[ \t]*(?:#[^\r\n]*)?\r?$"#;
 
 #[derive(Debug, Clone, Copy)]
 struct SecretRuleSpec {
@@ -98,7 +158,7 @@ const SEC_001: SecretRuleSpec = SecretRuleSpec {
     severity: Severity::Critical,
     confidence: Confidence::High,
     owasp: "A07:2021",
-    description: "Hardcoded cloud or VCS credential (`AWS` `AKIA`/`ASIA` key or `GitHub` token) detected",
+    description: "Hardcoded cloud, VCS, registry, or database credential detected",
     remediation: "Revoke the credential immediately and inject short-lived `OIDC` or secret-manager tokens.",
     extra_ref: Some(
         "https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens",
@@ -110,7 +170,7 @@ const SEC_002: SecretRuleSpec = SecretRuleSpec {
     severity: Severity::Critical,
     confidence: Confidence::High,
     owasp: "A07:2021",
-    description: "Hardcoded AI or SaaS API token (`Anthropic`, `OpenAI`/`Stripe`, or `Slack`) detected",
+    description: "Hardcoded AI, SaaS, payment, or webhook API token detected",
     remediation: "Rotate the exposed API key immediately and read credentials from environment or vault storage.",
     extra_ref: None,
 };
@@ -161,6 +221,9 @@ struct CompiledScanner {
     prefilter: AhoCorasick,
     needle_masks: Vec<u8>,
     sec_001: Regex,
+    sec_001_db_url: Regex,
+    sec_001_azure_key: Regex,
+    sec_001_gcp_sa: Regex,
     sec_002: Regex,
     sec_003: Regex,
     sec_004: Regex,
@@ -187,6 +250,9 @@ impl CompiledScanner {
             prefilter,
             needle_masks,
             sec_001: Self::compile_bounded_regex(PATTERN_SEC_001)?,
+            sec_001_db_url: Self::compile_bounded_regex(PATTERN_SEC_001_DB_URL)?,
+            sec_001_azure_key: Self::compile_bounded_regex(PATTERN_SEC_001_AZURE_KEY)?,
+            sec_001_gcp_sa: Self::compile_bounded_regex(PATTERN_SEC_001_GCP_SA)?,
             sec_002: Self::compile_bounded_regex(PATTERN_SEC_002)?,
             sec_003: Self::compile_bounded_regex(PATTERN_SEC_003)?,
             sec_004: Self::compile_bounded_regex(PATTERN_SEC_004)?,
@@ -199,7 +265,7 @@ impl CompiledScanner {
         for mat in self.prefilter.find_iter(content) {
             if let Some(bit) = self.needle_masks.get(mat.pattern().as_usize()) {
                 mask |= *bit;
-                if mask == (MASK_SEC_001 | MASK_SEC_002 | MASK_SEC_003 | MASK_SEC_004) {
+                if mask == ALL_MASKS {
                     break;
                 }
             }
@@ -322,6 +388,124 @@ fn ends_with_ignore_ascii_case(haystack: &str, suffix: &str) -> bool {
         .checked_sub(suffix.len())
         .and_then(|start| haystack.get(start..))
         .is_some_and(|tail| tail.eq_ignore_ascii_case(suffix))
+}
+
+fn contains_ascii_ci(haystack: &str, needle: &str) -> bool {
+    let n_bytes = needle.as_bytes();
+    if n_bytes.is_empty() {
+        return true;
+    }
+    haystack
+        .as_bytes()
+        .windows(n_bytes.len())
+        .any(|w| w.eq_ignore_ascii_case(n_bytes))
+}
+
+fn has_config_or_key_path_ext(trimmed: &str) -> bool {
+    const CONFIG_OR_KEY_EXTS: &[&str] = &[
+        ".yaml", ".yml", ".json", ".toml", ".txt", ".pem", ".key", ".env", ".cfg", ".conf", ".ini",
+        ".crt", ".pub", ".p12", ".pfx", ".der", ".jks",
+    ];
+    if !trimmed.contains('/') {
+        return false;
+    }
+    CONFIG_OR_KEY_EXTS
+        .iter()
+        .any(|ext| ends_with_ignore_ascii_case(trimmed, ext))
+}
+
+fn is_uuid(trimmed: &str) -> bool {
+    let bytes = trimmed.as_bytes();
+    if bytes.len() != 36 {
+        return false;
+    }
+    bytes.iter().enumerate().all(|(idx, &b)| {
+        if matches!(idx, 8 | 13 | 18 | 23) {
+            b == b'-'
+        } else {
+            b.is_ascii_hexdigit()
+        }
+    })
+}
+
+fn is_sri_digest(trimmed: &str) -> bool {
+    let rest = if starts_with_ignore_ascii_case(trimmed, "sha256-")
+        || starts_with_ignore_ascii_case(trimmed, "sha384-")
+        || starts_with_ignore_ascii_case(trimmed, "sha512-")
+    {
+        trimmed.get(7..).unwrap_or("")
+    } else {
+        return false;
+    };
+    rest.len() >= 32
+        && rest
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=' | b'-' | b'_'))
+}
+
+fn is_hash_digest(trimmed: &str) -> bool {
+    for prefix in ["sha256:", "sha512:", "sha1:", "md5:", "gitoid:blob:sha256:"] {
+        if starts_with_ignore_ascii_case(trimmed, prefix)
+            && let Some(hex) = trimmed.get(prefix.len()..)
+        {
+            return hex.len() >= 32 && hex.bytes().all(|b| b.is_ascii_hexdigit());
+        }
+    }
+    trimmed.len() == 64
+        && trimmed
+            .bytes()
+            .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn is_sec004_placeholder(trimmed: &str) -> bool {
+    const PREFIXES: &[&str] = &[
+        "example-",
+        "example_",
+        "placeholder",
+        "dummy_",
+        "dummy-",
+        "sample_",
+        "sample-",
+        "not-a-secret",
+        "not_a_secret",
+    ];
+    PREFIXES
+        .iter()
+        .any(|p| starts_with_ignore_ascii_case(trimmed, p))
+        || contains_ascii_ci(trimmed, "placeholder")
+        || contains_ascii_ci(trimmed, "not-a-secret")
+        || contains_ascii_ci(trimmed, "not_a_secret")
+}
+
+fn is_trivial_db_password(pw: &str) -> bool {
+    const DUMMY_PASSWORDS: &[&str] = &[
+        "password",
+        "postgres",
+        "postgresql",
+        "changeme",
+        "secret123",
+        "password123",
+        "examplepass",
+        "testpassword",
+        "devpassword",
+        "localdev",
+    ];
+    DUMMY_PASSWORDS
+        .iter()
+        .any(|dummy| pw.eq_ignore_ascii_case(dummy))
+}
+
+fn is_format_placeholder(pw: &str) -> bool {
+    let Some(inner) = pw.strip_prefix('{').and_then(|s| s.strip_suffix('}')) else {
+        return false;
+    };
+    inner
+        .as_bytes()
+        .first()
+        .is_some_and(|b| b.is_ascii_alphabetic() || *b == b'_')
+        && inner
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.'))
 }
 
 fn has_at_least_four_distinct_chars(s: &str) -> bool {
@@ -671,6 +855,10 @@ fn is_non_secret_generic_identifier(candidate: &str) -> bool {
         || trimmed.starts_with('/')
         || trimmed.starts_with("./")
         || trimmed.starts_with("../")
+        || has_config_or_key_path_ext(trimmed)
+        || is_uuid(trimmed)
+        || is_sri_digest(trimmed)
+        || is_hash_digest(trimmed)
     {
         return true;
     }
@@ -785,15 +973,8 @@ fn is_non_secret_unquoted_value(candidate: &str, entropy: f64) -> bool {
     if trimmed.starts_with("projects/") && trimmed.contains("/secrets/") {
         return true;
     }
-    if trimmed.contains('/') {
-        let lower = trimmed.to_ascii_lowercase();
-        let config_or_key_exts = [
-            ".yaml", ".yml", ".json", ".toml", ".txt", ".pem", ".key", ".env", ".cfg", ".conf",
-            ".ini", ".crt", ".pub", ".p12", ".pfx", ".der", ".jks",
-        ];
-        if config_or_key_exts.iter().any(|ext| lower.ends_with(ext)) {
-            return true;
-        }
+    if has_config_or_key_path_ext(trimmed) {
+        return true;
     }
     if is_dotted_identifier_reference(trimmed, entropy) {
         return true;
@@ -1140,6 +1321,102 @@ pub fn scrub_secrets_in_place(text: &mut String) -> bool {
     true
 }
 
+fn collect_db_url_hits<'a>(
+    re: &Regex,
+    content: &'a str,
+    claimed_spans: &mut Vec<Range<usize>>,
+    hits: &mut Vec<RawSecretHit<'a>>,
+) {
+    for caps in re.captures_iter(content.as_bytes()) {
+        let (Some(full), Some(pw_match)) = (caps.get(0), caps.get(1)) else {
+            continue;
+        };
+        let span = pw_match.range();
+        let Some(pw) = content.get(span.clone()) else {
+            continue;
+        };
+        if overlaps_any(&span, claimed_spans)
+            || is_placeholder_or_env_ref(pw)
+            || is_non_secret_generic_identifier(pw)
+            || is_trivial_db_password(pw)
+            || is_format_placeholder(pw)
+            || shannon_entropy(pw) < 3.0
+        {
+            continue;
+        }
+        claimed_spans.push(span.clone());
+        hits.push(RawSecretHit {
+            spec: &SEC_001,
+            anchor_byte: full.start(),
+            secret_value: pw,
+            redact_range: span,
+        });
+    }
+}
+
+fn collect_azure_key_hits<'a>(
+    re: &Regex,
+    content: &'a str,
+    claimed_spans: &mut Vec<Range<usize>>,
+    hits: &mut Vec<RawSecretHit<'a>>,
+) {
+    for caps in re.captures_iter(content.as_bytes()) {
+        let (Some(full), Some(val_match)) = (caps.get(0), caps.get(1)) else {
+            continue;
+        };
+        let span = val_match.range();
+        let Some(val) = content.get(span.clone()) else {
+            continue;
+        };
+        if overlaps_any(&span, claimed_spans)
+            || is_placeholder_or_env_ref(val)
+            || shannon_entropy(val) < MIN_GENERIC_ENTROPY
+        {
+            continue;
+        }
+        claimed_spans.push(span.clone());
+        hits.push(RawSecretHit {
+            spec: &SEC_001,
+            anchor_byte: full.start(),
+            secret_value: val,
+            redact_range: span,
+        });
+    }
+}
+
+fn collect_gcp_service_account_hits<'a>(
+    re: &Regex,
+    content: &'a str,
+    claimed_spans: &mut Vec<Range<usize>>,
+    hits: &mut Vec<RawSecretHit<'a>>,
+) {
+    if !(content.contains("\"type\"") && content.contains("\"service_account\"")) {
+        return;
+    }
+    for caps in re.captures_iter(content.as_bytes()) {
+        let (Some(full), Some(val_match)) = (caps.get(0), caps.get(1)) else {
+            continue;
+        };
+        let span = val_match.range();
+        let Some(val) = content.get(span.clone()) else {
+            continue;
+        };
+        if overlaps_any(&span, claimed_spans)
+            || is_placeholder_or_env_ref(val)
+            || shannon_entropy(val) < 3.0
+        {
+            continue;
+        }
+        claimed_spans.push(span.clone());
+        hits.push(RawSecretHit {
+            spec: &SEC_001,
+            anchor_byte: full.start(),
+            secret_value: val,
+            redact_range: span,
+        });
+    }
+}
+
 fn collect_sec004_hits<'a>(
     re: &Regex,
     check_unquoted_guards: bool,
@@ -1160,6 +1437,7 @@ fn collect_sec004_hits<'a>(
         };
         if overlaps_any(&span, claimed_spans)
             || is_placeholder_or_env_ref(val)
+            || is_sec004_placeholder(val)
             || is_non_secret_generic_identifier(val)
         {
             continue;
@@ -1197,6 +1475,28 @@ pub(crate) fn collect_secret_hits<'a>(
             &scanner.sec_001,
             &SEC_001,
             false,
+            content,
+            &mut claimed_spans,
+            &mut hits,
+        );
+    }
+    if has_mask(mask, MASK_SEC_001_DB_URL) {
+        collect_db_url_hits(
+            &scanner.sec_001_db_url,
+            content,
+            &mut claimed_spans,
+            &mut hits,
+        );
+    }
+    if has_mask(mask, MASK_SEC_001_AZURE_GCP) {
+        collect_azure_key_hits(
+            &scanner.sec_001_azure_key,
+            content,
+            &mut claimed_spans,
+            &mut hits,
+        );
+        collect_gcp_service_account_hits(
+            &scanner.sec_001_gcp_sa,
             content,
             &mut claimed_spans,
             &mut hits,
@@ -2215,6 +2515,10 @@ api_key: projects/my-proj-123/secrets/api-key/versions/latest
         }
     }
 
+    fn assemble_secrets_fixture(template: &str) -> String {
+        template.replace("{{JOIN}}", "")
+    }
+
     fn verify_corpus_manifest_dir(rel_dir: &str) {
         let base = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../..")
@@ -2223,6 +2527,7 @@ api_key: projects/my-proj-123/secrets/api-key/versions/latest
         assert_ne!(raw.len(), 0, "missing manifest in {rel_dir}");
         let manifest = parse_corpus_manifest_json(&raw);
         let is_assembled_pem = manifest.scan_mode.as_deref() == Some("assembled_pem");
+        let is_assembled_secrets = manifest.scan_mode.as_deref() == Some("assembled_secrets");
         assert!(
             !manifest.expected_by_file.is_empty(),
             "no SEC entries in {rel_dir}"
@@ -2232,6 +2537,8 @@ api_key: projects/my-proj-123/secrets/api-key/versions/latest
             assert_ne!(src.len(), 0, "missing {rel_dir}/{file_rel}");
             let content = if is_assembled_pem {
                 assemble_pem_fixture(&src)
+            } else if is_assembled_secrets {
+                assemble_secrets_fixture(&src)
             } else {
                 src
             };
@@ -2257,6 +2564,8 @@ api_key: projects/my-proj-123/secrets/api-key/versions/latest
             assert_ne!(src.len(), 0, "missing clean fixture {rel_dir}/{name}");
             let content = if is_assembled_pem {
                 assemble_pem_fixture(&src)
+            } else if is_assembled_secrets {
+                assemble_secrets_fixture(&src)
             } else {
                 src
             };
@@ -2273,6 +2582,7 @@ api_key: projects/my-proj-123/secrets/api-key/versions/latest
         verify_corpus_manifest_dir("testdata/corpus/secrets/json-and-provider-tokens");
         verify_corpus_manifest_dir("testdata/corpus/secrets/unquoted-env-and-yaml");
         verify_corpus_manifest_dir("testdata/corpus/secrets/pem-private-keys");
+        verify_corpus_manifest_dir("testdata/corpus/secrets/modern-provider-tokens");
         verify_corpus_manifest_dir("testdata/corpus/iac/mcp-config");
     }
 
@@ -2673,5 +2983,272 @@ api_key: projects/my-proj-123/secrets/api-key/versions/latest
         }
         assert!(!is_doc_or_test_path(Path::new("src/main.rs")));
         assert!(!is_doc_or_test_path(Path::new("crates/app/config.toml")));
+    }
+
+    #[test]
+    fn modern_secret_guards_and_boundaries_cover_all_helpers() {
+        // contains_ascii_ci
+        assert!(contains_ascii_ci("HelloWorld", ""));
+        assert!(contains_ascii_ci("HelloWorld", "wOrLd"));
+        assert!(!contains_ascii_ci("Hello", "world"));
+
+        // has_config_or_key_path_ext
+        assert!(has_config_or_key_path_ext("certs/tls/server.PEM"));
+        assert!(!has_config_or_key_path_ext("server.pem"));
+        assert!(!has_config_or_key_path_ext("certs/tls/server.bin"));
+
+        // is_uuid
+        assert!(is_uuid("550e8400-e29b-41d4-a716-446655440000"));
+        assert!(!is_uuid("550e8400-e29b-41d4-a716-44665544000"));
+        assert!(!is_uuid("550e8400_e29b-41d4-a716-446655440000"));
+        assert!(!is_uuid("550e8400-e29b-41d4-a716-44665544000g"));
+        assert!(!is_uuid("550e8400-e29b_41d4-a716-446655440000"));
+        assert!(!is_uuid("550e8400-e29b-41d4_a716-446655440000"));
+        assert!(!is_uuid("550e8400-e29b-41d4-a716_446655440000"));
+
+        // is_sri_digest
+        let sri_body = "oqVuAfXRKap7fdgcCY5uykM6+R9GqQ8K/uxy9rx7HNQ=";
+        assert!(is_sri_digest(&format!("sha256-{sri_body}")));
+        assert!(is_sri_digest(&format!("SHA384-{sri_body}")));
+        assert!(is_sri_digest(&format!("sha512-{sri_body}")));
+        assert!(!is_sri_digest(&format!("md5-{sri_body}")));
+        assert!(!is_sri_digest("sha256-tooShort1234567890"));
+        assert!(!is_sri_digest("sha256-abc!def@ghi#jkl$mno%pqr^stu&vwx*yz"));
+
+        // is_hash_digest
+        let hex32 = "0123456789abcdef0123456789abcdef";
+        let hex64_lower = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855";
+        assert!(is_hash_digest(&format!("sha256:{hex32}")));
+        assert!(is_hash_digest(&format!("SHA512:{hex32}")));
+        assert!(is_hash_digest(&format!("sha1:{hex32}")));
+        assert!(is_hash_digest(&format!("md5:{hex32}")));
+        assert!(is_hash_digest(&format!("gitoid:blob:sha256:{hex32}")));
+        assert!(!is_hash_digest("sha256:0123456789abcdef"));
+        assert!(!is_hash_digest(&format!("sha256:{hex32}zz")));
+        assert!(is_hash_digest(hex64_lower));
+        assert!(!is_hash_digest(&hex64_lower.to_ascii_uppercase()));
+        assert!(!is_hash_digest("4F8A9C2E7B1D6053A8E4C9F217B6D03E"));
+
+        // is_sec004_placeholder
+        for ph in [
+            "example-token-1234567890",
+            "EXAMPLE_VALUE_1234567890",
+            "my_placeholder_1234567890",
+            "dummy_secret_1234567890",
+            "dummy-secret-1234567890",
+            "sample_token_1234567890",
+            "sample-token-1234567890",
+            "this-is-not-a-secret-123",
+            "this_is_not_a_secret_123",
+        ] {
+            assert!(is_sec004_placeholder(ph), "expected placeholder: {ph}");
+        }
+        assert!(!is_sec004_placeholder("P4ssW0rd_9xK2mL7qR5tV"));
+
+        // is_trivial_db_password
+        assert!(is_trivial_db_password("POSTGRES"));
+        assert!(is_trivial_db_password("ChangeMe"));
+        assert!(!is_trivial_db_password("S3cur3P4ssw0rd99"));
+
+        // is_format_placeholder
+        for ph in ["{db_exact_30}", "{_pw}", "{cfg.db_pass}"] {
+            assert!(is_format_placeholder(ph), "expected placeholder: {ph}");
+        }
+        for raw in [
+            "{}",
+            "{1abc_def}",
+            "{a!B2c#D4}",
+            "x{db_pass}",
+            "{db_pass}x",
+            "{env:VAR:-default}",
+        ] {
+            assert!(!is_format_placeholder(raw), "must not suppress: {raw}");
+        }
+        let brace_secret = "{a!B2c*D4}";
+        assert_eq!(
+            scan_file(&mem_file(
+                "db-ph.env",
+                "DB=postgres://admin:{db_password}@db.example.com/app\n"
+            ))
+            .len(),
+            0
+        );
+        assert_eq!(
+            scan_file(&mem_file(
+                "db-brace.env",
+                &format!("DB=postgres://admin:{brace_secret}@db.example.com/app\n")
+            ))
+            .len(),
+            1
+        );
+
+        // is_non_secret_generic_identifier integration with new guards & ALL_MASKS bitset
+        assert_eq!(
+            ALL_MASKS,
+            MASK_SEC_001
+                | MASK_SEC_002
+                | MASK_SEC_003
+                | MASK_SEC_004
+                | MASK_SEC_001_DB_URL
+                | MASK_SEC_001_AZURE_GCP
+        );
+        assert!(has_mask(MASK_SEC_001_DB_URL, MASK_SEC_001_DB_URL));
+        assert!(!has_mask(MASK_SEC_002, MASK_SEC_001_DB_URL));
+        assert!(!has_mask(MASK_SEC_001_DB_URL, MASK_SEC_001_AZURE_GCP));
+        assert!(is_non_secret_generic_identifier("certs/tls/server.pem"));
+        assert!(is_non_secret_generic_identifier(
+            "550e8400-e29b-41d4-a716-446655440000"
+        ));
+        assert!(is_non_secret_generic_identifier(&format!(
+            "sha384-{sri_body}"
+        )));
+        assert!(is_non_secret_generic_identifier(hex64_lower));
+        assert!(!is_non_secret_generic_identifier("P4ssW0rd_9xK2mL7qR5tV"));
+    }
+
+    #[test]
+    fn modern_provider_tokens_db_azure_redact_and_suppress_correctly() {
+        let hf = concat!("hf_", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7");
+        let aiza = concat!("AI", "zaSyB1c2D3e4F5g6H7i8J9k0L1m2N3o4P5q6R");
+        let glpat = concat!("gl", "pat-a1B2c3D4e5F6g7H8i9J0k1");
+        let whsec = concat!("wh", "sec_a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5");
+        let db_pw = "S3cur3P4ssw0rd99";
+        let az_key = "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7R8s9T0u1V2==";
+
+        let src = format!(
+            "HF={hf}\nGM={aiza}\nGL={glpat}\nWH={whsec}\nDB=postgres://admin:{db_pw}@db.example.com/app\nAZ=AccountKey={az_key}\n"
+        );
+        let findings = scan_file(&mem_file("prod.env", &src));
+        assert_eq!(findings.len(), 6, "got: {findings:?}");
+        let scrubbed = scrub_secrets(&src);
+        for raw in [hf, aiza, glpat, whsec, db_pw, az_key] {
+            assert!(!scrubbed.contains(raw), "scrub_secrets leaked {raw}");
+            for f in &findings {
+                assert!(!format!("{f:?}").contains(raw), "Finding leaked {raw}");
+            }
+        }
+
+        // Single-family scans kill mask `&` -> `^` mutants in collect_secret_hits.
+        assert_eq!(
+            scan_file(&mem_file(
+                "db.env",
+                &format!("DATABASE_URL=postgres://admin:{db_pw}@db.example.com/app\n")
+            ))
+            .len(),
+            1
+        );
+        assert_eq!(
+            scan_file(&mem_file("az.env", &format!("AccountKey={az_key}\n"))).len(),
+            1
+        );
+
+        // Entropy boundaries: exact 3.0 (DB URL & GCP) and exact 3.5 (Azure) MUST be flagged;
+        // 4+-distinct-char low-entropy values below threshold MUST be suppressed.
+        let db_exact_30 = "A1b2C3d4";
+        assert!((shannon_entropy(db_exact_30) - 3.0).abs() < 1e-12);
+        assert_eq!(
+            scan_file(&mem_file(
+                "db-exact.env",
+                &format!("DB=postgres://admin:{db_exact_30}@db.example.com/app\n")
+            ))
+            .len(),
+            1
+        );
+        let az_exact_35 = "aaaaaabbbbbbccccccddddddeeefffggghhhiiijjjkkklll";
+        assert!((shannon_entropy(az_exact_35) - 3.5).abs() < 1e-12);
+        assert_eq!(
+            scan_file(&mem_file(
+                "az-exact.env",
+                &format!("AccountKey={az_exact_35}\n")
+            ))
+            .len(),
+            1
+        );
+        assert_eq!(
+            scan_file(&mem_file(
+                "low.env",
+                "DB=postgres://admin:aaaaaaaaaabcd@db.example.com/app\nDB2=postgres://admin:password123@db.example.com/app\nDB3=postgres://admin:${DB_PASS}@db.example.com/app\nAZ=AccountKey=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaabcd==\nAZ2=AccountKey=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa==\n"
+            ))
+            .len(),
+            0
+        );
+        // Pre-claimed span check kills overlaps_any `||` -> `&&` mutant directly.
+        if let Some(scanner) = SCANNER.as_ref() {
+            let az_line = format!("AccountKey={az_key}");
+            let mut claimed = Vec::new();
+            claimed.push(0..az_line.len());
+            let mut hits = Vec::new();
+            collect_azure_key_hits(
+                &scanner.sec_001_azure_key,
+                &az_line,
+                &mut claimed,
+                &mut hits,
+            );
+            assert!(hits.is_empty());
+        }
+    }
+
+    #[test]
+    fn gcp_service_account_and_git_history_modern_tokens_work() {
+        let hf = concat!("hf_", "a1B2c3D4e5F6g7H8i9J0k1L2m3N4o5P6q7");
+        let gcp_id = "0123456789abcdef0123456789abcdef01234567";
+
+        // GCP SA requires both "type" and "service_account", >= 4 distinct chars, and entropy >= 3.0.
+        let gcp_ok = format!(
+            "{{\n  \"type\": \"service_account\",\n  \"private_key_id\": \"{gcp_id}\"\n}}\n"
+        );
+        assert_eq!(scan_file(&mem_file("sa.json", &gcp_ok)).len(), 1);
+        let gcp_exact_30 = "{\"type\": \"service_account\", \"private_key_id\": \"01234567012345670123456701234567\"}";
+        assert!((shannon_entropy("01234567012345670123456701234567") - 3.0).abs() < 1e-12);
+        assert_eq!(scan_file(&mem_file("sa-exact.json", gcp_exact_30)).len(), 1);
+        let gcp_missing_type =
+            format!("{{\"note\": \"service_account\", \"private_key_id\": \"{gcp_id}\"}}");
+        assert_eq!(
+            scan_file(&mem_file("no-type.json", &gcp_missing_type)).len(),
+            0
+        );
+        let gcp_wrong_type = format!("{{\"type\": \"user\", \"private_key_id\": \"{gcp_id}\"}}");
+        assert_eq!(
+            scan_file(&mem_file("wrong-type.json", &gcp_wrong_type)).len(),
+            0
+        );
+        let gcp_low_ent = "{\"type\": \"service_account\", \"private_key_id\": \"00000000000000000000000000000123\"}";
+        assert_eq!(scan_file(&mem_file("low-sa.json", gcp_low_ent)).len(), 0);
+        let gcp_few_distinct = "{\"type\": \"service_account\", \"private_key_id\": \"012012012012012012012012012012012012\"}";
+        assert_eq!(
+            scan_file(&mem_file("few-sa.json", gcp_few_distinct)).len(),
+            0
+        );
+
+        // Pre-claimed span check kills overlaps_any `||` -> `&&` mutant directly.
+        if let Some(scanner) = SCANNER.as_ref() {
+            let mut gcp_claimed = Vec::new();
+            gcp_claimed.push(0..gcp_ok.len());
+            let mut gcp_hits = Vec::new();
+            collect_gcp_service_account_hits(
+                &scanner.sec_001_gcp_sa,
+                &gcp_ok,
+                &mut gcp_claimed,
+                &mut gcp_hits,
+            );
+            assert!(gcp_hits.is_empty());
+        }
+
+        // Ensure real SEC-001/002 token containing "placeholder" is NOT suppressed by SEC-004 guard.
+        let sec002_ph = concat!("hf_", "placeholder1234567890abcdefghijklm");
+        let ph_hits = scan_file(&mem_file("real.env", &format!("HF_TOKEN={sec002_ph}\n")));
+        assert_eq!(ph_hits.len(), 1);
+        assert_eq!(
+            ph_hits.first().map(|f| f.rule_id.as_str()),
+            Some("UIRAPIA-SEC-002")
+        );
+
+        // Ensure git history scanner detects newly added modern tokens via collect_secret_hits.
+        let repo = TestGitRepo::new("modern-secret");
+        let secret_line = format!("HF_TOKEN={hf}\n");
+        repo.commit_file("config.env", &secret_line, "add hf token");
+        repo.commit_file("config.env", "HF_TOKEN=${HF_TOKEN}\n", "remove hf token");
+        let hist = scan_git_history(&repo.dir, &GitHistoryScanConfig::default());
+        assert!(hist.is_ok_and(|r| r.findings.iter().any(|f| f.rule_id == "UIRAPIA-SEC-002")));
     }
 }

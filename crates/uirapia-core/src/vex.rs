@@ -3,7 +3,7 @@
 //! Unified `VEX` intermediate representation (`Baseline`, `OpenVEX` v0.2.0, and authority-tiered
 //! [`VexPolicy`] / [`VexResolver`]).
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -441,6 +441,26 @@ impl OpenVexRule {
             return true;
         }
         self.matches_parsed_purl(parse_purl(target_purl).as_ref())
+    }
+}
+
+/// Result of auditing a [`Baseline`] or `OpenVEX` policy against live scan findings.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
+pub struct BaselineAuditResult {
+    pub matched_entry_indices: Vec<usize>,
+    pub orphaned_entry_indices: Vec<usize>,
+    pub matched_rule_indices: Vec<usize>,
+    pub orphaned_rule_indices: Vec<usize>,
+    pub matched_statement_ordinals: BTreeSet<usize>,
+}
+
+impl BaselineAuditResult {
+    /// Returns `true` if any native entry or `OpenVEX` product rule originating from
+    /// `statement_ordinal` matched at least one live finding.
+    #[must_use]
+    pub fn is_statement_matched(&self, statement_ordinal: usize) -> bool {
+        self.matched_statement_ordinals.contains(&statement_ordinal)
     }
 }
 
@@ -907,6 +927,85 @@ impl Baseline {
         let existed = self.entries.len() < before;
         self.entries.push(entry);
         if existed { "updated" } else { "inserted" }
+    }
+
+    /// Compares every entry and `OpenVEX` product rule against `findings` using the same
+    /// primary/legacy fingerprint and `PURL` matching rules as [`VexResolver`].
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use std::path::PathBuf;
+    /// use uirapia_core::{
+    ///     Baseline, BaselineEntry, Confidence, EngineKind, Finding, Severity, SourcePosition,
+    /// };
+    ///
+    /// let live_fp = "a".repeat(64);
+    /// let stale_fp = "b".repeat(64);
+    /// let mut baseline = Baseline::default();
+    /// baseline.upsert_entry(BaselineEntry::new(
+    ///     live_fp.clone(),
+    ///     "UIRAPIA-PY-001".to_string(),
+    ///     "not_affected".to_string(),
+    ///     "Verified constant command".to_string(),
+    /// ));
+    /// baseline.upsert_entry(BaselineEntry::new(
+    ///     stale_fp,
+    ///     "UIRAPIA-JS-001".to_string(),
+    ///     "fixed".to_string(),
+    ///     "Removed eval call".to_string(),
+    /// ));
+    ///
+    /// let live = Finding::new(
+    ///     "UIRAPIA-PY-001".to_string(),
+    ///     EngineKind::Sast,
+    ///     Severity::High,
+    ///     Confidence::High,
+    ///     "shell=True".to_string(),
+    ///     PathBuf::from("app.py"),
+    ///     SourcePosition::one(),
+    ///     live_fp,
+    /// );
+    /// let audit = baseline.audit_against_findings(&[live]);
+    /// assert_eq!(audit.matched_entry_indices, vec![0]);
+    /// assert_eq!(audit.orphaned_entry_indices, vec![1]);
+    /// ```
+    #[must_use]
+    pub fn audit_against_findings(&self, findings: &[Finding]) -> BaselineAuditResult {
+        let mut live_fps: HashSet<&str> = HashSet::with_capacity(findings.len() * 2);
+        for f in findings {
+            live_fps.insert(f.fingerprint.as_str());
+            if let Some(legacy) = f.legacy_fingerprint.as_deref() {
+                live_fps.insert(legacy);
+            }
+        }
+
+        let mut result = BaselineAuditResult::default();
+        for (idx, entry) in self.entries.iter().enumerate() {
+            if live_fps.contains(entry.fingerprint.as_str()) {
+                result.matched_entry_indices.push(idx);
+                if let Some(ord) = entry.statement_ordinal {
+                    result.matched_statement_ordinals.insert(ord);
+                }
+            } else {
+                result.orphaned_entry_indices.push(idx);
+            }
+        }
+
+        for (idx, rule) in self.vex_rules.iter().enumerate() {
+            if findings
+                .iter()
+                .any(|f| sca_finding_matches_vex_rule(f, rule))
+            {
+                result.matched_rule_indices.push(idx);
+                if let Some(ord) = rule.statement_ordinal {
+                    result.matched_statement_ordinals.insert(ord);
+                }
+            } else {
+                result.orphaned_rule_indices.push(idx);
+            }
+        }
+        result
     }
 }
 
@@ -1389,6 +1488,98 @@ mod tests {
             kept.first().and_then(|item| item.vex_status.as_deref()),
             Some("under_investigation")
         );
+    }
+
+    #[test]
+    fn baseline_audit_matches_v2_v1_and_openvex_statements_and_reports_orphans() {
+        let fp_v2 = compute_fingerprint_v2("UIRAPIA-PY-001", "app.py", "fn", "shell=True", 0);
+        let fp_v1 = compute_fingerprint("UIRAPIA-PY-001", "app.py", "legacy");
+        let fp_orphan = "c".repeat(64);
+        let mut live_sast = make_test_finding(
+            "UIRAPIA-PY-001",
+            "shell=True",
+            "app.py",
+            fp_v2.clone(),
+            None,
+        );
+        live_sast.legacy_fingerprint = Some(fp_v1.clone());
+
+        let live_sca = make_test_finding(
+            "UIRAPIA-SCA-001",
+            "Vulnerable dependency `lodash@4.17.20` (CVE-2021-23337: proto)",
+            "package-lock.json",
+            "d".repeat(64),
+            Some("pkg:npm/lodash@4.17.20"),
+        );
+
+        let openvex_raw = format!(
+            r#"{{
+              "@context": "https://openvex.dev/ns/v0.2.0",
+              "statements": [
+                {{
+                  "vulnerability": {{ "name": "UIRAPIA-PY-001" }},
+                  "status": "not_affected",
+                  "status_notes": "Legacy match (uirapia fingerprint: {fp_v1})"
+                }},
+                {{
+                  "vulnerability": {{ "name": "CVE-2021-23337" }},
+                  "products": [
+                    {{ "@id": "pkg:npm/lodash@4.17.20" }},
+                    {{ "@id": "pkg:npm/other@1.0.0" }}
+                  ],
+                  "status": "not_affected",
+                  "justification": "vulnerable_code_not_in_execute_path"
+                }},
+                {{
+                  "vulnerability": {{ "name": "CVE-2099-0001" }},
+                  "products": [{{ "@id": "pkg:npm/gone@1.0.0" }}],
+                  "status": "fixed"
+                }},
+                {{
+                  "vulnerability": {{ "name": "UIRAPIA-JS-001" }},
+                  "status": "fixed",
+                  "status_notes": "Stale fp (uirapia fingerprint: {fp_orphan})"
+                }},
+                {{
+                  "vulnerability": {{ "name": "CVE-2099-0002" }},
+                  "products": [{{ "@id": "https://example.org/non-purl-product" }}],
+                  "status": "not_affected"
+                }}
+              ]
+            }}"#
+        );
+        let Ok(bl) = Baseline::from_json_str(&openvex_raw) else {
+            return;
+        };
+        let findings = vec![live_sast, live_sca];
+        let audit = bl.audit_against_findings(&findings);
+        assert_eq!(audit.matched_entry_indices, vec![0]);
+        assert_eq!(audit.orphaned_entry_indices, vec![1]);
+        assert_eq!(audit.matched_rule_indices, vec![0]);
+        assert_eq!(audit.orphaned_rule_indices, vec![1, 2]);
+        assert!(audit.is_statement_matched(0));
+        assert!(audit.is_statement_matched(1));
+        assert!(!audit.is_statement_matched(2));
+        assert!(!audit.is_statement_matched(3));
+        assert!(!audit.is_statement_matched(4));
+
+        // Also cover native entries without statement_ordinal.
+        let mut native = Baseline::default();
+        native.upsert_entry(BaselineEntry::new(
+            fp_v2,
+            "UIRAPIA-PY-001".to_string(),
+            "not_affected".to_string(),
+            "still live".to_string(),
+        ));
+        native.upsert_entry(BaselineEntry::new(
+            fp_orphan,
+            "UIRAPIA-JS-001".to_string(),
+            "fixed".to_string(),
+            "gone".to_string(),
+        ));
+        let native_audit = native.audit_against_findings(&findings);
+        assert_eq!(native_audit.matched_entry_indices, vec![0]);
+        assert_eq!(native_audit.orphaned_entry_indices, vec![1]);
     }
 
     #[test]

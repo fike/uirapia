@@ -216,6 +216,22 @@ When AI agents persist triage decisions via `uirapia_triage_vex`, Uirapia enforc
 - **Strict Schema Validation on Existing Files:** Existing `.json` targets are read with a `32 MiB` regular-file cap (`O_NOFOLLOW | O_NONBLOCK` on Unix) and must validate as either Uirapia's strict baseline schema (`entries[]`, rejecting unknown fields on both root and entries) or valid `OpenVEX v0.2.0` (`statements[]`). Arbitrary workspace JSON files (`package.json`, `tsconfig.json`, `.mcp.json`, `{}`) are never overwritten.
 - **Atomic No-Symlink Persistence:** Updates are written via `safe_write_file_atomic_no_symlink` (unique sibling temp file + `fs::rename`), preserving existing files if validation fails.
 
+### Audit & Prune Orphaned Suppressions (`uirapia baseline audit`)
+
+After refactoring code or upgrading vulnerable dependencies, run `uirapia baseline audit` to surface stale entries in `.uirapia-baseline.json` or `OpenVEX v0.2.0` documents without modifying disk by default:
+
+```bash
+# Read-only CI gate (exits 1 if orphaned entries exist; leaves file untouched)
+uirapia baseline audit .
+uirapia baseline audit . --baseline triage.openvex.json --format json
+
+# Opt-in atomic cleanup (removes orphaned entries/statements in place via no-symlink rename)
+uirapia baseline audit . --prune
+uirapia baseline audit . --baseline triage.openvex.json --prune
+```
+
+Matching reuses the exact `uirapia/v2` + `v1` fallback fingerprint and `PURL` rules used during scanning, while honoring `uirapia.toml`, `--advisory-db`, and repeatable `--rules`.
+
 ---
 
 ## 5. Deduplicate Multiple SARIF Reports (`uirapia merge`)

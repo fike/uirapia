@@ -600,6 +600,8 @@ pub struct Finding {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub scope: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dependency_scope: Option<crate::sbom::DependencyScope>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vuln_id: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub aliases: Vec<String>,
@@ -672,6 +674,7 @@ impl Finding {
             vex_status: None,
             vex_provenance: None,
             scope: None,
+            dependency_scope: None,
             vuln_id: None,
             aliases: Vec::new(),
             ssvc: None,

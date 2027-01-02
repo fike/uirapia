@@ -468,6 +468,15 @@ fn map_cdx_component(comp: &SbomComponent) -> CdxComponent {
             value: eco,
         });
     }
+    if let Some(dep_scope) = comp.dependency_scope {
+        let scope_val = dep_scope.as_str().to_string();
+        if seen.insert(("uirapia:dependency_scope".to_string(), scope_val.clone())) {
+            props.push(CdxProperty {
+                name: "uirapia:dependency_scope".to_string(),
+                value: scope_val,
+            });
+        }
+    }
     for manifest in &comp.manifest_paths {
         let clean = sanitize_snippet(manifest);
         if seen.insert(("uirapia:manifest".to_string(), clean.clone())) {
@@ -1039,6 +1048,30 @@ mod tests {
                 .properties
                 .iter()
                 .any(|p| p.name == "uirapia:reachable" && p.value == "transitive")
+        );
+    }
+
+    #[test]
+    fn cyclonedx_emits_dependency_scope_property_when_present() {
+        let mut comp = SbomComponent::new(
+            "demo".to_string(),
+            "1.0.0".to_string(),
+            "packagist".to_string(),
+            "pkg:composer/acme/demo@1.0.0".to_string(),
+            vec!["composer.lock".to_string()],
+        );
+        assert!(
+            !map_cdx_component(&comp)
+                .properties
+                .iter()
+                .any(|p| p.name == "uirapia:dependency_scope")
+        );
+        comp.dependency_scope = Some(uirapia_core::DependencyScope::Test);
+        assert!(
+            map_cdx_component(&comp)
+                .properties
+                .iter()
+                .any(|p| p.name == "uirapia:dependency_scope" && p.value == "test")
         );
     }
 }

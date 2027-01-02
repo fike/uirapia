@@ -3,10 +3,11 @@
 //! Bounded, zero-dependency Python lockfile parsers with `OSV.dev` origin classification
 //! (`ADR 0019`): `poetry.lock`, `uv.lock`, and `requirements*.txt`.
 
-use uirapia_core::{ScannedFile, SourcePosition};
+use uirapia_core::{DependencyScope, ScannedFile, SourcePosition};
 
 use crate::lockfiles::{
-    MAX_LOCKFILE_DEPENDENCIES, OsvQueryEligibility, ParsedDependency, ParsedLockfile, push_edge,
+    MAX_LOCKFILE_DEPENDENCIES, OsvQueryEligibility, ParsedDependency, ParsedLockfile,
+    propagate_graph_dependency_scopes, push_edge,
 };
 
 const MAX_INLINE_TABLE_ENTRIES: usize = 16;
@@ -200,9 +201,42 @@ struct PendingPoetryPkg {
     name: Option<String>,
     version: Option<(String, usize)>,
     deps: Vec<String>,
+    groups: Vec<String>,
+    category: Option<String>,
+    optional: bool,
     has_source_table: bool,
     source_type: Option<String>,
     source_url: Option<String>,
+}
+
+fn extract_poetry_groups(rhs: &str, out: &mut Vec<String>) {
+    let Some((_, after_open)) = rhs.split_once('[') else {
+        return;
+    };
+    let inner = after_open.split(']').next().unwrap_or(after_open);
+    for raw in inner.split(',') {
+        let g = strip_toml_quotes(raw).trim();
+        if !g.is_empty() {
+            out.push(g.to_string());
+        }
+    }
+}
+
+fn classify_poetry_scope(pkg: &PendingPoetryPkg) -> Option<DependencyScope> {
+    if pkg.optional {
+        return Some(DependencyScope::Optional);
+    }
+    let mut resolved: Option<DependencyScope> = None;
+    for raw in pkg.groups.iter().chain(pkg.category.iter()) {
+        let mapped = match raw.trim().to_ascii_lowercase().as_str() {
+            "main" => Some(DependencyScope::Prod),
+            "test" | "tests" => Some(DependencyScope::Test),
+            "dev" => Some(DependencyScope::Dev),
+            _ => None,
+        };
+        resolved = DependencyScope::merge_opt(resolved, mapped);
+    }
+    resolved
 }
 
 fn classify_poetry_origin(pkg: &PendingPoetryPkg) -> (OsvQueryEligibility, Option<String>) {
@@ -237,6 +271,7 @@ fn flush_poetry_pkg(graph: &mut ParsedLockfile, pending: &mut PendingPoetryPkg) 
         push_edge(&mut graph.edges, &name, child);
     }
     let (osv_eligibility, registry_url) = classify_poetry_origin(&pkg);
+    let dependency_scope = classify_poetry_scope(&pkg);
     graph.deps.push(ParsedDependency {
         name,
         osv_package: None,
@@ -246,6 +281,7 @@ fn flush_poetry_pkg(graph: &mut ParsedLockfile, pending: &mut PendingPoetryPkg) 
         osv_eligibility,
         registry_url,
         extra_registry_urls: Vec::new(),
+        dependency_scope,
     });
 }
 
@@ -297,6 +333,12 @@ pub(crate) fn parse_poetry_lock_graph(file: &ScannedFile) -> ParsedLockfile {
                         pending.name = Some(val.to_string());
                     } else if key == "version" && pending.version.is_none() && !val.is_empty() {
                         pending.version = Some((val.to_string(), line_no));
+                    } else if key == "category" && !val.is_empty() {
+                        pending.category = Some(val.to_string());
+                    } else if key == "optional" && val.eq_ignore_ascii_case("true") {
+                        pending.optional = true;
+                    } else if key == "groups" {
+                        extract_poetry_groups(rhs, &mut pending.groups);
                     }
                 }
                 PoetrySection::Dependencies => {
@@ -328,7 +370,17 @@ enum UvSection {
     Outside,
     Package,
     Source,
+    DevDependencies,
+    OptionalDependencies,
     OtherPackageSubtable,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UvArrayTarget {
+    Deps,
+    DevDeps,
+    TestDeps,
+    OptionalDeps,
 }
 
 #[derive(Debug, Default)]
@@ -336,8 +388,22 @@ struct PendingUvPkg {
     name: Option<String>,
     version: Option<(String, usize)>,
     deps: Vec<String>,
+    dev_deps: Vec<String>,
+    test_deps: Vec<String>,
+    optional_deps: Vec<String>,
     source_pairs: Option<Vec<(String, String)>>,
     source_malformed: bool,
+}
+
+impl PendingUvPkg {
+    fn target_vec(&mut self, target: UvArrayTarget) -> &mut Vec<String> {
+        match target {
+            UvArrayTarget::Deps => &mut self.deps,
+            UvArrayTarget::DevDeps => &mut self.dev_deps,
+            UvArrayTarget::TestDeps => &mut self.test_deps,
+            UvArrayTarget::OptionalDeps => &mut self.optional_deps,
+        }
+    }
 }
 
 fn extract_uv_dep_names_from_array_chunk(chunk: &str, pending_deps: &mut Vec<String>) {
@@ -384,7 +450,11 @@ fn classify_uv_origin(pkg: &PendingUvPkg) -> (OsvQueryEligibility, Option<String
     (OsvQueryEligibility::NonPublicLocalOrPrivate, None)
 }
 
-fn flush_uv_pkg(graph: &mut ParsedLockfile, pending: &mut PendingUvPkg) {
+fn flush_uv_pkg(
+    graph: &mut ParsedLockfile,
+    pending: &mut PendingUvPkg,
+    scoped_roots: &mut Vec<(DependencyScope, Vec<String>)>,
+) {
     let pkg = std::mem::take(pending);
     if graph.deps.len() >= MAX_LOCKFILE_DEPENDENCIES {
         return;
@@ -397,11 +467,27 @@ fn flush_uv_pkg(graph: &mut ParsedLockfile, pending: &mut PendingUvPkg) {
         .as_deref()
         .is_some_and(|pairs| pairs.iter().any(|(k, _)| k == "virtual" || k == "editable"));
     if is_workspace_root {
-        for child in &pkg.deps {
-            graph.direct_roots.insert(child.clone());
+        for (scope, list) in [
+            (DependencyScope::Prod, &pkg.deps),
+            (DependencyScope::Optional, &pkg.optional_deps),
+            (DependencyScope::Dev, &pkg.dev_deps),
+            (DependencyScope::Test, &pkg.test_deps),
+        ] {
+            if !list.is_empty() {
+                for child in list {
+                    graph.direct_roots.insert(child.clone());
+                }
+                scoped_roots.push((scope, list.clone()));
+            }
         }
     }
-    for child in &pkg.deps {
+    for child in pkg
+        .deps
+        .iter()
+        .chain(pkg.optional_deps.iter())
+        .chain(pkg.dev_deps.iter())
+        .chain(pkg.test_deps.iter())
+    {
         push_edge(&mut graph.edges, &name, child);
     }
     let (osv_eligibility, registry_url) = classify_uv_origin(&pkg);
@@ -414,6 +500,7 @@ fn flush_uv_pkg(graph: &mut ParsedLockfile, pending: &mut PendingUvPkg) {
         osv_eligibility,
         registry_url,
         extra_registry_urls: Vec::new(),
+        dependency_scope: None,
     });
 }
 
@@ -422,7 +509,7 @@ fn handle_uv_package_kv(
     rhs: &str,
     line_no: usize,
     pending: &mut PendingUvPkg,
-    in_deps_array: &mut bool,
+    active_array: &mut Option<UvArrayTarget>,
 ) {
     let val = strip_toml_quotes(rhs);
     if key == "name" && pending.name.is_none() && !val.is_empty() {
@@ -441,18 +528,45 @@ fn handle_uv_package_kv(
         let rhs_trim = rhs.trim();
         if rhs_trim.starts_with('[') {
             extract_uv_dep_names_from_array_chunk(rhs_trim, &mut pending.deps);
-            *in_deps_array = true;
+            *active_array = Some(UvArrayTarget::Deps);
         }
     }
+}
+
+fn handle_uv_group_kv(
+    section: UvSection,
+    key: &str,
+    rhs: &str,
+    pending: &mut PendingUvPkg,
+    active_array: &mut Option<UvArrayTarget>,
+) {
+    let rhs_trim = rhs.trim();
+    if !rhs_trim.starts_with('[') {
+        return;
+    }
+    let target = match section {
+        UvSection::DevDependencies => {
+            if key.to_ascii_lowercase().contains("test") {
+                UvArrayTarget::TestDeps
+            } else {
+                UvArrayTarget::DevDeps
+            }
+        }
+        UvSection::OptionalDependencies => UvArrayTarget::OptionalDeps,
+        _ => return,
+    };
+    extract_uv_dep_names_from_array_chunk(rhs_trim, pending.target_vec(target));
+    *active_array = Some(target);
 }
 
 /// Parses `uv.lock`, inspecting inline `source = { ... }` tables and `[package.source]`
 /// sub-tables so only canonical `PyPI` or allowlisted `public_registries` entries are `VerifiedPublic`.
 pub(crate) fn parse_uv_lock_graph(file: &ScannedFile) -> ParsedLockfile {
     let mut graph = ParsedLockfile::default();
+    let mut scoped_roots: Vec<(DependencyScope, Vec<String>)> = Vec::new();
     let mut section = UvSection::Outside;
     let mut nesting_depth = 0usize;
-    let mut in_deps_array = false;
+    let mut active_array: Option<UvArrayTarget> = None;
     let mut pending = PendingUvPkg::default();
 
     for (idx, raw_line) in file.content.lines().enumerate() {
@@ -464,26 +578,30 @@ pub(crate) fn parse_uv_lock_graph(file: &ScannedFile) -> ParsedLockfile {
         if trimmed.is_empty() {
             continue;
         }
-        if in_deps_array {
-            extract_uv_dep_names_from_array_chunk(trimmed, &mut pending.deps);
+        if let Some(target) = active_array {
+            extract_uv_dep_names_from_array_chunk(trimmed, pending.target_vec(target));
             update_toml_nesting(trimmed, &mut nesting_depth);
             if nesting_depth == 0 {
-                in_deps_array = false;
+                active_array = None;
             }
             continue;
         }
         if nesting_depth == 0 && trimmed.starts_with('[') {
             if trimmed == "[[package]]" {
-                flush_uv_pkg(&mut graph, &mut pending);
+                flush_uv_pkg(&mut graph, &mut pending, &mut scoped_roots);
                 section = UvSection::Package;
             } else if section == UvSection::Outside {
                 continue;
             } else if trimmed == "[package.source]" {
                 section = UvSection::Source;
+            } else if trimmed == "[package.dev-dependencies]" {
+                section = UvSection::DevDependencies;
+            } else if trimmed == "[package.optional-dependencies]" {
+                section = UvSection::OptionalDependencies;
             } else if trimmed.starts_with("[package.") || trimmed.starts_with("[[package.") {
                 section = UvSection::OtherPackageSubtable;
             } else {
-                flush_uv_pkg(&mut graph, &mut pending);
+                flush_uv_pkg(&mut graph, &mut pending, &mut scoped_roots);
                 section = UvSection::Outside;
             }
             continue;
@@ -494,7 +612,7 @@ pub(crate) fn parse_uv_lock_graph(file: &ScannedFile) -> ParsedLockfile {
             let key = lhs.trim();
             match section {
                 UvSection::Package => {
-                    handle_uv_package_kv(key, rhs, line_no, &mut pending, &mut in_deps_array);
+                    handle_uv_package_kv(key, rhs, line_no, &mut pending, &mut active_array);
                 }
                 UvSection::Source => {
                     let entries = pending.source_pairs.get_or_insert_with(Vec::new);
@@ -504,17 +622,21 @@ pub(crate) fn parse_uv_lock_graph(file: &ScannedFile) -> ParsedLockfile {
                         pending.source_malformed = true;
                     }
                 }
+                UvSection::DevDependencies | UvSection::OptionalDependencies => {
+                    handle_uv_group_kv(section, key, rhs, &mut pending, &mut active_array);
+                }
                 UvSection::Outside | UvSection::OtherPackageSubtable => {}
             }
         }
         if section != UvSection::Outside {
             update_toml_nesting(trimmed, &mut nesting_depth);
-            if in_deps_array && nesting_depth == 0 {
-                in_deps_array = false;
+            if active_array.is_some() && nesting_depth == 0 {
+                active_array = None;
             }
         }
     }
-    flush_uv_pkg(&mut graph, &mut pending);
+    flush_uv_pkg(&mut graph, &mut pending, &mut scoped_roots);
+    propagate_graph_dependency_scopes(&mut graph, &scoped_roots);
     graph
 }
 
@@ -715,6 +837,14 @@ pub(crate) fn parse_requirements_txt(file: &ScannedFile) -> Vec<ParsedDependency
     }
 
     let (osv_eligibility, registry_url) = index_state.classify();
+    let lower_name = file.file_name_str().unwrap_or("").to_ascii_lowercase();
+    let file_scope = if lower_name.contains("dev") {
+        DependencyScope::Dev
+    } else if lower_name.contains("test") {
+        DependencyScope::Test
+    } else {
+        DependencyScope::Prod
+    };
     parsed
         .into_iter()
         .map(|(name, version, line_no)| ParsedDependency {
@@ -726,6 +856,7 @@ pub(crate) fn parse_requirements_txt(file: &ScannedFile) -> Vec<ParsedDependency
             osv_eligibility,
             registry_url: registry_url.clone(),
             extra_registry_urls: Vec::new(),
+            dependency_scope: Some(file_scope),
         })
         .collect()
 }

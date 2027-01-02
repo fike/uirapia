@@ -461,6 +461,9 @@ fn finding_to_sarif_result_with_chains(
             serde_json::json!(vex_provenance),
         );
     }
+    if let Some(dep_scope) = f.dependency_scope {
+        props.insert("dependency_scope".to_string(), serde_json::json!(dep_scope));
+    }
     if let Some(ssvc) = f.ssvc {
         props.insert("ssvc".to_string(), serde_json::json!(ssvc));
     }
@@ -3074,5 +3077,28 @@ mod tests {
                 .and_then(|r| r.extra.get("properties")),
             Some(&serde_json::json!("raw"))
         );
+    }
+
+    #[test]
+    fn sarif_emits_dependency_scope_property_when_present() {
+        let mut f = Finding::new(
+            "UIRAPIA-SCA-001".to_string(),
+            EngineKind::Sca,
+            Severity::High,
+            Confidence::High,
+            "vuln".to_string(),
+            PathBuf::from("composer.lock"),
+            SourcePosition::from_1_based(1, 1),
+            "b".repeat(64),
+        );
+        f.dependency_scope = Some(uirapia_core::DependencyScope::Dev);
+        let res = finding_to_sarif_result_with_chains(&f, &HashMap::new());
+        assert_eq!(
+            res.properties.get("dependency_scope"),
+            Some(&serde_json::json!("dev"))
+        );
+        f.dependency_scope = None;
+        let res_none = finding_to_sarif_result_with_chains(&f, &HashMap::new());
+        assert!(!res_none.properties.contains_key("dependency_scope"));
     }
 }

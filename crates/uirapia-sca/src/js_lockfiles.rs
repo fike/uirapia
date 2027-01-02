@@ -6,10 +6,11 @@
 
 use std::collections::{BTreeSet, HashMap};
 
-use uirapia_core::{ScannedFile, SourcePosition};
+use uirapia_core::{DependencyScope, ScannedFile, SourcePosition};
 
 use crate::lockfiles::{
-    MAX_LOCKFILE_DEPENDENCIES, OsvQueryEligibility, ParsedDependency, ParsedLockfile, push_edge,
+    MAX_LOCKFILE_DEPENDENCIES, OsvQueryEligibility, ParsedDependency, ParsedLockfile,
+    propagate_graph_dependency_scopes, push_edge,
 };
 
 const MAX_KEY_BYTES: usize = 512;
@@ -107,6 +108,8 @@ pub(crate) fn upsert_parsed_dep(
                 dep.registry_url,
                 dep.extra_registry_urls,
             );
+            existing.dependency_scope =
+                DependencyScope::merge_opt(existing.dependency_scope, dep.dependency_scope);
         }
         return;
     }
@@ -272,6 +275,14 @@ fn parse_pnpm_package_key(raw_key: &str) -> PnpmKeyParse {
     split_pnpm_name_and_version(trimmed, 0)
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+enum PnpmScopeFlag {
+    #[default]
+    Unset,
+    Optional,
+    Dev,
+}
+
 #[derive(Debug, Default)]
 struct PendingPnpmEntry {
     name: Option<String>,
@@ -281,6 +292,7 @@ struct PendingPnpmEntry {
     has_private_resolution: bool,
     resolution_malformed: bool,
     tarball_url: Option<String>,
+    scope_flag: PnpmScopeFlag,
 }
 
 fn strip_yaml_inline_comment(raw: &str) -> &str {
@@ -467,6 +479,11 @@ fn flush_pnpm_entry(
         return;
     };
     let (osv_eligibility, registry_url) = classify_pnpm_entry(&entry);
+    let dependency_scope = match entry.scope_flag {
+        PnpmScopeFlag::Dev => Some(DependencyScope::Dev),
+        PnpmScopeFlag::Optional => Some(DependencyScope::Optional),
+        PnpmScopeFlag::Unset => None,
+    };
     if let (Some(name), Some(version)) = (entry.name, entry.version)
         && is_valid_npm_pkg_name(&name)
     {
@@ -482,6 +499,7 @@ fn flush_pnpm_entry(
                 osv_eligibility,
                 registry_url,
                 extra_registry_urls: Vec::new(),
+                dependency_scope,
             },
         );
     }
@@ -519,25 +537,28 @@ fn extract_pnpm_mapping_key(line: &str) -> Option<&str> {
 fn handle_pnpm_importer_line(
     raw_line: &str,
     in_root_importer: &mut bool,
-    in_root_deps: &mut bool,
+    root_dep_scope: &mut Option<DependencyScope>,
     direct_roots: &mut BTreeSet<String>,
+    scoped_roots: &mut Vec<(DependencyScope, Vec<String>)>,
 ) {
     if let Some(after2) = raw_line.strip_prefix("  ")
         && !after2.starts_with([' ', '\t'])
     {
         let key = after2.split(':').next().unwrap_or("").trim();
         *in_root_importer = key == "." || key == "'.'" || key == "\".\"";
-        *in_root_deps = false;
+        *root_dep_scope = None;
     } else if *in_root_importer
         && let Some(after4) = raw_line.strip_prefix("    ")
         && !after4.starts_with([' ', '\t'])
     {
         let key = after4.split(':').next().unwrap_or("").trim();
-        *in_root_deps = matches!(
-            key,
-            "dependencies" | "devDependencies" | "optionalDependencies"
-        );
-    } else if *in_root_deps
+        *root_dep_scope = match key {
+            "dependencies" => Some(DependencyScope::Prod),
+            "devDependencies" => Some(DependencyScope::Dev),
+            "optionalDependencies" => Some(DependencyScope::Optional),
+            _ => None,
+        };
+    } else if let Some(scope) = *root_dep_scope
         && let Some(after6) = raw_line.strip_prefix("      ")
         && !after6.starts_with([' ', '\t'])
         && let Some(raw_dep) = extract_pnpm_mapping_key(after6)
@@ -545,6 +566,7 @@ fn handle_pnpm_importer_line(
         let dep = strip_matching_quotes(raw_dep);
         if is_valid_npm_pkg_name(dep) {
             direct_roots.insert(dep.to_string());
+            scoped_roots.push((scope, vec![dep.to_string()]));
         }
     }
 }
@@ -564,7 +586,14 @@ fn handle_pnpm_entry_field(
     let val = strip_yaml_inline_comment(v).trim();
     *in_pkg_deps = matches!(key, "dependencies" | "optionalDependencies");
     *in_pkg_resolution = section == PnpmSection::Packages && key == "resolution" && val.is_empty();
-    if section == PnpmSection::Packages && key == "resolution" && !val.is_empty() {
+    if key == "dev" && val.eq_ignore_ascii_case("true") {
+        cur.scope_flag = PnpmScopeFlag::Dev;
+    } else if key == "optional"
+        && val.eq_ignore_ascii_case("true")
+        && cur.scope_flag != PnpmScopeFlag::Dev
+    {
+        cur.scope_flag = PnpmScopeFlag::Optional;
+    } else if section == PnpmSection::Packages && key == "resolution" && !val.is_empty() {
         match parse_yaml_inline_flow_map(val) {
             Some(fields) => {
                 for (rk, rv) in fields {
@@ -609,7 +638,8 @@ pub(crate) fn parse_pnpm_lock_yaml_graph(file: &ScannedFile) -> ParsedLockfile {
     let mut seen: HashMap<(String, String), usize> = HashMap::new();
     let mut section = PnpmSection::None;
     let mut in_root_importer = false;
-    let mut in_root_deps = false;
+    let mut root_dep_scope: Option<DependencyScope> = None;
+    let mut scoped_roots: Vec<(DependencyScope, Vec<String>)> = Vec::new();
     let mut in_pkg_deps = false;
     let mut in_pkg_resolution = false;
     let mut pending: Option<PendingPnpmEntry> = None;
@@ -630,7 +660,7 @@ pub(crate) fn parse_pnpm_lock_yaml_graph(file: &ScannedFile) -> ParsedLockfile {
                 _ => PnpmSection::None,
             };
             in_root_importer = false;
-            in_root_deps = false;
+            root_dep_scope = None;
             in_pkg_deps = false;
             in_pkg_resolution = false;
             continue;
@@ -639,8 +669,9 @@ pub(crate) fn parse_pnpm_lock_yaml_graph(file: &ScannedFile) -> ParsedLockfile {
             handle_pnpm_importer_line(
                 raw_line,
                 &mut in_root_importer,
-                &mut in_root_deps,
+                &mut root_dep_scope,
                 &mut graph.direct_roots,
+                &mut scoped_roots,
             );
             continue;
         }
@@ -694,6 +725,7 @@ pub(crate) fn parse_pnpm_lock_yaml_graph(file: &ScannedFile) -> ParsedLockfile {
     }
 
     flush_pnpm_entry(&mut pending, &mut seen, &mut graph.deps);
+    propagate_graph_dependency_scopes(&mut graph, &scoped_roots);
     graph
 }
 
@@ -880,6 +912,7 @@ fn flush_yarn_entry(
                 osv_eligibility,
                 registry_url,
                 extra_registry_urls: Vec::new(),
+                dependency_scope: None,
             },
         );
     }
@@ -1427,10 +1460,12 @@ fn collect_bun_dep_map_keys_with_cap(
     }
 }
 
-fn parse_bun_meta_edges(
+fn parse_bun_meta_edges_scoped(
     scanner: &mut JsoncScanner<'_>,
     parent: &str,
+    include_dev: bool,
     edges: &mut Vec<(String, String)>,
+    scoped_out: Option<&mut Vec<(DependencyScope, Vec<String>)>>,
 ) -> bool {
     if !scanner.skip_ws_and_comments() {
         return false;
@@ -1438,6 +1473,7 @@ fn parse_bun_meta_edges(
     if scanner.peek() != Some(b'{') {
         return scanner.skip_value(3);
     }
+    let mut scoped_slot = scoped_out;
     scanner.pos += 1;
     loop {
         if !scanner.skip_ws_and_comments() {
@@ -1449,23 +1485,34 @@ fn parse_bun_meta_edges(
                 return true;
             }
             Some(b'"') => {
-                let is_dep_field = match scanner.read_bounded_string(MAX_KEY_BYTES) {
-                    BoundedStr::Valid(k, _) => matches!(
-                        k.as_str(),
-                        "dependencies" | "optionalDependencies" | "peerDependencies"
-                    ),
-                    BoundedStr::TooLong => false,
+                let dep_scope = match scanner.read_bounded_string(MAX_KEY_BYTES) {
+                    BoundedStr::Valid(k, _) => match k.as_str() {
+                        "dependencies" => Some(DependencyScope::Prod),
+                        "optionalDependencies" | "peerDependencies" => {
+                            Some(DependencyScope::Optional)
+                        }
+                        "devDependencies" if include_dev => Some(DependencyScope::Dev),
+                        _ => None,
+                    },
+                    BoundedStr::TooLong => None,
                     BoundedStr::Invalid => return false,
                 };
                 if !scanner.skip_ws_and_comments() || scanner.peek() != Some(b':') {
                     return false;
                 }
                 scanner.pos += 1;
-                if is_dep_field {
+                if let Some(scope) = dep_scope {
+                    let mut names = Vec::new();
                     if !collect_bun_dep_map_keys(scanner, 4, |child| {
                         push_edge(edges, parent, &child);
+                        names.push(child);
                     }) {
                         return false;
+                    }
+                    if let Some(out) = scoped_slot.as_deref_mut()
+                        && !names.is_empty()
+                    {
+                        out.push((scope, names));
                     }
                 } else if !scanner.skip_value(4) {
                     return false;
@@ -1485,6 +1532,14 @@ fn parse_bun_meta_edges(
             _ => return false,
         }
     }
+}
+
+fn parse_bun_meta_edges(
+    scanner: &mut JsoncScanner<'_>,
+    parent: &str,
+    edges: &mut Vec<(String, String)>,
+) -> bool {
+    parse_bun_meta_edges_scoped(scanner, parent, false, edges, None)
 }
 
 fn split_bun_nested_parent(key: &str) -> Option<(&str, &str)> {
@@ -1610,6 +1665,7 @@ fn parse_bun_package_tuple(
                         osv_eligibility: origin.0,
                         registry_url: origin.1,
                         extra_registry_urls: Vec::new(),
+                        dependency_scope: None,
                     },
                 );
             }
@@ -1685,6 +1741,7 @@ fn parse_bun_packages_object(
 fn parse_bun_workspaces_object(
     scanner: &mut JsoncScanner<'_>,
     direct_roots: &mut BTreeSet<String>,
+    scoped_roots: &mut Vec<(DependencyScope, Vec<String>)>,
 ) -> bool {
     if !scanner.skip_ws_and_comments() {
         return false;
@@ -1714,7 +1771,13 @@ fn parse_bun_workspaces_object(
                 scanner.pos += 1;
                 if is_root {
                     let mut root_edges = Vec::new();
-                    if !parse_bun_meta_edges(scanner, "", &mut root_edges) {
+                    if !parse_bun_meta_edges_scoped(
+                        scanner,
+                        "",
+                        true,
+                        &mut root_edges,
+                        Some(scoped_roots),
+                    ) {
                         return false;
                     }
                     for (_, dep_name) in root_edges {
@@ -1752,6 +1815,7 @@ pub(crate) fn parse_bun_lock_graph(file: &ScannedFile) -> ParsedLockfile {
     scanner.pos += 1;
 
     let mut seen: HashMap<(String, String), usize> = HashMap::new();
+    let mut scoped_roots: Vec<(DependencyScope, Vec<String>)> = Vec::new();
 
     loop {
         if !scanner.skip_ws_and_comments() {
@@ -1776,7 +1840,11 @@ pub(crate) fn parse_bun_lock_graph(file: &ScannedFile) -> ParsedLockfile {
                         break;
                     }
                 } else if key_name.as_deref() == Some("workspaces") {
-                    if !parse_bun_workspaces_object(&mut scanner, &mut graph.direct_roots) {
+                    if !parse_bun_workspaces_object(
+                        &mut scanner,
+                        &mut graph.direct_roots,
+                        &mut scoped_roots,
+                    ) {
                         break;
                     }
                 } else if !scanner.skip_value(1) {
@@ -1796,6 +1864,7 @@ pub(crate) fn parse_bun_lock_graph(file: &ScannedFile) -> ParsedLockfile {
             _ => break,
         }
     }
+    propagate_graph_dependency_scopes(&mut graph, &scoped_roots);
     graph
 }
 
@@ -2600,6 +2669,7 @@ __metadata:
             osv_eligibility: OsvQueryEligibility::NonPublicLocalOrPrivate,
             registry_url: None,
             extra_registry_urls: Vec::new(),
+            dependency_scope: None,
         };
         merge_dep_origin(
             &mut merged,
@@ -2624,6 +2694,7 @@ __metadata:
             osv_eligibility: elig,
             registry_url: url.map(str::to_string),
             extra_registry_urls: Vec::new(),
+            dependency_scope: None,
         };
         let mut a = mk(
             OsvQueryEligibility::NonPublicLocalOrPrivate,

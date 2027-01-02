@@ -225,6 +225,73 @@ impl SbomDependencyEdge {
     }
 }
 
+/// Dependency lifecycle scope reported by lockfile metadata (never used to suppress findings).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+#[non_exhaustive]
+pub enum DependencyScope {
+    Prod,
+    Dev,
+    Test,
+    Optional,
+}
+
+impl DependencyScope {
+    /// Returns the canonical lowercase scope label (`"prod"`, `"dev"`, `"test"`, `"optional"`).
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Prod => "prod",
+            Self::Dev => "dev",
+            Self::Test => "test",
+            Self::Optional => "optional",
+        }
+    }
+
+    const fn precedence(self) -> u8 {
+        match self {
+            Self::Prod => 4,
+            Self::Optional => 3,
+            Self::Dev => 2,
+            Self::Test => 1,
+        }
+    }
+
+    /// Merges two optional scopes using `Prod > Optional > Dev > Test > None` precedence so a
+    /// production usage is never downgraded by a dev or test reference.
+    ///
+    /// # Examples
+    ///
+    /// ```
+    /// use uirapia_core::DependencyScope;
+    ///
+    /// assert_eq!(
+    ///     DependencyScope::merge_opt(Some(DependencyScope::Dev), Some(DependencyScope::Prod)),
+    ///     Some(DependencyScope::Prod)
+    /// );
+    /// assert_eq!(
+    ///     DependencyScope::merge_opt(Some(DependencyScope::Test), Some(DependencyScope::Optional)),
+    ///     Some(DependencyScope::Optional)
+    /// );
+    /// assert_eq!(DependencyScope::merge_opt(None, None), None);
+    /// ```
+    #[must_use]
+    pub const fn merge_opt(a: Option<Self>, b: Option<Self>) -> Option<Self> {
+        match (a, b) {
+            (Some(x), Some(y)) => {
+                if x.precedence() >= y.precedence() {
+                    Some(x)
+                } else {
+                    Some(y)
+                }
+            }
+            (Some(x), None) => Some(x),
+            (None, Some(y)) => Some(y),
+            (None, None) => None,
+        }
+    }
+}
+
 /// Single third-party package component discovered in a workspace lockfile or manifest.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
@@ -238,6 +305,8 @@ pub struct SbomComponent {
     pub manifest_paths: Vec<String>,
     #[serde(default)]
     pub component_type: SbomComponentType,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dependency_scope: Option<DependencyScope>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub hashes: Vec<SbomHash>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -268,6 +337,7 @@ impl SbomComponent {
             purl,
             manifest_paths,
             component_type: SbomComponentType::Library,
+            dependency_scope: None,
             hashes: Vec::new(),
             omnibor_gitoid: None,
             properties: Vec::new(),
@@ -605,5 +675,41 @@ mod tests {
             let roundtrip: Result<SbomVulnerability, _> = serde_json::from_str(&json);
             assert_eq!(roundtrip.ok(), Some(vuln));
         }
+    }
+
+    #[test]
+    fn dependency_scope_precedence_and_serde() {
+        use DependencyScope::{Dev, Optional, Prod, Test};
+
+        assert_eq!(Prod.as_str(), "prod");
+        assert_eq!(Optional.as_str(), "optional");
+        assert_eq!(Dev.as_str(), "dev");
+        assert_eq!(Test.as_str(), "test");
+
+        let order = [Test, Dev, Optional, Prod];
+        for (i, &a) in order.iter().enumerate() {
+            assert_eq!(DependencyScope::merge_opt(Some(a), None), Some(a));
+            assert_eq!(DependencyScope::merge_opt(None, Some(a)), Some(a));
+            for (j, &b) in order.iter().enumerate() {
+                let want = if i >= j { a } else { b };
+                assert_eq!(DependencyScope::merge_opt(Some(a), Some(b)), Some(want));
+            }
+        }
+        assert_eq!(DependencyScope::merge_opt(None, None), None);
+
+        let mut comp = SbomComponent::new(
+            "demo".to_string(),
+            "1.0.0".to_string(),
+            "npm".to_string(),
+            "pkg:npm/demo@1.0.0".to_string(),
+            vec!["package-lock.json".to_string()],
+        );
+        let empty = serde_json::to_value(&comp);
+        assert!(empty.is_ok_and(|v| v.get("dependency_scope").is_none()));
+        comp.dependency_scope = Some(Dev);
+        let json = serde_json::to_string(&comp).unwrap_or_default();
+        assert!(json.contains("\"dependency_scope\":\"dev\""));
+        let parsed: Result<SbomComponent, _> = serde_json::from_str(&json);
+        assert_eq!(parsed.ok().and_then(|c| c.dependency_scope), Some(Dev));
     }
 }

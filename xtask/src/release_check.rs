@@ -2,7 +2,6 @@
 
 //! Automated pre-release parity and verification gate (`cargo xtask release-check`).
 
-use std::cmp::Ordering;
 use std::collections::BTreeSet;
 use std::env;
 use std::ffi::OsStr;
@@ -11,6 +10,14 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+
+use crate::fs_util::{collect_files_with_ext, read_text};
+use crate::json::{JsonVal, parse_json};
+use crate::semver::{parse_semver, validate_semver_tag};
+use crate::site_check::scan_html_tags;
+use crate::toml_mini::{
+    extract_array_section_values, extract_section_inline_table_field, extract_section_value,
+};
 
 pub(crate) const MAX_RELEASE_BINARY_BYTES: u64 = 20 * 1024 * 1024;
 pub(crate) const WARN_RELEASE_BINARY_BYTES: u64 = 18 * 1024 * 1024 + 512 * 1024;
@@ -344,145 +351,6 @@ fn parse_release_tag_arg(rest: &[String]) -> Result<Option<String>, String> {
     }
 }
 
-const MAX_SEMVER_TAG_LEN: usize = 128;
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum PreId {
-    Numeric(u64),
-    AlphaNum(String),
-}
-
-impl Ord for PreId {
-    fn cmp(&self, other: &Self) -> Ordering {
-        match (self, other) {
-            (Self::Numeric(a), Self::Numeric(b)) => a.cmp(b),
-            (Self::Numeric(_), Self::AlphaNum(_)) => Ordering::Less,
-            (Self::AlphaNum(_), Self::Numeric(_)) => Ordering::Greater,
-            (Self::AlphaNum(a), Self::AlphaNum(b)) => a.cmp(b),
-        }
-    }
-}
-
-impl PartialOrd for PreId {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct SemVer {
-    major: u64,
-    minor: u64,
-    patch: u64,
-    pre: Vec<PreId>,
-}
-
-impl Ord for SemVer {
-    fn cmp(&self, other: &Self) -> Ordering {
-        (self.major, self.minor, self.patch)
-            .cmp(&(other.major, other.minor, other.patch))
-            .then_with(|| match (self.pre.is_empty(), other.pre.is_empty()) {
-                (true, true) => Ordering::Equal,
-                (true, false) => Ordering::Greater,
-                (false, true) => Ordering::Less,
-                (false, false) => self.pre.cmp(&other.pre),
-            })
-    }
-}
-
-impl PartialOrd for SemVer {
-    fn partial_cmp(&self, other: &Self) -> Option<Ordering> {
-        Some(self.cmp(other))
-    }
-}
-
-fn parse_core_num(segment: &str, version: &str) -> Result<u64, String> {
-    if segment.is_empty() || !segment.bytes().all(|b| b.is_ascii_digit()) {
-        return Err(format!(
-            "release version `{version}` contains non-numeric SemVer component `{segment}`"
-        ));
-    }
-    if segment.len() > 1 && segment.starts_with('0') {
-        return Err(format!(
-            "release version `{version}` contains leading zero in SemVer component `{segment}`"
-        ));
-    }
-    segment
-        .parse::<u64>()
-        .map_err(|_| format!("release version `{version}` component `{segment}` overflows u64"))
-}
-
-pub(crate) fn parse_semver(version: &str) -> Result<SemVer, String> {
-    if version.is_empty() || version.len() > MAX_SEMVER_TAG_LEN {
-        return Err(format!(
-            "release version `{version}` must be 1..={MAX_SEMVER_TAG_LEN} characters"
-        ));
-    }
-    if !version
-        .bytes()
-        .all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
-    {
-        return Err(format!(
-            "release version `{version}` contains invalid SemVer character (allowed: [0-9A-Za-z.-])"
-        ));
-    }
-    let (core, pre_opt) = match version.split_once('-') {
-        Some((c, p)) => (c, Some(p)),
-        None => (version, None),
-    };
-    let parts: Vec<&str> = core.split('.').collect();
-    let [maj, min, pat] = parts.as_slice() else {
-        return Err(format!(
-            "release version `{version}` must follow `MAJOR.MINOR.PATCH[-PRERELEASE]`"
-        ));
-    };
-    let major = parse_core_num(maj, version)?;
-    let minor = parse_core_num(min, version)?;
-    let patch = parse_core_num(pat, version)?;
-    let mut pre = Vec::new();
-    if let Some(pre_raw) = pre_opt {
-        if pre_raw.is_empty() {
-            return Err(format!(
-                "release version `{version}` has empty pre-release identifier"
-            ));
-        }
-        for ident in pre_raw.split('.') {
-            if ident.is_empty() {
-                return Err(format!(
-                    "release version `{version}` contains empty pre-release identifier"
-                ));
-            }
-            if ident.bytes().all(|b| b.is_ascii_digit()) {
-                if ident.len() > 1 && ident.starts_with('0') {
-                    return Err(format!(
-                        "release version `{version}` contains leading zero in numeric pre-release `{ident}`"
-                    ));
-                }
-                let num = ident.parse::<u64>().map_err(|_| {
-                    format!("release version `{version}` pre-release `{ident}` overflows u64")
-                })?;
-                pre.push(PreId::Numeric(num));
-            } else {
-                pre.push(PreId::AlphaNum(ident.to_string()));
-            }
-        }
-    }
-    Ok(SemVer {
-        major,
-        minor,
-        patch,
-        pre,
-    })
-}
-
-pub(crate) fn validate_semver_tag(tag: &str) -> Result<String, String> {
-    let version = tag
-        .strip_prefix('v')
-        .ok_or_else(|| format!("release tag `{tag}` must start with `v` (e.g. `v0.2.0`)"))?;
-    let _ = parse_semver(version)?;
-    Ok(tag.to_string())
-}
-
 pub(crate) fn resolve_cargo_target_dir(root: &Path, env_val: Option<&OsStr>) -> PathBuf {
     if let Some(raw) = env_val.filter(|v| !v.is_empty()) {
         let p = PathBuf::from(raw);
@@ -494,60 +362,10 @@ pub(crate) fn resolve_cargo_target_dir(root: &Path, env_val: Option<&OsStr>) -> 
     root.join("target")
 }
 
-pub(crate) fn extract_section_value(
-    toml_text: &str,
-    section_header: &str,
-    key: &str,
-) -> Option<String> {
-    let mut in_section = false;
-    for raw_line in toml_text.lines() {
-        let line = raw_line.trim();
-        if line.starts_with('[') {
-            in_section = line == section_header;
-            continue;
-        }
-        if !in_section || line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        if let Some((lhs, rhs)) = line.split_once('=')
-            && lhs.trim() == key
-        {
-            let value = rhs.trim().trim_matches('"').trim_matches('\'');
-            if !value.is_empty() {
-                return Some(value.to_string());
-            }
-        }
-    }
-    None
-}
-
 fn extract_workspace_internal_versions(cargo_toml: &str) -> Vec<(String, String)> {
-    let mut in_deps = false;
-    let mut result = Vec::new();
-    for raw_line in cargo_toml.lines() {
-        let line = raw_line.trim();
-        if line.starts_with('[') {
-            in_deps = line == "[workspace.dependencies]";
-            continue;
-        }
-        if !in_deps || !line.contains("crates/uirapia-") {
-            continue;
-        }
-        let Some((lhs, rhs)) = line.split_once('=') else {
-            continue;
-        };
-        if let Some((_, after_ver)) = rhs.split_once("version")
-            && let Some((_, quoted)) = after_ver.split_once('"')
-            && let Some((ver, _)) = quoted.split_once('"')
-        {
-            result.push((lhs.trim().to_string(), ver.to_string()));
-        }
-    }
-    result
-}
-
-fn read_text(path: &Path) -> Result<String, String> {
-    fs::read_to_string(path).map_err(|err| format!("failed reading {}: {err}", path.display()))
+    extract_section_inline_table_field(cargo_toml, "[workspace.dependencies]", "version", |line| {
+        line.contains("crates/uirapia-")
+    })
 }
 
 fn check_crate_readme_version_parity(
@@ -830,18 +648,32 @@ fn build_and_check_release_binary(root: &Path) -> Result<PathBuf, String> {
     Ok(bin_path)
 }
 
-fn extract_json_string_fields(json: &str, key: &str) -> Vec<String> {
-    let needle = format!("\"{key}\": \"");
-    let mut values = Vec::new();
-    let mut rest = json;
-    while let Some((_, after_key)) = rest.split_once(&needle) {
-        let Some((val, tail)) = after_key.split_once('"') else {
-            break;
-        };
-        values.push(val.to_string());
-        rest = tail;
+fn collect_json_string_fields(val: &JsonVal, key: &str, out: &mut Vec<String>) {
+    match val {
+        JsonVal::Obj(map) => {
+            for (k, v) in map {
+                if k == key
+                    && let Some(s) = v.as_str()
+                {
+                    out.push(s.to_string());
+                }
+                collect_json_string_fields(v, key, out);
+            }
+        }
+        JsonVal::Arr(items) => {
+            for item in items {
+                collect_json_string_fields(item, key, out);
+            }
+        }
+        _ => {}
     }
-    values
+}
+
+fn extract_json_string_fields(json: &str, key: &str) -> Result<Vec<String>, String> {
+    let parsed = parse_json(json)?;
+    let mut values = Vec::new();
+    collect_json_string_fields(&parsed, key, &mut values);
+    Ok(values)
 }
 
 fn extract_rules_md_table_ids(rules_md: &str) -> BTreeSet<String> {
@@ -875,7 +707,7 @@ fn check_rules_and_corpus_parity(root: &Path, bin_path: &Path) -> Result<(), Str
     }
     let rules_json = String::from_utf8(rules_out.stdout)
         .map_err(|err| format!("invalid UTF-8 from `uirapia rules`: {err}"))?;
-    let rule_ids: BTreeSet<String> = extract_json_string_fields(&rules_json, "id")
+    let rule_ids: BTreeSet<String> = extract_json_string_fields(&rules_json, "id")?
         .into_iter()
         .filter(|id| id.starts_with("UIRAPIA-"))
         .collect();
@@ -1024,20 +856,6 @@ fn check_site_source_html_hygiene(
     Ok(())
 }
 
-fn collect_html_files(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
-    let entries =
-        fs::read_dir(dir).map_err(|err| format!("failed reading {}: {err}", dir.display()))?;
-    for entry in entries {
-        let path = entry.map_err(|err| err.to_string())?.path();
-        if path.is_dir() {
-            collect_html_files(&path, out)?;
-        } else if path.extension().is_some_and(|ext| ext == "html") {
-            out.push(path);
-        }
-    }
-    Ok(())
-}
-
 fn check_single_built_doc_html(
     docs_src: &Path,
     html_path: &Path,
@@ -1073,17 +891,14 @@ fn check_single_built_doc_html(
         }
     }
     let mut edit_links_checked = 0usize;
-    let mut rest = html;
-    while let Some((_, after_a)) = rest.split_once("<a ") {
-        let Some((attrs, tail)) = after_a.split_once('>') else {
-            break;
-        };
-        if (attrs.contains("rel=\"edit\"") || attrs.contains("title=\"Suggest an edit\""))
-            && let Some((_, after_href)) = attrs
-                .strip_prefix("href=\"")
-                .map(|r| ("", r))
-                .or_else(|| attrs.split_once(" href=\""))
-            && let Some((url, _)) = after_href.split_once('"')
+    let mut h1_count = 0usize;
+    for tag in scan_html_tags(html) {
+        if tag.name == "h1" {
+            h1_count += 1;
+        }
+        if tag.name == "a"
+            && (tag.attr("rel") == Some("edit") || tag.attr("title") == Some("Suggest an edit"))
+            && let Some(url) = tag.attr("href")
         {
             if url.contains("..") {
                 return Err(format!(
@@ -1105,10 +920,9 @@ fn check_single_built_doc_html(
             }
             edit_links_checked += 1;
         }
-        rest = tail;
     }
     if file_name != "toc.html" && file_name != "print.html" {
-        if html.matches("<h1").count() > 1 {
+        if h1_count > 1 {
             return Err(format!(
                 "{} contains multiple `<h1>` headings",
                 html_path.display()
@@ -1139,7 +953,7 @@ pub(crate) fn check_built_docs_html_parity(root: &Path, docs_dist: &Path) -> Res
     }
     let docs_src = root.join("docs");
     let mut html_files = Vec::new();
-    collect_html_files(docs_dist, &mut html_files)?;
+    collect_files_with_ext(docs_dist, "html", &mut html_files)?;
     html_files.sort();
     let mut edit_links_checked = 0usize;
     for path in html_files {
@@ -1225,27 +1039,7 @@ fn check_site_and_defensive_js(root: &Path) -> Result<(), String> {
 }
 
 fn extract_fuzz_bin_targets(fuzz_toml: &str) -> Vec<String> {
-    let mut targets = Vec::new();
-    let mut in_bin = false;
-    for raw_line in fuzz_toml.lines() {
-        let line = raw_line.trim();
-        if line.starts_with('[') {
-            in_bin = line == "[[bin]]";
-            continue;
-        }
-        if !in_bin || line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        if let Some((lhs, rhs)) = line.split_once('=')
-            && lhs.trim() == "name"
-        {
-            let name = rhs.trim().trim_matches('"').trim_matches('\'');
-            if !name.is_empty() {
-                targets.push(name.to_string());
-            }
-        }
-    }
-    targets
+    extract_array_section_values(fuzz_toml, "[[bin]]", "name")
 }
 
 fn command_succeeds(root: &Path, program: &str, args: &[&str]) -> bool {
@@ -1630,11 +1424,12 @@ mod tests {
         check_fuzz_manifest_parity, check_single_built_doc_html, check_site_html_hygiene,
         check_site_source_html_hygiene, check_site_source_hygiene, create_scratch_dir,
         extract_fuzz_bin_targets, extract_json_string_fields, extract_markdown_targets,
-        extract_released_versions, extract_rules_md_table_ids, extract_section_value,
-        extract_workspace_internal_versions, parse_release_tag_arg, parse_semver,
-        prepare_scratch_fuzz_target_dir, resolve_cargo_target_dir, resolve_docs_relative_target,
-        validate_semver_tag,
+        extract_released_versions, extract_rules_md_table_ids, extract_workspace_internal_versions,
+        parse_release_tag_arg, prepare_scratch_fuzz_target_dir, resolve_cargo_target_dir,
+        resolve_docs_relative_target,
     };
+    use crate::semver::{parse_semver, validate_semver_tag};
+    use crate::toml_mini::extract_section_value;
     use std::ffi::OsStr;
     use std::path::{Path, PathBuf};
 
@@ -1805,11 +1600,11 @@ path = "fuzz_targets/fuzz_iac_and_oci.rs"
 
         let json = r#"[{"id": "UIRAPIA-PY-001", "path": "testdata/corpus/python/unsafe.py"}]"#;
         assert_eq!(
-            extract_json_string_fields(json, "id"),
+            extract_json_string_fields(json, "id")?,
             vec!["UIRAPIA-PY-001".to_string()]
         );
         assert_eq!(
-            extract_json_string_fields(json, "path"),
+            extract_json_string_fields(json, "path")?,
             vec!["testdata/corpus/python/unsafe.py".to_string()]
         );
         Ok(())

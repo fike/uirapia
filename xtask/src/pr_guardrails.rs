@@ -9,6 +9,8 @@ use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
+use crate::json::{JsonVal, parse_json_stream};
+
 const MARKER: &str = "<!-- uirapia-pr-guardrails -->";
 const GENERATED_AGENT_PACK: &str = "crates/uirapia-cli/assets/agent-pack/";
 
@@ -170,236 +172,36 @@ pub(crate) fn classify_size_label(net_lines: u64) -> &'static str {
     }
 }
 
-fn parse_json_string(bytes: &[u8], start_quote: usize) -> Result<(String, usize), String> {
-    if bytes.get(start_quote) != Some(&b'"') {
-        return Err(format!("expected JSON string at byte {start_quote}"));
-    }
-    let mut pos = start_quote + 1;
-    let mut out = String::new();
-    while let Some(&byte) = bytes.get(pos) {
-        match byte {
-            b'"' => return Ok((out, pos + 1)),
-            b'\\' => {
-                let esc = bytes
-                    .get(pos + 1)
-                    .copied()
-                    .ok_or_else(|| "truncated JSON escape".to_string())?;
-                pos += 2;
-                match esc {
-                    b'"' => out.push('"'),
-                    b'\\' => out.push('\\'),
-                    b'/' => out.push('/'),
-                    b'n' => out.push('\n'),
-                    b'r' => out.push('\r'),
-                    b't' => out.push('\t'),
-                    b'b' => out.push('\u{0008}'),
-                    b'f' => out.push('\u{000c}'),
-                    b'u' => {
-                        let hex = std::str::from_utf8(
-                            bytes
-                                .get(pos..pos + 4)
-                                .ok_or_else(|| "truncated \\u escape".to_string())?,
-                        )
-                        .map_err(|_| "invalid UTF-8 in \\u escape".to_string())?;
-                        let code = u32::from_str_radix(hex, 16)
-                            .map_err(|_| format!("invalid \\u escape `{hex}`"))?;
-                        if let Some(ch) = char::from_u32(code) {
-                            out.push(ch);
-                        }
-                        pos += 4;
-                    }
-                    _ => return Err(format!("unsupported JSON escape `\\{}`", char::from(esc))),
-                }
-            }
-            _ => {
-                let slice = std::str::from_utf8(bytes.get(pos..).unwrap_or(&[]))
-                    .map_err(|_| "invalid UTF-8 in JSON string".to_string())?;
-                let ch = slice
-                    .chars()
-                    .next()
-                    .ok_or_else(|| "unexpected EOF in JSON string".to_string())?;
-                out.push(ch);
-                pos += ch.len_utf8();
-            }
-        }
-    }
-    Err("unterminated JSON string".to_string())
-}
-
-fn skip_json_value(bytes: &[u8], mut pos: usize) -> Result<usize, String> {
-    while bytes.get(pos).is_some_and(u8::is_ascii_whitespace) {
-        pos += 1;
-    }
-    let Some(&byte) = bytes.get(pos) else {
-        return Err("unexpected EOF in JSON value".to_string());
-    };
-    match byte {
-        b'"' => Ok(parse_json_string(bytes, pos)?.1),
-        b'{' | b'[' => {
-            let mut depth = 0usize;
-            let mut in_str = false;
-            let mut escaped = false;
-            while let Some(&ch) = bytes.get(pos) {
-                pos += 1;
-                if in_str {
-                    if escaped {
-                        escaped = false;
-                    } else if ch == b'\\' {
-                        escaped = true;
-                    } else if ch == b'"' {
-                        in_str = false;
-                    }
-                } else {
-                    match ch {
-                        b'"' => in_str = true,
-                        b'{' | b'[' => depth += 1,
-                        b'}' | b']' => {
-                            depth = depth.saturating_sub(1);
-                            if depth == 0 {
-                                return Ok(pos);
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            Err("unterminated JSON container".to_string())
-        }
-        _ => {
-            while let Some(&ch) = bytes.get(pos) {
-                if matches!(ch, b',' | b'}' | b']') || ch.is_ascii_whitespace() {
-                    break;
-                }
-                pos += 1;
-            }
-            Ok(pos)
-        }
-    }
-}
-
-fn parse_u64_token(bytes: &[u8], mut pos: usize) -> Result<(u64, usize), String> {
-    while bytes.get(pos).is_some_and(u8::is_ascii_whitespace) {
-        pos += 1;
-    }
-    let start = pos;
-    while bytes.get(pos).is_some_and(u8::is_ascii_digit) {
-        pos += 1;
-    }
-    let slice = std::str::from_utf8(bytes.get(start..pos).unwrap_or(&[]))
-        .map_err(|_| "invalid UTF-8 in JSON integer".to_string())?;
-    let val = slice
-        .parse::<u64>()
-        .map_err(|_| format!("invalid integer `{slice}` in PR files JSON"))?;
-    Ok((val, pos))
-}
-
-fn parse_file_object(bytes: &[u8], mut pos: usize) -> Result<(PrFileDelta, usize), String> {
-    pos += 1; // skip '{'
-    let mut filename = None;
-    let mut additions = 0u64;
-    let mut deletions = 0u64;
-    loop {
-        while bytes.get(pos).is_some_and(u8::is_ascii_whitespace) {
-            pos += 1;
-        }
-        match bytes.get(pos).copied() {
-            Some(b'}') => {
-                pos += 1;
-                break;
-            }
-            Some(b',') => {
-                pos += 1;
-                continue;
-            }
-            Some(b'"') => {}
-            _ => return Err(format!("expected object key or `}}` at byte {pos}")),
-        }
-        let (key, after_key) = parse_json_string(bytes, pos)?;
-        pos = after_key;
-        while bytes.get(pos).is_some_and(u8::is_ascii_whitespace) {
-            pos += 1;
-        }
-        if bytes.get(pos) != Some(&b':') {
-            return Err(format!("expected `:` after key `{key}` at byte {pos}"));
-        }
-        pos += 1;
-        while bytes.get(pos).is_some_and(u8::is_ascii_whitespace) {
-            pos += 1;
-        }
-        match key.as_str() {
-            "filename" => {
-                let (val, next) = parse_json_string(bytes, pos)?;
-                filename = Some(val);
-                pos = next;
-            }
-            "additions" => {
-                let (val, next) = parse_u64_token(bytes, pos)?;
-                additions = val;
-                pos = next;
-            }
-            "deletions" => {
-                let (val, next) = parse_u64_token(bytes, pos)?;
-                deletions = val;
-                pos = next;
-            }
-            _ => pos = skip_json_value(bytes, pos)?,
-        }
-    }
-    let filename = filename.ok_or_else(|| "PR file entry missing `filename` field".to_string())?;
-    Ok((
-        PrFileDelta {
-            filename,
-            additions,
-            deletions,
-        },
-        pos,
-    ))
-}
-
 pub(crate) fn parse_pr_files_json(raw: &str) -> Result<Vec<PrFileDelta>, String> {
-    let bytes = raw.as_bytes();
-    let mut pos = 0usize;
-    let mut files = Vec::new();
-    let mut saw_array = false;
-    while pos < bytes.len() {
-        while bytes.get(pos).is_some_and(u8::is_ascii_whitespace) {
-            pos += 1;
-        }
-        if pos >= bytes.len() {
-            break;
-        }
-        if bytes.get(pos) != Some(&b'[') {
-            return Err(format!("expected `[` at byte {pos} in PR files JSON"));
-        }
-        saw_array = true;
-        pos += 1;
-        loop {
-            while bytes.get(pos).is_some_and(u8::is_ascii_whitespace) {
-                pos += 1;
-            }
-            match bytes.get(pos).copied() {
-                Some(b']') => {
-                    pos += 1;
-                    break;
-                }
-                Some(b',') => {
-                    pos += 1;
-                }
-                Some(b'{') => {
-                    let (entry, next) = parse_file_object(bytes, pos)?;
-                    files.push(entry);
-                    pos = next;
-                }
-                _ => {
-                    return Err(format!(
-                        "expected `{{` or `]` at byte {pos} in PR files JSON"
-                    ));
-                }
-            }
-        }
-    }
-    if !saw_array {
+    let pages = parse_json_stream(raw)?;
+    if pages.is_empty() {
         return Err("PR files JSON did not contain an array".to_string());
+    }
+    let mut files = Vec::new();
+    for page in pages {
+        let arr = page
+            .as_arr()
+            .ok_or_else(|| "expected JSON array in PR files JSON".to_string())?;
+        for entry in arr {
+            let filename = entry
+                .get("filename")
+                .and_then(JsonVal::as_str)
+                .ok_or_else(|| "PR file entry missing `filename` field".to_string())?
+                .to_string();
+            let additions = entry
+                .get("additions")
+                .and_then(JsonVal::as_u64)
+                .unwrap_or(0);
+            let deletions = entry
+                .get("deletions")
+                .and_then(JsonVal::as_u64)
+                .unwrap_or(0);
+            files.push(PrFileDelta {
+                filename,
+                additions,
+                deletions,
+            });
+        }
     }
     Ok(files)
 }

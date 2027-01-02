@@ -88,34 +88,9 @@ enum ChangelogAction {
     },
 }
 
-const USAGE: &str = "usage: cargo xtask changelog [--check | [--version <X.Y.Z>] [--date <YYYY-MM-DD>] [--dry-run]]";
+use crate::semver::normalize_semver_version;
 
-fn parse_semver_version(raw: &str) -> Result<String, String> {
-    let normalized = raw.strip_prefix('v').unwrap_or(raw);
-    let (core, pre) = match normalized.split_once('-') {
-        Some((core, pre)) => (core, Some(pre)),
-        None => (normalized, None),
-    };
-    if let Some(pre_str) = pre
-        && (pre_str.is_empty() || pre_str.chars().any(char::is_whitespace))
-    {
-        return Err(format!("invalid SemVer pre-release suffix in `{raw}`"));
-    }
-    let parts: Vec<&str> = core.split('.').collect();
-    let [major, minor, patch] = parts.as_slice() else {
-        return Err(format!(
-            "version `{raw}` must follow `MAJOR.MINOR.PATCH` (optionally prefixed with `v`)"
-        ));
-    };
-    for segment in [*major, *minor, *patch] {
-        if segment.is_empty() || !segment.bytes().all(|b| b.is_ascii_digit()) {
-            return Err(format!(
-                "version `{raw}` contains non-numeric SemVer component `{segment}`"
-            ));
-        }
-    }
-    Ok(normalized.to_string())
-}
+const USAGE: &str = "usage: cargo xtask changelog [--check | [--version <X.Y.Z>] [--date <YYYY-MM-DD>] [--dry-run]]";
 
 fn validate_iso_date(raw: &str) -> Result<String, String> {
     let bytes = raw.as_bytes();
@@ -184,7 +159,7 @@ fn parse_args(rest: &[String]) -> Result<ChangelogAction, String> {
                 let val = rest.get(idx + 1).ok_or_else(|| {
                     "missing version value after `--version` (expected e.g. 0.3.0)".to_string()
                 })?;
-                version = Some(parse_semver_version(val)?);
+                version = Some(normalize_semver_version(val)?);
                 idx += 2;
             }
             "--date" => {

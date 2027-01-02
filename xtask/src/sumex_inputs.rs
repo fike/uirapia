@@ -585,69 +585,19 @@ fn walk_workspace_files(root: &Path, dir: &Path, out: &mut BTreeSet<String>) -> 
 }
 
 fn parse_workspace_members(cargo_toml: &str) -> Vec<String> {
-    let mut in_ws = false;
-    let mut in_members = false;
-    let mut buf = String::new();
-    for raw_line in cargo_toml.lines() {
-        let line = raw_line.trim();
-        if !in_members && line.starts_with('[') {
-            in_ws = line == "[workspace]";
-            continue;
-        }
-        if !in_ws || line.starts_with('#') {
-            continue;
-        }
-        if in_members {
-            buf.push(' ');
-            buf.push_str(line);
-            if line.contains(']') {
-                break;
-            }
-        } else if let Some((_, rhs)) = line.split_once("members")
-            && let Some((_, after_eq)) = rhs.split_once('=')
-        {
-            in_members = true;
-            buf.push_str(after_eq);
-            if after_eq.contains(']') {
-                break;
-            }
-        }
-    }
-    let mut members = Vec::new();
-    let mut rest = buf.as_str();
-    while let Some((_, after_open)) = rest.split_once('"') {
-        let Some((val, tail)) = after_open.split_once('"') else {
-            break;
-        };
-        if !val.is_empty() {
-            members.push(val.to_string());
-        }
-        rest = tail;
-    }
-    members
+    crate::toml_mini::extract_section_string_array(cargo_toml, "[workspace]", "members")
 }
 
 fn parse_fuzz_local_deps(fuzz_toml: &str) -> Vec<String> {
-    let mut deps = Vec::new();
-    let mut in_deps = false;
-    for raw_line in fuzz_toml.lines() {
-        let line = raw_line.trim();
-        if line.starts_with('[') {
-            in_deps = line == "[dependencies]";
-            continue;
-        }
-        if !in_deps || line.starts_with('#') {
-            continue;
-        }
-        if let Some((_, after_path)) = line.split_once("path")
-            && let Some((_, after_eq)) = after_path.split_once('=')
-            && let Some((_, after_q)) = after_eq.split_once('"')
-            && let Some((val, _)) = after_q.split_once('"')
-            && let Some(rel) = val.strip_prefix("../")
-        {
-            deps.push(rel.to_string());
-        }
-    }
+    let mut deps: Vec<String> = crate::toml_mini::extract_section_inline_table_field(
+        fuzz_toml,
+        "[dependencies]",
+        "path",
+        |_| true,
+    )
+    .into_iter()
+    .filter_map(|(_, val)| val.strip_prefix("../").map(str::to_string))
+    .collect();
     deps.sort();
     deps.dedup();
     deps

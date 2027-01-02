@@ -4,8 +4,9 @@
 //! SVG assets, and source Markdown Mermaid fences.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::fs;
 use std::path::{Component, Path, PathBuf};
+
+use crate::fs_util::{collect_files_with_ext, read_text};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SiteCheckSummary {
@@ -15,13 +16,13 @@ pub(crate) struct SiteCheckSummary {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct HtmlTag {
-    name: String,
+pub(crate) struct HtmlTag {
+    pub(crate) name: String,
     attrs: Vec<(String, String)>,
 }
 
 impl HtmlTag {
-    fn attr(&self, target: &str) -> Option<&str> {
+    pub(crate) fn attr(&self, target: &str) -> Option<&str> {
         self.attrs
             .iter()
             .find(|(k, _)| k == target)
@@ -60,32 +61,6 @@ pub(crate) fn validate_built_site(root: &Path, out_dir: &Path) -> Result<SiteChe
         internal_refs,
         svg_files,
     })
-}
-
-fn read_text(path: &Path) -> Result<String, String> {
-    fs::read_to_string(path).map_err(|err| format!("failed reading {}: {err}", path.display()))
-}
-
-fn collect_files_with_ext(
-    dir: &Path,
-    target_ext: &str,
-    out: &mut Vec<PathBuf>,
-) -> Result<(), String> {
-    let entries =
-        fs::read_dir(dir).map_err(|err| format!("failed reading {}: {err}", dir.display()))?;
-    for entry in entries {
-        let path = entry.map_err(|err| err.to_string())?.path();
-        if path.is_dir() {
-            collect_files_with_ext(&path, target_ext, out)?;
-        } else if path
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .is_some_and(|ext| ext.eq_ignore_ascii_case(target_ext))
-        {
-            out.push(path);
-        }
-    }
-    Ok(())
 }
 
 fn is_ascii_ident_byte(byte: u8) -> bool {
@@ -232,7 +207,7 @@ fn parse_opening_tag(bytes: &[u8], lt_pos: usize) -> Option<(HtmlTag, usize)> {
     ))
 }
 
-fn scan_html_tags(html: &str) -> Vec<HtmlTag> {
+pub(crate) fn scan_html_tags(html: &str) -> Vec<HtmlTag> {
     let bytes = html.as_bytes();
     let mut tags = Vec::new();
     let mut cursor = 0usize;

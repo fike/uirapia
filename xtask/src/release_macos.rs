@@ -12,10 +12,13 @@ use std::io::{self, Read as _, Write as _};
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
 
+use crate::fs_util::sha256_file_hex;
 use crate::release_check::{
     BinarySizeVerdict, MAX_RELEASE_BINARY_BYTES, WARN_RELEASE_BINARY_BYTES,
-    check_release_binary_budget, extract_section_value, validate_semver_tag,
+    check_release_binary_budget,
 };
+use crate::semver::validate_semver_tag;
+use crate::toml_mini::extract_section_value;
 
 const DEFAULT_OSXCROSS_ROOT: &str = "/opt/osxcross";
 const DEFAULT_OUT_REL: &str = "dist/macos";
@@ -742,62 +745,8 @@ fn package_staged_dir_tar_gz(out_dir: &Path, stage_name: &str) -> Result<PathBuf
     Ok(archive_path)
 }
 
-fn compute_sha256_hex(root: &Path, path: &Path) -> Result<String, String> {
-    if let Ok(out) = Command::new("sha256sum")
-        .arg(path)
-        .current_dir(root)
-        .output()
-        && out.status.success()
-    {
-        let line = String::from_utf8(out.stdout)
-            .map_err(|err| format!("invalid UTF-8 from `sha256sum`: {err}"))?;
-        if let Some(hex) = parse_sha256_line(&line) {
-            return Ok(hex);
-        }
-    }
-
-    if let Ok(out) = Command::new("shasum")
-        .args(["-a", "256"])
-        .arg(path)
-        .current_dir(root)
-        .output()
-        && out.status.success()
-    {
-        let line = String::from_utf8(out.stdout)
-            .map_err(|err| format!("invalid UTF-8 from `shasum`: {err}"))?;
-        if let Some(hex) = parse_sha256_line(&line) {
-            return Ok(hex);
-        }
-    }
-
-    Err(format!(
-        "neither `sha256sum` nor `shasum -a 256` succeeded for `{}`",
-        path.display()
-    ))
-}
-
-fn parse_sha256_line(line: &str) -> Option<String> {
-    let token = line.split_whitespace().next()?;
-    if token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit()) {
-        Some(token.to_ascii_lowercase())
-    } else {
-        None
-    }
-}
-
-fn format_sha256sums_manifest(entries: &BTreeMap<String, String>) -> String {
-    let mut out = String::new();
-    for (filename, sha256) in entries {
-        out.push_str(sha256);
-        out.push_str("  ");
-        out.push_str(filename);
-        out.push('\n');
-    }
-    out
-}
-
 fn write_sha256_manifest(
-    root: &Path,
+    _root: &Path,
     out_dir: &Path,
     archives: &[PathBuf],
 ) -> Result<PathBuf, String> {
@@ -808,7 +757,7 @@ fn write_sha256_manifest(
             .and_then(|n| n.to_str())
             .ok_or_else(|| format!("non-UTF-8 archive name: {}", archive.display()))?
             .to_string();
-        let digest = compute_sha256_hex(root, archive)?;
+        let digest = sha256_file_hex(archive)?;
         entries.insert(name, digest);
     }
 
@@ -822,6 +771,17 @@ fn write_sha256_manifest(
         manifest_path.display()
     );
     Ok(manifest_path)
+}
+
+fn format_sha256sums_manifest(entries: &BTreeMap<String, String>) -> String {
+    let mut out = String::new();
+    for (filename, sha256) in entries {
+        out.push_str(sha256);
+        out.push_str("  ");
+        out.push_str(filename);
+        out.push('\n');
+    }
+    out
 }
 
 fn sign_manifest_cosign(root: &Path, manifest_path: &Path) -> Result<PathBuf, String> {
@@ -885,7 +845,7 @@ fn parse_sha256sums_manifest(body: &str) -> Result<BTreeMap<String, String>, Str
 }
 
 fn verify_upload_only_artifacts(
-    root: &Path,
+    _root: &Path,
     archives: &[PathBuf],
     manifest_path: &Path,
     sigstore_candidate: &Path,
@@ -914,7 +874,7 @@ fn verify_upload_only_artifacts(
                 manifest_path.display()
             ));
         };
-        let actual = compute_sha256_hex(root, archive)?;
+        let actual = sha256_file_hex(archive)?;
         if actual != *want {
             return Err(format!(
                 "SHA-256 mismatch for `{name}`: expected {want}, got {actual}"
@@ -1186,13 +1146,14 @@ fn print_dry_run(
 #[cfg(test)]
 mod tests {
     use super::{
-        MacosTarget, ReleaseAction, build_prefixed_path, compute_sha256_hex,
-        coordinate_release_upload, format_sha256sums_manifest, package_staged_dir_tar_gz,
-        parse_args, parse_sha256_line, parse_sha256sums_manifest, resolve_confined_out_dir,
-        resolve_github_repo_with_env, resolve_osxcross_root, resolve_osxcross_toolchain,
-        resolve_release_tag, resolve_sdk_root, run, validate_github_repo_slug,
-        validate_macho_release_binary, verify_upload_only_artifacts, write_sha256_manifest,
+        MacosTarget, ReleaseAction, build_prefixed_path, coordinate_release_upload,
+        format_sha256sums_manifest, package_staged_dir_tar_gz, parse_args,
+        parse_sha256sums_manifest, resolve_confined_out_dir, resolve_github_repo_with_env,
+        resolve_osxcross_root, resolve_osxcross_toolchain, resolve_release_tag, resolve_sdk_root,
+        run, validate_github_repo_slug, validate_macho_release_binary,
+        verify_upload_only_artifacts, write_sha256_manifest,
     };
+    use crate::fs_util::sha256_file_hex;
     use std::cell::Cell;
     use std::collections::BTreeMap;
     use std::fs;
@@ -1366,7 +1327,7 @@ mod tests {
         let manifest = dir.join("SHA256SUMS.macos.txt");
         let sigstore = dir.join("SHA256SUMS.macos.txt.sigstore.json");
         fs::write(&archive, b"archive-bytes").map_err(|e| e.to_string())?;
-        let digest = compute_sha256_hex(&dir, &archive)?;
+        let digest = sha256_file_hex(&archive)?;
         fs::write(
             &manifest,
             format!("{digest}  uirapia-v0.4.0-aarch64-apple-darwin.tar.gz\n"),
@@ -1473,12 +1434,6 @@ mod tests {
             "b".repeat(64)
         );
         assert_eq!(manifest, expected);
-
-        assert_eq!(
-            parse_sha256_line(&format!("{}  file.tar.gz\n", "A".repeat(64))).as_deref(),
-            Some("a".repeat(64).as_str())
-        );
-        assert!(parse_sha256_line("not-a-sha  file.tar.gz").is_none());
     }
 
     #[test]
@@ -1630,7 +1585,7 @@ mod tests {
         assert_eq!(archive_path, expected_archive);
         assert!(expected_archive.is_file());
         assert!(!root.join(format!("{stage_name}.tar.gz")).exists());
-        assert_eq!(compute_sha256_hex(&root, &archive_path)?.len(), 64);
+        assert_eq!(sha256_file_hex(&archive_path)?.len(), 64);
         Ok(())
     }
 }

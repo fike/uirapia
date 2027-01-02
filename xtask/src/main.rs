@@ -35,17 +35,26 @@
 //!   and evaluates non-blocking atomic-scope and 4-surface documentation guardrails.
 //! - `cargo xtask scorecard-local`: Runs a local `OpenSSF` Scorecard container audit over a clean
 //!   workspace snapshot and enforces target supply-chain check scores.
+//!
+//! Design decision (`#450`): `xtask/Cargo.toml` stays strictly zero-dependency (`std`-only) so
+//! `.github/workflows/pr-guardrails.yml` compiles cleanly in ~1-2s without a Cargo cache or
+//! registry downloads. Shared parsing/filesystem/hashing helpers live in `fs_util`, `json`,
+//! `semver`, and `toml_mini`.
 
 mod changelog;
+mod fs_util;
+mod json;
 mod pr_guardrails;
 mod release_check;
 mod release_macos;
 mod rules_parity;
 mod scorecard;
 mod security_hygiene;
+mod semver;
 mod site_browser;
 mod site_check;
 mod sumex_inputs;
+mod toml_mini;
 
 use std::collections::BTreeSet;
 use std::env;
@@ -100,7 +109,7 @@ fn parse_frontmatter(raw: &str, origin: &Path) -> Result<(Vec<(String, String)>,
             continue;
         }
         if let Some((key, val)) = trimmed.split_once(':') {
-            let clean_val = val.trim().trim_matches('"').trim_matches('\'').to_string();
+            let clean_val = rules_parity::parse_yaml_scalar(val, origin, 0)?;
             pairs.push((key.trim().to_string(), clean_val));
         }
     }

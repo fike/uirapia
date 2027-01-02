@@ -16,28 +16,11 @@ use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use crate::fs_util::{collect_files_with_ext, read_text};
+use crate::json::{JsonVal, parse_json, quote_json_string};
+use crate::site_check::scan_html_tags;
+
 const REFLOW_WIDTHS: &[u32] = &[320, 360, 768, 1024, 1280, 1440];
-const REFLOW_PAGES: &[&str] = &[
-    "/",
-    "/404.html",
-    "/docs/",
-    "/docs/404.html",
-    "/docs/reference/cli.html",
-    "/docs/explanation/benchmarks-and-comparison.html",
-    "/docs/security/assurance-case.html",
-];
-const INLINE_SVG_PAGES: &[&str] = &[
-    "/",
-    "/docs/explanation/benchmarks-and-comparison.html",
-    "/docs/explanation/motivation-and-architecture.html",
-    "/docs/explanation/appsec-concepts-and-glossary.html",
-    "/docs/tutorials/quickstart.html",
-    "/docs/tutorials/reading-and-fixing-findings.html",
-    "/docs/how-to/sbom-openvex-and-sca-triage.html",
-    "/docs/how-to/ai-agents-and-ci.html",
-    "/docs/reference/rules.html",
-    "/docs/security/assurance-case.html",
-];
 const LIGHTBOX_PAGE: &str = "/docs/explanation/benchmarks-and-comparison.html";
 const LIGHTBOX_VIEWPORTS: &[(u32, u32)] = &[(1920, 1080), (1280, 720)];
 const WS_GUID: &str = "258EAFA5-E914-47DA-95CA-C5AB0DC85B11";
@@ -150,14 +133,22 @@ pub(crate) fn run_browser_smoke(out_dir: &Path, mode: BrowserCheckMode) -> Resul
     let server = StaticSiteServer::start(out_dir)?;
     let chrome = ChromeProcess::spawn(&chrome_bin)?;
     let svg_assets = discover_svg_asset_paths(out_dir)?;
-    run_cdp_audit(chrome.cdp_port, &server.base_url(), &svg_assets)?;
+    let reflow_pages = discover_reflow_pages(out_dir)?;
+    let inline_svg_pages = discover_inline_svg_pages(out_dir, &reflow_pages)?;
+    run_cdp_audit(
+        chrome.cdp_port,
+        &server.base_url(),
+        &reflow_pages,
+        &inline_svg_pages,
+        &svg_assets,
+    )?;
     let _ = writeln!(
         io::stdout(),
         "xtask: browser smoke PASSED ({} pages x {} viewports, zero-JS panels, {} SVG assets + {} inline pages, diagram lightbox fullscreen/Esc/Close/shortcuts).",
-        REFLOW_PAGES.len(),
+        reflow_pages.len(),
         REFLOW_WIDTHS.len(),
         svg_assets.len(),
-        INLINE_SVG_PAGES.len()
+        inline_svg_pages.len()
     );
     Ok(())
 }
@@ -196,23 +187,97 @@ fn discover_svg_asset_paths(out_dir: &Path) -> Result<Vec<String>, String> {
     if !assets_dir.is_dir() {
         return Ok(Vec::new());
     }
+    let mut files = Vec::new();
+    collect_files_with_ext(&assets_dir, "svg", &mut files)?;
     let mut urls = Vec::new();
-    let entries = fs::read_dir(&assets_dir)
-        .map_err(|err| format!("failed reading {}: {err}", assets_dir.display()))?;
-    for entry in entries {
-        let path = entry.map_err(|err| err.to_string())?.path();
-        if path.is_file()
-            && path
-                .extension()
-                .and_then(|ext| ext.to_str())
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("svg"))
-            && let Some(name) = path.file_name().and_then(|n| n.to_str())
-        {
-            urls.push(format!("/docs/assets/{name}"));
+    for path in files {
+        if let Ok(rel) = path.strip_prefix(out_dir) {
+            urls.push(format!("/{}", rel.to_string_lossy().replace('\\', "/")));
         }
     }
     urls.sort();
     Ok(urls)
+}
+
+fn page_url_to_file_path(out_dir: &Path, page_url: &str) -> PathBuf {
+    if page_url == "/" {
+        out_dir.join("index.html")
+    } else if page_url == "/docs/" {
+        out_dir.join("docs/index.html")
+    } else {
+        out_dir.join(page_url.trim_start_matches('/'))
+    }
+}
+
+fn discover_reflow_pages(out_dir: &Path) -> Result<Vec<String>, String> {
+    let mut files = Vec::new();
+    collect_files_with_ext(out_dir, "html", &mut files)?;
+    let mut pages = Vec::new();
+    for path in files {
+        let Ok(rel_path) = path.strip_prefix(out_dir) else {
+            continue;
+        };
+        let rel = rel_path.to_string_lossy().replace('\\', "/");
+        if matches!(rel.as_str(), "docs/toc.html" | "docs/print.html") {
+            continue;
+        }
+        let url = if rel == "index.html" {
+            "/".to_string()
+        } else if rel == "docs/index.html" {
+            "/docs/".to_string()
+        } else {
+            format!("/{rel}")
+        };
+        pages.push(url);
+    }
+    pages.sort();
+    if pages.is_empty() {
+        return Err(format!(
+            "no HTML pages discovered under `{}` for browser reflow audit",
+            out_dir.display()
+        ));
+    }
+    Ok(pages)
+}
+
+fn img_src_is_svg(src: &str) -> bool {
+    let no_frag = src.split_once('#').map_or(src, |(before, _)| before);
+    let stripped = no_frag
+        .split_once('?')
+        .map_or(no_frag, |(before, _)| before);
+    stripped.len() >= 4
+        && stripped
+            .get(stripped.len() - 4..)
+            .is_some_and(|ext| ext.eq_ignore_ascii_case(".svg"))
+}
+
+fn discover_inline_svg_pages(
+    out_dir: &Path,
+    reflow_pages: &[String],
+) -> Result<Vec<String>, String> {
+    let mut pages = Vec::new();
+    for url in reflow_pages {
+        let file = page_url_to_file_path(out_dir, url);
+        let html = read_text(&file)?;
+        let tags = scan_html_tags(&html);
+        let has_svg = tags.iter().any(|t| t.name == "svg");
+        let has_svg_text = tags.iter().any(|t| t.name == "text");
+        let has_docs_svg_img = url.starts_with("/docs/")
+            && tags
+                .iter()
+                .any(|t| t.name == "img" && t.attr("src").is_some_and(img_src_is_svg));
+        if (has_svg && has_svg_text) || has_docs_svg_img {
+            pages.push(url.clone());
+        }
+    }
+    pages.sort();
+    if pages.is_empty() {
+        return Err(format!(
+            "no inline SVG or docs SVG diagram pages discovered under `{}`",
+            out_dir.display()
+        ));
+    }
+    Ok(pages)
 }
 
 struct ChromeProcess {
@@ -649,152 +714,16 @@ fn encode_ws_client_frame(opcode: u8, payload: &[u8], mask_key: [u8; 4]) -> Vec<
     frame
 }
 
-fn parse_json_escaped_string(bytes: &[u8], start_quote: usize) -> Option<(String, usize)> {
-    if bytes.get(start_quote) != Some(&b'"') {
-        return None;
-    }
-    let mut pos = start_quote + 1;
-    let mut out = String::new();
-    while let Some(&byte) = bytes.get(pos) {
-        match byte {
-            b'"' => return Some((out, pos + 1)),
-            b'\\' => {
-                let esc = bytes.get(pos + 1).copied()?;
-                pos += 2;
-                match esc {
-                    b'"' => out.push('"'),
-                    b'\\' => out.push('\\'),
-                    b'/' => out.push('/'),
-                    b'b' => out.push('\u{0008}'),
-                    b'f' => out.push('\u{000c}'),
-                    b'n' => out.push('\n'),
-                    b'r' => out.push('\r'),
-                    b't' => out.push('\t'),
-                    b'u' => {
-                        let hex = std::str::from_utf8(bytes.get(pos..pos + 4)?).ok()?;
-                        let code = u32::from_str_radix(hex, 16).ok()?;
-                        pos += 4;
-                        if (0xD800..=0xDBFF).contains(&code) {
-                            if bytes.get(pos..pos + 2) != Some(b"\\u") {
-                                return None;
-                            }
-                            let low_hex = std::str::from_utf8(bytes.get(pos + 2..pos + 6)?).ok()?;
-                            let low = u32::from_str_radix(low_hex, 16).ok()?;
-                            if !(0xDC00..=0xDFFF).contains(&low) {
-                                return None;
-                            }
-                            pos += 6;
-                            let combined = 0x10000 + (((code - 0xD800) << 10) | (low - 0xDC00));
-                            out.push(char::from_u32(combined)?);
-                        } else if (0xDC00..=0xDFFF).contains(&code) {
-                            return None;
-                        } else {
-                            out.push(char::from_u32(code)?);
-                        }
-                    }
-                    _ => return None,
-                }
-            }
-            _ => {
-                let slice = std::str::from_utf8(bytes.get(pos..)?).ok()?;
-                let ch = slice.chars().next()?;
-                out.push(ch);
-                pos += ch.len_utf8();
-            }
-        }
-    }
-    None
-}
-
-fn extract_json_string_field(json: &str, key: &str) -> Option<String> {
-    let needle = format!("\"{key}\"");
-    let bytes = json.as_bytes();
-    let mut search = 0usize;
-    while let Some(rel) = json.get(search..).and_then(|s| s.find(&needle)) {
-        let mut pos = search + rel + needle.len();
-        while bytes.get(pos).is_some_and(u8::is_ascii_whitespace) {
-            pos += 1;
-        }
-        if bytes.get(pos) == Some(&b':') {
-            pos += 1;
-            while bytes.get(pos).is_some_and(u8::is_ascii_whitespace) {
-                pos += 1;
-            }
-            if let Some((val, _)) = parse_json_escaped_string(bytes, pos) {
-                return Some(val);
-            }
-        }
-        search += rel + needle.len();
-    }
-    None
-}
-
-fn extract_json_id_field(json: &str) -> Option<u64> {
-    let needle = "\"id\"";
-    let bytes = json.as_bytes();
-    let mut search = 0usize;
-    while let Some(rel) = json.get(search..).and_then(|s| s.find(needle)) {
-        let mut pos = search + rel + needle.len();
-        while bytes.get(pos).is_some_and(u8::is_ascii_whitespace) {
-            pos += 1;
-        }
-        if bytes.get(pos) == Some(&b':') {
-            pos += 1;
-            while bytes.get(pos).is_some_and(u8::is_ascii_whitespace) {
-                pos += 1;
-            }
-            let num_start = pos;
-            while bytes.get(pos).is_some_and(u8::is_ascii_digit) {
-                pos += 1;
-            }
-            if pos > num_start {
-                return std::str::from_utf8(bytes.get(num_start..pos)?)
-                    .ok()
-                    .and_then(|s| s.parse::<u64>().ok());
-            }
-        }
-        search += rel + needle.len();
-    }
-    None
-}
-
 fn parse_cdp_page_ws_url(json_list: &str) -> Result<String, String> {
-    let bytes = json_list.as_bytes();
-    let mut depth = 0usize;
-    let mut in_str = false;
-    let mut escaped = false;
-    let mut obj_start = None;
-    for (idx, &byte) in bytes.iter().enumerate() {
-        if in_str {
-            if escaped {
-                escaped = false;
-            } else if byte == b'\\' {
-                escaped = true;
-            } else if byte == b'"' {
-                in_str = false;
-            }
-            continue;
-        }
-        match byte {
-            b'"' => in_str = true,
-            b'{' => {
-                if depth == 0 {
-                    obj_start = Some(idx);
-                }
-                depth += 1;
-            }
-            b'}' => {
-                depth = depth.saturating_sub(1);
-                if depth == 0
-                    && let Some(start) = obj_start.take()
-                    && let Some(obj) = json_list.get(start..=idx)
-                    && extract_json_string_field(obj, "type").as_deref() == Some("page")
-                    && let Some(ws_url) = extract_json_string_field(obj, "webSocketDebuggerUrl")
-                {
-                    return Ok(ws_url);
-                }
-            }
-            _ => {}
+    let parsed = parse_json(json_list)?;
+    let arr = parsed
+        .as_arr()
+        .ok_or_else(|| "CDP `/json/list` did not return a JSON array".to_string())?;
+    for target in arr {
+        if target.get("type").and_then(JsonVal::as_str) == Some("page")
+            && let Some(ws_url) = target.get("webSocketDebuggerUrl").and_then(JsonVal::as_str)
+        {
+            return Ok(ws_url.to_string());
         }
     }
     Err("CDP `/json/list` did not return a page target with `webSocketDebuggerUrl`".to_string())
@@ -1026,7 +955,7 @@ impl CdpClient {
         }
     }
 
-    fn call(&mut self, method: &str, params_json: &str) -> Result<String, String> {
+    fn call(&mut self, method: &str, params_json: &str) -> Result<JsonVal, String> {
         let req_id = self.next_id;
         self.next_id += 1;
         let payload = format!(r#"{{"id":{req_id},"method":"{method}","params":{params_json}}}"#);
@@ -1041,11 +970,14 @@ impl CdpClient {
 
         for _ in 0..MAX_CDP_MESSAGES {
             let msg = self.read_text_message()?;
-            if extract_json_id_field(&msg) == Some(req_id) {
-                if msg.contains("\"error\"") && !msg.contains("\"result\"") {
+            let Ok(parsed) = parse_json(&msg) else {
+                continue;
+            };
+            if parsed.get("id").and_then(JsonVal::as_u64) == Some(req_id) {
+                if parsed.get("error").is_some() && parsed.get("result").is_none() {
                     return Err(format!("CDP `{method}` failed: {msg}"));
                 }
-                return Ok(msg);
+                return Ok(parsed);
             }
         }
         Err(format!(
@@ -1054,20 +986,29 @@ impl CdpClient {
     }
 
     fn eval_string(&mut self, expression: &str, await_promise: bool) -> Result<String, String> {
-        let escaped_expr = json_quote(expression);
+        let escaped_expr = quote_json_string(expression);
         let params = format!(
             r#"{{"expression":{escaped_expr},"returnByValue":true,"awaitPromise":{await_promise}}}"#
         );
         let response = self.call("Runtime.evaluate", &params)?;
-        if response.contains("\"exceptionDetails\"") {
-            return Err(format!("JS evaluation threw exception: {response}"));
+        if response
+            .get("result")
+            .and_then(|r| r.get("exceptionDetails"))
+            .is_some()
+        {
+            return Err(format!("JS evaluation threw exception: {response:?}"));
         }
-        extract_json_string_field(&response, "value")
-            .ok_or_else(|| format!("CDP evaluation missing string value: {response}"))
+        response
+            .get("result")
+            .and_then(|r| r.get("result"))
+            .and_then(|r| r.get("value"))
+            .and_then(JsonVal::as_str)
+            .map(str::to_string)
+            .ok_or_else(|| format!("CDP evaluation missing string value: {response:?}"))
     }
 
     fn navigate_and_wait(&mut self, url: &str) -> Result<(), String> {
-        let params = format!(r#"{{"url":{}}}"#, json_quote(url));
+        let params = format!(r#"{{"url":{}}}"#, quote_json_string(url));
         let _ = self.call("Page.navigate", &params)?;
         let deadline = Instant::now() + Duration::from_secs(10);
         while Instant::now() < deadline {
@@ -1082,28 +1023,6 @@ impl CdpClient {
             "timed out waiting for `{url}` to reach readyState=complete"
         ))
     }
-}
-
-fn json_quote(input: &str) -> String {
-    let mut out = String::with_capacity(input.len() + 2);
-    out.push('"');
-    for ch in input.chars() {
-        match ch {
-            '"' => out.push_str("\\\""),
-            '\\' => out.push_str("\\\\"),
-            '\n' => out.push_str("\\n"),
-            '\r' => out.push_str("\\r"),
-            '\t' => out.push_str("\\t"),
-            c if c.is_control() => {
-                use std::fmt::Write as _;
-                let code = c as u32;
-                let _ = write!(out, "\\u{code:04x}");
-            }
-            c => out.push(c),
-        }
-    }
-    out.push('"');
-    out
 }
 
 fn evaluate_reflow_report(page: &str, width: u32, raw: &str) -> Result<(), String> {
@@ -1192,13 +1111,13 @@ fn evaluate_svg_overlap_report(url: &str, raw: &str, require_text: bool) -> Resu
 fn dispatch_key(cdp: &mut CdpClient, key: &str, code: &str, vk: u32) -> Result<(), String> {
     let down = format!(
         r#"{{"type":"rawKeyDown","key":{},"code":{},"windowsVirtualKeyCode":{vk},"nativeVirtualKeyCode":{vk}}}"#,
-        json_quote(key),
-        json_quote(code)
+        quote_json_string(key),
+        quote_json_string(code)
     );
     let up = format!(
         r#"{{"type":"keyUp","key":{},"code":{},"windowsVirtualKeyCode":{vk},"nativeVirtualKeyCode":{vk}}}"#,
-        json_quote(key),
-        json_quote(code)
+        quote_json_string(key),
+        quote_json_string(code)
     );
     let _ = cdp.call("Input.dispatchKeyEvent", &down)?;
     let _ = cdp.call("Input.dispatchKeyEvent", &up)?;
@@ -1318,7 +1237,13 @@ fn evaluate_broken_img_report(page: &str, raw: &str) -> Result<(), String> {
     Ok(())
 }
 
-fn run_cdp_audit(cdp_port: u16, base_url: &str, svg_assets: &[String]) -> Result<(), String> {
+fn run_cdp_audit(
+    cdp_port: u16,
+    base_url: &str,
+    reflow_pages: &[String],
+    inline_svg_pages: &[String],
+    svg_assets: &[String],
+) -> Result<(), String> {
     let targets_json = http_get_localhost(cdp_port, "/json/list")?;
     let ws_url = parse_cdp_page_ws_url(&targets_json)?;
     let mut cdp = CdpClient::connect(&ws_url)?;
@@ -1326,7 +1251,7 @@ fn run_cdp_audit(cdp_port: u16, base_url: &str, svg_assets: &[String]) -> Result
     let _ = cdp.call("Runtime.enable", "{}")?;
 
     // 1. Responsive reflow (320..=1440px)
-    for page in REFLOW_PAGES {
+    for page in reflow_pages {
         let _ = cdp.call(
             "Emulation.setDeviceMetricsOverride",
             r#"{"width":320,"height":900,"deviceScaleFactor":1,"mobile":true}"#,
@@ -1360,14 +1285,14 @@ fn run_cdp_audit(cdp_port: u16, base_url: &str, svg_assets: &[String]) -> Result
     // 3. Rendered SVG <text> bounding-box non-overlap
     let mut svg_targets: Vec<(&str, bool)> =
         svg_assets.iter().map(|u| (u.as_str(), true)).collect();
-    for page in INLINE_SVG_PAGES {
-        svg_targets.push((page, true));
+    for page in inline_svg_pages {
+        svg_targets.push((page.as_str(), true));
     }
     for (path, require_text) in svg_targets {
         cdp.navigate_and_wait(&format!("{base_url}{path}"))?;
         let raw = cdp.eval_string(SVG_EXPR, true)?;
         evaluate_svg_overlap_report(path, &raw, require_text)?;
-        if INLINE_SVG_PAGES.contains(&path) {
+        if inline_svg_pages.iter().any(|p| p == path) {
             let img_raw = cdp.eval_string(BROKEN_IMG_EXPR, true)?;
             evaluate_broken_img_report(path, &img_raw)?;
         }
@@ -1409,13 +1334,14 @@ fn run_cdp_audit(cdp_port: u16, base_url: &str, svg_assets: &[String]) -> Result
 #[cfg(test)]
 mod tests {
     use super::{
-        LIGHTBOX_PAGE, StaticSiteServer, base64_encode, encode_ws_client_frame,
-        evaluate_broken_img_report, evaluate_lightbox_closed_report, evaluate_lightbox_open_report,
+        LIGHTBOX_PAGE, StaticSiteServer, base64_encode, discover_inline_svg_pages,
+        discover_reflow_pages, encode_ws_client_frame, evaluate_broken_img_report,
+        evaluate_lightbox_closed_report, evaluate_lightbox_open_report,
         evaluate_lightbox_shortcuts_report, evaluate_reflow_report, evaluate_svg_overlap_report,
-        evaluate_zero_js_panels_report, extract_json_id_field, extract_json_string_field,
-        http_get_localhost, parse_cdp_page_ws_url, parse_devtools_port_from_stderr, run_cdp_audit,
-        ws_accept_key,
+        evaluate_zero_js_panels_report, http_get_localhost, parse_cdp_page_ws_url,
+        parse_devtools_port_from_stderr, run_cdp_audit, ws_accept_key,
     };
+    use crate::json::{JsonVal, parse_json, quote_json_string};
     use std::fs;
     use std::io::{Read, Write};
     use std::net::{TcpListener, TcpStream};
@@ -1511,7 +1437,10 @@ mod tests {
                     );
                     let _ = stream.write_all(upgrade.as_bytes());
                     while let Some(msg) = read_masked_client_frame(&mut stream) {
-                        let Some(req_id) = extract_json_id_field(&msg) else {
+                        let Some(req_id) = parse_json(&msg)
+                            .ok()
+                            .and_then(|v| v.get("id").and_then(JsonVal::as_u64))
+                        else {
                             continue;
                         };
                         let value = if msg.contains("document.readyState") {
@@ -1533,7 +1462,7 @@ mod tests {
                         } else {
                             "ok"
                         };
-                        let val_json = super::json_quote(value);
+                        let val_json = quote_json_string(value);
                         let reply = format!(
                             r#"{{"id":{req_id},"result":{{"result":{{"value":{val_json}}}}}}}"#
                         );
@@ -1570,7 +1499,9 @@ mod tests {
             Some(41234)
         );
         assert_eq!(
-            extract_json_string_field(r#"{"value":"a\n\"b\"\\c\u003c"}"#, "value").as_deref(),
+            parse_json(r#"{"value":"a\n\"b\"\\c\u003c"}"#)?
+                .get("value")
+                .and_then(JsonVal::as_str),
             Some("a\n\"b\"\\c<")
         );
         assert_eq!(
@@ -1730,17 +1661,21 @@ mod tests {
 
     #[test]
     fn run_cdp_audit_exercises_mock_cdp_pass_and_overflow_failure() -> Result<(), String> {
+        let reflow = vec!["/".to_string(), "/docs/".to_string()];
+        let inline_svg = vec!["/".to_string()];
         let (ok_port, ok_handle) = spawn_mock_cdp_server(false)?;
         run_cdp_audit(
             ok_port,
             "http://127.0.0.1:9999",
+            &reflow,
+            &inline_svg,
             &["/docs/assets/a.svg".to_string()],
         )?;
         let _ = ok_handle.join();
 
         let (bad_port, bad_handle) = spawn_mock_cdp_server(true)?;
         assert!(
-            run_cdp_audit(bad_port, "http://127.0.0.1:9999", &[])
+            run_cdp_audit(bad_port, "http://127.0.0.1:9999", &reflow, &inline_svg, &[])
                 .err()
                 .is_some_and(|e| e.contains("horizontal overflow"))
         );
@@ -1749,8 +1684,7 @@ mod tests {
     }
 
     #[test]
-    fn serve_static_file_returns_500_on_read_error_and_parse_json_handles_surrogates()
-    -> Result<(), String> {
+    fn serve_static_file_returns_500_on_read_error() -> Result<(), String> {
         let dir = mk_tmp("uirapia-site-srv-500")?;
         let _cleanup = TempCleanup(dir.clone());
         let ok_file = dir.join("ok.txt");
@@ -1782,23 +1716,53 @@ mod tests {
             err_head.starts_with("HTTP/1.1 500 Internal Server Error\r\n")
                 && err_head.ends_with("\r\n\r\n")
         );
+        Ok(())
+    }
 
+    #[test]
+    fn discovers_reflow_and_inline_svg_pages_from_built_site() -> Result<(), String> {
+        let dir = mk_tmp("uirapia-site-discover")?;
+        let _cleanup = TempCleanup(dir.clone());
+        fs::create_dir_all(dir.join("docs/guide")).map_err(|e| e.to_string())?;
+        fs::write(dir.join("index.html"), "<svg><text>Diagram</text></svg>")
+            .map_err(|e| e.to_string())?;
+        fs::write(dir.join("404.html"), "<svg><path d=\"M0 0\"/></svg>")
+            .map_err(|e| e.to_string())?;
+        fs::write(dir.join("docs/index.html"), "<h1>Docs</h1>").map_err(|e| e.to_string())?;
+        fs::write(dir.join("docs/toc.html"), "<nav></nav>").map_err(|e| e.to_string())?;
+        fs::write(dir.join("docs/print.html"), "<h1>Print</h1>").map_err(|e| e.to_string())?;
+        fs::write(
+            dir.join("docs/guide/page.html"),
+            r#"<img src="../assets/chart.svg?v=1" alt="Chart">"#,
+        )
+        .map_err(|e| e.to_string())?;
+        fs::write(
+            dir.join("docs/guide/plain.html"),
+            r#"<img src="../assets/photo.png" alt="Photo">"#,
+        )
+        .map_err(|e| e.to_string())?;
+
+        let reflow = discover_reflow_pages(&dir)?;
         assert_eq!(
-            super::parse_json_escaped_string(br#""\uD83D\uDE80""#, 0).map(|(s, _)| s),
-            Some("🚀".to_string())
+            reflow,
+            vec![
+                "/".to_string(),
+                "/404.html".to_string(),
+                "/docs/".to_string(),
+                "/docs/guide/page.html".to_string(),
+                "/docs/guide/plain.html".to_string(),
+            ]
         );
+        let inline_svg = discover_inline_svg_pages(&dir, &reflow)?;
         assert_eq!(
-            super::parse_json_escaped_string(br#""\u00E9""#, 0).map(|(s, _)| s),
-            Some("é".to_string())
+            inline_svg,
+            vec!["/".to_string(), "/docs/guide/page.html".to_string()]
         );
-        for bad in [
-            br#""\uD83D""#.as_slice(),
-            br#""\uD83D\u0041""#.as_slice(),
-            br#""\uDE80""#.as_slice(),
-            br#""\uD83Dx""#.as_slice(),
-        ] {
-            assert_eq!(super::parse_json_escaped_string(bad, 0), None);
-        }
+
+        let empty = mk_tmp("uirapia-site-empty")?;
+        let _cleanup_empty = TempCleanup(empty.clone());
+        assert!(discover_reflow_pages(&empty).is_err());
+        assert!(discover_inline_svg_pages(&empty, &[]).is_err());
         Ok(())
     }
 }

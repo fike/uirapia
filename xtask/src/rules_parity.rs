@@ -1,12 +1,15 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Zero-dependency built-in YAML rule descriptor validation, RFC 8259 JSON parsing, and
-//! exact `testdata/corpus/` ground-truth manifest parity checks for `xtask`.
+//! Zero-dependency built-in YAML rule descriptor validation and exact `testdata/corpus/`
+//! ground-truth manifest parity checks for `xtask`.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Component, Path, PathBuf};
 use std::process::Command;
+
+use crate::fs_util::collect_files_with_ext;
+use crate::json::{JsonVal, parse_json};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct YamlRuleDescriptor {
@@ -21,259 +24,6 @@ pub(crate) struct YamlRuleDescriptor {
     pub(crate) message: String,
     pub(crate) remediation: String,
     pub(crate) references: Vec<String>,
-}
-
-#[derive(Debug, Clone, PartialEq)]
-pub(crate) enum JsonVal {
-    Null,
-    Bool(bool),
-    Num(f64),
-    Str(String),
-    Arr(Vec<JsonVal>),
-    Obj(BTreeMap<String, JsonVal>),
-}
-
-impl JsonVal {
-    pub(crate) fn as_str(&self) -> Option<&str> {
-        match self {
-            Self::Str(s) => Some(s.as_str()),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn as_arr(&self) -> Option<&[Self]> {
-        match self {
-            Self::Arr(a) => Some(a.as_slice()),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn as_obj(&self) -> Option<&BTreeMap<String, Self>> {
-        match self {
-            Self::Obj(o) => Some(o),
-            _ => None,
-        }
-    }
-
-    pub(crate) fn as_u64(&self) -> Option<u64> {
-        match self {
-            Self::Num(n) if n.is_finite() && *n >= 0.0 && n.fract() == 0.0 => {
-                // Use integer parse fallback safely via format check.
-                let s = format!("{n:.0}");
-                s.parse::<u64>().ok()
-            }
-            _ => None,
-        }
-    }
-
-    pub(crate) fn get(&self, key: &str) -> Option<&Self> {
-        self.as_obj()?.get(key)
-    }
-}
-
-struct JsonParser<'a> {
-    bytes: &'a [u8],
-    pos: usize,
-}
-
-impl<'a> JsonParser<'a> {
-    fn new(raw: &'a str) -> Self {
-        Self {
-            bytes: raw.as_bytes(),
-            pos: 0,
-        }
-    }
-
-    fn skip_ws(&mut self) {
-        while self
-            .bytes
-            .get(self.pos)
-            .is_some_and(u8::is_ascii_whitespace)
-        {
-            self.pos += 1;
-        }
-    }
-
-    fn peek(&self) -> Option<u8> {
-        self.bytes.get(self.pos).copied()
-    }
-
-    fn parse_value(&mut self, depth: usize) -> Result<JsonVal, String> {
-        if depth > 64 {
-            return Err("JSON nesting depth limit exceeded".to_string());
-        }
-        self.skip_ws();
-        match self.peek() {
-            Some(b'{') => self.parse_object(depth + 1),
-            Some(b'[') => self.parse_array(depth + 1),
-            Some(b'"') => self.parse_string().map(JsonVal::Str),
-            Some(b't') => self.expect_lit(b"true", JsonVal::Bool(true)),
-            Some(b'f') => self.expect_lit(b"false", JsonVal::Bool(false)),
-            Some(b'n') => self.expect_lit(b"null", JsonVal::Null),
-            Some(b'-' | b'0'..=b'9') => self.parse_number(),
-            Some(b) => Err(format!("unexpected JSON byte `0x{b:02x}` at {}", self.pos)),
-            None => Err("unexpected end of JSON input".to_string()),
-        }
-    }
-
-    fn expect_lit(&mut self, lit: &[u8], val: JsonVal) -> Result<JsonVal, String> {
-        if self.bytes.get(self.pos..self.pos + lit.len()) == Some(lit) {
-            self.pos += lit.len();
-            Ok(val)
-        } else {
-            Err(format!("invalid JSON literal at byte {}", self.pos))
-        }
-    }
-
-    fn parse_hex4(&mut self) -> Result<u32, String> {
-        let slice = self
-            .bytes
-            .get(self.pos..self.pos + 4)
-            .ok_or_else(|| "truncated \\u escape".to_string())?;
-        let text = std::str::from_utf8(slice).map_err(|_| "invalid \\u escape".to_string())?;
-        let code = u32::from_str_radix(text, 16).map_err(|_| "invalid hex in \\u".to_string())?;
-        self.pos += 4;
-        Ok(code)
-    }
-
-    fn parse_string(&mut self) -> Result<String, String> {
-        if self.peek() != Some(b'"') {
-            return Err("expected `\"` in JSON string".to_string());
-        }
-        self.pos += 1;
-        let mut out = String::new();
-        while let Some(b) = self.peek() {
-            if b == b'"' {
-                self.pos += 1;
-                return Ok(out);
-            }
-            if b == b'\\' {
-                self.pos += 1;
-                let esc = self
-                    .peek()
-                    .ok_or_else(|| "truncated JSON escape".to_string())?;
-                self.pos += 1;
-                match esc {
-                    b'"' => out.push('"'),
-                    b'\\' => out.push('\\'),
-                    b'/' => out.push('/'),
-                    b'b' => out.push('\u{0008}'),
-                    b'f' => out.push('\u{000C}'),
-                    b'n' => out.push('\n'),
-                    b'r' => out.push('\r'),
-                    b't' => out.push('\t'),
-                    b'u' => {
-                        let code = self.parse_hex4()?;
-                        let ch = char::from_u32(code).unwrap_or('\u{FFFD}');
-                        out.push(ch);
-                    }
-                    other => return Err(format!("invalid JSON escape `\\{}`", char::from(other))),
-                }
-            } else if b < 0x80 {
-                out.push(char::from(b));
-                self.pos += 1;
-            } else {
-                let tail = std::str::from_utf8(self.bytes.get(self.pos..).unwrap_or(&[]))
-                    .map_err(|_| "invalid UTF-8 in JSON string".to_string())?;
-                let ch = tail
-                    .chars()
-                    .next()
-                    .ok_or_else(|| "unexpected EOF in JSON UTF-8".to_string())?;
-                out.push(ch);
-                self.pos += ch.len_utf8();
-            }
-        }
-        Err("unterminated JSON string".to_string())
-    }
-
-    fn parse_number(&mut self) -> Result<JsonVal, String> {
-        let start = self.pos;
-        if self.peek() == Some(b'-') {
-            self.pos += 1;
-        }
-        while self
-            .peek()
-            .is_some_and(|b| b.is_ascii_digit() || matches!(b, b'.' | b'e' | b'E' | b'+' | b'-'))
-        {
-            self.pos += 1;
-        }
-        let slice = self
-            .bytes
-            .get(start..self.pos)
-            .ok_or_else(|| "invalid JSON number slice".to_string())?;
-        let text = std::str::from_utf8(slice).map_err(|_| "invalid JSON number".to_string())?;
-        let num = text
-            .parse::<f64>()
-            .map_err(|_| format!("invalid JSON number `{text}`"))?;
-        Ok(JsonVal::Num(num))
-    }
-
-    fn parse_array(&mut self, depth: usize) -> Result<JsonVal, String> {
-        self.pos += 1;
-        self.skip_ws();
-        let mut items = Vec::new();
-        if self.peek() == Some(b']') {
-            self.pos += 1;
-            return Ok(JsonVal::Arr(items));
-        }
-        loop {
-            items.push(self.parse_value(depth)?);
-            self.skip_ws();
-            match self.peek() {
-                Some(b',') => self.pos += 1,
-                Some(b']') => {
-                    self.pos += 1;
-                    return Ok(JsonVal::Arr(items));
-                }
-                _ => return Err(format!("expected `,` or `]` in JSON array at {}", self.pos)),
-            }
-        }
-    }
-
-    fn parse_object(&mut self, depth: usize) -> Result<JsonVal, String> {
-        self.pos += 1;
-        self.skip_ws();
-        let mut map = BTreeMap::new();
-        if self.peek() == Some(b'}') {
-            self.pos += 1;
-            return Ok(JsonVal::Obj(map));
-        }
-        loop {
-            self.skip_ws();
-            let key = self.parse_string()?;
-            self.skip_ws();
-            if self.peek() != Some(b':') {
-                return Err(format!("expected `:` after JSON key `{key}`"));
-            }
-            self.pos += 1;
-            let val = self.parse_value(depth)?;
-            map.insert(key, val);
-            self.skip_ws();
-            match self.peek() {
-                Some(b',') => self.pos += 1,
-                Some(b'}') => {
-                    self.pos += 1;
-                    return Ok(JsonVal::Obj(map));
-                }
-                _ => {
-                    return Err(format!(
-                        "expected `,` or `}}` in JSON object at {}",
-                        self.pos
-                    ));
-                }
-            }
-        }
-    }
-}
-
-pub(crate) fn parse_json(raw: &str) -> Result<JsonVal, String> {
-    let mut parser = JsonParser::new(raw);
-    let val = parser.parse_value(0)?;
-    parser.skip_ws();
-    if parser.pos != parser.bytes.len() {
-        return Err(format!("trailing JSON content at byte {}", parser.pos));
-    }
-    Ok(val)
 }
 
 fn parse_yaml_double_quoted(raw: &str, origin: &Path, line_no: usize) -> Result<String, String> {
@@ -373,7 +123,11 @@ fn parse_yaml_single_quoted(raw: &str, origin: &Path, line_no: usize) -> Result<
     ))
 }
 
-fn parse_yaml_scalar(raw: &str, origin: &Path, line_no: usize) -> Result<String, String> {
+pub(crate) fn parse_yaml_scalar(
+    raw: &str,
+    origin: &Path,
+    line_no: usize,
+) -> Result<String, String> {
     let trimmed = raw.trim();
     if trimmed.starts_with('"') {
         parse_yaml_double_quoted(trimmed, origin, line_no)
@@ -534,23 +288,6 @@ pub(crate) fn parse_builtin_rule_yaml(
     })
 }
 
-fn collect_files_with_ext(dir: &Path, ext: &str, out: &mut Vec<PathBuf>) -> Result<(), String> {
-    let entries = fs::read_dir(dir).map_err(|e| format!("read_dir {}: {e}", dir.display()))?;
-    for entry in entries {
-        let path = entry.map_err(|e| e.to_string())?.path();
-        if path.is_dir() {
-            collect_files_with_ext(&path, ext, out)?;
-        } else if path
-            .extension()
-            .and_then(|e| e.to_str())
-            .is_some_and(|e| e.eq_ignore_ascii_case(ext))
-        {
-            out.push(path);
-        }
-    }
-    Ok(())
-}
-
 fn collect_manifests(dir: &Path, out: &mut Vec<PathBuf>) -> Result<(), String> {
     let entries = fs::read_dir(dir).map_err(|e| format!("read_dir {}: {e}", dir.display()))?;
     for entry in entries {
@@ -591,7 +328,7 @@ pub(crate) fn load_builtin_yaml_descriptors(
     yaml_paths.sort();
     let mut by_id = BTreeMap::new();
     for path in yaml_paths {
-        let raw = fs::read_to_string(&path).map_err(|e| format!("read {}: {e}", path.display()))?;
+        let raw = crate::fs_util::read_text(&path)?;
         let desc = parse_builtin_rule_yaml(&raw, &path)?;
         if by_id.insert(desc.id.clone(), desc).is_some() {
             return Err(format!(
@@ -1305,50 +1042,6 @@ references:
         let _ = fs::remove_dir_all(&base);
         res?;
         assert!(ok, "unexpected lockfile case tree output");
-        Ok(())
-    }
-
-    #[test]
-    fn parse_json_covers_all_types_escapes_and_error_cases() -> Result<(), String> {
-        let parsed = parse_json(
-            r#"{"s":"a\"b\\c\/d\b\f\n\r\t\u0041🦀","arr":[1,2.5,-3,true,false,null],"obj":{"k":42}}"#,
-        )?;
-        assert_eq!(
-            parsed.get("s").and_then(JsonVal::as_str),
-            Some("a\"b\\c/d\u{0008}\u{000C}\n\r\tA🦀")
-        );
-        let arr = parsed
-            .get("arr")
-            .and_then(JsonVal::as_arr)
-            .ok_or_else(|| "missing arr".to_string())?;
-        assert_eq!(arr.len(), 6);
-        assert_eq!(arr.first().and_then(JsonVal::as_u64), Some(1));
-        assert_eq!(arr.get(1).and_then(JsonVal::as_u64), None);
-        assert_eq!(arr.get(2).and_then(JsonVal::as_u64), None);
-        assert_eq!(
-            parsed
-                .get("obj")
-                .and_then(|o| o.get("k"))
-                .and_then(JsonVal::as_u64),
-            Some(42)
-        );
-        assert_eq!(parse_json("[]")?.as_arr(), Some(&[][..]));
-        assert_eq!(parse_json("{}")?.as_obj().map(BTreeMap::len), Some(0));
-
-        let deep = format!("{}{}", "[".repeat(66), "]".repeat(66));
-        for bad in [
-            "",
-            "123 trailing",
-            "\"unterminated",
-            "\"\\x\"",
-            "tru",
-            "{\"a\" 1}",
-            "[1 2]",
-            "{\"a\":1,}",
-            &deep,
-        ] {
-            assert!(parse_json(bad).is_err(), "expected JSON error for `{bad}`");
-        }
         Ok(())
     }
 

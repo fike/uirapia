@@ -15,6 +15,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use crate::json::{JsonVal, parse_json};
+
 const SCORECARD_IMAGE: &str = "ghcr.io/ossf/scorecard@sha256:70b14bcf41b0a1dda48742257a95bf284f81a6dca866e5c96e3f533bb102666f";
 
 const REQUIRED_MINS: &[(&str, i64)] = &[
@@ -351,176 +353,34 @@ fn make_world_readable(_dir: &Path) -> Result<(), String> {
 }
 
 fn parse_scorecard_checks(json: &str) -> Result<Vec<ScorecardCheck>, String> {
-    let val_start = find_top_level_value_start(json, "checks")
+    let root = parse_json(json)?;
+    let arr = root
+        .get("checks")
+        .and_then(JsonVal::as_arr)
         .ok_or_else(|| "missing top-level `\"checks\"` array in Scorecard JSON".to_string())?;
-    let array_slice = json
-        .get(val_start..)
-        .map(str::trim_start)
-        .filter(|s| s.starts_with('['))
-        .ok_or_else(|| "malformed top-level `\"checks\"` array in Scorecard JSON".to_string())?;
-
-    let mut checks = Vec::new();
-    let mut in_string = false;
-    let mut escaped = false;
-    let mut obj_depth = 0usize;
-    let mut obj_start: Option<usize> = None;
-
-    for (idx, ch) in array_slice.char_indices() {
-        if in_string {
-            if escaped {
-                escaped = false;
-            } else if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_string = false;
-            }
-            continue;
-        }
-        match ch {
-            '"' => in_string = true,
-            '{' => {
-                if obj_depth == 0 {
-                    obj_start = Some(idx);
-                }
-                obj_depth += 1;
-            }
-            '}' => {
-                if obj_depth == 0 {
-                    return Err("unbalanced `}` in Scorecard JSON".to_string());
-                }
-                obj_depth -= 1;
-                if obj_depth == 0
-                    && let Some(start) = obj_start.take()
-                {
-                    let end = idx + ch.len_utf8();
-                    let obj_str = array_slice
-                        .get(start..end)
-                        .ok_or_else(|| "failed slicing Scorecard check object".to_string())?;
-                    checks.push(parse_single_check_object(obj_str)?);
-                }
-            }
-            ']' if obj_depth == 0 => break,
-            _ => {}
-        }
+    let mut checks = Vec::with_capacity(arr.len());
+    for entry in arr {
+        let name = entry
+            .get("name")
+            .and_then(JsonVal::as_str)
+            .ok_or_else(|| "Scorecard check missing `name`".to_string())?
+            .to_string();
+        let score = entry
+            .get("score")
+            .and_then(JsonVal::as_i64)
+            .ok_or_else(|| format!("Scorecard check `{name}` missing integer `score`"))?;
+        let reason = entry
+            .get("reason")
+            .and_then(JsonVal::as_str)
+            .unwrap_or_default()
+            .to_string();
+        checks.push(ScorecardCheck {
+            name,
+            score,
+            reason,
+        });
     }
-
     Ok(checks)
-}
-
-fn parse_single_check_object(obj: &str) -> Result<ScorecardCheck, String> {
-    let name = extract_top_level_json_string(obj, "name")
-        .ok_or_else(|| format!("Scorecard check missing `name`: {obj}"))?;
-    let score = extract_top_level_json_int(obj, "score")
-        .ok_or_else(|| format!("Scorecard check `{name}` missing integer `score`"))?;
-    let reason = extract_top_level_json_string(obj, "reason").unwrap_or_default();
-    Ok(ScorecardCheck {
-        name,
-        score,
-        reason,
-    })
-}
-
-fn find_top_level_value_start(obj: &str, target_key: &str) -> Option<usize> {
-    let mut in_string = false;
-    let mut escaped = false;
-    let mut depth = 0usize;
-    let mut str_start: Option<usize> = None;
-    let mut last_key_at_depth1: Option<(String, usize)> = None;
-
-    for (idx, ch) in obj.char_indices() {
-        if in_string {
-            if escaped {
-                escaped = false;
-                continue;
-            }
-            if ch == '\\' {
-                escaped = true;
-                continue;
-            }
-            if ch == '"' {
-                in_string = false;
-                if depth == 1
-                    && let Some(start) = str_start.take()
-                    && let Some(raw_key) = obj.get(start..idx)
-                {
-                    last_key_at_depth1 = Some((raw_key.to_string(), idx + 1));
-                }
-            }
-            continue;
-        }
-        match ch {
-            '"' => {
-                in_string = true;
-                if depth == 1 {
-                    str_start = Some(idx + 1);
-                }
-            }
-            '{' | '[' => {
-                depth += 1;
-                last_key_at_depth1 = None;
-            }
-            '}' | ']' => {
-                depth = depth.saturating_sub(1);
-                last_key_at_depth1 = None;
-            }
-            ':' if depth == 1 => {
-                if let Some((key, end_idx)) = last_key_at_depth1.take()
-                    && idx >= end_idx
-                    && key == target_key
-                {
-                    return Some(idx + 1);
-                }
-            }
-            ',' if depth == 1 => {
-                last_key_at_depth1 = None;
-            }
-            _ => {}
-        }
-    }
-    None
-}
-
-fn extract_top_level_json_string(obj: &str, key: &str) -> Option<String> {
-    let val_start = find_top_level_value_start(obj, key)?;
-    let tail = obj.get(val_start..)?.trim_start();
-    let after_open = tail.strip_prefix('"')?;
-    let mut out = String::new();
-    let mut escaped = false;
-    for ch in after_open.chars() {
-        if escaped {
-            out.push(match ch {
-                'n' => '\n',
-                'r' => '\r',
-                't' => '\t',
-                other => other,
-            });
-            escaped = false;
-            continue;
-        }
-        if ch == '\\' {
-            escaped = true;
-            continue;
-        }
-        if ch == '"' {
-            return Some(out);
-        }
-        out.push(ch);
-    }
-    None
-}
-
-fn extract_top_level_json_int(obj: &str, key: &str) -> Option<i64> {
-    let val_start = find_top_level_value_start(obj, key)?;
-    let tail = obj.get(val_start..)?.trim_start();
-    let mut end = 0usize;
-    for (idx, ch) in tail.char_indices() {
-        if ch.is_ascii_digit() || (idx == 0 && ch == '-') {
-            end = idx + ch.len_utf8();
-        } else {
-            break;
-        }
-    }
-    tail.get(..end)?.parse::<i64>().ok()
 }
 
 fn evaluate_required_checks(checks: &[ScorecardCheck]) -> Result<(), String> {

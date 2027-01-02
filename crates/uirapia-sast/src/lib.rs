@@ -38,12 +38,12 @@ pub const fn default_engine_kind() -> EngineKind {
 /// use uirapia_sast::builtin_rules;
 ///
 /// let rules = builtin_rules();
-/// assert!(rules.len() >= 29);
+/// assert!(rules.len() >= 32);
 /// assert!(rules.iter().any(|r| r.id == "UIRAPIA-PY-001"));
 /// ```
 #[must_use]
 pub fn builtin_rules() -> Vec<RuleMetadata> {
-    let mut all = Vec::with_capacity(29);
+    let mut all = Vec::with_capacity(32);
     all.extend(python::rules());
     all.extend(js::rules());
     all.extend(go::rules());
@@ -223,7 +223,7 @@ mod tests {
     #[test]
     fn builtin_rules_exposes_all_sast_rules() {
         let rules = builtin_rules();
-        assert_eq!(rules.len(), 29);
+        assert_eq!(rules.len(), 32);
         assert_eq!(subsystem_name(), "uirapia-sast");
         assert_eq!(default_engine_kind(), EngineKind::Sast);
     }
@@ -355,8 +355,10 @@ fn safe(host: &str) {
     fn corpus_fixtures_match_ground_truth_manifests() {
         verify_corpus_dir("testdata/corpus/python/cmd-injection");
         verify_corpus_dir("testdata/corpus/python/sqli-and-deser");
+        verify_corpus_dir("testdata/corpus/python/ml-llm-security");
         verify_corpus_dir("testdata/corpus/go/tls-and-cmd");
         verify_corpus_dir("testdata/corpus/javascript/dom-xss-and-exec");
+        verify_corpus_dir("testdata/corpus/javascript/llm-security");
         verify_corpus_dir("testdata/corpus/java/sqli-crypto-deser");
         verify_corpus_dir("testdata/corpus/php/web-vulns");
         verify_corpus_dir("testdata/corpus/cpp/memory-and-format");

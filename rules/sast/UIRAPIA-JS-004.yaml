@@ -1,0 +1,34 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-JS-004
+license: Apache-2.0
+engine: sast
+languages:
+  - javascript
+  - typescript
+severity: high
+confidence: high
+cwe: CWE-94
+owasp: "LLM01:2025"
+message: "LLM system prompt injection or direct execution of untrusted LLM output."
+remediation: "Keep system prompts static and isolate user input in `user` role messages; parse LLM output with `JSON.parse()` instead of `eval`/`Function`/`vm`."
+ast_matcher:
+  node_kinds:
+    - object
+    - call_expression
+    - new_expression
+  callees:
+    - eval
+    - Function
+    - vm.runInThisContext
+    - vm.runInNewContext
+    - vm.runInContext
+    - SystemMessage
+    - generateText
+    - streamText
+  safe_exclusions:
+    - "static system/developer prompts"
+    - "dynamic content scoped to role=user/assistant"
+references:
+  - "https://cwe.mitre.org/data/definitions/94.html"
+  - "https://cwe.mitre.org/data/definitions/74.html"
+  - "https://genai.owasp.org/llmrisk/llm012025-prompt-injection/"

@@ -1,21 +1,24 @@
-# Built-in Detection Rules Catalog (63 Rules)
+# Built-in Detection Rules Catalog (66 Rules)
 
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 
-Run `uirapia rules` (with optional `--engine <sast|secrets|sca|iac>`, `--severity <info|low|medium|high|critical>`, `--language <LANG>`, or `--format json`), or inspect a single rule with `uirapia rules explain <RULE_ID>`, to browse all `63` built-in rules (`39` in `v0.1.0`, `10` Kubernetes/Helm/Terraform IaC rules in [ADR 0005](../adr/0005-zero-alloc-k8s-helm-terraform-iac.md), `3` OCI Container Image posture rules in [ADR 0008](../adr/0008-streaming-oci-container-image-inspection.md), `4` Sumex pipeline security rules, `2` Rust TLS & cryptography rules, `3` GitHub Actions hardening rules, and `2` Dockerfile hardening rules). To add organization-specific `Tree-sitter` YAML SAST rules, see [Custom YAML SAST Rules & Zero-Trust Plugins](../how-to/custom-rules-and-plugins.md).
+Run `uirapia rules` (with optional `--engine <sast|secrets|sca|iac>`, `--severity <info|low|medium|high|critical>`, `--language <LANG>`, or `--format json`), or inspect a single rule with `uirapia rules explain <RULE_ID>`, to browse all `66` built-in rules (`39` in `v0.1.0`, `10` Kubernetes/Helm/Terraform IaC rules in [ADR 0005](../adr/0005-zero-alloc-k8s-helm-terraform-iac.md), `3` OCI Container Image posture rules in [ADR 0008](../adr/0008-streaming-oci-container-image-inspection.md), `4` Sumex pipeline security rules, `2` Rust TLS & cryptography rules, `3` GitHub Actions hardening rules, `2` Dockerfile hardening rules, and `3` OWASP LLM 2025 / ML deserialization SAST rules). To add organization-specific `Tree-sitter` YAML SAST rules, see [Custom YAML SAST Rules & Zero-Trust Plugins](../how-to/custom-rules-and-plugins.md).
 
 > **New to reading rule tables?** **Default Severity** (`info`..`critical`) estimates impact if exploited, while **Primary CWE** labels the standard MITRE weakness category (see [Essential AppSec Terms](../explanation/appsec-concepts-and-glossary.md#03-essential-appsec-terms-you-will-see-in-scan-output)). Run `uirapia rules explain <RULE_ID>` offline for remediation steps, or follow the [Reading & Fixing Findings Tutorial](../tutorials/reading-and-fixing-findings.md).
 
-## 1. Structural SAST (`uirapia-sast` — 29 Rules)
+## 1. Structural SAST (`uirapia-sast` — 32 Rules)
 
 | Rule ID | Ecosystem | Default Severity | Primary CWE | Summary |
 | :--- | :--- | :--- | :--- | :--- |
 | `UIRAPIA-PY-001` | Python | `high` | `CWE-78` | `subprocess.{call,run,Popen,check_output,check_call}` invoked with `shell=True` (`high` on dynamic input, `medium` on static commands). |
 | `UIRAPIA-PY-002` | Python | `high` | `CWE-89` | SQL query constructed dynamically inside `.execute()` / `.executemany()`. |
 | `UIRAPIA-PY-003` | Python | `high` | `CWE-95` / `CWE-502` | Unsafe code evaluation or deserialization (`eval`, `exec`, `pickle`, `yaml.load`). |
+| `UIRAPIA-PY-004` | Python | `high` | `CWE-502` / `CWE-829` | Unsafe ML model deserialization or remote code loading (`torch.load` without `weights_only=True`, `joblib.load`, `cloudpickle.load`/`loads`, `numpy.load(allow_pickle=True)`, or `trust_remote_code=True`). |
+| `UIRAPIA-PY-005` | Python | `high` | `CWE-94` / `CWE-74` | LLM `system`/`developer` prompt injection (dynamic interpolation in messages, `SystemMessage`, or `system`/`instructions` kwargs) or untrusted LLM output passed to `eval`/`exec`/`compile`. |
 | `UIRAPIA-JS-001` | JS / TS / TSX | `high` | `CWE-95` | Dynamic code evaluation via `eval()` or `new Function()`. |
 | `UIRAPIA-JS-002` | JS / TS / TSX | `high` | `CWE-79` | Dynamic HTML assigned to `.innerHTML`, `outerHTML`, or `dangerouslySetInnerHTML`. |
 | `UIRAPIA-JS-003` | JS / TS / TSX | `high` | `CWE-78` | Shell command interpolated or concatenated in `child_process` `exec` / `execSync`. |
+| `UIRAPIA-JS-004` | JS / TS / TSX | `high` | `CWE-94` / `CWE-74` | LLM `system`/`developer` prompt injection (`role: "system"`, `new SystemMessage`, `generateText`/`streamText`/`messages.create`/`responses.create`) or untrusted LLM output passed to `eval`/`Function`/`vm.runIn*Context`. |
 | `UIRAPIA-GO-001` | Go | `high` | `CWE-78` | `exec.Command` invokes `sh -c` / `bash -c` with a dynamic command string. |
 | `UIRAPIA-GO-002` | Go | `high` | `CWE-295` | TLS certificate verification disabled via `InsecureSkipVerify: true`. |
 | `UIRAPIA-GO-003` | Go | `medium` | `CWE-327` | Use of broken cryptographic hash (`crypto/md5` or `crypto/sha1`). |
@@ -93,7 +96,7 @@ Run `uirapia rules` (with optional `--engine <sast|secrets|sca|iac>`, `--severit
 
 ![Deterministic Multi-Domain Attack-Chain Correlation Example](../assets/attack-chain-example.svg)
 
-Post-VEX correlation patterns ([ADR 0018](../adr/0018-deterministic-multi-domain-attack-chain-correlation.md)) are **not** counted in the `63` single-engine detection rules table above, because they synthesize cross-domain chains over already-detected active findings without mutating severities or fingerprints. Inspect any pattern via `uirapia rules explain <PATTERN_ID>` or MCP `uirapia_explain_rule`:
+Post-VEX correlation patterns ([ADR 0018](../adr/0018-deterministic-multi-domain-attack-chain-correlation.md)) are **not** counted in the `66` single-engine detection rules table above, because they synthesize cross-domain chains over already-detected active findings without mutating severities or fingerprints. Inspect any pattern via `uirapia rules explain <PATTERN_ID>` or MCP `uirapia_explain_rule`:
 
 - **`UIRAPIA-CHAIN-001`** (`iac`, `high`/`critical`, `CWE-284`, `A05:2021`): Exposed/Privileged Infrastructure -> Application/Dependency Exploitation.
 - **`UIRAPIA-CHAIN-002`** (`iac`, `high`/`critical`, `CWE-74`, `LLM01:2025`): Agent / MCP Surface -> Application Sink or Credential Pivot.

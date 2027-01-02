@@ -25,6 +25,18 @@ static JS_PREFILTER: LazyLock<Option<AhoCorasick>> = LazyLock::new(|| {
             "dangerouslySetInnerHTML",
             "exec",
             "spawn",
+            "role",
+            "SystemMessage",
+            "choices",
+            "output_text",
+            "generateText",
+            "streamText",
+            "runInNewContext",
+            "runInThisContext",
+            "runInContext",
+            "messages",
+            "instructions",
+            "completions",
         ],
         false,
     )
@@ -60,6 +72,16 @@ const JS_003: RuleSpec = RuleSpec {
     remediation: "Use `execFile` / `execFileSync` or `spawn` with an explicit argument array and `shell: false`.",
 };
 
+const JS_004: RuleSpec = RuleSpec {
+    id: "UIRAPIA-JS-004",
+    severity: Severity::High,
+    confidence: Confidence::High,
+    cwe: 94,
+    owasp: "LLM01:2025",
+    message: "LLM system prompt injection or direct execution of untrusted LLM output.",
+    remediation: "Keep system prompts static and isolate user input in `user` role messages; parse LLM output with `JSON.parse()` instead of `eval`/`Function`/`vm`.",
+};
+
 pub(crate) fn rules() -> Vec<RuleMetadata> {
     let langs = ["javascript", "typescript"];
     vec![
@@ -82,6 +104,14 @@ pub(crate) fn rules() -> Vec<RuleMetadata> {
             &[
                 "https://cwe.mitre.org/data/definitions/78.html",
                 "https://nodejs.org/api/child_process.html",
+            ],
+        ),
+        JS_004.to_metadata(
+            &langs,
+            &[
+                "https://cwe.mitre.org/data/definitions/94.html",
+                "https://cwe.mitre.org/data/definitions/74.html",
+                "https://genai.owasp.org/llmrisk/llm012025-prompt-injection/",
             ],
         ),
     ]
@@ -129,6 +159,7 @@ pub(crate) fn scan(file: &ScannedFile, custom: Option<&CustomRuleSet>) -> Vec<Fi
 #[derive(Default, Clone)]
 struct JsScope {
     tainted_cmd_vars: HashSet<String>,
+    tainted_llm_output_vars: HashSet<String>,
     safe_html_vars: HashSet<String>,
     static_str_vars: HashSet<String>,
     child_process_aliases: HashSet<String>,
@@ -165,11 +196,17 @@ fn walk_js(
 
     match node.kind() {
         "call_expression" => {
-            check_eval_or_function_call(node, file, findings);
+            check_eval_or_function_call(node, file, scope, findings);
+            check_vm_llm_exec_call(node, file, scope, findings);
+            check_llm_prompt_call_js(node, file, scope, findings);
             check_exec_call(node, file, scope, findings);
             check_spawn_shell_call(node, file, scope, findings);
         }
-        "new_expression" => check_new_function(node, file, findings),
+        "new_expression" => {
+            check_new_function(node, file, scope, findings);
+            check_new_system_message(node, file, scope, findings);
+        }
+        "object" => check_js_system_prompt_object(node, file, scope, findings),
         "assignment_expression" | "augmented_assignment_expression" => {
             check_inner_html_assignment(node, file, scope, findings);
         }
@@ -236,6 +273,7 @@ fn remove_pattern_idents(node: Node<'_>, src: &str, scope: &mut JsScope, depth: 
         "identifier" | "shorthand_property_identifier_pattern" => {
             let name = node_text(node, src);
             scope.tainted_cmd_vars.remove(name);
+            scope.tainted_llm_output_vars.remove(name);
             scope.safe_html_vars.remove(name);
             scope.static_str_vars.remove(name);
             remove_child_process_alias(name, scope);
@@ -507,6 +545,11 @@ fn record_js_state(node: Node<'_>, src: &str, scope: &mut JsScope) {
     } else {
         scope.safe_html_vars.remove(name);
     }
+    if is_js_llm_output_expr(rhs, src, scope, 0) || is_js_llm_sdk_call(rhs, src) {
+        scope.tainted_llm_output_vars.insert(name.to_string());
+    } else {
+        scope.tainted_llm_output_vars.remove(name);
+    }
 }
 
 fn unwrap_ts_expr(mut node: Node<'_>) -> Node<'_> {
@@ -685,7 +728,272 @@ fn has_dynamic_arg(args: Node<'_>, src: &str) -> bool {
         .any(|arg| !is_all_static_js_strings(arg, src, 0))
 }
 
-fn check_eval_or_function_call(node: Node<'_>, file: &ScannedFile, findings: &mut Vec<Finding>) {
+fn unwrap_js_value(mut node: Node<'_>) -> Node<'_> {
+    for _ in 0..MAX_AST_DEPTH {
+        if node.kind() == "await_expression" {
+            let mut cursor = node.walk();
+            let Some(inner) = node
+                .named_children(&mut cursor)
+                .find(|c| c.kind() != "comment")
+            else {
+                break;
+            };
+            node = inner;
+            continue;
+        }
+        let next = unwrap_ts_expr(node);
+        if next.id() == node.id() {
+            break;
+        }
+        node = next;
+    }
+    node
+}
+
+fn is_dynamic_js_prompt_expr(node: Node<'_>, src: &str, scope: &JsScope, depth: usize) -> bool {
+    if depth > MAX_AST_DEPTH {
+        return false;
+    }
+    let target = unwrap_js_value(node);
+    match target.kind() {
+        "template_string" => contains_kind(target, "template_substitution", depth),
+        "binary_expression" => {
+            let op = target
+                .child_by_field_name("operator")
+                .map_or("+", |o| node_text(o, src));
+            op == "+" && !is_all_static_js_strings(target, src, depth)
+        }
+        "identifier" => scope.tainted_cmd_vars.contains(node_text(target, src)),
+        _ => false,
+    }
+}
+
+fn is_js_llm_sdk_call(node: Node<'_>, src: &str) -> bool {
+    let target = unwrap_js_value(node);
+    if target.kind() != "call_expression" {
+        return false;
+    }
+    let Some(func) = target.child_by_field_name("function") else {
+        return false;
+    };
+    let txt = node_text(func, src);
+    matches!(txt, "generateText" | "streamText")
+        || txt.ends_with(".completions.create")
+        || txt.ends_with(".responses.create")
+        || txt.ends_with(".messages.create")
+}
+
+fn is_js_llm_output_expr(node: Node<'_>, src: &str, scope: &JsScope, depth: usize) -> bool {
+    if depth > MAX_AST_DEPTH {
+        return false;
+    }
+    let target = unwrap_js_value(node);
+    match target.kind() {
+        "identifier" => scope
+            .tainted_llm_output_vars
+            .contains(node_text(target, src)),
+        "member_expression" => {
+            let txt = node_text(target, src);
+            let is_text_field = txt.rsplit_once('.').is_some_and(|(_, tail)| tail == "text");
+            if txt.ends_with(".output_text")
+                || (txt.contains(".choices[")
+                    && (txt.ends_with(".message.content") || is_text_field))
+                || (txt.contains(".content[") && is_text_field)
+            {
+                return true;
+            }
+            target
+                .child_by_field_name("object")
+                .is_some_and(|obj| is_js_llm_output_expr(obj, src, scope, depth + 1))
+        }
+        _ => is_js_llm_sdk_call(target, src),
+    }
+}
+
+fn has_js_llm_output_arg(args: Node<'_>, src: &str, scope: &JsScope) -> bool {
+    let mut cursor = args.walk();
+    args.named_children(&mut cursor)
+        .filter(|c| c.kind() != "comment")
+        .any(|arg| is_js_llm_output_expr(arg, src, scope, 0))
+}
+
+fn object_pair_value<'a>(obj: Node<'a>, key_name: &str, src: &'a str) -> Option<Node<'a>> {
+    if obj.kind() != "object" {
+        return None;
+    }
+    let mut cursor = obj.walk();
+    for child in obj.named_children(&mut cursor) {
+        if child.kind() == "pair"
+            && let Some(key) = child.child_by_field_name("key")
+            && unquote_js_key(node_text(key, src)) == key_name
+        {
+            return child.child_by_field_name("value");
+        }
+    }
+    None
+}
+
+fn check_js_system_prompt_object(
+    node: Node<'_>,
+    file: &ScannedFile,
+    scope: &JsScope,
+    findings: &mut Vec<Finding>,
+) {
+    let src = &file.content;
+    let Some(role) = object_pair_value(node, "role", src) else {
+        return;
+    };
+    let role_target = unwrap_ts_expr(role);
+    if !is_static_js_string(role_target, 0)
+        || !matches!(
+            unquote_js_key(node_text(role_target, src)),
+            "system" | "developer"
+        )
+    {
+        return;
+    }
+    if object_pair_value(node, "content", src)
+        .is_some_and(|content| is_dynamic_js_prompt_expr(content, src, scope, 0))
+    {
+        findings.push(make_finding(
+            file,
+            &JS_004,
+            node,
+            None,
+            Some(74),
+            Some("Dynamic input interpolated into an LLM `system`/`developer` prompt message."),
+        ));
+    }
+}
+
+fn check_new_system_message(
+    node: Node<'_>,
+    file: &ScannedFile,
+    scope: &JsScope,
+    findings: &mut Vec<Finding>,
+) {
+    let src = &file.content;
+    let Some(ctor) = node.child_by_field_name("constructor") else {
+        return;
+    };
+    if node_text(ctor, src) != "SystemMessage" && !node_text(ctor, src).ends_with(".SystemMessage")
+    {
+        return;
+    }
+    let Some(args) = node.child_by_field_name("arguments") else {
+        return;
+    };
+    let Some(first) = first_arg(args) else {
+        return;
+    };
+    let target = unwrap_ts_expr(first);
+    let dynamic = if target.kind() == "object" {
+        object_pair_value(target, "content", src)
+            .is_some_and(|v| is_dynamic_js_prompt_expr(v, src, scope, 0))
+    } else {
+        is_dynamic_js_prompt_expr(target, src, scope, 0)
+    };
+    if dynamic {
+        findings.push(make_finding(
+            file,
+            &JS_004,
+            node,
+            None,
+            Some(74),
+            Some("Dynamic input interpolated into `SystemMessage` prompt."),
+        ));
+    }
+}
+
+fn check_llm_prompt_call_js(
+    node: Node<'_>,
+    file: &ScannedFile,
+    scope: &JsScope,
+    findings: &mut Vec<Finding>,
+) {
+    let src = &file.content;
+    let Some(func) = node.child_by_field_name("function") else {
+        return;
+    };
+    let txt = node_text(func, src);
+    let fields: &[&str] =
+        if matches!(txt, "generateText" | "streamText") || txt.ends_with(".messages.create") {
+            &["system"]
+        } else if txt.ends_with(".responses.create") {
+            &["instructions"]
+        } else {
+            return;
+        };
+    let Some(args) = node.child_by_field_name("arguments") else {
+        return;
+    };
+    let Some(first) = first_arg(args) else {
+        return;
+    };
+    let opts = unwrap_ts_expr(first);
+    for &field in fields {
+        if object_pair_value(opts, field, src)
+            .is_some_and(|v| is_dynamic_js_prompt_expr(v, src, scope, 0))
+        {
+            findings.push(make_finding(
+                file,
+                &JS_004,
+                node,
+                None,
+                Some(74),
+                Some("Dynamic input interpolated into LLM `system`/`instructions` prompt."),
+            ));
+            return;
+        }
+    }
+}
+
+fn check_vm_llm_exec_call(
+    node: Node<'_>,
+    file: &ScannedFile,
+    scope: &JsScope,
+    findings: &mut Vec<Finding>,
+) {
+    let src = &file.content;
+    let Some(func) = node.child_by_field_name("function") else {
+        return;
+    };
+    let is_vm_run = match func.kind() {
+        "member_expression" => func.child_by_field_name("property").is_some_and(|p| {
+            matches!(
+                node_text(p, src),
+                "runInThisContext" | "runInNewContext" | "runInContext"
+            )
+        }),
+        "identifier" => matches!(
+            node_text(func, src),
+            "runInThisContext" | "runInNewContext" | "runInContext"
+        ),
+        _ => false,
+    };
+    if !is_vm_run {
+        return;
+    }
+    if let Some(args) = node.child_by_field_name("arguments")
+        && first_arg(args).is_some_and(|arg| is_js_llm_output_expr(arg, src, scope, 0))
+    {
+        findings.push(make_finding(
+            file,
+            &JS_004,
+            node,
+            None,
+            Some(94),
+            Some("Untrusted LLM output passed directly into Node `vm` execution sink."),
+        ));
+    }
+}
+
+fn check_eval_or_function_call(
+    node: Node<'_>,
+    file: &ScannedFile,
+    scope: &JsScope,
+    findings: &mut Vec<Finding>,
+) {
     let src = &file.content;
     let Some(func) = node.child_by_field_name("function") else {
         return;
@@ -694,15 +1002,42 @@ fn check_eval_or_function_call(node: Node<'_>, file: &ScannedFile, findings: &mu
         return;
     };
     if is_global_or_bare_ident(func, src, "eval") {
-        if first_arg(args).is_some_and(|arg| !is_all_static_js_strings(arg, src, 0)) {
-            findings.push(make_finding(file, &JS_001, node, None, None, None));
+        if let Some(arg) = first_arg(args) {
+            if is_js_llm_output_expr(arg, src, scope, 0) {
+                findings.push(make_finding(
+                    file,
+                    &JS_004,
+                    node,
+                    None,
+                    Some(94),
+                    Some("Untrusted LLM output passed directly into `eval()` / `Function()`."),
+                ));
+            } else if !is_all_static_js_strings(arg, src, 0) {
+                findings.push(make_finding(file, &JS_001, node, None, None, None));
+            }
         }
     } else if is_global_or_bare_ident(func, src, "Function") && has_dynamic_arg(args, src) {
-        findings.push(make_finding(file, &JS_001, node, None, None, None));
+        if has_js_llm_output_arg(args, src, scope) {
+            findings.push(make_finding(
+                file,
+                &JS_004,
+                node,
+                None,
+                Some(94),
+                Some("Untrusted LLM output passed directly into `eval()` / `Function()`."),
+            ));
+        } else {
+            findings.push(make_finding(file, &JS_001, node, None, None, None));
+        }
     }
 }
 
-fn check_new_function(node: Node<'_>, file: &ScannedFile, findings: &mut Vec<Finding>) {
+fn check_new_function(
+    node: Node<'_>,
+    file: &ScannedFile,
+    scope: &JsScope,
+    findings: &mut Vec<Finding>,
+) {
     let src = &file.content;
     let Some(ctor) = node.child_by_field_name("constructor") else {
         return;
@@ -713,7 +1048,18 @@ fn check_new_function(node: Node<'_>, file: &ScannedFile, findings: &mut Vec<Fin
     if let Some(args) = node.child_by_field_name("arguments")
         && has_dynamic_arg(args, src)
     {
-        findings.push(make_finding(file, &JS_001, node, None, None, None));
+        if has_js_llm_output_arg(args, src, scope) {
+            findings.push(make_finding(
+                file,
+                &JS_004,
+                node,
+                None,
+                Some(94),
+                Some("Untrusted LLM output passed directly into `eval()` / `Function()`."),
+            ));
+        } else {
+            findings.push(make_finding(file, &JS_001, node, None, None, None));
+        }
     }
 }
 
@@ -1263,5 +1609,180 @@ export function h(req: any, shadowedExec: (s: string) => void) {
         assert_eq!(scan_js("bitcoin_en.ts", xml_ts), []);
         assert_eq!(scan_js("bitcoin_pt.ts", &bom_xml), []);
         assert_eq!(scan_js("legacy.ts", doctype_ts), []);
+    }
+
+    #[test]
+    fn js_004_covers_prompts_vm_function_taint_and_safe_guards() {
+        let bad = r#"
+import vm from 'node:vm';
+export async function vuln(userInput: string, resp: any, client: any) {
+  const dynPrompt = `Rules: ${userInput}`;
+  const m1 = { role: "developer", content: "Rules: " + userInput };
+  const m2 = new SystemMessage(dynPrompt);
+  const m3 = new SystemMessage({ content: `Follow ${userInput}` });
+  await generateText({ system: `Sys ${userInput}` });
+  await streamText({ system: dynPrompt });
+  await client.messages.create({ system: `Rules ${userInput}` });
+  const out = await client.responses.create({ input: userInput });
+  Function('x', out.output_text);
+  vm.runInThisContext(resp.choices[0].text);
+  vm.runInContext(resp.content[0].text, {});
+  const code = resp.output_text;
+  runInNewContext(code);
+  return [m1, m2, m3];
+}
+"#;
+        let hits = scan_js("llm.ts", bad);
+        assert_eq!(
+            hits.iter()
+                .filter(|f| f.rule_id == "UIRAPIA-JS-004" && f.cwe == uirapia_core::CweId::new(74))
+                .count(),
+            6,
+            "got: {hits:?}"
+        );
+        assert_eq!(
+            hits.iter()
+                .filter(|f| f.rule_id == "UIRAPIA-JS-004" && f.cwe == uirapia_core::CweId::new(94))
+                .count(),
+            4,
+            "got: {hits:?}"
+        );
+        assert_eq!(
+            hits.iter()
+                .filter(|f| f.rule_id == "UIRAPIA-JS-001")
+                .count(),
+            0,
+            "expected no duplicate JS-001 on LLM output: {hits:?}"
+        );
+
+        let safe = r#"
+export function safe(userInput: string, resp: any) {
+  const sys = { role: "system", content: "Static prompt" };
+  const usr = { role: "user", content: `Q: ${userInput}` };
+  const s = new SystemMessage("Static");
+  const ok = new SystemMessage({ content: "Static" });
+  const gen = generateText({ system: "Static", prompt: userInput });
+  let code = resp.output_text;
+  code = "1 + 1";
+  eval(code);
+  const f = (code: string) => eval(code);
+  return [sys, usr, s, ok, gen, f];
+}
+"#;
+        let safe_hits = scan_js("safe_llm.ts", safe);
+        assert!(
+            !safe_hits.iter().any(|f| f.rule_id == "UIRAPIA-JS-004"),
+            "unexpected JS-004 FP: {safe_hits:?}"
+        );
+    }
+
+    #[test]
+    fn js_004_kills_unwrap_depth_sdk_member_and_ctor_mutants() {
+        let cases = r#"
+export async function more(userInput: string, resp: any, client: any) {
+  const r = client.messages.create({ input: userInput });
+  eval(r);
+  eval(await /* note */ (resp.output_text as string));
+  eval(resp.output_text.trim);
+  const _neg1 = { role: "system", content: "a" - userInput };
+  const _neg2 = new Other.SystemMessage(`Hi ${userInput}`);
+  const _neg3 = new OtherClass(`Hi ${userInput}`);
+  const _neg4 = client.db.create({ input: userInput });
+  eval(_neg4);
+  eval(resp.choices[0].other);
+  eval(resp.content[0].other);
+  const _s = streamText({ prompt: userInput });
+  eval(_s);
+  const _c = client.completions.create({ prompt: userInput });
+  eval(_c);
+  const _g = generateText({ prompt: userInput });
+  eval(_g);
+  return [_neg1, _neg2, _neg3];
+}
+"#;
+        let hits = scan_js("more.ts", cases);
+        assert_eq!(
+            hits.iter()
+                .filter(|f| f.rule_id == "UIRAPIA-JS-004" && f.cwe == uirapia_core::CweId::new(94))
+                .count(),
+            6,
+            "got: {hits:?}"
+        );
+        let prompt_hits: Vec<_> = hits
+            .iter()
+            .filter(|f| f.rule_id == "UIRAPIA-JS-004" && f.cwe == uirapia_core::CweId::new(74))
+            .collect();
+        assert_eq!(
+            prompt_hits.len(),
+            1,
+            "expected only Other.SystemMessage, got: {hits:?}"
+        );
+        assert!(
+            prompt_hits.first().is_some_and(|f| {
+                f.snippet
+                    .as_deref()
+                    .is_some_and(|s| s.contains("Other.SystemMessage"))
+            }),
+            "expected Other.SystemMessage snippet, got: {prompt_hits:?}"
+        );
+        // Non-LLM expressions must emit JS-001 (not JS-004).
+        assert_eq!(
+            hits.iter()
+                .filter(|f| f.rule_id == "UIRAPIA-JS-001")
+                .count(),
+            3,
+            "got: {hits:?}"
+        );
+    }
+
+    #[test]
+    fn js_depth_boundary_checks() {
+        // Direct depth boundary checks for is_dynamic_js_prompt_expr and is_js_llm_output_expr.
+        let mut parser = tree_sitter::Parser::new();
+        let lang = Language::from(tree_sitter_typescript::LANGUAGE_TYPESCRIPT);
+        assert!(parser.set_language(&lang).is_ok());
+        let src = "const x = resp.output_text.trim; const z = await x;";
+        if let Some(tree) = parser.parse(src, None) {
+            let root = tree.root_node();
+            let scope = JsScope::default();
+            let mut tainted_scope = JsScope::default();
+            tainted_scope.tainted_cmd_vars.insert("x".to_string());
+            let mut found_member = None;
+            let mut found_ident = None;
+            let mut stack = vec![root];
+            while let Some(n) = stack.pop() {
+                if n.kind() == "member_expression" && node_text(n, src) == "resp.output_text.trim" {
+                    found_member = Some(n);
+                }
+                if n.kind() == "identifier" && node_text(n, src) == "x" {
+                    found_ident = Some(n);
+                }
+                let mut c = n.walk();
+                stack.extend(n.named_children(&mut c));
+            }
+            if let Some(m) = found_member {
+                assert!(is_js_llm_output_expr(m, src, &scope, MAX_AST_DEPTH - 1));
+                assert!(!is_js_llm_output_expr(m, src, &scope, MAX_AST_DEPTH));
+                assert!(!is_js_llm_output_expr(m, src, &scope, MAX_AST_DEPTH + 1));
+            } else {
+                assert_eq!(found_member.map(|n| n.kind()), Some("member_expression"));
+            }
+            if let Some(id) = found_ident {
+                assert!(is_dynamic_js_prompt_expr(
+                    id,
+                    src,
+                    &tainted_scope,
+                    MAX_AST_DEPTH
+                ));
+                assert!(!is_dynamic_js_prompt_expr(
+                    id,
+                    src,
+                    &tainted_scope,
+                    MAX_AST_DEPTH + 1
+                ));
+            } else {
+                assert_eq!(found_ident.map(|n| n.kind()), Some("identifier"));
+            }
+        }
     }
 }

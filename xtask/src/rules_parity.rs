@@ -666,6 +666,82 @@ fn scan_assembled_pem_inner(
     Ok(got.len())
 }
 
+fn assemble_secrets_template(raw: &str) -> String {
+    raw.replace("{{JOIN}}", "")
+}
+
+fn scan_assembled_secrets_inner(
+    bin_path: &Path,
+    dir: &Path,
+    tmp_dir: &Path,
+    manifest: &JsonVal,
+    covered_rules: &mut BTreeSet<String>,
+) -> Result<usize, String> {
+    let want = manifest_expected_tuples(manifest)?;
+    let mut all_files: BTreeSet<String> = json_string_vec(manifest, "must_be_clean_files")
+        .into_iter()
+        .collect();
+    for entry in &want {
+        all_files.insert(entry.0.clone());
+    }
+    for name in all_files {
+        let raw = fs::read_to_string(dir.join(&name))
+            .map_err(|e| format!("read template {name}: {e}"))?;
+        let dst = tmp_dir.join(&name);
+        if let Some(parent) = dst.parent() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("create_dir_all {}: {e}", parent.display()))?;
+        }
+        fs::write(&dst, assemble_secrets_template(&raw))
+            .map_err(|e| format!("write {}: {e}", dst.display()))?;
+    }
+    let out = Command::new(bin_path)
+        .args(["scan", "--format", "json"])
+        .arg(tmp_dir)
+        .output()
+        .map_err(|e| format!("failed scanning assembled secrets fixture: {e}"))?;
+    if !matches!(out.status.code(), Some(0 | 1)) {
+        return Err(format!("assembled secrets scan errored: {}", out.status));
+    }
+    let parsed = parse_json(&String::from_utf8(out.stdout).map_err(|e| e.to_string())?)?;
+    let mut got = Vec::new();
+    for f in parsed.as_arr().into_iter().flatten() {
+        let path_str = f.get("path").and_then(JsonVal::as_str).unwrap_or("");
+        if is_safe_corpus_path(Path::new(path_str)) {
+            return Err(format!(
+                "false positive on safe assembled secrets fixture: `{path_str}`"
+            ));
+        }
+        let tup = finding_tuple(f, None);
+        covered_rules.insert(tup.1.clone());
+        got.push(tup);
+    }
+    got.sort();
+    if got != want {
+        return Err(format!(
+            "assembled secrets manifest mismatch in {} (got {got:?} vs want {want:?})",
+            dir.display()
+        ));
+    }
+    Ok(got.len())
+}
+
+fn scan_assembled_secrets_manifest_dir(
+    bin_path: &Path,
+    dir: &Path,
+    manifest: &JsonVal,
+    covered_rules: &mut BTreeSet<String>,
+) -> Result<usize, String> {
+    let tmp_dir =
+        std::env::temp_dir().join(format!("uirapia-xtask-secrets-{}", std::process::id()));
+    let _ = fs::remove_dir_all(&tmp_dir);
+    fs::create_dir_all(&tmp_dir)
+        .map_err(|e| format!("create_dir_all {}: {e}", tmp_dir.display()))?;
+    let res = scan_assembled_secrets_inner(bin_path, dir, &tmp_dir, manifest, covered_rules);
+    let _ = fs::remove_dir_all(&tmp_dir);
+    res
+}
+
 fn scan_assembled_pem_manifest_dir(
     bin_path: &Path,
     dir: &Path,
@@ -821,6 +897,9 @@ fn verify_single_manifest(
         }
         Some("assembled_pem") => {
             return scan_assembled_pem_manifest_dir(bin_path, parent, &manifest, covered_rules);
+        }
+        Some("assembled_secrets") => {
+            return scan_assembled_secrets_manifest_dir(bin_path, parent, &manifest, covered_rules);
         }
         Some("assembled_lockfile") => {
             return scan_assembled_lockfile_manifest_dir(

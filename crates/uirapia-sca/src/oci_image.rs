@@ -1807,6 +1807,7 @@ fn parse_apk_installed(content: &str) -> Vec<ParsedDependency> {
                 osv_eligibility: crate::lockfiles::OsvQueryEligibility::UnknownOrigin,
                 registry_url: None,
                 extra_registry_urls: Vec::new(),
+                dependency_scope: None,
             });
         } else {
             name.clear();
@@ -1877,6 +1878,7 @@ fn parse_dpkg_status(content: &str) -> Vec<ParsedDependency> {
                 osv_eligibility: crate::lockfiles::OsvQueryEligibility::UnknownOrigin,
                 registry_url: None,
                 extra_registry_urls: Vec::new(),
+                dependency_scope: None,
             });
         }
         name.clear();
@@ -1956,6 +1958,7 @@ fn parse_python_dist_info_metadata(content: &str) -> Option<ParsedDependency> {
         osv_eligibility: crate::lockfiles::OsvQueryEligibility::UnknownOrigin,
         registry_url: None,
         extra_registry_urls: Vec::new(),
+        dependency_scope: None,
     })
 }
 
@@ -2071,6 +2074,7 @@ fn parse_node_modules_package_json(content: &str) -> Option<ParsedDependency> {
         osv_eligibility,
         registry_url,
         extra_registry_urls,
+        dependency_scope: None,
     })
 }
 
@@ -3199,6 +3203,7 @@ mod tests {
             osv_eligibility: crate::lockfiles::OsvQueryEligibility::UnknownOrigin,
             registry_url: None,
             extra_registry_urls: Vec::new(),
+            dependency_scope: None,
         };
         assert!(
             pkg_cap

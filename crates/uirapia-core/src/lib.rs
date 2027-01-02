@@ -75,7 +75,7 @@ pub use sanitize::{
     validate_plugin_name,
 };
 pub use sbom::{
-    ReachabilityProvenance, SbomComponent, SbomComponentType, SbomDependencyEdge,
+    DependencyScope, ReachabilityProvenance, SbomComponent, SbomComponentType, SbomDependencyEdge,
     SbomExternalReference, SbomHash, SbomModelCard, SbomProperty, SbomReport, SbomService,
     SbomToolComponent, SbomVulnerability, current_utc_rfc3339, format_unix_utc_rfc3339,
 };

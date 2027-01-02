@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::path::Path;
 
 use serde_json::{Map, Value};
-use uirapia_core::{ScannedFile, SourcePosition};
+use uirapia_core::{DependencyScope, ScannedFile, SourcePosition};
 
 use crate::js_lockfiles::{
     classify_npm_registry_url, is_non_public_npm_protocol, parse_bun_lock_graph,
@@ -139,6 +139,105 @@ pub(crate) struct ParsedDependency {
     pub(crate) osv_eligibility: OsvQueryEligibility,
     pub(crate) registry_url: Option<String>,
     pub(crate) extra_registry_urls: Vec<String>,
+    pub(crate) dependency_scope: Option<DependencyScope>,
+}
+
+pub(crate) fn propagate_graph_dependency_scopes_with_caps(
+    graph: &mut ParsedLockfile,
+    scoped_roots: &[(DependencyScope, Vec<String>)],
+    max_nodes: usize,
+    max_steps: usize,
+) {
+    let mut adj: HashMap<&str, Vec<&str>> = HashMap::new();
+    for (parent, child) in &graph.edges {
+        adj.entry(parent.as_str()).or_default().push(child.as_str());
+    }
+    let mut resolved: HashMap<&str, DependencyScope> = HashMap::new();
+    let mut queue: VecDeque<(&str, DependencyScope)> = VecDeque::new();
+    for (scope, roots) in scoped_roots {
+        for root_name in roots {
+            let key = root_name.as_str();
+            let prev = resolved.get(key).copied();
+            let merged = DependencyScope::merge_opt(prev, Some(*scope));
+            if merged != prev
+                && let Some(next_scope) = merged
+            {
+                resolved.insert(key, next_scope);
+                queue.push_back((key, next_scope));
+            }
+        }
+    }
+    let mut steps = 0usize;
+    while let Some((node, scope)) = queue.pop_front() {
+        steps += 1;
+        if steps > max_steps {
+            break;
+        }
+        let Some(children) = adj.get(node) else {
+            continue;
+        };
+        for &child in children {
+            let prev = resolved.get(child).copied();
+            let merged = DependencyScope::merge_opt(prev, Some(scope));
+            if merged != prev
+                && let Some(next_scope) = merged
+                && (resolved.contains_key(child) || resolved.len() < max_nodes)
+            {
+                resolved.insert(child, next_scope);
+                queue.push_back((child, next_scope));
+            }
+        }
+    }
+    for dep in &mut graph.deps {
+        if let Some(&propagated) = resolved.get(dep.name.as_str()) {
+            dep.dependency_scope =
+                DependencyScope::merge_opt(dep.dependency_scope, Some(propagated));
+        }
+    }
+}
+
+/// Propagates lifecycle scopes declared on root manifests (`uv.lock`, `pnpm-lock.yaml`,
+/// `bun.lock`) across directed dependency edges using `Prod > Optional > Dev > Test` precedence,
+/// bounded by `MAX_LOCKFILE_DEPENDENCIES`.
+pub(crate) fn propagate_graph_dependency_scopes(
+    graph: &mut ParsedLockfile,
+    scoped_roots: &[(DependencyScope, Vec<String>)],
+) {
+    propagate_graph_dependency_scopes_with_caps(
+        graph,
+        scoped_roots,
+        MAX_LOCKFILE_DEPENDENCIES,
+        MAX_LOCKFILE_DEPENDENCIES.saturating_mul(4),
+    );
+}
+
+fn classify_npm_lock_scope(entry: &Value) -> DependencyScope {
+    if entry.get("dev").and_then(Value::as_bool) == Some(true)
+        || entry.get("devOptional").and_then(Value::as_bool) == Some(true)
+    {
+        DependencyScope::Dev
+    } else if entry.get("optional").and_then(Value::as_bool) == Some(true) {
+        DependencyScope::Optional
+    } else {
+        DependencyScope::Prod
+    }
+}
+
+fn classify_gradle_scope(line: &str) -> Option<DependencyScope> {
+    let config = line
+        .split(|c: char| c.is_ascii_whitespace() || matches!(c, '(' | '\'' | '"'))
+        .find(|tok| !tok.is_empty())?;
+    match config {
+        "testImplementation"
+        | "testCompileOnly"
+        | "testRuntimeOnly"
+        | "androidTestImplementation"
+        | "testCompile" => Some(DependencyScope::Test),
+        "implementation" | "api" | "compileOnly" | "runtimeOnly" | "compile" => {
+            Some(DependencyScope::Prod)
+        }
+        _ => None,
+    }
 }
 
 /// Returns `true` when `rel_path` matches a supported lockfile or dependency manifest filename.
@@ -302,6 +401,7 @@ fn flush_cargo_pkg_graph(
             osv_eligibility,
             registry_url,
             extra_registry_urls: Vec::new(),
+            dependency_scope: None,
         });
     } else {
         *pkg_name = None;
@@ -683,6 +783,7 @@ fn collect_npm_deps_tree(
                     osv_eligibility: origin.0,
                     registry_url: origin.1.clone(),
                     extra_registry_urls: Vec::new(),
+                    dependency_scope: Some(classify_npm_lock_scope(entry)),
                 },
             );
         }
@@ -768,6 +869,7 @@ fn parse_package_lock_json_graph(file: &ScannedFile) -> ParsedLockfile {
                         osv_eligibility,
                         registry_url,
                         extra_registry_urls: Vec::new(),
+                        dependency_scope: Some(classify_npm_lock_scope(entry)),
                     },
                 );
             }
@@ -933,6 +1035,7 @@ fn parse_go_mod(file: &ScannedFile) -> Vec<ParsedDependency> {
             osv_eligibility,
             registry_url: None,
             extra_registry_urls: Vec::new(),
+            dependency_scope: None,
         });
     }
     out
@@ -1076,6 +1179,7 @@ struct PendingPomDep {
     artifact: Option<String>,
     version: Option<(String, usize)>,
     scope: Option<String>,
+    optional: Option<String>,
     has_system_path: bool,
 }
 
@@ -1096,6 +1200,20 @@ fn flush_pom_dep(
     let resolved_art = resolve_maven_prop(&raw_art, props);
     let resolved_ver = resolve_maven_prop(&raw_ver, props);
     let resolved_scope = dep.scope.map(|s| resolve_maven_prop(&s, props));
+    let resolved_optional = dep.optional.map(|o| resolve_maven_prop(&o, props));
+    let dependency_scope = if resolved_scope
+        .as_deref()
+        .is_some_and(|s| s.eq_ignore_ascii_case("test"))
+    {
+        Some(DependencyScope::Test)
+    } else if resolved_optional
+        .as_deref()
+        .is_some_and(|o| o.eq_ignore_ascii_case("true"))
+    {
+        Some(DependencyScope::Optional)
+    } else {
+        Some(DependencyScope::Prod)
+    };
     let osv_eligibility = classify_maven_gradle_origin(
         resolved_grp.as_deref(),
         &resolved_art,
@@ -1113,6 +1231,7 @@ fn flush_pom_dep(
         osv_eligibility,
         registry_url: None,
         extra_registry_urls: Vec::new(),
+        dependency_scope,
     });
 }
 
@@ -1155,7 +1274,7 @@ fn parse_maven_pom_xml(file: &ScannedFile) -> Vec<ParsedDependency> {
                 } else if exclusions_depth == 0 && dep_child_depth == 0 && !*self_closing {
                     dep_child_depth = 1;
                     dep_field = match *name {
-                        "groupId" | "artifactId" | "version" | "scope" => Some(*name),
+                        "groupId" | "artifactId" | "version" | "scope" | "optional" => Some(*name),
                         _ => None,
                     };
                 } else if !*self_closing {
@@ -1187,6 +1306,7 @@ fn parse_maven_pom_xml(file: &ScannedFile) -> Vec<ParsedDependency> {
                         Some("artifactId") => pending.artifact = Some(val.to_string()),
                         Some("version") => pending.version = Some((val.to_string(), *offset)),
                         Some("scope") => pending.scope = Some(val.to_string()),
+                        Some("optional") => pending.optional = Some(val.to_string()),
                         _ => {}
                     }
                 }
@@ -1225,6 +1345,7 @@ fn parse_gradle_build_with_cap(file: &ScannedFile, max_deps: usize) -> Vec<Parse
                     let ver_t = ver.trim();
                     let osv_eligibility =
                         classify_maven_gradle_origin(Some(grp_t), art_t, ver_t, None, false);
+                    let dependency_scope = classify_gradle_scope(line);
                     out.push(ParsedDependency {
                         name: art_t.to_string(),
                         osv_package: Some(format!("{grp_t}:{art_t}")),
@@ -1234,6 +1355,7 @@ fn parse_gradle_build_with_cap(file: &ScannedFile, max_deps: usize) -> Vec<Parse
                         osv_eligibility,
                         registry_url: None,
                         extra_registry_urls: Vec::new(),
+                        dependency_scope,
                     });
                 }
                 let _ = parts.next();
@@ -1251,6 +1373,11 @@ fn parse_composer_lock_graph(file: &ScannedFile) -> ParsedLockfile {
     let mut seen: HashMap<(String, String), usize> = HashMap::new();
     let mut cursor_byte = 0usize;
     for section in ["packages", "packages-dev"] {
+        let section_scope = if section == "packages-dev" {
+            DependencyScope::Dev
+        } else {
+            DependencyScope::Prod
+        };
         let Some(arr) = root.get(section).and_then(Value::as_array) else {
             continue;
         };
@@ -1308,6 +1435,7 @@ fn parse_composer_lock_graph(file: &ScannedFile) -> ParsedLockfile {
                     osv_eligibility,
                     registry_url,
                     extra_registry_urls: Vec::new(),
+                    dependency_scope: Some(section_scope),
                 },
             );
         }
@@ -1317,7 +1445,7 @@ fn parse_composer_lock_graph(file: &ScannedFile) -> ParsedLockfile {
 
 fn parse_conanfile_txt(file: &ScannedFile) -> Vec<ParsedDependency> {
     let mut out = Vec::new();
-    let mut in_requires = false;
+    let mut current_scope: Option<DependencyScope> = None;
     for (idx, raw_line) in file.content.lines().enumerate() {
         if out.len() >= MAX_LOCKFILE_DEPENDENCIES {
             break;
@@ -1328,15 +1456,17 @@ fn parse_conanfile_txt(file: &ScannedFile) -> Vec<ParsedDependency> {
             continue;
         }
         if trimmed.starts_with('[') && trimmed.ends_with(']') {
-            in_requires = matches!(
-                trimmed,
-                "[requires]" | "[tool_requires]" | "[build_requires]"
-            );
+            current_scope = match trimmed {
+                "[requires]" => Some(DependencyScope::Prod),
+                "[tool_requires]" | "[build_requires]" => Some(DependencyScope::Dev),
+                "[test_requires]" => Some(DependencyScope::Test),
+                _ => None,
+            };
             continue;
         }
-        if !in_requires {
+        let Some(scope) = current_scope else {
             continue;
-        }
+        };
         let without_channel = trimmed.split('@').next().unwrap_or(trimmed).trim();
         if let Some((pkg, ver)) = without_channel.split_once('/') {
             let clean_ver = ver.split('#').next().unwrap_or(ver).trim();
@@ -1350,6 +1480,7 @@ fn parse_conanfile_txt(file: &ScannedFile) -> Vec<ParsedDependency> {
                     osv_eligibility: OsvQueryEligibility::UnknownOrigin,
                     registry_url: None,
                     extra_registry_urls: Vec::new(),
+                    dependency_scope: Some(scope),
                 });
             }
         }
@@ -1438,28 +1569,10 @@ fn parse_vcpkg_json(file: &ScannedFile) -> Vec<ParsedDependency> {
             let pos = locate_vcpkg_entry_pos(file, &mut cursor_byte, name);
             if let Some((ovr_ver, ovr_pos)) = overrides.get(name) {
                 emitted.insert(name.to_string());
-                out.push(ParsedDependency {
-                    name: name.to_string(),
-                    osv_package: None,
-                    version: ovr_ver.clone(),
-                    ecosystem: "cpp",
-                    pos: *ovr_pos,
-                    osv_eligibility: OsvQueryEligibility::UnknownOrigin,
-                    registry_url: None,
-                    extra_registry_urls: Vec::new(),
-                });
+                push_vcpkg_dep(&mut out, name.to_string(), ovr_ver.clone(), *ovr_pos);
             } else if let Some(ver) = declared_ver {
                 emitted.insert(name.to_string());
-                out.push(ParsedDependency {
-                    name: name.to_string(),
-                    osv_package: None,
-                    version: ver.to_string(),
-                    ecosystem: "cpp",
-                    pos,
-                    osv_eligibility: OsvQueryEligibility::UnknownOrigin,
-                    registry_url: None,
-                    extra_registry_urls: Vec::new(),
-                });
+                push_vcpkg_dep(&mut out, name.to_string(), ver.to_string(), pos);
             }
         }
     }
@@ -1468,19 +1581,29 @@ fn parse_vcpkg_json(file: &ScannedFile) -> Vec<ParsedDependency> {
             break;
         }
         if emitted.insert(name.clone()) {
-            out.push(ParsedDependency {
-                name,
-                osv_package: None,
-                version: ver,
-                ecosystem: "cpp",
-                pos,
-                osv_eligibility: OsvQueryEligibility::UnknownOrigin,
-                registry_url: None,
-                extra_registry_urls: Vec::new(),
-            });
+            push_vcpkg_dep(&mut out, name, ver, pos);
         }
     }
     out
+}
+
+fn push_vcpkg_dep(
+    out: &mut Vec<ParsedDependency>,
+    name: String,
+    version: String,
+    pos: SourcePosition,
+) {
+    out.push(ParsedDependency {
+        name,
+        osv_package: None,
+        version,
+        ecosystem: "cpp",
+        pos,
+        osv_eligibility: OsvQueryEligibility::UnknownOrigin,
+        registry_url: None,
+        extra_registry_urls: Vec::new(),
+        dependency_scope: None,
+    });
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1573,6 +1696,7 @@ fn parse_gemfile_lock_graph(file: &ScannedFile) -> ParsedLockfile {
                     osv_eligibility,
                     registry_url,
                     extra_registry_urls,
+                    dependency_scope: None,
                 },
             );
         }

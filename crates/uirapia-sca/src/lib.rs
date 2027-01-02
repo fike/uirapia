@@ -22,9 +22,9 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
 pub use uirapia_core::{
-    Bod2604Sla, ContextSectionConfig, MissionImpact, ReachabilityProvenance, SsvcAssessment,
-    SsvcAutomatable, SsvcDecision, SsvcExploitation, SsvcSignals, SsvcTechnicalImpact,
-    evaluate_cisa_ssvc_table, evaluate_finding_ssvc,
+    Bod2604Sla, ContextSectionConfig, DependencyScope, MissionImpact, ReachabilityProvenance,
+    SsvcAssessment, SsvcAutomatable, SsvcDecision, SsvcExploitation, SsvcSignals,
+    SsvcTechnicalImpact, evaluate_cisa_ssvc_table, evaluate_finding_ssvc,
 };
 use uirapia_core::{
     Confidence, CweId, EngineKind, Finding, RuleMetadata, SbomComponent, SbomExternalReference,
@@ -270,6 +270,7 @@ pub(crate) fn build_sca_finding_from_parts(
     finding.vuln_id = Some(adv.cve.clone());
     finding.aliases.clone_from(&adv.aliases);
     finding.ssvc = adv.ssvc;
+    finding.dependency_scope = dep.dependency_scope;
     finding
 }
 
@@ -516,6 +517,8 @@ fn record_component_entry_with_ref(
     if !entry.manifest_paths.iter().any(|p| p == rel_path) {
         entry.manifest_paths.push(rel_path.to_string());
     }
+    entry.dependency_scope =
+        DependencyScope::merge_opt(entry.dependency_scope, dep.dependency_scope);
     if let Some(r) = ext_ref {
         push_unique_ext_ref(&mut entry.external_references, r);
     }
@@ -2306,6 +2309,7 @@ end
             osv_eligibility: crate::lockfiles::OsvQueryEligibility::VerifiedPublic,
             registry_url: None,
             extra_registry_urls: Vec::new(),
+            dependency_scope: Some(DependencyScope::Dev),
         };
         let mk_adv = |kev: Option<bool>| AdvisoryEntry {
             package: "lodash".to_string(),
@@ -2357,5 +2361,409 @@ end
         assert!(f_true.message.contains("[CISA KEV]"));
         assert!(!f_false.message.contains("[CISA KEV]"));
         assert!(!f_none.message.contains("[CISA KEV]"));
+        assert_eq!(f_true.dependency_scope, Some(DependencyScope::Dev));
+        assert_eq!(f_true.severity, Severity::High);
+    }
+
+    fn scope_of(lock: &str, content: &str, pkg: &str) -> Option<DependencyScope> {
+        let file = ScannedFile {
+            abs_path: PathBuf::from(lock),
+            rel_path: PathBuf::from(lock),
+            line_index: uirapia_core::LineIndex::new(content),
+            content: content.to_string(),
+        };
+        let graph = parse_lockfile_graph(&file);
+        graph
+            .deps
+            .iter()
+            .find(|d| d.name == pkg)
+            .and_then(|d| d.dependency_scope)
+    }
+
+    #[test]
+    fn dependency_scopes_across_lockfiles_and_duplicate_precedence() {
+        let composer = r#"{"packages":[{"name":"acme/both","version":"1.0.0"},{"name":"acme/prod","version":"1.0.0"}],"packages-dev":[{"name":"acme/both","version":"1.0.0"},{"name":"acme/dev","version":"2.0.0"}]}"#;
+        assert_eq!(
+            scope_of("composer.lock", composer, "acme/both"),
+            Some(DependencyScope::Prod)
+        );
+        assert_eq!(
+            scope_of("composer.lock", composer, "acme/prod"),
+            Some(DependencyScope::Prod)
+        );
+        assert_eq!(
+            scope_of("composer.lock", composer, "acme/dev"),
+            Some(DependencyScope::Dev)
+        );
+
+        let pkg_v2 = r#"{"packages":{"node_modules/p":{"version":"1.0.0"},"node_modules/d":{"version":"1.0.0","dev":true},"node_modules/do":{"version":"1.0.0","devOptional":true},"node_modules/o":{"version":"1.0.0","optional":true}}}"#;
+        assert_eq!(
+            scope_of("package-lock.json", pkg_v2, "p"),
+            Some(DependencyScope::Prod)
+        );
+        assert_eq!(
+            scope_of("package-lock.json", pkg_v2, "d"),
+            Some(DependencyScope::Dev)
+        );
+        assert_eq!(
+            scope_of("package-lock.json", pkg_v2, "do"),
+            Some(DependencyScope::Dev)
+        );
+        assert_eq!(
+            scope_of("package-lock.json", pkg_v2, "o"),
+            Some(DependencyScope::Optional)
+        );
+
+        let pkg_v1 = r#"{"dependencies":{"vp":{"version":"1.0.0"},"vd":{"version":"1.0.0","dev":true},"vo":{"version":"1.0.0","optional":true}}}"#;
+        assert_eq!(
+            scope_of("package-lock.json", pkg_v1, "vp"),
+            Some(DependencyScope::Prod)
+        );
+        assert_eq!(
+            scope_of("package-lock.json", pkg_v1, "vd"),
+            Some(DependencyScope::Dev)
+        );
+        assert_eq!(
+            scope_of("package-lock.json", pkg_v1, "vo"),
+            Some(DependencyScope::Optional)
+        );
+    }
+
+    #[test]
+    fn dependency_scopes_python_jvm_cpp_and_cargo_none() {
+        let poetry = concat!(
+            "[[package]]\nname = \"a\"\nversion = \"1.0.0\"\ngroups = [\"main\", \"dev\"]\noptional = false\n",
+            "[[package]]\nname = \"b\"\nversion = \"1.0.0\"\ngroups = [\"test\"]\n",
+            "[[package]]\nname = \"c\"\nversion = \"1.0.0\"\ncategory = \"dev\"\ncategory = \"\"\n",
+            "[[package]]\nname = \"d\"\nversion = \"1.0.0\"\ncategory = \"main\"\noptional = true\n",
+            "[[package]]\nname = \"e\"\nversion = \"1.0.0\"\ngroups = [\"custom\"]\n",
+        );
+        assert_eq!(
+            scope_of("poetry.lock", poetry, "a"),
+            Some(DependencyScope::Prod)
+        );
+        assert_eq!(
+            scope_of("poetry.lock", poetry, "b"),
+            Some(DependencyScope::Test)
+        );
+        assert_eq!(
+            scope_of("poetry.lock", poetry, "c"),
+            Some(DependencyScope::Dev)
+        );
+        assert_eq!(
+            scope_of("poetry.lock", poetry, "d"),
+            Some(DependencyScope::Optional)
+        );
+        assert_eq!(scope_of("poetry.lock", poetry, "e"), None);
+
+        assert_eq!(
+            scope_of("requirements.txt", "flask==3.0.0\n", "flask"),
+            Some(DependencyScope::Prod)
+        );
+        assert_eq!(
+            scope_of("requirements-dev.txt", "ruff==0.5.0\n", "ruff"),
+            Some(DependencyScope::Dev)
+        );
+        assert_eq!(
+            scope_of("requirements-test.txt", "pytest==8.0.0\n", "pytest"),
+            Some(DependencyScope::Test)
+        );
+
+        let pom = concat!(
+            "<project><dependencies>",
+            "<dependency><groupId>g</groupId><artifactId>prod-a</artifactId><version>1.0</version></dependency>",
+            "<dependency><groupId>g</groupId><artifactId>test-a</artifactId><version>1.0</version><scope>test</scope></dependency>",
+            "<dependency><groupId>g</groupId><artifactId>opt-a</artifactId><version>1.0</version><optional>true</optional></dependency>",
+            "</dependencies></project>",
+        );
+        assert_eq!(
+            scope_of("pom.xml", pom, "prod-a"),
+            Some(DependencyScope::Prod)
+        );
+        assert_eq!(
+            scope_of("pom.xml", pom, "test-a"),
+            Some(DependencyScope::Test)
+        );
+        assert_eq!(
+            scope_of("pom.xml", pom, "opt-a"),
+            Some(DependencyScope::Optional)
+        );
+
+        let gradle = concat!(
+            "implementation(\"org.a:impl-lib:1.0.0\")\n",
+            "testImplementation(\"org.a:test-lib:1.0.0\")\n",
+            "customCfg(\"org.a:other-lib:1.0.0\")\n",
+        );
+        assert_eq!(
+            scope_of("build.gradle.kts", gradle, "impl-lib"),
+            Some(DependencyScope::Prod)
+        );
+        assert_eq!(
+            scope_of("build.gradle.kts", gradle, "test-lib"),
+            Some(DependencyScope::Test)
+        );
+        assert_eq!(scope_of("build.gradle.kts", gradle, "other-lib"), None);
+
+        let conan = "[requires]\nzlib/1.3.1\n[unclosed/1.0\n[tool_requires]\ncmake/3.29.0\n[test_requires]\ngtest/1.14.0\n[generators]\nCMakeDeps\n";
+        assert_eq!(
+            scope_of("conanfile.txt", conan, "zlib"),
+            Some(DependencyScope::Prod)
+        );
+        assert_eq!(
+            scope_of("conanfile.txt", conan, "[unclosed"),
+            Some(DependencyScope::Prod)
+        );
+        assert_eq!(
+            scope_of("conanfile.txt", conan, "cmake"),
+            Some(DependencyScope::Dev)
+        );
+        assert_eq!(
+            scope_of("conanfile.txt", conan, "gtest"),
+            Some(DependencyScope::Test)
+        );
+
+        let cargo = "version = 3\n\n[[package]]\nname = \"serde\"\nversion = \"1.0.0\"\n";
+        assert_eq!(scope_of("Cargo.lock", cargo, "serde"), None);
+    }
+
+    #[test]
+    fn dependency_scopes_propagate_transitively_and_merge_in_sbom() {
+        let pnpm = concat!(
+            "importers:\n",
+            "  .:\n",
+            "    dependencies:\n",
+            "      prod-pkg:\n",
+            "        version: 1.0.0\n",
+            "    devDependencies:\n",
+            "      dev-pkg:\n",
+            "        version: 1.0.0\n",
+            "    optionalDependencies:\n",
+            "      opt-pkg:\n",
+            "        version: 1.0.0\n",
+            "packages:\n",
+            "  /prod-pkg@1.0.0:\n",
+            "    dependencies:\n",
+            "      shared: 1.0.0\n",
+            "  /dev-pkg@1.0.0:\n",
+            "    dev: true\n",
+            "    dependencies:\n",
+            "      dev-child: 1.0.0\n",
+            "      shared: 1.0.0\n",
+            "  /dev-child@1.0.0: {}\n",
+            "  /opt-pkg@1.0.0:\n",
+            "    optional: true\n",
+            "  /shared@1.0.0: {}\n",
+        );
+        assert_eq!(
+            scope_of("pnpm-lock.yaml", pnpm, "prod-pkg"),
+            Some(DependencyScope::Prod)
+        );
+        assert_eq!(
+            scope_of("pnpm-lock.yaml", pnpm, "dev-pkg"),
+            Some(DependencyScope::Dev)
+        );
+        assert_eq!(
+            scope_of("pnpm-lock.yaml", pnpm, "dev-child"),
+            Some(DependencyScope::Dev)
+        );
+        assert_eq!(
+            scope_of("pnpm-lock.yaml", pnpm, "opt-pkg"),
+            Some(DependencyScope::Optional)
+        );
+        assert_eq!(
+            scope_of("pnpm-lock.yaml", pnpm, "shared"),
+            Some(DependencyScope::Prod)
+        );
+
+        let pnpm_flags = concat!(
+            "packages:\n",
+            "  /only-opt@1.0.0:\n",
+            "    optional: true\n",
+            "  /both-dev-opt@1.0.0:\n",
+            "    dev: true\n",
+            "    optional: true\n",
+            "  /false-flags@1.0.0:\n",
+            "    dev: false\n",
+            "    optional: false\n",
+        );
+        assert_eq!(
+            scope_of("pnpm-lock.yaml", pnpm_flags, "only-opt"),
+            Some(DependencyScope::Optional)
+        );
+        assert_eq!(
+            scope_of("pnpm-lock.yaml", pnpm_flags, "both-dev-opt"),
+            Some(DependencyScope::Dev)
+        );
+        assert_eq!(scope_of("pnpm-lock.yaml", pnpm_flags, "false-flags"), None);
+
+        let pnpm_quoted = concat!(
+            "importers:\n",
+            "  '.':\n",
+            "    optionalDependencies:\n",
+            "      q-opt:\n",
+            "        version: 1.0.0\n",
+            "packages:\n",
+            "  /q-opt@1.0.0: {}\n",
+        );
+        assert_eq!(
+            scope_of("pnpm-lock.yaml", pnpm_quoted, "q-opt"),
+            Some(DependencyScope::Optional)
+        );
+
+        let pnpm_dquote = concat!(
+            "importers:\n",
+            "  \".\":\n",
+            "    dependencies:\n",
+            "      dq-prod:\n",
+            "        version: 1.0.0\n",
+            "packages:\n",
+            "  /dq-prod@1.0.0: {}\n",
+        );
+        assert_eq!(
+            scope_of("pnpm-lock.yaml", pnpm_dquote, "dq-prod"),
+            Some(DependencyScope::Prod)
+        );
+    }
+
+    #[test]
+    fn bun_lock_scopes_and_dev_edge_isolation() {
+        let bun = r#"{"workspaces":{"":{"dependencies":{"bp":"1.0.0"},"devDependencies":{"bd":"1.0.0"},"optionalDependencies":{"bo":"1.0.0"}}},"packages":{"bp":["bp@1.0.0","",{"dependencies":{"bc":"1.0.0"},"devDependencies":{"should-not-edge":"1.0.0"}}],"bc":["bc@1.0.0",""],"bd":["bd@1.0.0",""],"bo":["bo@1.0.0",""],"should-not-edge":["should-not-edge@1.0.0",""]}}"#;
+        let bun_file = ScannedFile {
+            abs_path: PathBuf::from("bun.lock"),
+            rel_path: PathBuf::from("bun.lock"),
+            line_index: uirapia_core::LineIndex::new(bun),
+            content: bun.to_string(),
+        };
+        let bun_graph = parse_lockfile_graph(&bun_file);
+        assert!(
+            !bun_graph
+                .edges
+                .iter()
+                .any(|(p, c)| p == "bp" && c == "should-not-edge")
+        );
+        assert_eq!(scope_of("bun.lock", bun, "should-not-edge"), None);
+        assert_eq!(scope_of("bun.lock", bun, "bp"), Some(DependencyScope::Prod));
+        assert_eq!(scope_of("bun.lock", bun, "bc"), Some(DependencyScope::Prod));
+        assert_eq!(scope_of("bun.lock", bun, "bd"), Some(DependencyScope::Dev));
+        assert_eq!(
+            scope_of("bun.lock", bun, "bo"),
+            Some(DependencyScope::Optional)
+        );
+    }
+
+    #[test]
+    fn propagate_graph_dependency_scopes_enforces_exact_caps() {
+        let mk_graph = || {
+            let mk_dep = |name: &str| lockfiles::ParsedDependency {
+                name: name.to_string(),
+                osv_package: None,
+                version: "1.0.0".to_string(),
+                ecosystem: "npm",
+                pos: uirapia_core::SourcePosition::one(),
+                osv_eligibility: lockfiles::OsvQueryEligibility::UnknownOrigin,
+                registry_url: None,
+                extra_registry_urls: Vec::new(),
+                dependency_scope: None,
+            };
+            lockfiles::ParsedLockfile {
+                deps: vec![mk_dep("a"), mk_dep("b"), mk_dep("c")],
+                direct_roots: BTreeSet::new(),
+                edges: vec![
+                    ("a".to_string(), "b".to_string()),
+                    ("b".to_string(), "c".to_string()),
+                ],
+            }
+        };
+        let roots = vec![(DependencyScope::Prod, vec!["a".to_string()])];
+
+        let mut step_capped = mk_graph();
+        lockfiles::propagate_graph_dependency_scopes_with_caps(&mut step_capped, &roots, 10, 1);
+        assert_eq!(
+            step_capped.deps.first().and_then(|d| d.dependency_scope),
+            Some(DependencyScope::Prod)
+        );
+        assert_eq!(
+            step_capped.deps.get(1).and_then(|d| d.dependency_scope),
+            Some(DependencyScope::Prod)
+        );
+        assert_eq!(
+            step_capped.deps.get(2).and_then(|d| d.dependency_scope),
+            None
+        );
+
+        let mut node_capped = mk_graph();
+        lockfiles::propagate_graph_dependency_scopes_with_caps(&mut node_capped, &roots, 2, 10);
+        assert_eq!(
+            node_capped.deps.first().and_then(|d| d.dependency_scope),
+            Some(DependencyScope::Prod)
+        );
+        assert_eq!(
+            node_capped.deps.get(1).and_then(|d| d.dependency_scope),
+            Some(DependencyScope::Prod)
+        );
+        assert_eq!(
+            node_capped.deps.get(2).and_then(|d| d.dependency_scope),
+            None
+        );
+    }
+
+    #[test]
+    fn dependency_scopes_uv_propagation_and_sbom_merge() {
+        let uv = concat!(
+            "[[package]]\nname = \"app\"\nversion = \"0.1.0\"\nsource = { virtual = \".\" }\n",
+            "dependencies = [{ name = \"flask\" }]\n\n",
+            "[package.optional-dependencies]\nextra = [{ name = \"optlib\" }]\n\n",
+            "[package.dev-dependencies]\nlint = [{ name = \"ruff\" }]\ntest = [{ name = \"pytest\" }]\n\n",
+            "[[package]]\nname = \"flask\"\nversion = \"3.0.0\"\n",
+            "dependencies = [{ name = \"shared\" }]\n\n",
+            "[[package]]\nname = \"optlib\"\nversion = \"1.0.0\"\n\n",
+            "[[package]]\nname = \"ruff\"\nversion = \"0.5.0\"\n\n",
+            "[[package]]\nname = \"pytest\"\nversion = \"8.0.0\"\n",
+            "dependencies = [{ name = \"shared\" }]\n\n",
+            "[[package]]\nname = \"shared\"\nversion = \"1.0.0\"\n",
+        );
+        assert_eq!(
+            scope_of("uv.lock", uv, "flask"),
+            Some(DependencyScope::Prod)
+        );
+        assert_eq!(
+            scope_of("uv.lock", uv, "optlib"),
+            Some(DependencyScope::Optional)
+        );
+        assert_eq!(scope_of("uv.lock", uv, "ruff"), Some(DependencyScope::Dev));
+        assert_eq!(
+            scope_of("uv.lock", uv, "pytest"),
+            Some(DependencyScope::Test)
+        );
+        assert_eq!(
+            scope_of("uv.lock", uv, "shared"),
+            Some(DependencyScope::Prod)
+        );
+
+        let comp_file = ScannedFile {
+            abs_path: PathBuf::from("composer.lock"),
+            rel_path: PathBuf::from("composer.lock"),
+            line_index: uirapia_core::LineIndex::new(
+                r#"{"packages":[{"name":"acme/x","version":"1.0.0"}],"packages-dev":[{"name":"acme/y","version":"1.0.0"}]}"#,
+            ),
+            content: r#"{"packages":[{"name":"acme/x","version":"1.0.0"}],"packages-dev":[{"name":"acme/y","version":"1.0.0"}]}"#.to_string(),
+        };
+        let report = collect_lockfile_sbom_report(&[comp_file]);
+        assert_eq!(
+            report
+                .components
+                .iter()
+                .find(|c| c.name == "x")
+                .and_then(|c| c.dependency_scope),
+            Some(DependencyScope::Prod)
+        );
+        assert_eq!(
+            report
+                .components
+                .iter()
+                .find(|c| c.name == "y")
+                .and_then(|c| c.dependency_scope),
+            Some(DependencyScope::Dev)
+        );
     }
 }

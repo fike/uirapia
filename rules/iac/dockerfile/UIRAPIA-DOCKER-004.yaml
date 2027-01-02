@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-DOCKER-004
+license: Apache-2.0
+engine: iac
+languages:
+  - dockerfile
+severity: high
+confidence: high
+cwe: CWE-829
+owasp: "A08:2021"
+message: "Dockerfile downloads unverified remote content via `ADD` without `--checksum=` or pipes `curl`/`wget` directly into a shell."
+remediation: "Use `COPY` or `ADD --checksum=sha256:...`, and verify downloaded scripts with SHA-256 before executing."
+references:
+  - "https://cwe.mitre.org/data/definitions/829.html"

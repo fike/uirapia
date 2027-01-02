@@ -1,8 +1,8 @@
-# Built-in Detection Rules Catalog (61 Rules)
+# Built-in Detection Rules Catalog (63 Rules)
 
 <!-- SPDX-License-Identifier: Apache-2.0 -->
 
-Run `uirapia rules` (with optional `--engine <sast|secrets|sca|iac>`, `--severity <info|low|medium|high|critical>`, `--language <LANG>`, or `--format json`), or inspect a single rule with `uirapia rules explain <RULE_ID>`, to browse all `61` built-in rules (`39` in `v0.1.0`, `10` Kubernetes/Helm/Terraform IaC rules in [ADR 0005](../adr/0005-zero-alloc-k8s-helm-terraform-iac.md), `3` OCI Container Image posture rules in [ADR 0008](../adr/0008-streaming-oci-container-image-inspection.md), `4` Sumex pipeline security rules, `2` Rust TLS & cryptography rules, and `3` GitHub Actions hardening rules). To add organization-specific `Tree-sitter` YAML SAST rules, see [Custom YAML SAST Rules & Zero-Trust Plugins](../how-to/custom-rules-and-plugins.md).
+Run `uirapia rules` (with optional `--engine <sast|secrets|sca|iac>`, `--severity <info|low|medium|high|critical>`, `--language <LANG>`, or `--format json`), or inspect a single rule with `uirapia rules explain <RULE_ID>`, to browse all `63` built-in rules (`39` in `v0.1.0`, `10` Kubernetes/Helm/Terraform IaC rules in [ADR 0005](../adr/0005-zero-alloc-k8s-helm-terraform-iac.md), `3` OCI Container Image posture rules in [ADR 0008](../adr/0008-streaming-oci-container-image-inspection.md), `4` Sumex pipeline security rules, `2` Rust TLS & cryptography rules, `3` GitHub Actions hardening rules, and `2` Dockerfile hardening rules). To add organization-specific `Tree-sitter` YAML SAST rules, see [Custom YAML SAST Rules & Zero-Trust Plugins](../how-to/custom-rules-and-plugins.md).
 
 > **New to reading rule tables?** **Default Severity** (`info`..`critical`) estimates impact if exploited, while **Primary CWE** labels the standard MITRE weakness category (see [Essential AppSec Terms](../explanation/appsec-concepts-and-glossary.md#03-essential-appsec-terms-you-will-see-in-scan-output)). Run `uirapia rules explain <RULE_ID>` offline for remediation steps, or follow the [Reading & Fixing Findings Tutorial](../tutorials/reading-and-fixing-findings.md).
 
@@ -55,7 +55,7 @@ Run `uirapia rules` (with optional `--engine <sast|secrets|sca|iac>`, `--severit
 | :--- | :--- | :--- | :--- |
 | `UIRAPIA-SCA-001` | Advisory-driven (`low`–`critical`) | `CWE-1395` (+ advisory `CWE`) | Locked dependency version falls within an affected multi-branch `OSV` range (`introduced`/`fixed`/`last_affected`/`limit`, or legacy `< fixed_version`) in the built-in or synced `OSV.dev` catalog, enriched with `reachable` (`true` direct, `null` transitive via imported parent, `false` not directly imported), `epss`, `epss_percentile`, and `kev` across 16 lockfile/manifest formats plus `apk`/`dpkg` container databases. |
 
-## 4. IaC, CI/CD, Cloud & Agentic Security (`uirapia-iac` — 27 Rules)
+## 4. IaC, CI/CD, Cloud & Agentic Security (`uirapia-iac` — 29 Rules)
 
 | Rule ID | Target | Default Severity | Primary CWE | Summary |
 | :--- | :--- | :--- | :--- | :--- |
@@ -69,6 +69,8 @@ Run `uirapia rules` (with optional `--engine <sast|secrets|sca|iac>`, `--severit
 | `UIRAPIA-GHA-005` | `.github/workflows/*.yml` | `medium` | `CWE-522` | `actions/checkout` on an untrusted workflow trigger omits `persist-credentials: false`. |
 | `UIRAPIA-DOCKER-001` | `Dockerfile*` | `high` | `CWE-295` | Dockerfile disables TLS verification or configures plaintext HTTP package registries. |
 | `UIRAPIA-DOCKER-002` | `Dockerfile*` | `medium` | `CWE-250` | Final stage of Dockerfile explicitly runs container as `USER root` or `USER 0`. |
+| `UIRAPIA-DOCKER-003` | `Dockerfile*` | `medium` | `CWE-829` | `FROM` base image uses `:latest` or omits an immutable version tag or `@sha256:` digest (exempting `scratch`, `ARG` refs, and prior stage aliases). |
+| `UIRAPIA-DOCKER-004` | `Dockerfile*` | `high` | `CWE-829` | Remote `ADD http(s)://`/`ftp://` without `--checksum=` or unverified `curl`/`wget ... \| sh` pipe-to-shell inside `RUN`. |
 | `UIRAPIA-K8S-001` | Kubernetes / Helm YAML | `critical` | `CWE-250` | Workload enables `privileged: true` or dangerous Linux capabilities (`SYS_ADMIN`, `ALL`, `NET_ADMIN`, `SYS_PTRACE`, `SYS_MODULE`). |
 | `UIRAPIA-K8S-002` | Kubernetes / Helm YAML | `high` | `CWE-250` | Workload enables `hostNetwork`/`hostPID`/`hostIPC` or mounts sensitive `hostPath` (`/` / `/etc` / `/proc` / container sockets). |
 | `UIRAPIA-K8S-003` | Kubernetes / Helm YAML | `medium` | `CWE-250` | Workload `securityContext` sets `runAsUser: 0`, `runAsNonRoot: false`, or `allowPrivilegeEscalation: true`. |
@@ -91,7 +93,7 @@ Run `uirapia rules` (with optional `--engine <sast|secrets|sca|iac>`, `--severit
 
 ![Deterministic Multi-Domain Attack-Chain Correlation Example](../assets/attack-chain-example.svg)
 
-Post-VEX correlation patterns ([ADR 0018](../adr/0018-deterministic-multi-domain-attack-chain-correlation.md)) are **not** counted in the `61` single-engine detection rules table above, because they synthesize cross-domain chains over already-detected active findings without mutating severities or fingerprints. Inspect any pattern via `uirapia rules explain <PATTERN_ID>` or MCP `uirapia_explain_rule`:
+Post-VEX correlation patterns ([ADR 0018](../adr/0018-deterministic-multi-domain-attack-chain-correlation.md)) are **not** counted in the `63` single-engine detection rules table above, because they synthesize cross-domain chains over already-detected active findings without mutating severities or fingerprints. Inspect any pattern via `uirapia rules explain <PATTERN_ID>` or MCP `uirapia_explain_rule`:
 
 - **`UIRAPIA-CHAIN-001`** (`iac`, `high`/`critical`, `CWE-284`, `A05:2021`): Exposed/Privileged Infrastructure -> Application/Dependency Exploitation.
 - **`UIRAPIA-CHAIN-002`** (`iac`, `high`/`critical`, `CWE-74`, `LLM01:2025`): Agent / MCP Surface -> Application Sink or Credential Pivot.

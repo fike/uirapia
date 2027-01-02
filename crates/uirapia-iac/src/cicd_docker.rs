@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Security checks for `GitHub` Actions workflows (`UIRAPIA-GHA-001`..`UIRAPIA-GHA-005`)
-//! and `Dockerfile`s (`UIRAPIA-DOCKER-001`, `UIRAPIA-DOCKER-002`).
+//! and `Dockerfile`s (`UIRAPIA-DOCKER-001`..`UIRAPIA-DOCKER-004`).
 
 use uirapia_core::{
     Confidence, CweId, EngineKind, Finding, ScannedFile, Severity, SourcePosition,
@@ -17,6 +17,8 @@ pub const RULE_GHA_EXCESSIVE_PERMISSIONS: &str = "UIRAPIA-GHA-004";
 pub const RULE_GHA_PERSIST_CREDENTIALS: &str = "UIRAPIA-GHA-005";
 pub const RULE_DOCKER_TLS_BYPASS: &str = "UIRAPIA-DOCKER-001";
 pub const RULE_DOCKER_ROOT_USER: &str = "UIRAPIA-DOCKER-002";
+pub const RULE_DOCKER_UNPINNED_BASE_IMAGE: &str = "UIRAPIA-DOCKER-003";
+pub const RULE_DOCKER_UNSAFE_FETCH: &str = "UIRAPIA-DOCKER-004";
 
 pub(crate) fn is_github_workflow_file(file: &ScannedFile) -> bool {
     (has_ext_ascii_ci(file, "yml") || has_ext_ascii_ci(file, "yaml"))
@@ -835,23 +837,176 @@ fn detect_dockerfile_tls_bypass(line: &str) -> Option<&'static str> {
     None
 }
 
-fn parse_from_stage_scope<'a>(
-    mut tokens: impl Iterator<Item = &'a str>,
+fn parse_from_directive<'a>(
+    tokens: impl Iterator<Item = &'a str>,
     stage_idx: usize,
-) -> String {
-    let mut stage_alias: Option<&str> = None;
-    while let Some(tok) = tokens.next() {
-        if tok.eq_ignore_ascii_case("AS")
-            && let Some(alias) = tokens.next()
+) -> (Option<&'a str>, Option<&'a str>, String) {
+    let mut base_image: Option<&'a str> = None;
+    let mut stage_alias: Option<&'a str> = None;
+    let mut iter = tokens.peekable();
+    while let Some(tok) = iter.next() {
+        if base_image.is_none() {
+            if tok.starts_with("--") {
+                continue;
+            }
+            base_image = Some(tok);
+        } else if tok.eq_ignore_ascii_case("AS")
+            && let Some(alias) = iter.next()
         {
             stage_alias = Some(alias);
             break;
         }
     }
-    stage_alias.map_or_else(
+    let scope = stage_alias.map_or_else(
         || format!("stage:{stage_idx}"),
         |alias| format!("stage:{alias}"),
-    )
+    );
+    (base_image, stage_alias, scope)
+}
+
+fn detect_dockerfile_unpinned_from(
+    image: &str,
+    declared_stages: &[String],
+) -> Option<&'static str> {
+    if image.ends_with('@') {
+        return Some("omits a digest value after `@`");
+    }
+    if image.eq_ignore_ascii_case("scratch")
+        || image.starts_with('$')
+        || image.contains("${")
+        || declared_stages
+            .iter()
+            .any(|s| s.eq_ignore_ascii_case(image))
+        || image.contains('@')
+    {
+        return None;
+    }
+    let tail = image.rsplit('/').next().unwrap_or(image);
+    match tail.split_once(':') {
+        None => Some("omits an immutable image tag or digest"),
+        Some((_, tag)) if tag.is_empty() || tag.eq_ignore_ascii_case("latest") => Some(
+            "references mutable `:latest` tag instead of an immutable version tag or `@sha256:` digest",
+        ),
+        Some(_) => None,
+    }
+}
+
+fn skip_leading_docker_flags(rest: &str) -> (bool, &str) {
+    let mut has_checksum = false;
+    let mut trimmed = rest.trim_start();
+    while trimmed.starts_with("--") {
+        let end = trimmed.find(char::is_whitespace).unwrap_or(trimmed.len());
+        let flag = trimmed.get(..end).unwrap_or("");
+        if let Some(val) = flag.strip_prefix("--checksum=")
+            && !val.is_empty()
+        {
+            has_checksum = true;
+        }
+        trimmed = trimmed.get(end..).unwrap_or("").trim_start();
+    }
+    (has_checksum, trimmed)
+}
+
+fn is_remote_fetch_url(tok: &str) -> bool {
+    let clean = tok.trim_matches(['"', '\'']);
+    starts_with_ascii_ci(clean, "http://")
+        || starts_with_ascii_ci(clean, "https://")
+        || starts_with_ascii_ci(clean, "ftp://")
+}
+
+fn detect_dockerfile_unsafe_add(trimmed: &str) -> Option<&'static str> {
+    let first_kw = trimmed.split_whitespace().next()?;
+    if !first_kw.eq_ignore_ascii_case("ADD") {
+        return None;
+    }
+    let rest = trimmed.get(first_kw.len()..)?;
+    let (has_checksum, after_flags) = skip_leading_docker_flags(rest);
+    if has_checksum {
+        return None;
+    }
+    let has_remote_src = if after_flags.starts_with('[') {
+        let elems: Vec<String> = serde_json::from_str(after_flags).ok()?;
+        let sources = elems.get(..elems.len().checked_sub(1)?)?;
+        sources.iter().any(|s| is_remote_fetch_url(s))
+    } else {
+        let toks: Vec<&str> = after_flags.split_whitespace().collect();
+        let sources = toks.get(..toks.len().checked_sub(1)?)?;
+        sources.iter().any(|s| is_remote_fetch_url(s))
+    };
+    has_remote_src.then_some("downloads unverified remote content via `ADD` without `--checksum=`")
+}
+
+fn split_shell_compound(cmd: &str) -> Vec<&str> {
+    cmd.split(';')
+        .flat_map(|s| s.split("&&"))
+        .flat_map(|s| s.split("||"))
+        .collect()
+}
+
+fn first_shell_cmd_basename(seg: &str) -> Option<String> {
+    for raw_tok in seg.split_whitespace() {
+        let tok = raw_tok.trim_matches(['"', '\'', '(', ')']);
+        if tok.is_empty() || tok.contains('=') && !tok.starts_with('/') {
+            continue;
+        }
+        let base = tok.rsplit('/').next().unwrap_or(tok).to_ascii_lowercase();
+        if matches!(base.as_str(), "sudo" | "env") {
+            continue;
+        }
+        return Some(base);
+    }
+    None
+}
+
+fn is_shell_interpreter(base: &str) -> bool {
+    matches!(base, "sh" | "bash" | "ash" | "dash" | "zsh" | "ksh")
+}
+
+fn has_process_sub_fetch(seg: &str) -> bool {
+    let lower = seg.to_ascii_lowercase();
+    let Some(base) = first_shell_cmd_basename(seg) else {
+        return false;
+    };
+    is_shell_interpreter(&base) && (lower.contains("<(curl") || lower.contains("<(wget"))
+}
+
+fn detect_dockerfile_pipe_to_shell(trimmed: &str) -> Option<&'static str> {
+    let first_kw = trimmed.split_whitespace().next()?;
+    if !first_kw.eq_ignore_ascii_case("RUN") {
+        return None;
+    }
+    let rest = trimmed.get(first_kw.len()..)?;
+    let (_, after_flags) = skip_leading_docker_flags(rest);
+    let owned_exec;
+    let shell_cmd = if after_flags.starts_with('[') {
+        let elems: Vec<String> = serde_json::from_str(after_flags).ok()?;
+        let c_idx = elems.iter().position(|e| e == "-c")?;
+        owned_exec = elems.get(c_idx + 1)?.clone();
+        owned_exec.as_str()
+    } else {
+        after_flags
+    };
+    for compound in split_shell_compound(shell_cmd) {
+        if has_process_sub_fetch(compound) {
+            return Some(
+                "pipes unverified remote download (`curl`/`wget`) directly into a shell interpreter",
+            );
+        }
+        let mut saw_fetcher = false;
+        for stage in compound.split('|') {
+            let Some(base) = first_shell_cmd_basename(stage) else {
+                continue;
+            };
+            if matches!(base.as_str(), "curl" | "wget") {
+                saw_fetcher = true;
+            } else if saw_fetcher && is_shell_interpreter(&base) {
+                return Some(
+                    "pipes unverified remote download (`curl`/`wget`) directly into a shell interpreter",
+                );
+            }
+        }
+    }
+    None
 }
 
 struct DockerfileFindingSpec<'a> {
@@ -897,10 +1052,41 @@ fn build_dockerfile_finding(
     finding
 }
 
+fn emit_dockerfile_final_root_user(
+    file: &ScannedFile,
+    rel: &str,
+    last_user: Option<(usize, String, String)>,
+    findings: &mut Vec<Finding>,
+) {
+    if let Some((line_no, user_name, stage_scope)) = last_user
+        && (user_name.eq_ignore_ascii_case("root") || user_name == "0")
+    {
+        findings.push(build_dockerfile_finding(
+            file,
+            rel,
+            DockerfileFindingSpec {
+                rule_id: RULE_DOCKER_ROOT_USER,
+                severity: Severity::Medium,
+                cwe_num: 250,
+                owasp: "A05:2021",
+                line_no,
+                message: format!(
+                    "Final `USER` directive in Dockerfile explicitly runs container as privileged `{user_name}`."
+                ),
+                remediation: "Create a dedicated unprivileged user (`USER nonroot` or `USER 65532:65532`) for the final runtime stage.",
+                v1_token: &format!("{line_no}:{user_name}"),
+                stage_scope: &stage_scope,
+                v2_token: &format!("USER {user_name}"),
+            },
+        ));
+    }
+}
+
 pub(crate) fn scan_dockerfile(file: &ScannedFile) -> Vec<Finding> {
     let mut findings = Vec::new();
     let mut stage_idx: usize = 0;
     let mut current_stage = "stage:0".to_string();
+    let mut declared_stages: Vec<String> = Vec::new();
     let mut last_user: Option<(usize, String, String)> = None;
     let rel = file.rel_path_str();
 
@@ -925,12 +1111,57 @@ pub(crate) fn scan_dockerfile(file: &ScannedFile) -> Vec<Finding> {
             ));
         }
 
+        if let Some(reason) = detect_dockerfile_unsafe_add(trimmed)
+            .or_else(|| detect_dockerfile_pipe_to_shell(trimmed))
+        {
+            findings.push(build_dockerfile_finding(
+                file,
+                &rel,
+                DockerfileFindingSpec {
+                    rule_id: RULE_DOCKER_UNSAFE_FETCH,
+                    severity: Severity::High,
+                    cwe_num: 829,
+                    owasp: "A08:2021",
+                    line_no,
+                    message: format!("Dockerfile {reason}."),
+                    remediation: "Use `COPY` or `ADD --checksum=sha256:...` for artifacts, and download scripts to a file to verify SHA-256 checksums before executing.",
+                    v1_token: &format!("{line_no}:{reason}"),
+                    stage_scope: &current_stage,
+                    v2_token: trimmed,
+                },
+            ));
+        }
+
         let mut tokens = trimmed.split_whitespace();
         let first_kw = tokens.next();
         if first_kw.is_some_and(|kw| kw.eq_ignore_ascii_case("FROM")) {
             stage_idx += 1;
-            current_stage = parse_from_stage_scope(tokens, stage_idx);
+            let (base_image, stage_alias, scope) = parse_from_directive(tokens, stage_idx);
+            current_stage = scope;
             last_user = None;
+            if let Some(img) = base_image
+                && let Some(reason) = detect_dockerfile_unpinned_from(img, &declared_stages)
+            {
+                findings.push(build_dockerfile_finding(
+                    file,
+                    &rel,
+                    DockerfileFindingSpec {
+                        rule_id: RULE_DOCKER_UNPINNED_BASE_IMAGE,
+                        severity: Severity::Medium,
+                        cwe_num: 829,
+                        owasp: "A08:2021",
+                        line_no,
+                        message: format!("Base image `{img}` {reason}."),
+                        remediation: "Pin `FROM` base images to an explicit version tag and `@sha256:<64-hex-digest>`.",
+                        v1_token: &format!("{line_no}:{img}"),
+                        stage_scope: &current_stage,
+                        v2_token: trimmed,
+                    },
+                ));
+            }
+            if let Some(alias) = stage_alias {
+                declared_stages.push(alias.to_string());
+            }
         } else if first_kw.is_some_and(|kw| kw.eq_ignore_ascii_case("USER"))
             && let Some(user_arg) = tokens.next()
         {
@@ -940,28 +1171,14 @@ pub(crate) fn scan_dockerfile(file: &ScannedFile) -> Vec<Finding> {
         }
     }
 
-    if let Some((line_no, user_name, stage_scope)) = last_user
-        && (user_name.eq_ignore_ascii_case("root") || user_name == "0")
-    {
-        findings.push(build_dockerfile_finding(
-            file,
-            &rel,
-            DockerfileFindingSpec {
-                rule_id: RULE_DOCKER_ROOT_USER,
-                severity: Severity::Medium,
-                cwe_num: 250,
-                owasp: "A05:2021",
-                line_no,
-                message: format!(
-                    "Final `USER` directive in Dockerfile explicitly runs container as privileged `{user_name}`."
-                ),
-                remediation: "Create a dedicated unprivileged user (`USER nonroot` or `USER 65532:65532`) for the final runtime stage.",
-                v1_token: &format!("{line_no}:{user_name}"),
-                stage_scope: &stage_scope,
-                v2_token: &format!("USER {user_name}"),
-            },
-        ));
-    }
+    emit_dockerfile_final_root_user(file, &rel, last_user, &mut findings);
+    findings.sort_by(|a, b| {
+        (a.start.line.get(), a.start.column.get(), a.rule_id.as_str()).cmp(&(
+            b.start.line.get(),
+            b.start.column.get(),
+            b.rule_id.as_str(),
+        ))
+    });
     disambiguate_v2_fingerprints(&mut findings);
     findings
 }
@@ -1505,5 +1722,96 @@ jobs:
             1,
             "indent+1 line must exit run block: {run_hits:?}"
         );
+    }
+
+    #[test]
+    fn docker_003_flags_unpinned_and_latest_while_exempting_safe_bases() {
+        let bad = "\
+FROM --platform=linux/amd64 alpine:latest AS a
+FROM ubuntu:LATEST
+FROM registry.corp:5000/app
+FROM alpine:
+FROM alpine:3.21@
+FROM alpine:3.21@sha256:0123456789abcdef AS builder
+FROM builder
+FROM scratch
+FROM ${BASE_IMAGE}
+FROM $DYNAMIC_IMG
+FROM alpine:3.20
+USER 65532:65532
+";
+        let hits = scan_df(bad);
+        let d3: Vec<(usize, Option<&str>, Option<&str>)> = hits
+            .iter()
+            .filter(|f| f.rule_id == RULE_DOCKER_UNPINNED_BASE_IMAGE)
+            .map(|f| (f.start.line.get(), f.owasp.as_deref(), f.scope.as_deref()))
+            .collect();
+        assert_eq!(
+            d3,
+            vec![
+                (1, Some("A08:2021"), Some("stage:a")),
+                (2, Some("A08:2021"), Some("stage:2")),
+                (3, Some("A08:2021"), Some("stage:3")),
+                (4, Some("A08:2021"), Some("stage:4")),
+                (5, Some("A08:2021"), Some("stage:5")),
+            ],
+            "got: {hits:?}"
+        );
+    }
+
+    #[test]
+    fn docker_004_flags_remote_add_and_pipe_to_shell_without_false_positives() {
+        let bad = "\
+FROM alpine:3.20
+ADD https://example.invalid/app.tar.gz /app/
+ADD --chown=1000:1000 http://example.invalid/a.tgz /app/
+ADD [\"ftp://example.invalid/b.tgz\", \"/app/\"]
+RUN curl -fsSL https://example.invalid/install.sh | sh
+RUN wget -qO- https://example.invalid/i.sh | sudo /bin/bash
+RUN echo prep; env FOO=1 curl -s https://example.invalid/x.sh || echo ok && bash <(curl -s https://example.invalid/y.sh)
+RUN [\"sh\", \"-c\", \"curl -s https://example.invalid/z.sh | ash\"]
+RUN \"\" curl -s https://example.invalid/q.sh | /opt/a=b/sh
+RUN curl -s https://example.invalid/api.json | jq .id
+";
+        let hits = scan_df(bad);
+        let d4: Vec<(usize, Option<&str>)> = hits
+            .iter()
+            .filter(|f| f.rule_id == RULE_DOCKER_UNSAFE_FETCH)
+            .map(|f| (f.start.line.get(), f.owasp.as_deref()))
+            .collect();
+        assert_eq!(
+            d4,
+            vec![
+                (2, Some("A08:2021")),
+                (3, Some("A08:2021")),
+                (4, Some("A08:2021")),
+                (5, Some("A08:2021")),
+                (6, Some("A08:2021")),
+                (7, Some("A08:2021")),
+                (8, Some("A08:2021")),
+                (9, Some("A08:2021")),
+            ],
+            "got: {hits:?}"
+        );
+
+        let safe = "\
+FROM alpine:3.20
+COPY app.tar.gz /app/
+ADD app.tar.gz /app/
+ADD [\"local.tar.gz\", \"/app/\"]
+ADD --checksum=sha256:0123456789abcdef https://example.invalid/a.tgz /app/
+ADD --checksum= https://example.invalid/b.tgz /app/
+ADD https://example.invalid/only-one-arg
+RUN --mount=type=cache,target=/var/cache/apk curl -fsSL https://example.invalid/install.sh -o install.sh && echo \"0123  install.sh\" | sha256sum -c - && sh install.sh
+RUN [\"echo\", \"safe\"]
+";
+        let safe_hits = scan_df(safe);
+        let safe_d4: Vec<usize> = safe_hits
+            .iter()
+            .filter(|f| f.rule_id == RULE_DOCKER_UNSAFE_FETCH)
+            .map(|f| f.start.line.get())
+            .collect();
+        // Empty `--checksum=` still flags line 6; all other lines remain clean.
+        assert_eq!(safe_d4, vec![6], "got: {safe_hits:?}");
     }
 }

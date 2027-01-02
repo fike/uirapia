@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: Apache-2.0
+FROM alpine:3.21@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef AS builder
+COPY app.tar.gz /app/
+ADD --checksum=sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef https://example.invalid/pkg.tar.gz /tmp/
+RUN curl -fsSL https://example.invalid/install.sh -o install.sh && echo "0123456789abcdef  install.sh" | sha256sum -c - && sh install.sh
+FROM builder
+USER 65532:65532
+FROM scratch

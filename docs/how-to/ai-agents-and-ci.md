@@ -142,7 +142,7 @@ In the `--print-logs` output, confirm `message="mcp connected" server=uirapia to
 
 `uirapia lsp` implements Language Server Protocol **3.17** (`TextDocumentSyncOptions`) over `Content-Length`-framed `stdio` using UTF-16 code-unit columns:
 
-- **Incremental Sync & `didSave`:** Handles `textDocument/didOpen`, incremental ranged `textDocument/didChange`, `textDocument/didSave` (`includeText: true`), and `textDocument/didClose`.
+- **Incremental Sync, `didSave` & Hover:** Handles `textDocument/didOpen`, incremental ranged `textDocument/didChange`, `textDocument/didSave` (`includeText: true`), `textDocument/didClose`, and `textDocument/hover` (`hoverProvider: true`, rendering sanitized Markdown with `CWE`, `OWASP`, `SSVC v2.1`/`BOD 26-04` SLA, SCA/VEX context, attack chains, and remediation directly from cached diagnostics).
 - **Cached Config & Custom Rules:** Caches resolved `uirapia.toml` settings and compiled YAML `Tree-sitter` rules across edits, reloading automatically when config or rule files change.
 - **Full Workspace Parity:** Honors `[scan].exclude`, `max_file_bytes` and `max_line_bytes` (clearing diagnostics and emitting `window/logMessage` skip warnings for non-excluded files), `[context]` (`SSVC v2.1` / `CISA BOD 26-04` SLA inline badges and diagnostic `data`), `[chains]` (single-file attack-chain correlation), `.uirapia-baseline.json` / `OpenVEX` suppressions (with `vex_provenance`), and single-lockfile SCA diagnostics.
 

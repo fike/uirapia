@@ -517,6 +517,28 @@ fn finding_to_sarif_result_with_chains(
 
 fn suppressed_to_sarif_result(item: &SuppressedFinding) -> SarifResult {
     let mut res = finding_to_sarif_result_with_chains(&item.finding, &HashMap::new());
+    let clean_just = sanitize_text_with_limit(&item.decision.note, SARIF_NOTE_MAX_CHARS);
+    if item.decision.authority == uirapia_core::VexAuthority::InlineSource {
+        let mut supp_props = serde_json::Map::new();
+        supp_props.insert(
+            "suppression_source".to_string(),
+            serde_json::json!("inline_comment"),
+        );
+        supp_props.insert(
+            "vex_provenance".to_string(),
+            serde_json::json!(item.decision.authority.provenance_label()),
+        );
+        if let Some(comment_line) = item.decision.statement_ordinal {
+            supp_props.insert("comment_line".to_string(), serde_json::json!(comment_line));
+        }
+        res.suppressions.push(serde_json::json!({
+            "kind": "inSource",
+            "status": "accepted",
+            "justification": clean_just,
+            "properties": supp_props
+        }));
+        return res;
+    }
     let vex_status = item
         .finding
         .vex_status
@@ -536,7 +558,6 @@ fn suppressed_to_sarif_result(item: &SuppressedFinding) -> SarifResult {
     {
         supp_props.insert("vex_justification".to_string(), serde_json::json!(vj));
     }
-    let clean_just = sanitize_text_with_limit(&item.decision.note, SARIF_NOTE_MAX_CHARS);
     res.suppressions.push(serde_json::json!({
         "kind": "external",
         "status": "accepted",
@@ -1664,6 +1685,65 @@ mod tests {
                 .pointer("/runs/0/results/0/suppressions/0/properties/vex_justification")
                 .and_then(serde_json::Value::as_str),
             Some("vulnerable_code_not_in_execute_path")
+        );
+    }
+
+    #[test]
+    fn sarif_exports_inline_suppressions_as_insource_and_sanitizes_note() {
+        let inline_finding = Finding::new(
+            "UIRAPIA-JS-001".to_string(),
+            EngineKind::Sast,
+            Severity::High,
+            Confidence::High,
+            "Dynamic eval".to_string(),
+            PathBuf::from("app.js"),
+            SourcePosition::from_1_based(2, 1),
+            "9".repeat(64),
+        );
+        let dirs = uirapia_core::parse_inline_suppressions(
+            "// uirapia:ignore UIRAPIA-JS-001 -- \x1b[31maudited sandbox\x1b[0m\neval(x);\n",
+        );
+        let (inline_active, inline_supp) =
+            uirapia_core::apply_inline_suppressions(vec![inline_finding], &dirs);
+        assert_eq!(inline_active.len(), 0);
+        let inline_log =
+            findings_to_sarif_with_suppressions(&inline_active, &inline_supp, &[], "0.5.0");
+        let inline_json = serde_json::to_value(&inline_log).unwrap_or(serde_json::Value::Null);
+        assert_eq!(
+            inline_json
+                .pointer("/runs/0/results/0/suppressions/0/kind")
+                .and_then(serde_json::Value::as_str),
+            Some("inSource")
+        );
+        assert_eq!(
+            inline_json
+                .pointer("/runs/0/results/0/suppressions/0/status")
+                .and_then(serde_json::Value::as_str),
+            Some("accepted")
+        );
+        assert_eq!(
+            inline_json
+                .pointer("/runs/0/results/0/suppressions/0/justification")
+                .and_then(serde_json::Value::as_str),
+            Some("audited sandbox")
+        );
+        assert_eq!(
+            inline_json
+                .pointer("/runs/0/results/0/suppressions/0/properties/suppression_source")
+                .and_then(serde_json::Value::as_str),
+            Some("inline_comment")
+        );
+        assert_eq!(
+            inline_json
+                .pointer("/runs/0/results/0/suppressions/0/properties/vex_provenance")
+                .and_then(serde_json::Value::as_str),
+            Some("in_source")
+        );
+        assert_eq!(
+            inline_json
+                .pointer("/runs/0/results/0/suppressions/0/properties/comment_line")
+                .and_then(serde_json::Value::as_u64),
+            Some(1)
         );
     }
 

@@ -103,6 +103,7 @@ pub(crate) const SCAN_KNOWN_FLAGS: &[&str] = &[
     "--baseline",
     "--vex",
     "--ignore-vendor-vex",
+    "--ignore-inline-suppressions",
     "--no-chains",
     "--advisory-db",
     "--require-fresh-advisories",
@@ -180,6 +181,7 @@ SCAN OPTIONS:
     --baseline <FILE>                             Suppress findings via .uirapia-baseline.json or OpenVEX JSON
     --vex <FILE_OR_DIR>                           Load OASIS CSAF 2.0, OpenVEX v0.2.0, or CycloneDX VEX (repeatable)
     --ignore-vendor-vex                           Validate --vex fail-closed while ignoring vendor/external VEX suppressions
+    --ignore-inline-suppressions                  Ignore in-source `uirapia:ignore` comments (strict CI mode)
     --no-chains                                   Disable deterministic multi-domain attack-chain correlation
     --advisory-db <FILE>                          Load additional SCA advisories from JSON <FILE>
     --require-fresh-advisories                    Fail closed (exit 2) if lockfiles lack a fresh advisory cache
@@ -207,6 +209,7 @@ OPTIONS:
     --baseline <FILE>          Suppress findings via .uirapia-baseline.json or OpenVEX JSON
     --vex <FILE_OR_DIR>        Load OASIS CSAF 2.0, OpenVEX v0.2.0, or CycloneDX VEX (repeatable)
     --ignore-vendor-vex        Validate --vex fail-closed while ignoring vendor/external VEX suppressions
+    --ignore-inline-suppressions Ignore in-source `uirapia:ignore` comments (strict CI mode)
     --no-chains                Disable deterministic multi-domain attack-chain correlation
     --advisory-db <FILE>       Load additional SCA advisories from JSON <FILE>
     --require-fresh-advisories Fail closed (exit 2) when lockfiles lack a fresh advisory cache
@@ -520,6 +523,11 @@ fn apply_scan_threshold_flag(
         "--ignore-vendor-vex" => {
             reject_inline_value(flag, inline)?;
             inv.vendor_vex_mode = scan_engine::VendorVexMode::Ignore;
+            Ok(true)
+        }
+        "--ignore-inline-suppressions" => {
+            reject_inline_value(flag, inline)?;
+            inv.ignore_inline_suppressions = scan_engine::InlineSuppressionMode::Ignore;
             Ok(true)
         }
         "--no-chains" => {
@@ -963,25 +971,32 @@ fn cmd_scan(args: &[String]) -> Result<ExitCode, CliError> {
         parsed.inv.fail_on_override,
         report.effective_fail_on_ssvc,
     );
+    let inline_suppressed = report.inline_suppressed_count();
+    let suppressed_label = if inline_suppressed > 0 {
+        format!(
+            "{} suppressed ({inline_suppressed} inline)",
+            report.suppressed_count
+        )
+    } else {
+        format!("{} suppressed", report.suppressed_count)
+    };
     if report.history_commits_scanned > 0
         || report.git_history_ran
         || (parsed.inv.git_history && report.git_history_skipped_note.is_none())
     {
         let _ = writeln!(
             io::stderr(),
-            "uirapia: scanned {} file(s) and {} commit(s) -> {} finding(s) ({blocking} >= {gate_label}, {} suppressed{skipped_suffix}{chain_suffix})",
+            "uirapia: scanned {} file(s) and {} commit(s) -> {} finding(s) ({blocking} >= {gate_label}, {suppressed_label}{skipped_suffix}{chain_suffix})",
             report.files_scanned,
             report.history_commits_scanned,
-            report.findings.len(),
-            report.suppressed_count
+            report.findings.len()
         );
     } else {
         let _ = writeln!(
             io::stderr(),
-            "uirapia: scanned {} file(s) -> {} finding(s) ({blocking} >= {gate_label}, {} suppressed{skipped_suffix}{chain_suffix})",
+            "uirapia: scanned {} file(s) -> {} finding(s) ({blocking} >= {gate_label}, {suppressed_label}{skipped_suffix}{chain_suffix})",
             report.files_scanned,
-            report.findings.len(),
-            report.suppressed_count
+            report.findings.len()
         );
     }
 

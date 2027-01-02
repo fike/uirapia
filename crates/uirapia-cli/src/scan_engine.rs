@@ -13,10 +13,10 @@ use uirapia_core::{
     DEFAULT_MAX_ADVISORY_AGE_HOURS, DEFAULT_MAX_ATTACK_CHAINS, Finding, GitHistoryMode,
     RuleMetadata, RulePolicyAudit, SbomComponent, SbomExternalReference, SbomReport, SbomService,
     ScanAdvisoriesStatus, ScannedFile, Severity, SsvcDecision, SuppressedFinding, UirapiaConfig,
-    VexAuthority, VexPolicy, WalkConfig, apply_rule_policy, apply_ssvc_assessment,
-    apply_ssvc_assessments, correlate_attack_chains, discover_workspace_candidates,
-    first_line_exceeding_bytes, load_scanned_file, sort_findings_deterministic,
-    validate_rule_policy_against_catalog,
+    VexAuthority, VexPolicy, WalkConfig, apply_inline_suppressions, apply_rule_policy,
+    apply_ssvc_assessment, apply_ssvc_assessments, correlate_attack_chains,
+    discover_workspace_candidates, first_line_exceeding_bytes, load_scanned_file,
+    parse_inline_suppressions, sort_findings_deterministic, validate_rule_policy_against_catalog,
 };
 use uirapia_iac::{
     AibomExtraction, extract_aibom_from_file, extract_aibom_from_weight_file,
@@ -88,6 +88,19 @@ impl VendorVexMode {
     }
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum InlineSuppressionMode {
+    #[default]
+    Honor,
+    Ignore,
+}
+
+impl InlineSuppressionMode {
+    pub(crate) const fn is_ignored(self) -> bool {
+        matches!(self, Self::Ignore)
+    }
+}
+
 /// Options controlling a full workspace or single-file scan.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct ScanInvocation {
@@ -109,6 +122,7 @@ pub(crate) struct ScanInvocation {
     pub(crate) max_advisory_age_hours: Option<u64>,
     pub(crate) max_line_bytes_override: Option<u64>,
     pub(crate) slow_files_ms: Option<u64>,
+    pub(crate) ignore_inline_suppressions: InlineSuppressionMode,
 }
 
 /// Relative path and offending line byte length for a file skipped by `max_line_bytes`.
@@ -148,6 +162,15 @@ pub(crate) struct ScanReport {
     pub(crate) skipped_long_line_files: Vec<SkippedLongLineFile>,
     pub(crate) slow_files: Vec<SlowFileTiming>,
     pub(crate) rule_policy_audit: RulePolicyAudit,
+}
+
+impl ScanReport {
+    pub(crate) fn inline_suppressed_count(&self) -> usize {
+        self.suppressed_findings
+            .iter()
+            .filter(|s| s.decision.authority == VexAuthority::InlineSource)
+            .count()
+    }
 }
 
 /// Output returned by [`generate_workspace_sbom`].
@@ -443,6 +466,7 @@ pub(crate) fn scrub_sbom_report(report: &mut SbomReport) {
 struct StreamAcc {
     files_scanned: usize,
     findings: Vec<Finding>,
+    inline_suppressed: Vec<SuppressedFinding>,
     sbom_report: SbomReport,
     aibom_extractions: Vec<(PathBuf, AibomExtraction)>,
     skipped_long_line_files: Vec<SkippedLongLineFile>,
@@ -487,6 +511,7 @@ struct StreamScanParams<'a> {
     collect_sbom: bool,
     custom_rules: &'a uirapia_sast::CustomRuleSet,
     diff_reachability_cfg: Option<&'a WalkConfig>,
+    ignore_inline_suppressions: bool,
 }
 
 struct ScanCandidateCtx<'a> {
@@ -496,6 +521,7 @@ struct ScanCandidateCtx<'a> {
     slow_files_ms: Option<u64>,
     collect_sbom: bool,
     custom_rules: &'a uirapia_sast::CustomRuleSet,
+    ignore_inline_suppressions: bool,
 }
 
 fn scan_non_sca_engines(
@@ -547,8 +573,15 @@ fn scan_candidate_into(
         return;
     }
     acc.files_scanned += 1;
-    acc.findings
-        .extend(scan_non_sca_engines(&file, ctx.custom_rules));
+    let local = scan_non_sca_engines(&file, ctx.custom_rules);
+    if ctx.ignore_inline_suppressions || local.is_empty() {
+        acc.findings.extend(local);
+    } else {
+        let directives = parse_inline_suppressions(&file.content);
+        let (active, suppressed) = apply_inline_suppressions(local, &directives);
+        acc.findings.extend(active);
+        acc.inline_suppressed.extend(suppressed);
+    }
     if ctx.collect_sbom {
         acc.aibom_extractions
             .push((file.rel_path.clone(), extract_aibom_from_file(&file)));
@@ -812,6 +845,7 @@ fn scan_source_paths(
         .reduce(StreamAcc::default, |mut left, mut right| {
             left.files_scanned += right.files_scanned;
             left.findings.append(&mut right.findings);
+            left.inline_suppressed.append(&mut right.inline_suppressed);
             left.aibom_extractions.append(&mut right.aibom_extractions);
             left.skipped_long_line_files
                 .append(&mut right.skipped_long_line_files);
@@ -828,6 +862,7 @@ fn stream_scan_candidates(params: StreamScanParams<'_>) -> Result<StreamAcc, Sca
         slow_files_ms: params.slow_files_ms,
         collect_sbom: params.collect_sbom,
         custom_rules: params.custom_rules,
+        ignore_inline_suppressions: params.ignore_inline_suppressions,
     };
     let mut lockfile_paths = Vec::new();
     let mut source_paths = Vec::with_capacity(params.candidate_paths.len());
@@ -887,6 +922,8 @@ fn stream_scan_candidates(params: StreamScanParams<'_>) -> Result<StreamAcc, Sca
 
     acc.files_scanned += lockfile_acc.files_scanned;
     acc.findings.append(&mut lockfile_acc.findings);
+    acc.inline_suppressed
+        .append(&mut lockfile_acc.inline_suppressed);
     acc.aibom_extractions
         .append(&mut lockfile_acc.aibom_extractions);
     acc.skipped_long_line_files
@@ -1100,6 +1137,62 @@ fn correlate_scan_chains(
     )
 }
 
+fn build_diff_reachability_cfg(inv: &ScanInvocation, prep: &PreparedTarget) -> Option<WalkConfig> {
+    inv.diff_ref.is_some().then(|| {
+        let mut cfg = WalkConfig::new();
+        cfg.max_file_bytes = prep.max_file_bytes;
+        cfg.exclude_prefixes = rebase_exclude_prefixes(
+            &prep.ws_root,
+            &prep.canonical_root,
+            &prep.repo_cfg.scan.exclude,
+        );
+        cfg
+    })
+}
+
+fn merge_inline_suppressions(
+    raw_inline_suppressed: Vec<SuppressedFinding>,
+    rules_cfg: &uirapia_core::RulesSectionConfig,
+    context: ContextSectionConfig,
+    finalized: &mut FinalizedFindings,
+) {
+    if raw_inline_suppressed.is_empty() {
+        return;
+    }
+    let mut seen_fps: HashSet<String> = finalized
+        .suppressed_findings
+        .iter()
+        .map(|s| s.finding.fingerprint.clone())
+        .collect();
+    let mut cleaned_inline = Vec::new();
+    for mut item in raw_inline_suppressed {
+        let (kept, _audit) = apply_rule_policy(vec![item.finding], rules_cfg);
+        let Some(mut finding) = kept.into_iter().next() else {
+            continue;
+        };
+        if let Some(snippet) = finding.snippet.as_mut() {
+            let _ = uirapia_secrets::scrub_secrets_in_place(snippet);
+        }
+        let _ = uirapia_secrets::scrub_secrets_in_place(&mut finding.message);
+        let _ = uirapia_secrets::scrub_secrets_in_place(&mut item.decision.note);
+        if seen_fps.insert(finding.fingerprint.clone()) {
+            let _ = apply_ssvc_assessment(&mut finding, context);
+            item.finding = finding;
+            cleaned_inline.push(item);
+        }
+    }
+    cleaned_inline.sort_by(|a, b| {
+        a.finding
+            .path
+            .cmp(&b.finding.path)
+            .then_with(|| a.finding.start.line.cmp(&b.finding.start.line))
+            .then_with(|| a.finding.start.column.cmp(&b.finding.start.column))
+            .then_with(|| a.finding.rule_id.cmp(&b.finding.rule_id))
+    });
+    finalized.suppressed_count += cleaned_inline.len();
+    finalized.suppressed_findings.extend(cleaned_inline);
+}
+
 /// Executes a single-pass parallel scan across SAST, Secrets, Reachable SCA, and `IaC`/`MCP`.
 pub(crate) fn execute_scan(inv: &ScanInvocation) -> Result<ScanReport, ScanError> {
     let prep = prepare_target(
@@ -1135,16 +1228,7 @@ pub(crate) fn execute_scan(inv: &ScanInvocation) -> Result<ScanReport, ScanError
         .map_err(|e| ScanError::ConfigOrInput(e.to_string()))?;
     let (advisories_status, preloaded_advisories) = evaluate_scan_advisories_gate(inv, &prep)?;
 
-    let diff_reach_cfg = inv.diff_ref.is_some().then(|| {
-        let mut cfg = WalkConfig::new();
-        cfg.max_file_bytes = prep.max_file_bytes;
-        cfg.exclude_prefixes = rebase_exclude_prefixes(
-            &prep.ws_root,
-            &prep.canonical_root,
-            &prep.repo_cfg.scan.exclude,
-        );
-        cfg
-    });
+    let diff_reach_cfg = build_diff_reachability_cfg(inv, &prep);
 
     let acc = stream_scan_candidates(StreamScanParams {
         canonical_root: &prep.canonical_root,
@@ -1157,11 +1241,13 @@ pub(crate) fn execute_scan(inv: &ScanInvocation) -> Result<ScanReport, ScanError
         collect_sbom: inv.collect_sbom,
         custom_rules: &custom_rules,
         diff_reachability_cfg: diff_reach_cfg.as_ref(),
+        ignore_inline_suppressions: inv.ignore_inline_suppressions.is_ignored(),
     })?;
     let files_scanned = acc.files_scanned;
     let skipped_long_line_files = acc.skipped_long_line_files;
     let slow_files = acc.slow_files;
     let mut all_findings = acc.findings;
+    let raw_inline_suppressed = acc.inline_suppressed;
     let (history_commits_scanned, history_findings, git_history_ran, git_history_skipped_note) =
         run_git_history_step(
             inv,
@@ -1181,6 +1267,12 @@ pub(crate) fn execute_scan(inv: &ScanInvocation) -> Result<ScanReport, ScanError
         inv.vendor_vex_mode,
         prep.repo_cfg.context,
     )?;
+    merge_inline_suppressions(
+        raw_inline_suppressed,
+        &prep.repo_cfg.rules,
+        prep.repo_cfg.context,
+        &mut finalized,
+    );
     let attack_chains =
         correlate_scan_chains(&mut finalized.findings, inv.chains_mode, &prep.repo_cfg);
 

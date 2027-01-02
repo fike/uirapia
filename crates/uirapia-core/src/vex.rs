@@ -239,6 +239,7 @@ pub enum VexAuthority {
     ExternalOpenVex,
     VendorCsaf,
     Local,
+    InlineSource,
 }
 
 impl VexAuthority {
@@ -250,6 +251,7 @@ impl VexAuthority {
             Self::ExternalOpenVex => "external_openvex",
             Self::VendorCsaf => "vendor_csaf",
             Self::Local => "local",
+            Self::InlineSource => "inline_source",
         }
     }
 
@@ -261,6 +263,7 @@ impl VexAuthority {
             Self::ExternalOpenVex => "external_openvex",
             Self::VendorCsaf => "vendor_csaf",
             Self::Local => "local_openvex",
+            Self::InlineSource => "in_source",
         }
     }
 
@@ -2186,6 +2189,9 @@ mod tests {
     #[test]
     fn vex_authority_labels_and_external_vendor_predicates_match_adr_0016() {
         assert_eq!(VexAuthority::Local.provenance_label(), "local_openvex");
+        assert_eq!(VexAuthority::InlineSource.as_str(), "inline_source");
+        assert_eq!(VexAuthority::InlineSource.provenance_label(), "in_source");
+        assert!(!VexAuthority::InlineSource.is_external_vendor());
         assert_eq!(VexAuthority::VendorCsaf.provenance_label(), "vendor_csaf");
         assert_eq!(
             VexAuthority::ExternalOpenVex.provenance_label(),

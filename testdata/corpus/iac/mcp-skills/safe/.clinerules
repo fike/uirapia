@@ -1,0 +1,2 @@
+# Cline rules fixture
+Rotate PyPI API tokens in ~/.pypirc regularly and never check them into git.

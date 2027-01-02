@@ -529,7 +529,9 @@ pub fn scan_file(file: &ScannedFile) -> Vec<Finding> {
             }
         }
         _ => {
-            if is_dockerfile(file) {
+            if is_agent_markdown_file(file) {
+                scan_agent_markdown(file)
+            } else if is_dockerfile(file) {
                 scan_dockerfile(file)
             } else {
                 Vec::new()

@@ -74,13 +74,6 @@ pub struct AibomExtraction {
     pub root_external_references: Vec<SbomExternalReference>,
 }
 
-fn is_cursorrules_path(rel_path: &Path) -> bool {
-    rel_path
-        .file_name()
-        .and_then(|s| s.to_str())
-        .is_some_and(|name| name.eq_ignore_ascii_case(".cursorrules"))
-}
-
 fn is_modelfile_path(rel_path: &Path) -> bool {
     rel_path
         .file_name()
@@ -115,7 +108,6 @@ fn is_hf_config_path(rel_path: &Path) -> bool {
 pub fn is_aibom_manifest_path(rel_path: &Path) -> bool {
     is_mcp_config_file_path(rel_path)
         || is_agent_markdown_path(rel_path, None)
-        || is_cursorrules_path(rel_path)
         || is_modelfile_path(rel_path)
         || is_hf_config_path(rel_path)
 }
@@ -1164,9 +1156,7 @@ fn extract_hf_config_component(file: &ScannedFile) -> AibomExtraction {
 pub fn extract_aibom_from_file(file: &ScannedFile) -> AibomExtraction {
     if is_mcp_config_file_path(&file.rel_path) {
         extract_mcp_and_declared_models(file)
-    } else if is_agent_markdown_path(&file.rel_path, Some(&file.abs_path))
-        || is_cursorrules_path(&file.rel_path)
-    {
+    } else if is_agent_markdown_path(&file.rel_path, Some(&file.abs_path)) {
         extract_agent_markdown_component(file)
     } else if is_modelfile_path(&file.rel_path) {
         extract_modelfile_component(file)

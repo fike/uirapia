@@ -97,7 +97,7 @@ Every `uirapia scan .` automatically runs Uirapia's zero-allocation IaC state ma
   - `TF-003`: Disabled or omitted encryption at rest on RDS, EBS/EFS, Azure Disk/Storage, or Cloud SQL.
   - `TF-004`: Wildcard IAM policies (`Action: "*"` on `Resource: "*"`) or GCP `roles/owner`.
   - `TF-005`: Plaintext HTTP load-balancer listeners (without HTTPS redirect) or legacy TLS 1.0/1.1 policies.
-- **Dockerfiles (`UIRAPIA-DOCKER-001..002`), GitHub Actions (`UIRAPIA-GHA-001..002`), and Sumex CI Pipelines (`.sumex/*.ts` — `UIRAPIA-SUMEX-001..004`):**
+- **Dockerfiles (`UIRAPIA-DOCKER-001..002`), GitHub Actions (`UIRAPIA-GHA-001..005`), and Sumex CI Pipelines (`.sumex/*.ts` — `UIRAPIA-SUMEX-001..004`):**
   - Audited automatically in the same single pass (`SUMEX-001` shell escapes, `SUMEX-002` exposed tokens/`*` allowlists on PR/warm steps, `SUMEX-003` traversal/`cache_policy: "disabled"`, `SUMEX-004` unbounded resources or prompt-injection/`BiDi` rubrics).
 
 ```bash
@@ -105,4 +105,4 @@ Every `uirapia scan .` automatically runs Uirapia's zero-allocation IaC state ma
 uirapia scan ./infra --format sarif --fail-on medium > infra.sarif
 ```
 
-See the complete [Built-in Detection Rules Catalog](../reference/rules.md#4-iac-cicd-cloud--agentic-security-uirapia-iac--24-rules) for `CWE` mappings and severities.
+See the complete [Built-in Detection Rules Catalog](../reference/rules.md#4-iac-cicd-cloud--agentic-security-uirapia-iac--27-rules) for `CWE` mappings and severities.

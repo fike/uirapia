@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-GHA-003
+license: Apache-2.0
+engine: iac
+languages:
+  - yaml
+severity: high
+confidence: high
+cwe: CWE-829
+owasp: "A08:2021"
+message: "GitHub Actions `pull_request_target` workflow checks out an untrusted pull request head ref with secrets and write permissions in scope."
+remediation: "Use `on: pull_request` for untrusted PR code, or avoid checking out `github.event.pull_request.head.*`, `github.head_ref`, or `refs/pull/*` under `pull_request_target`."
+references:
+  - "https://cwe.mitre.org/data/definitions/829.html"

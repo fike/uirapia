@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-GHA-004
+license: Apache-2.0
+engine: iac
+languages:
+  - yaml
+severity: medium
+confidence: high
+cwe: CWE-250
+owasp: "A05:2021"
+message: "GitHub Actions workflow grants `permissions: write-all` or omits explicit least-privilege `permissions:` scopes."
+remediation: "Declare minimal `permissions:` (for example `permissions: { contents: read }`) at the workflow level or on every job."
+references:
+  - "https://cwe.mitre.org/data/definitions/250.html"

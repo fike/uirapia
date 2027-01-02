@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-DOCKER-003
+license: Apache-2.0
+engine: iac
+languages:
+  - dockerfile
+severity: medium
+confidence: high
+cwe: CWE-829
+owasp: "A08:2021"
+message: "Dockerfile `FROM` base image uses `:latest` or omits an immutable version tag or `@sha256:` digest."
+remediation: "Pin `FROM` base images to an explicit version tag and `@sha256:<64-hex-digest>`."
+references:
+  - "https://cwe.mitre.org/data/definitions/829.html"

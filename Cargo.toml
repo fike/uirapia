@@ -105,3 +105,12 @@ opt-level = 3
 
 [profile.release.package.rayon]
 opt-level = 3
+
+[profile.release.package.miniz_oxide]
+opt-level = 3
+
+[profile.release.package.ruzstd]
+opt-level = 3
+
+[profile.release.package.sha2]
+opt-level = 3

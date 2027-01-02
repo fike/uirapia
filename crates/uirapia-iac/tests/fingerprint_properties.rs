@@ -72,7 +72,7 @@ resource \"aws_security_group\" \"db\" {
         prop_assert_eq!(db.len(), 1);
         prop_assert_eq!(db.first().map(|f| &f.fingerprint), ds.first().map(|f| &f.fingerprint));
 
-        let gha_body = "name: CI\non: [push]\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@main\n";
+        let gha_body = "name: CI\non: [push]\npermissions:\n  contents: read\njobs:\n  test:\n    runs-on: ubuntu-latest\n    steps:\n      - uses: actions/checkout@main\n";
         let gb = scan_file(&mem_file(".github/workflows/ci.yml", gha_body));
         let gs = scan_file(&mem_file(".github/workflows/ci.yml", &prepend_lines_with("#", prepend_count, gha_body)));
         prop_assert_eq!(gb.len(), 1);

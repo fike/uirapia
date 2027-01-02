@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Security checks for `GitHub` Actions workflows (`UIRAPIA-GHA-001`, `UIRAPIA-GHA-002`)
+//! Security checks for `GitHub` Actions workflows (`UIRAPIA-GHA-001`..`UIRAPIA-GHA-005`)
 //! and `Dockerfile`s (`UIRAPIA-DOCKER-001`, `UIRAPIA-DOCKER-002`).
 
 use uirapia_core::{
@@ -12,6 +12,9 @@ use crate::{has_ext_ascii_ci, path_has_parent_segments_ci, starts_with_ascii_ci}
 
 pub const RULE_GHA_UNPINNED_ACTION: &str = "UIRAPIA-GHA-001";
 pub const RULE_GHA_SCRIPT_INJECTION: &str = "UIRAPIA-GHA-002";
+pub const RULE_GHA_PR_TARGET_CHECKOUT: &str = "UIRAPIA-GHA-003";
+pub const RULE_GHA_EXCESSIVE_PERMISSIONS: &str = "UIRAPIA-GHA-004";
+pub const RULE_GHA_PERSIST_CREDENTIALS: &str = "UIRAPIA-GHA-005";
 pub const RULE_DOCKER_TLS_BYPASS: &str = "UIRAPIA-DOCKER-001";
 pub const RULE_DOCKER_ROOT_USER: &str = "UIRAPIA-DOCKER-002";
 
@@ -178,10 +181,11 @@ fn emit_gha_finding(file: &ScannedFile, spec: GhaFindingSpec<'_>) -> Finding {
     let legacy_v1 = compute_fingerprint(spec.rule_id, &rel, &v1_token);
     let v2_tok = snippet.as_deref().unwrap_or(spec.rule_id);
     let fp_v2 = compute_fingerprint_v2(spec.rule_id, &rel, spec.scope, v2_tok, 0);
-    let owasp = if spec.cwe_num == 78 {
-        "A03:2021"
-    } else {
-        "A08:2021"
+    let owasp = match spec.cwe_num {
+        78 => "A03:2021",
+        250 => "A05:2021",
+        522 => "A07:2021",
+        _ => "A08:2021",
     };
     let mut finding = Finding::new(
         spec.rule_id.to_string(),
@@ -204,23 +208,189 @@ fn emit_gha_finding(file: &ScannedFile, spec: GhaFindingSpec<'_>) -> Finding {
     finding
 }
 
+#[derive(Default)]
+struct GhaTriggers {
+    has_pull_request_target: bool,
+    has_untrusted_trigger: bool,
+}
+
+impl GhaTriggers {
+    fn record(&mut self, raw: &str) {
+        let name = raw.trim().trim_matches(['"', '\'']).to_ascii_lowercase();
+        if name == "pull_request_target" {
+            self.has_pull_request_target = true;
+            self.has_untrusted_trigger = true;
+        } else if matches!(
+            name.as_str(),
+            "pull_request"
+                | "issue_comment"
+                | "issues"
+                | "discussion"
+                | "discussion_comment"
+                | "workflow_run"
+        ) {
+            self.has_untrusted_trigger = true;
+        }
+    }
+}
+
+fn strip_yaml_comment(s: &str) -> &str {
+    s.split('#').next().unwrap_or("").trim()
+}
+
+fn parse_gha_workflow_triggers(content: &str) -> GhaTriggers {
+    let mut triggers = GhaTriggers::default();
+    let mut in_on_block = false;
+    let mut on_key_indent: Option<usize> = None;
+
+    for raw_line in content.lines() {
+        let trimmed = raw_line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let indent = raw_line.chars().take_while(|c| *c == ' ').count();
+
+        if in_on_block {
+            if indent == 0 {
+                in_on_block = false;
+                on_key_indent = None;
+            } else {
+                let target_indent = *on_key_indent.get_or_insert(indent);
+                if indent == target_indent {
+                    let clean = strip_yaml_comment(trimmed);
+                    if let Some(item) = clean.strip_prefix("- ") {
+                        triggers.record(item);
+                    } else if let Some((key, _)) = clean.split_once(':') {
+                        triggers.record(key);
+                    }
+                }
+                continue;
+            }
+        }
+
+        if indent != 0 {
+            continue;
+        }
+        let clean = strip_yaml_comment(trimmed);
+        let Some(rhs) = clean
+            .strip_prefix("on:")
+            .or_else(|| clean.strip_prefix("'on':"))
+            .or_else(|| clean.strip_prefix("\"on\":"))
+        else {
+            continue;
+        };
+        let rhs_trimmed = rhs.trim();
+        if rhs_trimmed.is_empty() {
+            in_on_block = true;
+            on_key_indent = None;
+        } else if let Some(inner) = rhs_trimmed
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+        {
+            for item in inner.split(',') {
+                triggers.record(item);
+            }
+        } else {
+            triggers.record(rhs_trimmed);
+        }
+    }
+    triggers
+}
+
+fn parse_gha_uses_target(step_trimmed: &str) -> Option<(&str, &str)> {
+    let rhs = step_trimmed.strip_prefix("uses:")?;
+    let clean = strip_yaml_comment(rhs).trim_matches(['"', '\'']);
+    if clean.starts_with("./") {
+        return None;
+    }
+    clean.rsplit_once('@')
+}
+
+fn is_pr_head_ref(ref_val: &str) -> bool {
+    let norm = normalize_gha_expr_lower(ref_val);
+    norm.contains("github.event.pull_request.head.")
+        || norm.contains("github.head_ref")
+        || norm.contains("refs/pull/")
+}
+
+struct CheckoutStepState {
+    line_no: usize,
+    step_key_indent: usize,
+    scope: String,
+    has_pr_head_ref: bool,
+    has_persist_credentials_false: bool,
+    in_with_block: bool,
+    with_indent: usize,
+}
+
+fn flush_checkout_step(
+    file: &ScannedFile,
+    triggers: &GhaTriggers,
+    state: &CheckoutStepState,
+    findings: &mut Vec<Finding>,
+) {
+    if triggers.has_pull_request_target && state.has_pr_head_ref {
+        findings.push(emit_gha_finding(
+            file,
+            GhaFindingSpec {
+                rule_id: RULE_GHA_PR_TARGET_CHECKOUT,
+                severity: Severity::High,
+                cwe_num: 829,
+                line_no: state.line_no,
+                scope: &state.scope,
+                message: "Workflow triggered by `pull_request_target` checks out untrusted pull request head ref with repository secrets and write permissions in scope.".to_string(),
+                remediation: "Use `on: pull_request` for untrusted builds/tests, or avoid checking out `github.event.pull_request.head.*` / `github.head_ref` / `refs/pull/*` inside `pull_request_target`.",
+            },
+        ));
+    }
+    if triggers.has_untrusted_trigger && !state.has_persist_credentials_false {
+        findings.push(emit_gha_finding(
+            file,
+            GhaFindingSpec {
+                rule_id: RULE_GHA_PERSIST_CREDENTIALS,
+                severity: Severity::Medium,
+                cwe_num: 522,
+                line_no: state.line_no,
+                scope: &state.scope,
+                message: "`actions/checkout` on an untrusted workflow trigger omits `persist-credentials: false`, leaving the `GITHUB_TOKEN` in `.git/config`.".to_string(),
+                remediation: "Set `with: { persist-credentials: false }` on `actions/checkout` steps whenever the workflow handles pull requests, issues, discussions, or `workflow_run`.",
+            },
+        ));
+    }
+}
+
+fn is_permissions_write_all(trimmed: &str) -> bool {
+    parse_gha_scalar_key(trimmed, "permissions:")
+        .is_some_and(|val| val.eq_ignore_ascii_case("write-all"))
+}
+
+fn emit_gha_write_all(
+    file: &ScannedFile,
+    line_no: usize,
+    scope: &str,
+    findings: &mut Vec<Finding>,
+) {
+    findings.push(emit_gha_finding(
+        file,
+        GhaFindingSpec {
+            rule_id: RULE_GHA_EXCESSIVE_PERMISSIONS,
+            severity: Severity::Medium,
+            cwe_num: 250,
+            line_no,
+            scope,
+            message: "GitHub Actions workflow grants broad `permissions: write-all` instead of least-privilege token scopes.".to_string(),
+            remediation: "Declare explicit minimal `permissions:` scopes (such as `permissions: { contents: read }`).",
+        },
+    ));
+}
+
 fn check_gha_uses_line(
     file: &ScannedFile,
     step_trimmed: &str,
     line_no: usize,
     scope: &str,
 ) -> Option<Finding> {
-    let rhs = step_trimmed.strip_prefix("uses:")?;
-    let clean = rhs
-        .split('#')
-        .next()
-        .unwrap_or("")
-        .trim()
-        .trim_matches(['"', '\'']);
-    if clean.starts_with("./") {
-        return None;
-    }
-    let (action_repo, git_ref) = clean.rsplit_once('@')?;
+    let (action_repo, git_ref) = parse_gha_uses_target(step_trimmed)?;
     if matches!(
         git_ref.to_ascii_lowercase().as_str(),
         "main" | "master" | "latest" | "head" | "dev" | "develop" | "trunk"
@@ -243,14 +413,229 @@ fn check_gha_uses_line(
     None
 }
 
+#[derive(Default)]
+struct GhaJobsState {
+    jobs_block_indent: Option<usize>,
+    jobs_line: Option<usize>,
+    job_key_indent: Option<usize>,
+    job_prop_indent: Option<usize>,
+    current_job: Option<String>,
+    current_job_has_permissions: bool,
+    any_job_missing_permissions: bool,
+    current_step_id: Option<String>,
+    has_top_level_permissions: bool,
+}
+
+impl GhaJobsState {
+    fn finalize_current_job(&mut self) {
+        if self.current_job.take().is_some() && !self.current_job_has_permissions {
+            self.any_job_missing_permissions = true;
+        }
+        self.current_job_has_permissions = false;
+        self.job_prop_indent = None;
+        self.current_step_id = None;
+    }
+
+    fn exit_jobs_block(&mut self) {
+        self.finalize_current_job();
+        self.jobs_block_indent = None;
+        self.job_key_indent = None;
+    }
+}
+
+fn handle_gha_permissions_and_jobs(
+    file: &ScannedFile,
+    state: &mut GhaJobsState,
+    trimmed: &str,
+    indent: usize,
+    line_no: usize,
+    findings: &mut Vec<Finding>,
+) {
+    if indent == 0 && trimmed.starts_with("permissions:") {
+        state.has_top_level_permissions = true;
+        if is_permissions_write_all(trimmed) {
+            emit_gha_write_all(file, line_no, "workflow", findings);
+        }
+    }
+    if trimmed == "jobs:" && indent == 0 {
+        state.exit_jobs_block();
+        state.jobs_block_indent = Some(indent);
+        state.jobs_line = Some(line_no);
+        return;
+    }
+    let Some(ji) = state.jobs_block_indent else {
+        return;
+    };
+    if indent <= ji {
+        state.exit_jobs_block();
+        return;
+    }
+    if (state.job_key_indent.is_none() || state.job_key_indent == Some(indent))
+        && let Some(job_name) = parse_gha_job_key(trimmed)
+        && !is_gha_step_sibling_key(trimmed)
+    {
+        state.finalize_current_job();
+        state.job_key_indent = Some(indent);
+        state.current_job = Some(job_name.to_string());
+    } else if let Some(jki) = state.job_key_indent
+        && indent > jki
+    {
+        let prop_indent = *state.job_prop_indent.get_or_insert(indent);
+        if indent == prop_indent && trimmed.starts_with("permissions:") {
+            state.current_job_has_permissions = true;
+            if is_permissions_write_all(trimmed) {
+                let scope = gha_scope(state.current_job.as_deref(), None);
+                emit_gha_write_all(file, line_no, &scope, findings);
+            }
+        }
+    }
+}
+
+fn advance_checkout_state(
+    file: &ScannedFile,
+    triggers: &GhaTriggers,
+    pending: &mut Option<CheckoutStepState>,
+    step_trimmed: &str,
+    indent: usize,
+    is_seq_item: bool,
+    findings: &mut Vec<Finding>,
+) {
+    let mut should_flush = false;
+    if let Some(co) = pending.as_mut() {
+        if indent < co.step_key_indent {
+            should_flush = true;
+        } else if co.in_with_block && indent > co.with_indent {
+            if let Some(ref_val) = parse_gha_scalar_key(step_trimmed, "ref:")
+                && is_pr_head_ref(ref_val)
+            {
+                co.has_pr_head_ref = true;
+            } else if let Some(pc_val) = parse_gha_scalar_key(step_trimmed, "persist-credentials:")
+                && pc_val.eq_ignore_ascii_case("false")
+            {
+                co.has_persist_credentials_false = true;
+            }
+        } else {
+            co.in_with_block = false;
+            if !is_seq_item && indent == co.step_key_indent && step_trimmed == "with:" {
+                co.in_with_block = true;
+                co.with_indent = indent;
+            }
+        }
+    }
+    if should_flush && let Some(done) = pending.take() {
+        flush_checkout_step(file, triggers, &done, findings);
+    }
+}
+
+struct GhaScanCtx<'a> {
+    file: &'a ScannedFile,
+    triggers: &'a GhaTriggers,
+    jobs: GhaJobsState,
+    pending_checkout: Option<CheckoutStepState>,
+    in_run_block: Option<(usize, Option<usize>)>,
+    findings: Vec<Finding>,
+}
+
+impl<'a> GhaScanCtx<'a> {
+    fn new(file: &'a ScannedFile, triggers: &'a GhaTriggers) -> Self {
+        Self {
+            file,
+            triggers,
+            jobs: GhaJobsState::default(),
+            pending_checkout: None,
+            in_run_block: None,
+            findings: Vec::new(),
+        }
+    }
+
+    fn handle_step_command(
+        &mut self,
+        step_trimmed: &str,
+        indent: usize,
+        is_seq_item: bool,
+        line_no: usize,
+    ) {
+        let scope = gha_scope(
+            self.jobs.current_job.as_deref(),
+            self.jobs.current_step_id.as_deref(),
+        );
+        if let Some((action_repo, _)) = parse_gha_uses_target(step_trimmed) {
+            if let Some(finding) = check_gha_uses_line(self.file, step_trimmed, line_no, &scope) {
+                self.findings.push(finding);
+            }
+            if action_repo.eq_ignore_ascii_case("actions/checkout") {
+                if let Some(done) = self.pending_checkout.take() {
+                    flush_checkout_step(self.file, self.triggers, &done, &mut self.findings);
+                }
+                let step_key_indent = if is_seq_item { indent + 2 } else { indent };
+                self.pending_checkout = Some(CheckoutStepState {
+                    line_no,
+                    step_key_indent,
+                    scope,
+                    has_pr_head_ref: false,
+                    has_persist_credentials_false: false,
+                    in_with_block: false,
+                    with_indent: 0,
+                });
+            }
+        } else if let Some(rhs) = step_trimmed.strip_prefix("run:") {
+            if has_untrusted_gha_event_expr(rhs.trim()) {
+                self.findings.push(emit_gha_finding(
+                    self.file,
+                    GhaFindingSpec {
+                        rule_id: RULE_GHA_SCRIPT_INJECTION,
+                        severity: Severity::High,
+                        cwe_num: 78,
+                        line_no,
+                        scope: &scope,
+                        message: "Untrusted `${{ github.event.* }}` context interpolated directly inside `run:` shell command.".to_string(),
+                        remediation: "Bind `${{ github.event.* }}` to a step `env:` variable and reference `\"$ENV_VAR\"` inside `run:`.",
+                    },
+                ));
+            }
+            let min_indent = if is_seq_item { indent + 1 } else { indent };
+            let seq_key = if is_seq_item { Some(indent + 2) } else { None };
+            self.in_run_block = Some((min_indent, seq_key));
+        }
+    }
+
+    fn finish(mut self) -> Vec<Finding> {
+        if let Some(done) = self.pending_checkout.take() {
+            flush_checkout_step(self.file, self.triggers, &done, &mut self.findings);
+        }
+        self.jobs.finalize_current_job();
+        if !self.jobs.has_top_level_permissions
+            && self.jobs.any_job_missing_permissions
+            && let Some(jobs_line) = self.jobs.jobs_line
+        {
+            self.findings.push(emit_gha_finding(
+                self.file,
+                GhaFindingSpec {
+                    rule_id: RULE_GHA_EXCESSIVE_PERMISSIONS,
+                    severity: Severity::Medium,
+                    cwe_num: 250,
+                    line_no: jobs_line,
+                    scope: "workflow",
+                    message: "GitHub Actions workflow omits top-level `permissions:` while at least one job does not declare explicit least-privilege scopes.".to_string(),
+                    remediation: "Add a top-level `permissions: { contents: read }` (or `permissions: {}`) block, or declare explicit `permissions:` on every job.",
+                },
+            ));
+        }
+        self.findings.sort_by(|a, b| {
+            (a.start.line.get(), a.start.column.get(), a.rule_id.as_str()).cmp(&(
+                b.start.line.get(),
+                b.start.column.get(),
+                b.rule_id.as_str(),
+            ))
+        });
+        disambiguate_v2_fingerprints(&mut self.findings);
+        self.findings
+    }
+}
+
 pub(crate) fn scan_github_workflow(file: &ScannedFile) -> Vec<Finding> {
-    let mut findings = Vec::new();
-    // `(parent_indent, dash_key_indent)` when inside a multi-line `run:` block.
-    let mut in_run_block: Option<(usize, Option<usize>)> = None;
-    let mut jobs_block_indent: Option<usize> = None;
-    let mut job_key_indent: Option<usize> = None;
-    let mut current_job: Option<String> = None;
-    let mut current_step_id: Option<String> = None;
+    let triggers = parse_gha_workflow_triggers(&file.content);
+    let mut ctx = GhaScanCtx::new(file, &triggers);
 
     for (idx, raw_line) in file.content.lines().enumerate() {
         let line_no = idx + 1;
@@ -260,14 +645,17 @@ pub(crate) fn scan_github_workflow(file: &ScannedFile) -> Vec<Finding> {
         }
         let indent = raw_line.chars().take_while(|c| *c == ' ').count();
 
-        if let Some((min_indent, seq_key_indent)) = in_run_block {
+        if let Some((min_indent, seq_key_indent)) = ctx.in_run_block {
             let sibling_exit = seq_key_indent == Some(indent) && is_gha_step_sibling_key(trimmed);
             if indent <= min_indent || sibling_exit {
-                in_run_block = None;
+                ctx.in_run_block = None;
             } else {
                 if has_untrusted_gha_event_expr(raw_line) {
-                    let scope = gha_scope(current_job.as_deref(), current_step_id.as_deref());
-                    findings.push(emit_gha_finding(
+                    let scope = gha_scope(
+                        ctx.jobs.current_job.as_deref(),
+                        ctx.jobs.current_step_id.as_deref(),
+                    );
+                    ctx.findings.push(emit_gha_finding(
                         file,
                         GhaFindingSpec {
                             rule_id: RULE_GHA_SCRIPT_INJECTION,
@@ -292,61 +680,35 @@ pub(crate) fn scan_github_workflow(file: &ScannedFile) -> Vec<Finding> {
             None => (trimmed, false),
         };
 
+        advance_checkout_state(
+            file,
+            &triggers,
+            &mut ctx.pending_checkout,
+            step_trimmed,
+            indent,
+            is_seq_item,
+            &mut ctx.findings,
+        );
+
         if !is_seq_item {
-            if trimmed == "jobs:" {
-                jobs_block_indent = Some(indent);
-                job_key_indent = None;
-                current_job = None;
-                current_step_id = None;
-            } else if let Some(ji) = jobs_block_indent {
-                if indent <= ji {
-                    jobs_block_indent = None;
-                    job_key_indent = None;
-                    current_job = None;
-                    current_step_id = None;
-                } else if (job_key_indent.is_none() || job_key_indent == Some(indent))
-                    && let Some(job_name) = parse_gha_job_key(trimmed)
-                    && !is_gha_step_sibling_key(trimmed)
-                {
-                    job_key_indent = Some(indent);
-                    current_job = Some(job_name.to_string());
-                    current_step_id = None;
-                }
-            }
+            handle_gha_permissions_and_jobs(
+                file,
+                &mut ctx.jobs,
+                trimmed,
+                indent,
+                line_no,
+                &mut ctx.findings,
+            );
         } else if is_gha_step_sibling_key(step_trimmed) || step_trimmed.starts_with("run:") {
-            current_step_id = None;
+            ctx.jobs.current_step_id = None;
         }
 
         if let Some(id_val) = parse_gha_scalar_key(step_trimmed, "id:") {
-            current_step_id = Some(id_val.to_string());
+            ctx.jobs.current_step_id = Some(id_val.to_string());
         }
-
-        let scope = gha_scope(current_job.as_deref(), current_step_id.as_deref());
-        if let Some(finding) = check_gha_uses_line(file, step_trimmed, line_no, &scope) {
-            findings.push(finding);
-        } else if let Some(rhs) = step_trimmed.strip_prefix("run:") {
-            let inline_script = rhs.trim();
-            if has_untrusted_gha_event_expr(inline_script) {
-                findings.push(emit_gha_finding(
-                    file,
-                    GhaFindingSpec {
-                        rule_id: RULE_GHA_SCRIPT_INJECTION,
-                        severity: Severity::High,
-                        cwe_num: 78,
-                        line_no,
-                        scope: &scope,
-                        message: "Untrusted `${{ github.event.* }}` context interpolated directly inside `run:` shell command.".to_string(),
-                        remediation: "Bind `${{ github.event.* }}` to a step `env:` variable and reference `\"$ENV_VAR\"` inside `run:`.",
-                    },
-                ));
-            }
-            let min_indent = if is_seq_item { indent + 1 } else { indent };
-            let seq_key = if is_seq_item { Some(indent + 2) } else { None };
-            in_run_block = Some((min_indent, seq_key));
-        }
+        ctx.handle_step_command(step_trimmed, indent, is_seq_item, line_no);
     }
-    disambiguate_v2_fingerprints(&mut findings);
-    findings
+    ctx.finish()
 }
 
 fn logical_dockerfile_lines(content: &str) -> Vec<(usize, String)> {
@@ -746,6 +1108,402 @@ jobs:
             injection.and_then(|f| f.owasp.as_deref()),
             Some("A03:2021"),
             "got: {hits:?}"
+        );
+    }
+
+    #[test]
+    fn gha_trigger_parsing_handles_all_yaml_forms() {
+        let scalar = parse_gha_workflow_triggers("on: pull_request_target\n");
+        assert!(scalar.has_pull_request_target && scalar.has_untrusted_trigger);
+
+        let quoted_key = parse_gha_workflow_triggers("'on': \"issue_comment\"\n");
+        assert!(!quoted_key.has_pull_request_target && quoted_key.has_untrusted_trigger);
+
+        let double_quoted_key = parse_gha_workflow_triggers("\"on\": workflow_run\n");
+        assert!(
+            !double_quoted_key.has_pull_request_target && double_quoted_key.has_untrusted_trigger
+        );
+
+        let inline = parse_gha_workflow_triggers("on: [push, pull_request]\n");
+        assert!(!inline.has_pull_request_target && inline.has_untrusted_trigger);
+
+        let block_map = parse_gha_workflow_triggers(
+            "on:\n  # comment\n  pull_request_target:\n    branches:\n      - main\n    types: [opened]\njobs:\n  a:\n",
+        );
+        assert!(block_map.has_pull_request_target && block_map.has_untrusted_trigger);
+
+        let block_seq =
+            parse_gha_workflow_triggers("on:\n  - push\n  - discussion_comment\njobs:\n");
+        assert!(!block_seq.has_pull_request_target && block_seq.has_untrusted_trigger);
+
+        let push_only = parse_gha_workflow_triggers("on:\n  push:\n    branches: [main]\n");
+        assert!(!push_only.has_pull_request_target && !push_only.has_untrusted_trigger);
+    }
+
+    #[test]
+    fn gha_003_flags_pr_head_checkout_only_under_pull_request_target() {
+        let bad_sha = "\
+on:
+  pull_request_target:
+    types: [opened]
+permissions:
+  contents: read
+jobs:
+  pr:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11
+        with:
+          ref: ${{ github.head_ref }}
+          persist-credentials: false
+      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11
+        with:
+          ref: refs/pull/${{ github.event.pull_request.number }}/merge
+          persist-credentials: false
+      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11
+        with:
+          ref: ${{ github['event']['pull_request']['head']['ref'] }}
+          persist-credentials: false
+";
+        let hits = scan_wf(bad_sha);
+        let gha3: Vec<(usize, Option<&str>)> = hits
+            .iter()
+            .filter(|f| f.rule_id == RULE_GHA_PR_TARGET_CHECKOUT)
+            .map(|f| (f.start.line.get(), f.owasp.as_deref()))
+            .collect();
+        assert_eq!(
+            gha3,
+            vec![
+                (10, Some("A08:2021")),
+                (14, Some("A08:2021")),
+                (18, Some("A08:2021")),
+                (22, Some("A08:2021")),
+            ],
+            "got: {hits:?}"
+        );
+
+        let safe_base_ref = "\
+on: pull_request_target
+permissions:
+  contents: read
+jobs:
+  pr:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout base
+        uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11
+        with:
+          ref: ${{ github.base_ref }}
+          persist-credentials: false
+";
+        assert_eq!(scan_wf(safe_base_ref).len(), 0);
+
+        let safe_pr = "\
+on: pull_request
+permissions:
+  contents: read
+jobs:
+  pr:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          persist-credentials: false
+";
+        assert_eq!(scan_wf(safe_pr).len(), 0);
+    }
+
+    #[test]
+    fn gha_004_checks_write_all_and_missing_permissions() {
+        let write_all_top = "\
+on: push
+permissions: write-all
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo ok
+";
+        let hits = scan_wf(write_all_top);
+        assert_eq!(hits.len(), 1, "got: {hits:?}");
+        assert_eq!(
+            hits.first().map(|f| f.rule_id.as_str()),
+            Some(RULE_GHA_EXCESSIVE_PERMISSIONS)
+        );
+        assert_eq!(
+            hits.first().and_then(|f| f.owasp.as_deref()),
+            Some("A05:2021")
+        );
+        assert_eq!(hits.first().map(|f| f.start.line.get()), Some(2));
+
+        let write_all_job = "\
+on: push
+permissions: read-all
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    permissions: WRITE-ALL
+    steps:
+      - run: echo ok
+";
+        let hits_job = scan_wf(write_all_job);
+        assert_eq!(hits_job.len(), 1, "got: {hits_job:?}");
+        assert_eq!(hits_job.first().map(|f| f.start.line.get()), Some(6));
+        assert_eq!(
+            hits_job.first().and_then(|f| f.scope.as_deref()),
+            Some("job:a")
+        );
+
+        let partial_jobs = "\
+on: push
+jobs:
+  a:
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo ok
+  b:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo ok
+";
+        let hits_partial = scan_wf(partial_jobs);
+        assert_eq!(hits_partial.len(), 1, "got: {hits_partial:?}");
+        assert_eq!(hits_partial.first().map(|f| f.start.line.get()), Some(2));
+
+        let empty_top = "\
+on: push
+permissions: {}
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo ok
+";
+        assert_eq!(scan_wf(empty_top).len(), 0);
+
+        let all_jobs_scoped = "\
+on: push
+jobs:
+  a:
+    permissions: read-all
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo ok
+  b:
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo ok
+";
+        assert_eq!(scan_wf(all_jobs_scoped).len(), 0);
+
+        let no_jobs = "on: push\n";
+        assert_eq!(scan_wf(no_jobs).len(), 0);
+
+        let step_with_permissions_key = "\
+on: push
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: example/action@b4ffde65f46336ab88eb53be808477a3936bae11
+        with:
+          permissions: read
+";
+        let hits_step_key = scan_wf(step_with_permissions_key);
+        assert_eq!(hits_step_key.len(), 1, "got: {hits_step_key:?}");
+        assert_eq!(hits_step_key.first().map(|f| f.start.line.get()), Some(2));
+    }
+
+    #[test]
+    fn gha_005_flags_omitted_or_true_persist_credentials_on_untrusted_triggers() {
+        let wf = "\
+on: [pull_request]
+permissions:
+  contents: read
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11
+      - name: Explicit true
+        uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11
+        with:
+          persist-credentials: true
+      - name: Safe false quoted
+        uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11
+        with:
+          persist-credentials: 'false'
+      - name: Next step
+        run: echo done
+";
+        let hits = scan_wf(wf);
+        let gha5: Vec<(usize, Option<&str>)> = hits
+            .iter()
+            .filter(|f| f.rule_id == RULE_GHA_PERSIST_CREDENTIALS)
+            .map(|f| (f.start.line.get(), f.owasp.as_deref()))
+            .collect();
+        assert_eq!(
+            gha5,
+            vec![(8, Some("A07:2021")), (10, Some("A07:2021"))],
+            "got: {hits:?}"
+        );
+
+        let push_wf = "\
+on: push
+permissions:
+  contents: read
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11
+";
+        assert_eq!(scan_wf(push_wf).len(), 0);
+    }
+
+    #[test]
+    fn gha_parser_edge_cases_and_block_boundaries() {
+        // Blank line inside `on:` must not terminate trigger parsing.
+        let blank_in_on = parse_gha_workflow_triggers(
+            "on:\n\n  pull_request_target:\n    branches: [main]\njobs:\n",
+        );
+        assert!(blank_in_on.has_pull_request_target && blank_in_on.has_untrusted_trigger);
+
+        // Top-level block after `jobs:` must exit `jobs:` so nested keys are not treated as jobs.
+        let top_after_jobs = "\
+on: push
+jobs:
+  build:
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo ok
+defaults:
+  run:
+    shell: bash
+";
+        assert_eq!(scan_wf(top_after_jobs).len(), 0);
+
+        // Nested `jobs:` key inside `with:` must not override `jobs_line` (line 4).
+        let nested_jobs_key = "\
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: example/action@b4ffde65f46336ab88eb53be808477a3936bae11
+        with:
+          jobs:
+            nested: true
+";
+        let nested_hits = scan_wf(nested_jobs_key);
+        assert_eq!(nested_hits.len(), 1, "got: {nested_hits:?}");
+        assert_eq!(nested_hits.first().map(|f| f.start.line.get()), Some(2));
+
+        // Stray non-job key at `job_key_indent` must not hijack `job_prop_indent`.
+        let stray_at_jki = "\
+on: push
+jobs:
+  a:
+  env: ok
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo ok
+";
+        assert_eq!(scan_wf(stray_at_jki).len(), 0);
+
+        // `env:` containing `persist-credentials: false` or nested `with:` must not satisfy checkout `with:`.
+        let decoy_env = "\
+on: pull_request_target
+permissions:
+  contents: read
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11
+        env:
+          persist-credentials: false
+          ref: ${{ github.head_ref }}
+        with:
+          fetch-depth: 0
+        persist-credentials: false
+      - uses: actions/checkout@b4ffde65f46336ab88eb53be808477a3936bae11
+        env:
+          with:
+            persist-credentials: false
+";
+        let decoy_hits = scan_wf(decoy_env);
+        let gha5_lines: Vec<usize> = decoy_hits
+            .iter()
+            .filter(|f| f.rule_id == RULE_GHA_PERSIST_CREDENTIALS)
+            .map(|f| f.start.line.get())
+            .collect();
+        assert_eq!(gha5_lines, vec![8, 15], "got: {decoy_hits:?}");
+        assert!(
+            decoy_hits
+                .iter()
+                .all(|f| f.rule_id != RULE_GHA_PR_TARGET_CHECKOUT),
+            "unexpected GHA-003: {decoy_hits:?}"
+        );
+    }
+
+    #[test]
+    fn gha_run_block_exits_and_step_id_resets() {
+        // `- run:` block exits cleanly on `indent + 1`, sibling key at `indent + 2`, and resets `step_id`.
+        let run_exits = "\
+on: push
+permissions:
+  contents: read
+jobs:
+  a:
+    runs-on: ubuntu-latest
+    steps:
+      - id: first
+        uses: example/ok@b4ffde65f46336ab88eb53be808477a3936bae11
+      - run: echo \"${{ github.event.issue.title }}\"
+      - run: |
+          echo ok
+        uses: actions/checkout@main
+      - run: |
+          echo ok
+       echo \"${{ github.event.issue.title }}\"
+      - uses: actions/checkout@main
+";
+        let run_hits = scan_wf(run_exits);
+        assert_eq!(
+            run_hits
+                .iter()
+                .find(|f| f.rule_id == RULE_GHA_SCRIPT_INJECTION)
+                .and_then(|f| f.scope.as_deref()),
+            Some("job:a"),
+            "expected step id reset on `- run:`, got: {run_hits:?}"
+        );
+        let gha1_lines: Vec<usize> = run_hits
+            .iter()
+            .filter(|f| f.rule_id == RULE_GHA_UNPINNED_ACTION)
+            .map(|f| f.start.line.get())
+            .collect();
+        assert_eq!(gha1_lines, vec![13, 17], "got: {run_hits:?}");
+        assert_eq!(
+            run_hits
+                .iter()
+                .filter(|f| f.rule_id == RULE_GHA_SCRIPT_INJECTION)
+                .count(),
+            1,
+            "indent+1 line must exit run block: {run_hits:?}"
         );
     }
 }

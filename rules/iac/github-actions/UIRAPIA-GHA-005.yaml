@@ -1,0 +1,14 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-GHA-005
+license: Apache-2.0
+engine: iac
+languages:
+  - yaml
+severity: medium
+confidence: high
+cwe: CWE-522
+owasp: "A07:2021"
+message: "`actions/checkout` on an untrusted GitHub Actions trigger omits `persist-credentials: false`, leaving `GITHUB_TOKEN` in `.git/config`."
+remediation: "Set `persist-credentials: false` under `with:` on `actions/checkout` steps for untrusted workflow triggers."
+references:
+  - "https://cwe.mitre.org/data/definitions/522.html"

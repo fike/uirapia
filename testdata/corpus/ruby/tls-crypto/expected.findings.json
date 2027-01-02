@@ -1,0 +1,41 @@
+{
+  "license": "Apache-2.0",
+  "case": "ruby-tls-crypto",
+  "expected_findings": [
+    {
+      "file": "unsafe.rb",
+      "rule_id": "UIRAPIA-RB-005",
+      "line": 8,
+      "column": 3,
+      "cwe": "CWE-295",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe.rb",
+      "rule_id": "UIRAPIA-RB-005",
+      "line": 9,
+      "column": 39,
+      "cwe": "CWE-295",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe.rb",
+      "rule_id": "UIRAPIA-RB-005",
+      "line": 10,
+      "column": 4,
+      "cwe": "CWE-327",
+      "severity": "medium"
+    },
+    {
+      "file": "unsafe.rb",
+      "rule_id": "UIRAPIA-RB-005",
+      "line": 10,
+      "column": 33,
+      "cwe": "CWE-327",
+      "severity": "medium"
+    }
+  ],
+  "must_be_clean_files": [
+    "safe.rb"
+  ]
+}

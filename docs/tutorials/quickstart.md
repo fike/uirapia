@@ -101,7 +101,7 @@ uirapia scan . --diff origin/main --fail-on high
 Always try explaining and fixing a finding before reaching for suppression (Step 5):
 
 ```bash
-# Works 100% offline for all 66 built-in rules and UIRAPIA-CHAIN-001..005
+# Works 100% offline for all 72 built-in rules and UIRAPIA-CHAIN-001..005
 uirapia rules explain UIRAPIA-PY-001
 ```
 

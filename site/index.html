@@ -98,7 +98,7 @@
             <li class="tolerance-pill"><strong>0.98 s</strong> across 37,697 files</li>
             <li class="tolerance-pill"><strong>0</strong> Docker containers</li>
             <li class="tolerance-pill"><strong>-80.0%</strong> SCA alert noise</li>
-            <li class="tolerance-pill"><strong>66</strong> built-in rules</li>
+            <li class="tolerance-pill"><strong>72</strong> built-in rules</li>
           </ul>
 
           <div class="install-console" role="region" aria-label="Quick installation commands">
@@ -167,7 +167,7 @@
               <path d="M130 82h28M158 24v116M158 24h24M158 62h24M158 101h24M158 140h24" stroke="currentColor" stroke-width="1.4" fill="none"/>
 
               <rect x="182" y="9" width="184" height="30" fill="none" stroke="currentColor" stroke-width="1.4"/>
-              <text x="274" y="28" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" fill="currentColor">Tree-sitter SAST (32)</text>
+              <text x="274" y="28" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" fill="currentColor">Tree-sitter SAST (38)</text>
 
               <rect x="182" y="47" width="184" height="30" fill="none" stroke="currentColor" stroke-width="1.4"/>
               <text x="274" y="66" text-anchor="middle" font-family="JetBrains Mono, monospace" font-size="11.5" fill="currentColor">SIMD Secrets (4)</text>
@@ -192,7 +192,7 @@
             <li class="channel-item">
               <span class="channel-name">Structural AST SAST</span>
               <span class="channel-meta">Python, JS/TS/TSX, Go, Rust, Java, PHP, C/C++, Ruby + YAML packs</span>
-              <span class="channel-badge">32 RULES</span>
+              <span class="channel-badge">38 RULES</span>
             </li>
             <li class="channel-item">
               <span class="channel-name">Contextual SIMD + Entropy Secrets</span>
@@ -861,13 +861,13 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
     <section id="coverage" class="dossier-section" aria-labelledby="coverage-heading">
       <div class="container">
         <div class="section-header">
-          <h2 id="coverage-heading">Language, lockfile, cloud IaC, and agentic coverage (66 rules)</h2>
+          <h2 id="coverage-heading">Language, lockfile, cloud IaC, and agentic coverage (72 rules)</h2>
           <p>Every built-in rule maps to CWE and OWASP categories and ships under Apache-2.0. Inspect the full catalog in <a href="./docs/reference/rules.html">Rules Reference</a> or add org checks via <a href="./docs/how-to/custom-rules-and-plugins.html">Custom YAML Rules &amp; Zero-Trust Plugins</a>.</p>
         </div>
 
         <div role="region" aria-labelledby="coverage-caption" class="table-wrapper">
           <table class="data-table">
-            <caption id="coverage-caption" class="table-caption">Uirapia ecosystem coverage across Tree-sitter SAST, SCA lockfiles, import reachability, Secrets, and Cloud IaC / Container / MCP (66 built-in rules)</caption>
+            <caption id="coverage-caption" class="table-caption">Uirapia ecosystem coverage across Tree-sitter SAST, SCA lockfiles, import reachability, Secrets, and Cloud IaC / Container / MCP (72 built-in rules)</caption>
             <thead>
               <tr>
                 <th scope="col">Ecosystem</th>
@@ -879,13 +879,13 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
             <tbody>
               <tr>
                 <th scope="row">Python</th>
-                <td data-label="AST / Rule Coverage"><code>subprocess</code> <code>shell=True</code>, SQLi, <code>pickle</code>/<code>yaml.load</code>/<code>eval</code> (<code>PY-001..003</code>)</td>
+                <td data-label="AST / Rule Coverage"><code>subprocess</code> <code>shell=True</code>, SQLi, <code>pickle</code>/<code>yaml.load</code>/<code>eval</code>, ML/LLM, TLS bypass &amp; weak hash (<code>PY-001..006</code>)</td>
                 <td data-label="SCA Lockfiles &amp; Manifests"><code>requirements*.txt</code>, <code>poetry.lock</code>, <code>uv.lock</code></td>
                 <td data-label="Import Reachability"><code>import</code> / <code>from ... import</code> (e.g. <code>yaml</code> &rarr; <code>PyYAML</code>)</td>
               </tr>
               <tr>
                 <th scope="row">JS / TS / TSX</th>
-                <td data-label="AST / Rule Coverage"><code>eval</code>/<code>new Function</code>, DOM XSS, <code>child_process</code> exec (<code>JS-001..003</code>)</td>
+                <td data-label="AST / Rule Coverage"><code>eval</code>/<code>new Function</code>, DOM XSS, <code>child_process</code> exec, LLM, TLS bypass &amp; weak hash (<code>JS-001..005</code>)</td>
                 <td data-label="SCA Lockfiles &amp; Manifests"><code>package-lock.json</code> v1/v2/v3, <code>pnpm-lock.yaml</code> v5.4&ndash;v9, <code>yarn.lock</code> v1/Berry, <code>bun.lock</code> JSONC</td>
                 <td data-label="Import Reachability">ESM <code>import</code>, dynamic <code>import()</code>, CJS <code>require()</code></td>
               </tr>
@@ -897,7 +897,7 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
               </tr>
               <tr>
                 <th scope="row">Rust</th>
-                <td data-label="AST / Rule Coverage">Dynamic shell <code>Command::new("sh" | "bash")</code>, TLS bypass, hardcoded keys/nonces (<code>RS-001..003</code>)</td>
+                <td data-label="AST / Rule Coverage">Dynamic shell <code>Command::new("sh" | "bash")</code>, TLS bypass, hardcoded keys/nonces, weak hashes (<code>RS-001..004</code>)</td>
                 <td data-label="SCA Lockfiles &amp; Manifests"><code>Cargo.lock</code></td>
                 <td data-label="Import Reachability"><code>use</code>, <code>extern crate</code>, <code>crate_name::</code></td>
               </tr>
@@ -909,19 +909,19 @@ uirapia merge uirapia.sarif external.sarif &gt; combined.sarif</code></pre>
               </tr>
               <tr>
                 <th scope="row">PHP</th>
-                <td data-label="AST / Rule Coverage">Shell exec, PDO/Eloquent/mysqli SQLi, XSS, <code>unserialize</code>/LFI (<code>PHP-001..005</code>)</td>
+                <td data-label="AST / Rule Coverage">Shell exec, PDO/Eloquent/mysqli SQLi, XSS, <code>unserialize</code>/LFI, TLS bypass &amp; weak hash (<code>PHP-001..006</code>)</td>
                 <td data-label="SCA Lockfiles &amp; Manifests"><code>composer.lock</code></td>
                 <td data-label="Import Reachability">PSR-4 <code>use Vendor\Package\...</code></td>
               </tr>
               <tr>
                 <th scope="row">C / C++</th>
-                <td data-label="AST / Rule Coverage"><code>gets</code>/<code>strcpy</code>/<code>sprintf</code>, format string, <code>system</code>/<code>popen</code>, branch UAF (<code>CPP-001..004</code>)</td>
+                <td data-label="AST / Rule Coverage"><code>gets</code>/<code>strcpy</code>/<code>sprintf</code>, format string, <code>system</code>/<code>popen</code>, branch UAF, TLS bypass &amp; weak hash (<code>CPP-001..005</code>)</td>
                 <td data-label="SCA Lockfiles &amp; Manifests"><code>conanfile.txt</code>, <code>vcpkg.json</code></td>
                 <td data-label="Import Reachability"><code>#include &lt;...&gt;</code> / <code>"..."</code></td>
               </tr>
               <tr>
                 <th scope="row">Ruby / Rails</th>
-                <td data-label="AST / Rule Coverage">Shell exec, ActiveRecord SQLi, <code>Marshal</code>/<code>YAML.load</code>, CSRF/<code>html_safe</code> (<code>RB-001..004</code>)</td>
+                <td data-label="AST / Rule Coverage">Shell exec, ActiveRecord SQLi, <code>Marshal</code>/<code>YAML.load</code>, CSRF/<code>html_safe</code>, TLS bypass &amp; weak hash (<code>RB-001..005</code>)</td>
                 <td data-label="SCA Lockfiles &amp; Manifests"><code>Gemfile.lock</code> (4-segment SemVer)</td>
                 <td data-label="Import Reachability"><code>require</code>, <code>ActionController::</code>, <code>ActiveRecord::</code></td>
               </tr>

@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-JS-005
+license: Apache-2.0
+engine: sast
+languages:
+  - javascript
+  - typescript
+severity: high
+confidence: high
+cwe: CWE-295
+owasp: "A02:2021"
+message: "Disabled `TLS` certificate verification (`rejectUnauthorized: false`, `NODE_TLS_REJECT_UNAUTHORIZED=0`) or weak hash (`MD5`/`SHA-1`)."
+remediation: "Keep `TLS` verification enabled with a trusted CA bundle, and replace `MD5`/`SHA-1` with `SHA-256` or `SHA-512`."
+references:
+  - "https://cwe.mitre.org/data/definitions/295.html"
+  - "https://cwe.mitre.org/data/definitions/327.html"

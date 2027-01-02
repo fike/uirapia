@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-RB-005
+license: Apache-2.0
+engine: sast
+languages:
+  - ruby
+severity: high
+confidence: high
+cwe: CWE-295
+owasp: "A02:2021"
+message: "Disabled `TLS` certificate verification (`VERIFY_NONE`) or weak hash (`MD5`/`SHA-1`)."
+remediation: "Use `OpenSSL::SSL::VERIFY_PEER` with a trusted CA store, and replace `MD5`/`SHA-1` digests with `SHA256`."
+references:
+  - "https://cwe.mitre.org/data/definitions/295.html"
+  - "https://cwe.mitre.org/data/definitions/327.html"

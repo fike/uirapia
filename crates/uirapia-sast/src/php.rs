@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Structural `PHP` `SAST` rules powered by `tree-sitter-php` (`UIRAPIA-PHP-001..004`),
+//! Structural `PHP` `SAST` rules powered by `tree-sitter-php` (`UIRAPIA-PHP-001..006`),
 //! including transitive superglobal taint tracking (`$_GET`, `$_POST`, `$_REQUEST`, `$_COOKIE`).
 
 use std::collections::HashSet;
@@ -41,6 +41,18 @@ static PHP_PREFILTER: LazyLock<Option<AhoCorasick>> = LazyLock::new(|| {
             "_cookie",
             "http_get_vars",
             "http_post_vars",
+            "curl_setopt",
+            "CURLOPT_SSL_VERIFYPEER",
+            "CURLOPT_SSL_VERIFYHOST",
+            "verify_peer",
+            "verify_peer_name",
+            "md5",
+            "sha1",
+            "md5_file",
+            "sha1_file",
+            "hash",
+            "hash_hmac",
+            "hash_init",
         ],
         true,
     )
@@ -115,6 +127,16 @@ const PHP_005: RuleSpec = RuleSpec {
     remediation: "Read secrets from `getenv()` / `$_ENV` instead of hardcoding literals in configuration files.",
 };
 
+const PHP_006: RuleSpec = RuleSpec {
+    id: "UIRAPIA-PHP-006",
+    severity: Severity::High,
+    confidence: Confidence::High,
+    cwe: 295,
+    owasp: "A02:2021",
+    message: "Disabled `TLS` certificate verification (`CURLOPT_SSL_VERIFYPEER`, `verify_peer`) or weak hash (`md5`/`sha1`).",
+    remediation: "Keep `CURLOPT_SSL_VERIFYPEER=true` / `CURLOPT_SSL_VERIFYHOST=2` and `verify_peer=true`, and use `hash('sha256', ...)` or `password_hash()`.",
+};
+
 pub(crate) fn rules() -> Vec<RuleMetadata> {
     let langs = ["php"];
     vec![
@@ -130,6 +152,13 @@ pub(crate) fn rules() -> Vec<RuleMetadata> {
             ],
         ),
         PHP_005.to_metadata(&langs, &["https://cwe.mitre.org/data/definitions/798.html"]),
+        PHP_006.to_metadata(
+            &langs,
+            &[
+                "https://cwe.mitre.org/data/definitions/295.html",
+                "https://cwe.mitre.org/data/definitions/327.html",
+            ],
+        ),
     ]
 }
 
@@ -193,7 +222,11 @@ fn walk_php(
                 findings.push(make_finding(file, &PHP_001, node, None, None, None));
             }
         }
-        "function_call_expression" => check_php_function_call(node, file, scope, findings),
+        "function_call_expression" => {
+            check_php_function_call(node, file, scope, findings);
+            check_php_tls_and_hash_call(node, file, findings);
+        }
+        "array_element_initializer" => check_php_tls_array_entry(node, file, findings),
         "member_call_expression" | "nullsafe_member_call_expression" | "scoped_call_expression" => {
             check_php_method_call(node, file, scope, findings);
         }
@@ -875,6 +908,96 @@ fn check_file_inclusion(
     }
 }
 
+fn is_php_false_or_zero(node: Node<'_>, src: &str) -> bool {
+    let txt = node_text(node, src).trim();
+    txt.eq_ignore_ascii_case("false") || matches!(txt, "0" | "'0'" | "\"0\"")
+}
+
+fn check_php_tls_array_entry(node: Node<'_>, file: &ScannedFile, findings: &mut Vec<Finding>) {
+    let src = &file.content;
+    let mut c = node.walk();
+    let mut parts = node
+        .named_children(&mut c)
+        .filter(|n| !n.kind().contains("comment"));
+    let (Some(key), Some(val)) = (parts.next(), parts.next()) else {
+        return;
+    };
+    let key_txt = node_text(key, src)
+        .trim()
+        .trim_matches(|ch| matches!(ch, '"' | '\''));
+    if matches!(
+        key_txt,
+        "CURLOPT_SSL_VERIFYPEER" | "CURLOPT_SSL_VERIFYHOST" | "verify_peer" | "verify_peer_name"
+    ) && is_php_false_or_zero(val, src)
+    {
+        findings.push(make_finding(
+            file,
+            &PHP_006,
+            node,
+            Some(Severity::High),
+            Some(295),
+            Some("`TLS` certificate verification disabled in PHP cURL/stream options."),
+        ));
+    }
+}
+
+fn check_php_tls_and_hash_call(node: Node<'_>, file: &ScannedFile, findings: &mut Vec<Finding>) {
+    let src = &file.content;
+    let Some(func) = node.child_by_field_name("function") else {
+        return;
+    };
+    let name = node_text(func, src)
+        .trim_start_matches('\\')
+        .to_ascii_lowercase();
+    let Some(args_node) = node.child_by_field_name("arguments") else {
+        return;
+    };
+    let mut c = args_node.walk();
+    let args: Vec<Node<'_>> = args_node
+        .named_children(&mut c)
+        .filter(|n| !n.kind().contains("comment"))
+        .map(prune_arg)
+        .collect();
+
+    if name == "curl_setopt"
+        && let (Some(opt), Some(val)) = (args.get(1), args.get(2))
+        && matches!(
+            node_text(*opt, src).trim(),
+            "CURLOPT_SSL_VERIFYPEER" | "CURLOPT_SSL_VERIFYHOST"
+        )
+        && is_php_false_or_zero(*val, src)
+    {
+        findings.push(make_finding(
+            file,
+            &PHP_006,
+            node,
+            Some(Severity::High),
+            Some(295),
+            Some("`TLS` certificate verification disabled via `curl_setopt()`."),
+        ));
+        return;
+    }
+
+    let is_direct_weak = matches!(name.as_str(), "md5" | "sha1" | "md5_file" | "sha1_file");
+    let is_hash_weak = matches!(name.as_str(), "hash" | "hash_hmac" | "hash_init")
+        && args.first().is_some_and(|a| {
+            let alg = node_text(*a, src)
+                .trim_matches(|ch| matches!(ch, '"' | '\''))
+                .to_ascii_lowercase();
+            matches!(alg.as_str(), "md5" | "sha1")
+        });
+    if is_direct_weak || is_hash_weak {
+        findings.push(make_finding(
+            file,
+            &PHP_006,
+            node,
+            Some(Severity::Medium),
+            Some(327),
+            Some("Use of cryptographically weak hash function (`md5` or `sha1`)."),
+        ));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::PathBuf;
@@ -1173,6 +1296,56 @@ $pdo->query($q);
 $bio = $_GET['bio'];
 $bio = htmlspecialchars($bio, ENT_QUOTES, 'UTF-8');
 echo $bio;
+"#;
+        assert_eq!(scan_php(safe).len(), 0);
+    }
+
+    #[test]
+    fn php_006_detects_tls_bypass_and_weak_hashes_with_guards() {
+        let bad = r#"<?php
+curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, false);
+\curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 0);
+$opts = [
+    CURLOPT_SSL_VERIFYPEER => FALSE,
+    CURLOPT_SSL_VERIFYHOST => 0,
+    'verify_peer' => "0",
+    "verify_peer_name" => '0',
+];
+MD5($x);
+sha1($x);
+md5_file($p);
+sha1_file($p);
+hash("md5", $x);
+hash(algo: "sha1", data: $x);
+hash_hmac('sha1', $x, $k);
+hash_init("SHA1");
+"#;
+        let hits = scan_php(bad);
+        assert_eq!(
+            hits.iter()
+                .filter(|f| f.rule_id == "UIRAPIA-PHP-006" && f.cwe == uirapia_core::CweId::new(295))
+                .count(),
+            6,
+            "got: {hits:?}"
+        );
+        assert_eq!(
+            hits.iter()
+                .filter(|f| f.rule_id == "UIRAPIA-PHP-006" && f.cwe == uirapia_core::CweId::new(327))
+                .count(),
+            8,
+            "got: {hits:?}"
+        );
+
+        let safe = r#"<?php
+curl_setopt($ch, CURLOPT_SSL_VERIFYPEER, true);
+curl_setopt($ch, CURLOPT_SSL_VERIFYHOST, 2);
+curl_setopt($ch, CURLOPT_TIMEOUT, 0);
+$opts = [
+    'verify_peer' => true,
+    'other' => false,
+];
+hash("sha256", $x);
+hash_hmac($alg, $x, $k);
 "#;
         assert_eq!(scan_php(safe).len(), 0);
     }

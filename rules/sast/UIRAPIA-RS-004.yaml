@@ -1,0 +1,15 @@
+# SPDX-License-Identifier: Apache-2.0
+id: UIRAPIA-RS-004
+license: Apache-2.0
+engine: sast
+languages:
+  - rust
+severity: medium
+confidence: high
+cwe: CWE-327
+owasp: "A02:2021"
+message: "Use of cryptographically weak hash function (`MD5` or `SHA-1`)."
+remediation: "Replace `md5`, `sha1`, `MessageDigest::{md5,sha1}`, and `SHA1_FOR_LEGACY_USE_ONLY` with `SHA-256` (`sha2::Sha256`, `ring::digest::SHA256`) or `BLAKE3`."
+references:
+  - "https://cwe.mitre.org/data/definitions/327.html"
+  - "https://cwe.mitre.org/data/definitions/328.html"

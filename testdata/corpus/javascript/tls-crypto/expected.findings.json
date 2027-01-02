@@ -1,0 +1,41 @@
+{
+  "license": "Apache-2.0",
+  "case": "javascript-tls-crypto",
+  "expected_findings": [
+    {
+      "file": "unsafe.js",
+      "rule_id": "UIRAPIA-JS-005",
+      "line": 6,
+      "column": 3,
+      "cwe": "CWE-295",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe.js",
+      "rule_id": "UIRAPIA-JS-005",
+      "line": 7,
+      "column": 20,
+      "cwe": "CWE-295",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe.js",
+      "rule_id": "UIRAPIA-JS-005",
+      "line": 8,
+      "column": 13,
+      "cwe": "CWE-327",
+      "severity": "medium"
+    },
+    {
+      "file": "unsafe.js",
+      "rule_id": "UIRAPIA-JS-005",
+      "line": 9,
+      "column": 13,
+      "cwe": "CWE-327",
+      "severity": "medium"
+    }
+  ],
+  "must_be_clean_files": [
+    "safe.js"
+  ]
+}

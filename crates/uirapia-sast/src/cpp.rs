@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: Apache-2.0
 
 //! Structural `C` and `C++` `SAST` rules powered by `tree-sitter-c` and `tree-sitter-cpp`
-//! (`UIRAPIA-CPP-001..004`).
+//! (`UIRAPIA-CPP-001..005`).
 
 use std::collections::HashSet;
 use std::sync::LazyLock;
@@ -60,6 +60,15 @@ static CPP_PREFILTER: LazyLock<Option<AhoCorasick>> = LazyLock::new(|| {
             "_mktemp",
             "tmpnam",
             "tempnam",
+            "curl_easy_setopt",
+            "SSL_CTX_set_verify",
+            "SSL_set_verify",
+            "MD5",
+            "MD5_Init",
+            "SHA1",
+            "SHA1_Init",
+            "EVP_md5",
+            "EVP_sha1",
         ],
         false,
     )
@@ -140,6 +149,16 @@ const CPP_004: RuleSpec = RuleSpec {
     remediation: "Use RAII smart pointers (`std::unique_ptr`), null out freed C pointers, and replace `mktemp`/`tmpnam` with `mkstemp`.",
 };
 
+const CPP_005: RuleSpec = RuleSpec {
+    id: "UIRAPIA-CPP-005",
+    severity: Severity::High,
+    confidence: Confidence::High,
+    cwe: 295,
+    owasp: "A02:2021",
+    message: "Disabled `TLS` certificate verification (`CURLOPT_SSL_VERIFYPEER=0`, `SSL_VERIFY_NONE`) or weak hash (`MD5`/`SHA-1`).",
+    remediation: "Keep `libcurl` / `OpenSSL` peer and hostname verification enabled, and replace `MD5`/`SHA-1`/`EVP_md5`/`EVP_sha1` with `EVP_sha256()`.",
+};
+
 pub(crate) fn rules() -> Vec<RuleMetadata> {
     let langs = ["c", "cpp"];
     vec![
@@ -158,6 +177,13 @@ pub(crate) fn rules() -> Vec<RuleMetadata> {
                 "https://cwe.mitre.org/data/definitions/416.html",
                 "https://cwe.mitre.org/data/definitions/415.html",
                 "https://cwe.mitre.org/data/definitions/377.html",
+            ],
+        ),
+        CPP_005.to_metadata(
+            &langs,
+            &[
+                "https://cwe.mitre.org/data/definitions/295.html",
+                "https://cwe.mitre.org/data/definitions/327.html",
             ],
         ),
     ]
@@ -433,6 +459,7 @@ fn check_call_sinks(
 
     check_buffer_and_format_calls(name, &args, node, file, findings);
     check_cmd_and_tmp_calls(name, &args, node, file, findings);
+    check_cpp_tls_and_hash_call(name, &args, node, file, findings);
 }
 
 fn check_buffer_and_format_calls(
@@ -583,6 +610,54 @@ fn check_cmd_and_tmp_calls(
                 Some(Severity::Medium),
                 Some(377),
                 Some("Insecure temporary file function (`mktemp`/`tmpnam`) vulnerable to symlink race conditions."),
+            ));
+        }
+        _ => {}
+    }
+}
+
+fn is_c_zero_or_false(node: Node<'_>, src: &str) -> bool {
+    matches!(
+        node_text(node, src).trim(),
+        "0" | "0L" | "0l" | "0UL" | "false" | "NULL"
+    )
+}
+
+fn check_cpp_tls_and_hash_call(
+    name: &str,
+    args: &[Node<'_>],
+    node: Node<'_>,
+    file: &ScannedFile,
+    findings: &mut Vec<Finding>,
+) {
+    let src = &file.content;
+    match name {
+        "curl_easy_setopt" => {
+            if let (Some(opt), Some(val)) = (args.get(1), args.get(2))
+                && matches!(
+                    node_text(*opt, src).trim(),
+                    "CURLOPT_SSL_VERIFYPEER" | "CURLOPT_SSL_VERIFYHOST"
+                )
+                && is_c_zero_or_false(*val, src)
+            {
+                findings.push(make_finding(file, &CPP_005, node, None, None, None));
+            }
+        }
+        "SSL_CTX_set_verify" | "SSL_set_verify" => {
+            if let Some(mode) = args.get(1)
+                && node_text(*mode, src).trim() == "SSL_VERIFY_NONE"
+            {
+                findings.push(make_finding(file, &CPP_005, node, None, None, None));
+            }
+        }
+        "MD5" | "MD5_Init" | "SHA1" | "SHA1_Init" | "EVP_md5" | "EVP_sha1" => {
+            findings.push(make_finding(
+                file,
+                &CPP_005,
+                node,
+                Some(Severity::Medium),
+                Some(327),
+                Some("Use of cryptographically weak hash function (`MD5` or `SHA-1`)."),
             ));
         }
         _ => {}
@@ -800,5 +875,53 @@ void sinks(char* buf, const char* fmt, const char* cmd, int flag) {
                 .count(),
             1
         );
+    }
+
+    #[test]
+    fn cpp_005_detects_tls_bypass_and_weak_hashes_with_guards() {
+        let bad = r"
+void f(CURL* c, SSL_CTX* ctx, SSL* ssl, const unsigned char* d, size_t n, unsigned char* out) {
+    curl_easy_setopt(c, CURLOPT_SSL_VERIFYPEER, 0);
+    curl_easy_setopt(c, CURLOPT_SSL_VERIFYPEER, 0L);
+    curl_easy_setopt(c, CURLOPT_SSL_VERIFYPEER, 0l);
+    curl_easy_setopt(c, CURLOPT_SSL_VERIFYPEER, 0UL);
+    curl_easy_setopt(c, CURLOPT_SSL_VERIFYPEER, false);
+    curl_easy_setopt(c, CURLOPT_SSL_VERIFYHOST, NULL);
+    SSL_CTX_set_verify(ctx, SSL_VERIFY_NONE, NULL);
+    SSL_set_verify(ssl, SSL_VERIFY_NONE, NULL);
+    MD5(d, n, out);
+    MD5_Init(NULL);
+    SHA1(d, n, out);
+    SHA1_Init(NULL);
+    EVP_md5();
+    EVP_sha1();
+}
+";
+        let hits = scan_c(bad);
+        assert_eq!(
+            hits.iter()
+                .filter(|f| f.rule_id == "UIRAPIA-CPP-005" && f.cwe == uirapia_core::CweId::new(295))
+                .count(),
+            8,
+            "got: {hits:?}"
+        );
+        assert_eq!(
+            hits.iter()
+                .filter(|f| f.rule_id == "UIRAPIA-CPP-005" && f.cwe == uirapia_core::CweId::new(327))
+                .count(),
+            6,
+            "got: {hits:?}"
+        );
+
+        let safe = r"
+void ok(CURL* c, SSL_CTX* ctx) {
+    curl_easy_setopt(c, CURLOPT_SSL_VERIFYPEER, 1L);
+    curl_easy_setopt(c, CURLOPT_SSL_VERIFYHOST, 2L);
+    curl_easy_setopt(c, CURLOPT_TIMEOUT, 0);
+    SSL_CTX_set_verify(ctx, SSL_VERIFY_PEER, NULL);
+    EVP_sha256();
+}
+";
+        assert_eq!(scan_cpp(safe).len(), 0);
     }
 }

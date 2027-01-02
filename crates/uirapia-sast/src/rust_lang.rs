@@ -40,6 +40,12 @@ static RUST_PREFILTER: LazyLock<Option<AhoCorasick>> = LazyLock::new(|| {
             "Aes128",
             "Aes192",
             "Aes256",
+            "md5",
+            "sha1",
+            "Md5",
+            "Sha1",
+            "MessageDigest",
+            "SHA1_FOR_LEGACY_USE_ONLY",
         ],
         false,
     )
@@ -113,6 +119,16 @@ const RS_003: RuleSpec = RuleSpec {
     remediation: "Generate keys and nonces/IVs dynamically with a CSPRNG (`OsRng`, `getrandom`, `ring::rand::SystemRandom`) or load key material from a secret manager/environment.",
 };
 
+const RS_004: RuleSpec = RuleSpec {
+    id: "UIRAPIA-RS-004",
+    severity: Severity::Medium,
+    confidence: Confidence::High,
+    cwe: 327,
+    owasp: "A02:2021",
+    message: "Use of cryptographically weak hash function (`MD5` or `SHA-1`).",
+    remediation: "Replace `md5`, `sha1`, `MessageDigest::{md5,sha1}`, and `SHA1_FOR_LEGACY_USE_ONLY` with `SHA-256` (`sha2::Sha256`, `ring::digest::SHA256`) or `BLAKE3`.",
+};
+
 pub(crate) fn rules() -> Vec<RuleMetadata> {
     vec![
         RS_001.to_metadata(
@@ -136,6 +152,13 @@ pub(crate) fn rules() -> Vec<RuleMetadata> {
                 "https://cwe.mitre.org/data/definitions/1204.html",
             ],
         ),
+        RS_004.to_metadata(
+            &["rust"],
+            &[
+                "https://cwe.mitre.org/data/definitions/327.html",
+                "https://cwe.mitre.org/data/definitions/328.html",
+            ],
+        ),
     ]
 }
 
@@ -150,6 +173,7 @@ enum ShellCmdState {
 struct CryptoImports {
     imported_symbols: HashMap<String, String>,
     wildcard_prefixes: Vec<String>,
+    weak_hash_symbols: HashMap<String, String>,
 }
 
 pub(crate) fn scan(file: &ScannedFile, custom: Option<&CustomRuleSet>) -> Vec<Finding> {
@@ -206,10 +230,17 @@ fn walk_rust(node: Node<'_>, ctx: &mut WalkCtx<'_>, depth: usize) {
                     ctx.const_bindings,
                     ctx.findings,
                 );
+                check_weak_hash_call(node, ctx.file, ctx.imports, ctx.findings);
             }
             walk_children(node, ctx, depth);
             check_shell_command_call(node, ctx.file, ctx.shell_cmds, ctx.findings);
             kill_mutating_method_receiver(node, src, ctx.const_bindings);
+        }
+        "scoped_identifier" | "identifier" => {
+            if !ctx.in_test_ctx {
+                check_legacy_sha1_const(node, ctx.file, ctx.imports, ctx.findings);
+            }
+            walk_children(node, ctx, depth);
         }
         "let_declaration" => {
             if let Some(val) = node.child_by_field_name("value") {
@@ -463,6 +494,91 @@ fn is_ssl_verify_mode_none(node: Node<'_>, src: &str) -> bool {
     name == "NONE" && (path == "SslVerifyMode" || path.ends_with("::SslVerifyMode"))
 }
 
+fn is_weak_hash_import_path(full: &str) -> bool {
+    let clean = full.strip_prefix("::").unwrap_or(full);
+    matches!(root_crate_of(clean), "md5" | "sha1") || clean.ends_with("::SHA1_FOR_LEGACY_USE_ONLY")
+}
+
+fn check_weak_hash_call(
+    node: Node<'_>,
+    file: &ScannedFile,
+    imports: &CryptoImports,
+    findings: &mut Vec<Finding>,
+) {
+    let src = &file.content;
+    let Some(raw_func) = node.child_by_field_name("function") else {
+        return;
+    };
+    let func_txt = node_text(unwrap_generic_function(raw_func), src).trim_start_matches("::");
+    let direct = matches!(
+        func_txt,
+        "md5::compute"
+            | "md5::Md5::new"
+            | "md5::Md5::digest"
+            | "sha1::Sha1::new"
+            | "sha1::Sha1::digest"
+    ) || func_txt.ends_with("::MessageDigest::md5")
+        || func_txt.ends_with("::MessageDigest::sha1")
+        || matches!(func_txt, "MessageDigest::md5" | "MessageDigest::sha1");
+    let imported = func_txt.rsplit_once("::").is_some_and(|(ty, method)| {
+        matches!(method, "new" | "digest")
+            && imports
+                .weak_hash_symbols
+                .get(ty)
+                .is_some_and(|full| matches!(full.as_str(), "md5::Md5" | "sha1::Sha1"))
+    }) || imports
+        .weak_hash_symbols
+        .get(func_txt)
+        .is_some_and(|full| full == "md5::compute");
+    if direct || imported {
+        findings.push(make_finding(file, &RS_004, node, None, None, None));
+    }
+}
+
+fn check_legacy_sha1_const(
+    node: Node<'_>,
+    file: &ScannedFile,
+    imports: &CryptoImports,
+    findings: &mut Vec<Finding>,
+) {
+    if node.parent().is_some_and(|p| {
+        matches!(
+            p.kind(),
+            "scoped_identifier"
+                | "use_declaration"
+                | "scoped_use_list"
+                | "use_list"
+                | "use_as_clause"
+                | "attribute_item"
+        )
+    }) {
+        return;
+    }
+    let txt = node_text(node, &file.content).trim_start_matches("::");
+    let is_legacy = (node.kind() == "scoped_identifier"
+        && matches!(
+            txt,
+            "ring::digest::SHA1_FOR_LEGACY_USE_ONLY"
+                | "aws_lc_rs::digest::SHA1_FOR_LEGACY_USE_ONLY"
+                | "digest::SHA1_FOR_LEGACY_USE_ONLY"
+        ))
+        || (node.kind() == "identifier"
+            && imports
+                .weak_hash_symbols
+                .get(txt)
+                .is_some_and(|full| full.ends_with("::SHA1_FOR_LEGACY_USE_ONLY")));
+    if is_legacy {
+        findings.push(make_finding(
+            file,
+            &RS_004,
+            node,
+            None,
+            None,
+            Some("Use of broken legacy `SHA-1` digest (`SHA1_FOR_LEGACY_USE_ONLY`)."),
+        ));
+    }
+}
+
 fn check_tls_bypass(node: Node<'_>, file: &ScannedFile, findings: &mut Vec<Finding>) {
     let src = &file.content;
     let Some(raw_func) = node.child_by_field_name("function") else {
@@ -598,11 +714,17 @@ fn collect_use_tree(
     match node.kind() {
         "scoped_identifier" | "identifier" => {
             let full = join_use_path(prefix, node_text(node, src));
-            if is_crypto_crate(root_crate_of(&full))
-                && let Some(local) = full.rsplit("::").next()
+            if let Some(local) = full.rsplit("::").next()
                 && !local.is_empty()
             {
-                imports.imported_symbols.insert(local.to_string(), full);
+                if is_crypto_crate(root_crate_of(&full)) {
+                    imports
+                        .imported_symbols
+                        .insert(local.to_string(), full.clone());
+                }
+                if is_weak_hash_import_path(&full) {
+                    imports.weak_hash_symbols.insert(local.to_string(), full);
+                }
             }
         }
         "self" => {
@@ -621,10 +743,15 @@ fn collect_use_tree(
                 && let Some(alias_node) = node.child_by_field_name("alias")
             {
                 let full = join_use_path(prefix, node_text(path_node, src));
-                if is_crypto_crate(root_crate_of(&full)) {
-                    let alias = node_text(alias_node, src);
-                    if !alias.is_empty() && alias != "_" {
-                        imports.imported_symbols.insert(alias.to_string(), full);
+                let alias = node_text(alias_node, src);
+                if !alias.is_empty() && alias != "_" {
+                    if is_crypto_crate(root_crate_of(&full)) {
+                        imports
+                            .imported_symbols
+                            .insert(alias.to_string(), full.clone());
+                    }
+                    if is_weak_hash_import_path(&full) {
+                        imports.weak_hash_symbols.insert(alias.to_string(), full);
                     }
                 }
             }
@@ -1427,5 +1554,78 @@ fn crypto_cases(dyn_buf: &mut [u8]) {
             5,
             "expected 5 RS-003 hits, got: {hits:?}"
         );
+    }
+
+    #[test]
+    fn rs_004_detects_weak_hashes_and_aliases_while_ignoring_tests() {
+        let code = r#"
+use md5::Md5;
+use ::md5::compute as md5_c;
+use sha1::Sha1 as S1;
+use ring::digest::SHA1_FOR_LEGACY_USE_ONLY as L1;
+use sha2::Sha256;
+
+pub fn bad(d: &[u8]) {
+    let _ = md5::compute(d);
+    let _ = md5::Md5::new();
+    let _ = md5::Md5::digest(d);
+    let _ = sha1::Sha1::new();
+    let _ = sha1::Sha1::digest(d);
+    let _ = openssl::hash::MessageDigest::md5();
+    let _ = MessageDigest::sha1();
+    let _ = md5_c(d);
+    let _ = Md5::new();
+    let _ = S1::digest(d);
+    let _ = &ring::digest::SHA1_FOR_LEGACY_USE_ONLY;
+    let _ = &aws_lc_rs::digest::SHA1_FOR_LEGACY_USE_ONLY;
+    let _ = &digest::SHA1_FOR_LEGACY_USE_ONLY;
+    let _ = &L1;
+    let _ = Sha256::digest(d);
+    let _ = Other::digest(d);
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn ok() {
+        let _ = md5::compute(b"x");
+        let _ = &ring::digest::SHA1_FOR_LEGACY_USE_ONLY;
+    }
+}
+"#;
+        let hits = scan_rs(code);
+        assert_eq!(
+            hits.iter()
+                .filter(|f| f.rule_id == "UIRAPIA-RS-004")
+                .count(),
+            14,
+            "expected 14 RS-004 hits, got: {hits:?}"
+        );
+        assert!(is_weak_hash_import_path("md5::Md5"));
+        assert!(is_weak_hash_import_path("::sha1::Sha1"));
+        assert!(is_weak_hash_import_path(
+            "ring::digest::SHA1_FOR_LEGACY_USE_ONLY"
+        ));
+        assert!(!is_weak_hash_import_path("sha2::Sha256"));
+        let mut parser = tree_sitter::Parser::new();
+        assert!(
+            parser
+                .set_language(&Language::from(tree_sitter_rust::LANGUAGE))
+                .is_ok()
+        );
+        let import_src = "use md5::Md5 as _; use aes_gcm::Aes256Gcm as _;";
+        if let Some(tree) = parser.parse(import_src, None) {
+            let mut imports = CryptoImports::default();
+            let mut c = tree.root_node().walk();
+            for child in tree.root_node().named_children(&mut c) {
+                if let Some(arg) = child.child_by_field_name("argument") {
+                    collect_use_tree(arg, "", import_src, &mut imports, 0);
+                }
+            }
+            assert!(!imports.weak_hash_symbols.contains_key("_"));
+            assert!(!imports.imported_symbols.contains_key("_"));
+            assert_eq!(imports.weak_hash_symbols.len(), 0);
+            assert_eq!(imports.imported_symbols.len(), 0);
+        }
     }
 }

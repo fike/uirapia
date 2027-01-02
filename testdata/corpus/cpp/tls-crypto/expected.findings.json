@@ -1,0 +1,41 @@
+{
+  "license": "Apache-2.0",
+  "case": "cpp-tls-crypto",
+  "expected_findings": [
+    {
+      "file": "unsafe.c",
+      "rule_id": "UIRAPIA-CPP-005",
+      "line": 7,
+      "column": 5,
+      "cwe": "CWE-295",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe.c",
+      "rule_id": "UIRAPIA-CPP-005",
+      "line": 8,
+      "column": 5,
+      "cwe": "CWE-295",
+      "severity": "high"
+    },
+    {
+      "file": "unsafe.c",
+      "rule_id": "UIRAPIA-CPP-005",
+      "line": 9,
+      "column": 5,
+      "cwe": "CWE-327",
+      "severity": "medium"
+    },
+    {
+      "file": "unsafe.c",
+      "rule_id": "UIRAPIA-CPP-005",
+      "line": 10,
+      "column": 24,
+      "cwe": "CWE-327",
+      "severity": "medium"
+    }
+  ],
+  "must_be_clean_files": [
+    "safe.c"
+  ]
+}
